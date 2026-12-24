@@ -30,17 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
-// endpoint names by the rule of internal/serverwait. A Retry-After of 9999999999 seconds and an
-// X-RateLimit-Reset of
-// math.MaxInt64 with no requests left are past what a Duration holds and read as one hour, which
-// a run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call
-// is not made again (this test's run ends two minutes after the answer): converted as it came,
-// the count read as a negative wait, which any run had time for, and the call was made again at
-// once. A negative Retry-After reads as no wait, an ordinary value of each header as itself, and
-// an answer naming none waits defaultRetryWait. Every wait is read against the one moment the
-// rows' fake clock holds, a whole second, so each is exact. The test counts the rows it drove and
-// fails under the number the table must hold.
 func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	const rowsToDrive = 6
 	now := fakeStart
@@ -81,14 +70,6 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	}
 }
 
-// TestA429IsLoggedOnceForTheAttemptItAnswered: a 429 the model service answers is logged at WARN
-// for the attempt it answered, once, with the deployment the request names, the attempt, the wait
-// before the retry, here the Retry-After of 1 the service gave, and that the call is made again;
-// the retry's answer is the call's. The run's OnWait is told of the wait the transport makes: the
-// moment it ends, the run's clock's now plus the 1 s, as it begins, and the zero time once it
-// ended, each before the retry is sent. The pause runs on a fake clock, which the test moves past
-// the 1 s once the pause is armed. The test runs alone, not in parallel, so the default logger it
-// reads holds no other test's lines.
 func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
@@ -185,14 +166,6 @@ func callsAt(endpoint string) map[string]func(*testing.T) (Fault, string) {
 	}
 }
 
-// An endpoint that carries a made-up token as its user name, with nothing listening: each model
-// call is a provider error whose detail is the failed call's class alone and holds no part of the
-// token, though net/http's error quotes the request URL with only a password masked. The same
-// endpoint in front of a server that refuses every call with a 400 holds no part of it either,
-// though Anthropic's SDK quotes the request URL whole in its words for the status: there the URL
-// prints as redact.NotPrinted, which the Anthropic row requires, so the row reads the SDK's own
-// words. Dispatch's boot refuses such a DISPATCH_CHAT_ENDPOINT or DISPATCH_AZURE_CHAT_ENDPOINT
-// (and the client one with a query); a model call prints none of it all the same.
 func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpChatToken0123"
@@ -226,9 +199,6 @@ func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	}
 }
 
-// A clean endpoint's failed model call prints the failure itself, without net/http's quote of the
-// URL: a refused dial names the address it dialled, and a TLS failure the certificate's fault,
-// which the operator reads to fix it, where the class alone said "TLS failed".
 func TestAModelCallPrintsTheFailureOfACleanEndpoint(t *testing.T) {
 	t.Parallel()
 	refused := testport.Refused(t)
@@ -256,12 +226,6 @@ type reportedDeadline struct {
 
 func (d reportedDeadline) Deadline() (time.Time, bool) { return d.at, true }
 
-// TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait: waitable answers
-// whether a call waits out a retry's wait: not where its context is done, and otherwise only
-// where the deadline its context reports, if it reports one, is more than the wait off on the wall
-// clock, as a caller's own deadline is, and the run's end is more than the wait past now on the
-// run's clock. The earlier of the two decides. Each deadline a row's context reports is an input
-// waitable reads, and nothing waits on it.
 func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -290,11 +254,6 @@ func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *
 	})
 }
 
-// TestWaitableReadsTheRunsEndOnItsClock: the retry holds its pause to the run's end on the run's
-// own clock as well as to its context's deadline. A context a clocktest.Fake made reports no
-// deadline, as a judge's run on the fake does, so read by its context alone a run whose end is a
-// second away would wait out a 3 s Retry-After past its end. It refuses that wait, and a run whose
-// end is 5 seconds away takes it.
 func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
 	wait, retry := retryable(&http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"3"}}}, nil, fake)
@@ -322,13 +281,6 @@ func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
 	}
 }
 
-// TestARetryPastTheCallersDeadlineIsNotWaitedFor: a run whose call is answered with a 503 asking
-// an hour's wait, whose own bound leaves it two hours on its clock, and whose caller's context has
-// a deadline ten minutes off on the wall clock does not wait for the retry: the caller's earlier
-// deadline decides (waitable). The run returns the 503's fault with the endpoint called once, and
-// never arms the hour's wait on its clock; once it has returned, its clock holds neither that
-// wait nor its own bound. The caller's deadline is an input the transport reads, and the row
-// never waits on it.
 func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -372,9 +324,6 @@ const (
 	orderedAnswer = `{"kind":"answered","text":"plum","seen":{"when":"today","by":"the reader","at":"noon"},"needs":""}`
 )
 
-// TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten: on every protocol Run serves, each
-// object of the schema the call's body carries holds its keys in the order Request.Final writes
-// them, the nested object's included (doc.go, "The structured reply").
 func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -418,13 +367,6 @@ func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	}
 }
 
-// On the Messages API a call carries Request.Final only where it offers the model no tool: the
-// run's last allowed call, whose tool choice is none, and every call of a run with no tools, as
-// the broker's judge makes. That call carries the schema in Final's order; every call keeps the
-// model's effort in output_config; and no call logs a warning, the ones sent with no schema among
-// them. The same run on openai-responses sends the schema on every call. Each case with tools is
-// a run of three allowed calls whose model calls the tool twice and answers on the last; the
-// case with none answers on the first of three.
 func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 	t.Parallel()
 	anthropicReplies := func() []reply {
@@ -502,13 +444,6 @@ func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	return value, true
 }
 
-// TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema: on the Messages API a body that offers
-// the model a tool, a tools array holding one and a tool choice that is not none, goes out with
-// output_config.format taken out and every other byte as it came, output_config's effort and the
-// spaces between members included, or with no output_config where format was all it held; its
-// retry sends the same bytes, and nothing is logged. A body that offers no tool, its tool choice
-// none or its tools empty or absent, carries the schema put back in Final's order, as does a body
-// of another protocol that offers one.
 // If this test fails because it is brittle, delete it.
 func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	t.Parallel()
@@ -667,10 +602,6 @@ func (b *recordingBase) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"-1"}}, Body: http.NoBody}, nil
 }
 
-// TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder: the one retry of a call, and the body the
-// base transport reads again through GetBody on a new connection, are the bytes the first attempt
-// sent, with their length - the schema in Final's order, a key Final lacks after Final's own, and
-// every byte outside the schema as the SDK wrote it, a `schema` key inside a message included.
 // If this test fails because it is brittle, delete it.
 func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	t.Parallel()
@@ -713,13 +644,6 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	}
 }
 
-// TestASchemaNotPutBackIsSentAsItCameWithOneWarning: a call of a run with a Final whose body holds
-// no schema at its protocol's path, for a member missing or a value on the path that is no object,
-// holds one of another JSON kind than Final's, or is no JSON, or whose Final is no JSON the
-// transport can read, is sent byte for byte as it came, its retry too, and logs one warning naming
-// the protocol and which of these it was, since such a call sends the schema in the SDK's order,
-// which the Anthropic and Responses adapters sort (inFinalOrder). A body whose schema is put back
-// logs nothing.
 // If this test fails because it is brittle, delete it.
 func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 	t.Parallel()
@@ -798,12 +722,6 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 	}
 }
 
-// TestA401IsSentOnceMoreWithTheTokenReadAgain: a 401 to a call's first send is sent again at
-// once, on every kind, with the endpoint's token read again, so the second send carries what the
-// token file holds by then, a file the endpoint rewrote as it answered the first send included. A
-// second 401 is the caller's after that one resend, and a 403 is never sent again. On
-// azure-anthropic the provider's credential middleware puts the first send's bearer on the call
-// above the transport, as the test does here, and the transport puts the resend's.
 func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

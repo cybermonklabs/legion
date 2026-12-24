@@ -15,25 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A re-admitted tree brings back the roles of its members that have run, and no others. The claim
-// row is what says a role has run: a re-admission clears the generation's facts and never a claim
-// (workflow.Engine.ClearTreeGeneration touches pull_requests, phases and design_gates), and a
-// claim's token carries no generation (claim.NewToken), so the row outlives the generation that
-// wrote it — which is why every state here asserts that the rows it seeded are still there after
-// the re-admission. A role that holds none has never run, and a session started for it would hold
-// no transcript and no task, so nothing but a message could ever wake it: it is not started at all.
-//
-// The five states are the member mid-phase, the member in a phase with no worker of its own, the
-// re-admitted root itself, the member whose phase worker never ran, and the member waiting in
-// awaiting_children, of which no role is brought back whatever has run.
-//
-// What the old behaviour was: the first two states' assertion that a role holding no claim row has
-// no start row at all ("want no start row at all"). Before this rule, startMidPhaseMembers
-// enqueued a task-less start for every role of every mid-phase member with no claim test at all,
-// so each of those states found rows for the reviewer, the merger and the member's own
-// sub-architect too. The third state passed then as it does now, because the pass over members
-// already skips one standing at admitted, and the fourth exercises the owner's branch, which this
-// rule leaves gated by workflow.StartFor alone.
 func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-208", "LEGION-209"

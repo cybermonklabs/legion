@@ -9,19 +9,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
-// staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
 
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
 const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
-// Every read returns the database clock in the statement that reads its state.
-// Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
@@ -35,7 +30,8 @@ const stagingSelectSuffix = `) order by p.n)
  from merge_bot_stagings s `
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
-const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry` + stagingSelectSuffix
+const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
+ (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb)` + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging
@@ -68,7 +64,6 @@ func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stag
 	return pgx.CollectRows(rows, scanStaging)
 }
 
-// oneStaging is the first staging where names, if any.
 func (s *Store) oneStaging(ctx context.Context, where string, args ...any) (stagingRead, bool, error) {
 	rows, err := s.stagings(ctx, stagingSelect+where, args...)
 	if err != nil || len(rows) == 0 {
@@ -77,7 +72,6 @@ func (s *Store) oneStaging(ctx context.Context, where string, args ...any) (stag
 	return rows[0], true, nil
 }
 
-// stagingList collects the query's stagings without their read times.
 func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]mergebot.Staging, error) {
 	rows, err := s.stagings(ctx, query, args...)
 	if err != nil {
@@ -92,6 +86,16 @@ func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]m
 func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+}
+
+func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `select distinct p.run
+ from merge_bot_stagings s join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id
+ where s.repo=$1 and s.sha=$2 and p.run is not null order by p.run`, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
@@ -109,12 +113,9 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
+	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
 		return false, err
 	}
-	// An ending active row may publish a unit hold. Observe that ending before
-	// checking holds, rather than waiting on the unique index after stale reads.
 	var active uuid.UUID
 	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
 	if err == nil {
@@ -135,9 +136,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)
-	// The latest staging that ended on a result stands for the same contents at the same base,
-	// except for land, which lands only a staging it started and that ended in land: land tests
-	// again what another mode tested, and what passed in drain, which landed nothing.
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,'') where not exists (
  select 1 from (select base_sha,members,started_mode,ended_mode from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
@@ -166,8 +164,6 @@ func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Stag
 	return r.staging, r.now, found, err
 }
 
-// transition locks the parent before checking the newest push and its run. Every
-// staging writer takes this lock, so a stale pod cannot change a later state.
 func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -316,4 +312,8 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
+}
+
+func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

@@ -1,8 +1,3 @@
-// Package pgdsn is a Postgres DSN as a refusal or an error prints it: the setting that holds it,
-// the address it points at and the driver's detail, never its credential. The Legion daemon (its
-// record store and Oh My Pi's session database), the secrets broker and Dispatch each read their
-// DSN through it: Refusal at boot, before any connection, and ConnectError for every failure to
-// parse, open or reach the database.
 package pgdsn
 
 import (
@@ -19,66 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Refusal is why dsn, the value of the setting named setting, is refused before Postgres is asked,
-// or nil. It refuses these shapes, each of which Postgres or pgx would print with part of its
-// credential, and names setting alone, never the value, and says what to change:
-//   - a postgres:// or postgresql:// URL holding an unencoded "@" after pgx's user part
-//     (atPastUserinfo). Such an "@" is where a password holding an "@" or a "/" leaves part of
-//     itself, read as the host, the port, the database or a query, which every connect error
-//     prints;
-//   - a value that names the scheme but is no such URL (schemeMistyped): pgx reads only a
-//     lower-case postgres:// or postgresql:// at its first byte as a URL, so it reads
-//     `POSTGRES://u:<pw>@h/x?sslmode=require`, ` postgres://…` and `postgres:u:<pw>@h` as one
-//     keyword setting up to the "=", which it sends the server as a parameter's name, and a server
-//     that admits the client prints that name whole;
-//   - any other value with a key no keyword or parameter name has (keyMalformed): a key holding
-//     anything but ASCII letters, digits, "_", "." and, after its first character, "$" (which
-//     Postgres takes in a custom setting's name). pgx sends such a key to the server the same way,
-//     so `postgresql+psycopg2://u:<pw>@h/x?sslmode=…`, `postgress://…`, `pgsql://…`,
-//     `postgres//…`, `postgres;//…`, `jdbc:postgresql://…` and a BOM before `postgres:` print
-//     whole too;
-//   - a URL whose query holds a key of no such shape (queryKeyMalformed), read as pgx reads it,
-//     the spaces at its ends dropped (`&https://u:<pw>%40h=1`): pgx sends it to the server as a
-//     parameter's name, which the server prints;
-//   - a value of any key but a password (password, sslpassword) and the four printed values below,
-//     holding "://" and then an "@" anywhere after it, a URL with a user name or a password
-//     (valueHoldsURLCredential), as pgx reads it from a keyword DSN or, decoded, from a URL's
-//     query: the server echoes a runtime parameter's value it refuses, given as a keyword
-//     (`datestyle=https://u:<pw>@h`) or inside options (`options='-c datestyle=https://u:<pw>@h'`);
-//     the four printed values are refused for `://` alone (valueHoldsURL, below). Nothing after
-//     the "://" ends the URL: a password holding a "/", "?" or "#" (`https://u:<head>/<tail>@h`,
-//     its `%2F` in a URL's query, a quoted "?" or "#") or a space (`%20`, a tab, an escaped or quoted
-//     space) reaches the server whole, and the rule cannot tell such a password's tail from the
-//     URL's path. So a URL value with an "@" in its path (`https://ci.example/@team`) and two
-//     settings of options, a URL and then an address (`-c app.url=https://ci.example -c
-//     app.owner=ops@acme.example`), are refused too;
-//   - a value other than a password holding "://" anywhere (valueHoldsURL), where the value is
-//     one of the four pgx's connect error or the server prints: the user, the database (dbname or
-//     database), the host or the hostaddr, as pgx reads it from a keyword DSN or, decoded, from a
-//     URL's user info, host list, path or query. It is a URL, whatever stands before its scheme
-//     (`dbname=' pg://u:<pw>@h'`, `dbname=jdbc:postgresql://u:<pw>@h/x`, `?dbname=pg://u:<pw>%40h`);
-//   - a user, so read, holding a ":" (userHoldsColon), where a password written after the user name
-//     stands (`user=app:<pw>`, `?user=app:<pw>`);
-//   - a host or hostaddr, so read, holding an "@" or an "=", or a ":" in an entry of its list that
-//     is no IP address and no socket directory, which begins with "/" (hostHoldsCredential): a
-//     user name and password written before the host, or a password= missing the space before it
-//     (`host=127.0.0.1password=<pw>`, `host=app:<pw>`), which the connect error and the dev
-//     sign-in fence name as the host;
-//   - a database, so read, holding an "@" (databaseHoldsAt), where a user name and password
-//     written before a host stand (`dbname=app:<pw>@db/app`, `dbname=<pw>@db`,
-//     `postgres://h/u:<pw>%40db`).
-//
-// A password (password, sslpassword) is held to none of these: pgx never prints sslpassword, and
-// ConnectError masks a password such as `Postgres:Admin1` wherever one prints. Every other key but
-// the four printed values (user, dbname or database, host, hostaddr) is held to the URL-credential
-// rule alone, so `application_name=https://ci.example/run/1` and `options='-c app.url=https://…'`
-// load. A Cloud SQL socket (`host=/cloudsql/acme-postgres:us-central1:db`), an IPv6 host or
-// hostaddr, a host list, a port given apart from the host (keyword `port=`, a URL's `host:port`)
-// and an IAM user (`sa@project.iam`) are kept. A keyword DSN with none of these (`host=…
-// password=…`) is never refused: its password is a value of its own, which ConnectError masks.
-//
-// One shape stays: a user holding a password and an "@" but no ":" (`user=<pw>@host`) has the
-// shape of a Cloud SQL IAM user name (`sa@project.iam`), and is kept.
 func Refusal(setting, dsn string) error {
 	switch refusalOf(dsn) {
 	case atPast:
@@ -330,16 +265,6 @@ func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL b
 	return "", false, rest, true
 }
 
-// Setting is the value libpq and pgx read for key in dsn, and "" where the DSN names it or gives
-// it none. A URL's settings are its user info, its host list, its database and its query, each
-// read as the keyword it stands for (urlSettings), and any other value's are its key=value pairs
-// (keywordSettings), a mistyped scheme among them, since that is what pgx makes of one. It is how
-// a caller learns what file a connection by this DSN would read a key from — `passfile` and
-// `sslkey`, the two settings that name one — without connecting.
-//
-// The last entry of a repeated key wins, as it does for libpq's own parser (conninfo_parse) and
-// for pgx: `passfile=/a passfile=/b` names /b alone, and a caller told /a would ask about a file
-// no connection reads.
 func Setting(dsn, key string) string {
 	var settings []keywordSetting
 	if _, _, _, isURL := cutURL(dsn); isURL {
@@ -356,29 +281,6 @@ func Setting(dsn, key string) string {
 	return value
 }
 
-// URLHasPassword is whether dsn, a postgres:// or postgresql:// URL as pgx reads one (cutURL),
-// carries a password where a reader of the URL takes one, and false for any other value. Each of
-// three readings finds one:
-//   - pgx's and libpq's (urlSettings): a password that is not empty in the user info, cut at the
-//     first "@" ahead of the first "/" and then at its first ":", or a password or sslpassword of
-//     the query that is not empty. Every entry of a repeated key counts, so an empty
-//     `?password=`, which overrides the user info's password for pgx, hides it from no other
-//     reader;
-//   - a reader's that ends the user info at the last "@" ahead of the host, as Go's net/url and
-//     the WHATWG URL parser behind Node's pg do: any "@" after pgx's user info and ahead of the
-//     first "/". A user name holding an unencoded "@" puts one there (an Azure `user@server`
-//     login: `postgres://user@server:<pw>@h/x`, which pgx cannot parse and net/url reads the
-//     password of), and so does a password holding one, which the rule cannot tell apart;
-//   - a reader's that cuts the query at the URL's first "?", as net/url and the WHATWG parser do,
-//     where pgx reads that "?" as part of the user name (`postgres://u?password=<pw>@h/x`): a
-//     password or sslpassword of that query that is not empty.
-//
-// Each part is decoded as pgx decodes it (urlDecoded): the spaces at its ends dropped, so
-// `?password =<pw>` and `postgres://u: <pw>@h` set a password, and percent-decoded, so
-// `?%70assword=<pw>` does too. The key is compared exactly, as pgx compares it, so `?PASSWORD=`
-// is another parameter. A "#" ends nothing, as it ends nothing of pgx's reading:
-// `postgres://u:a#<pw>@h/x` has the password `a#<pw>`, and `postgres://u#x:<pw>@h/x` the user
-// `u#x` and a password.
 func URLHasPassword(dsn string) bool {
 	_, _, rest, isURL := cutURL(dsn)
 	if !isURL {
@@ -402,19 +304,6 @@ func URLHasPassword(dsn string) bool {
 	return false
 }
 
-// ConnectError is err, a failure to parse, open or reach the Postgres dsn names, as an operator
-// reads it, setting naming where dsn came from:
-//
-//   - A dsn Refusal refuses is named "the configured Postgres", with no driver detail: the
-//     driver's text, or the server's, names the host, the database or a parameter's name, and part
-//     of the credential stands there.
-//   - A dsn pgx cannot parse (*pgconn.ParseConfigError) is named by setting alone, with no driver
-//     detail: pgx quotes the DSN, and its own masking of a keyword DSN's password is best-effort
-//     (`password = <secret>`, with spaces around the "=", prints whole).
-//   - Any other failure names the address dsn points at and the driver's detail, with the password
-//     taken out where a driver prints one (redactPassword).
-//
-// The error unwraps to err, so a caller still reads the driver's error by its type.
 func ConnectError(setting, dsn string, err error) error {
 	var unparsed *pgconn.ParseConfigError
 	switch {

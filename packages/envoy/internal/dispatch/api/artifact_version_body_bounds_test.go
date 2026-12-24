@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A document's version number reaches a write in a request body as well as in a path or a query:
-// the read mark a person records (PUT /api/v1/me/documents/{id}/read) and the plan review an agent
-// records (POST /api/v1/artifacts/{id}/plan-reviews). Each stores the number in an integer column,
-// so a number above that column's range names no version a document can have. Each route refuses
-// such a number as the caller's input, with the refusal it already gives a version it does not
-// take, and never answers 500, which reads as a fault of the server. The control is the largest
-// number the column holds: the read mark stores it, since a mark is the reader's own state and
-// names no version the document must hold, and the plan review refuses it as a version the plan
-// does not have.
 func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

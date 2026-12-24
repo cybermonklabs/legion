@@ -161,7 +161,6 @@ type parsedDispatchLogs struct {
 	Access   []parsedAccessLine
 }
 
-// parseSlogTextLine parses one slog.TextHandler line into unquoted key=value fields.
 func parseSlogTextLine(line string) map[string]string {
 	fields := map[string]string{}
 	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
@@ -199,11 +198,6 @@ var (
 	identifierRoutePatternRE = regexp.MustCompile(`^(/[A-Za-z0-9._~{}$/-]*|unmatched|refused)$`)
 )
 
-// identifierRoutesHit is each distinct method and route pair the access lines of raw, a Dispatch
-// process's output, name, as "<method> <route>", sorted: the route is the pattern the server
-// mounted, or the word a line names a request no route took by (unmatched, refused), so no text a
-// caller wrote reaches a pair. An access line whose method or route is not of that form gives
-// "? ?", which a reader takes for a request it cannot place.
 func identifierRoutesHit(raw string) []string {
 	var pairs []string
 	for _, line := range strings.Split(raw, "\n") {
@@ -568,8 +562,6 @@ type parsedRawHTTPResponse struct {
 	Body       []byte
 }
 
-// parseRawHTTPResponse parses a raw TCP HTTP/1.1 response without rejecting
-// interior CR bytes inside header values, which Go's net/http parser rejects.
 func parseRawHTTPResponse(raw []byte) (parsedRawHTTPResponse, error) {
 	sep := bytes.Index(raw, []byte("\r\n\r\n"))
 	sepLen := 4
@@ -637,9 +629,6 @@ func parseRouteRosterResponse(body []byte) (parsedRouteRoster, error) {
 	return out, nil
 }
 
-// identifierInventoryControl is an entry's control forms: the forms its field is sent in with a
-// lone CR, and the answer W's warning build gives them. Base names, by form, B's own answer to a
-// control form B's main refuses where W accepts it; B answers every other control form as W does.
 type identifierInventoryControl struct {
 	Form          string                               `json:"form"`
 	Forms         []string                             `json:"forms"`
@@ -650,8 +639,6 @@ type identifierInventoryControl struct {
 	Base          map[string]identifierInventoryAnswer `json:"base"`
 }
 
-// identifierInventoryAnswer is one build's answer to a form: its status and, for a refusal, its
-// code.
 type identifierInventoryAnswer struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
@@ -709,7 +696,6 @@ type identifierInventoryFile struct {
 	Entries []identifierInventoryEntry `json:"entries"`
 }
 
-// The classes of an inventory entry, which the inventory's provenanceLegend defines.
 const (
 	entryClassRefuses      = "refuses"
 	entryClassCompat       = "compat"
@@ -717,28 +703,20 @@ const (
 	entryClassUnreadAtBase = "unread-at-base"
 )
 
-// knownIdentifierEntryClasses is every class the harness reads; an entry of any other class, the
-// empty one included, registers no form.
 var knownIdentifierEntryClasses = []string{entryClassRefuses, entryClassCompat, entryClassReads, entryClassUnreadAtBase}
 
-// identifierLoneCRForms are the forms that send the entry's field with a lone CR in it.
 var identifierLoneCRForms = []string{"leading", "interior", "trailing", "only"}
 
 type identifierFormClass string
 
 const (
-	formClassControl    identifierFormClass = "control"
-	formClassCompat     identifierFormClass = "compat"
-	formClassAnsweredBy identifierFormClass = "answered-by"
-	// formClassOrdinary is the ordinary form's class, and the class of each lone-CR form of an
-	// unread-at-base entry, whose field no build reads: each build answers such a form as it
-	// answers the ordinary form.
+	formClassControl     identifierFormClass = "control"
+	formClassCompat      identifierFormClass = "compat"
+	formClassAnsweredBy  identifierFormClass = "answered-by"
 	formClassOrdinary    identifierFormClass = "ordinary"
 	formClassLineEndings identifierFormClass = "line-endings"
 )
 
-// identifierFormSpec is what each build answers one form of an entry. Base is B's answer to a
-// control form where the entry's control.base gives one, nil where B answers the form as W.
 type identifierFormSpec struct {
 	Form           string
 	CanonicalForm  string
@@ -770,11 +748,6 @@ func isKnownIdentifierForm(form string) bool {
 	return slices.Contains(knownIdentifierForms, form)
 }
 
-// identifierInventoryBaseProblem refuses an entry's control.base that would say B's answer other
-// than where B's main refuses a control form W accepts: a base on an entry of another class than
-// refuses, whose lone-CR forms are not control forms, a base for a form outside the entry's
-// control forms, or for its control.form, which the families that send one form for the entry
-// send to B expecting W's answer, and a base answer that is no refusal or is W's own answer.
 func identifierInventoryBaseProblem(entry identifierInventoryEntry) error {
 	if entry.Control == nil || len(entry.Control.Base) == 0 {
 		return nil
@@ -799,10 +772,6 @@ func identifierInventoryBaseProblem(entry identifierInventoryEntry) error {
 	return nil
 }
 
-// identifierBaseAnswerProblem names how B's answer, status and body, to a form differs from the
-// answer spec gives B, "" where it does not: spec's Base where the entry gives one, and otherwise
-// W's warning-build answer, its code only where W refuses. head is whether B's request was a HEAD,
-// whose refusal carries no body.
 func identifierBaseAnswerProblem(spec identifierFormSpec, head bool, status int, body []byte) string {
 	want, code, source := spec.WarningStatus, spec.WarningCode, "warning baseline"
 	if spec.Base != nil {
@@ -975,10 +944,6 @@ func requiredFormsForEntry(entry identifierInventoryEntry) []string {
 	return forms
 }
 
-// registerIdentifierByName keeps family registration init-order-independent: an unimplemented
-// skeleton registered after a real implementation (from a file sorting before
-// identifier_refusals_e2e_test.go) never overwrites it, and two real implementations under one
-// name fail fast rather than silently depending on file sort order.
 func registerIdentifierByName[T any](m map[string]T, order []string, name string, item T, implemented func(T) bool) []string {
 	if name == "" {
 		panic("registerIdentifierFamily requires non-empty name")
@@ -1259,7 +1224,6 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 				t.Fatalf("native-%s-register-ordinary: err=%v reg=%+v", role, err, ordReg)
 			}
 
-			// Both W and B admit notifications.dispatch.>.<CR> with 0 warnings.
 			dgtReg, err := parseNativeListenerRegistration(http.StatusOK, readFixture(t, "native-"+role+"-register-topic-dispatch-gt-cr.json"))
 			if err != nil || len(dgtReg.Warnings) != 0 {
 				t.Fatalf("native-%s-register-topic-dispatch-gt-cr: err=%v reg=%+v", role, err, dgtReg)
@@ -1268,13 +1232,11 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 				t.Fatalf("native-%s-register-topic-dispatch-gt-cr expected CR topic admitted, got %v", role, dgtReg.Topics)
 			}
 
-			// Leading '>' topic is dropped with 1 warning.
 			leadReg, err := parseNativeListenerRegistration(http.StatusOK, readFixture(t, "native-"+role+"-register-topic-leading-gt-cr.json"))
 			if err != nil || len(leadReg.Warnings) != 1 {
 				t.Fatalf("native-%s-register-topic-leading-gt-cr: err=%v reg=%+v", role, err, leadReg)
 			}
 
-			// Lone-CR session_id refused 503; lone-CR role refused 400.
 			sidRef, err := parseNativeListenerRegistration(http.StatusServiceUnavailable, readFixture(t, "native-"+role+"-register-session-id-cr-503.json"))
 			if err != nil || sidRef.Error == "" {
 				t.Fatalf("native-%s-register-session-id-cr-503: err=%v reg=%+v", role, err, sidRef)
@@ -1400,9 +1362,6 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 		}
 	})
 
-	// Each lone-CR form of an unread-at-base entry is a case of its own held to the ordinary status
-	// on B and H, so a head that refuses one fails it; an entry of a class the harness does not know
-	// registers no form.
 	t.Run("unread-at-base-and-unknown-class-classification", func(t *testing.T) {
 		var entry identifierInventoryEntry
 		raw := `{"id":"r01-delete-unread","method":"DELETE","field":"actor.id","class":"unread-at-base","status":204,"code":"","control":null,"noControl":"B reads no body actor on this route.","compat":[],"answeredBy":{},"ordinary":{"status":204}}`
@@ -1472,7 +1431,6 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 		}
 		isImpl := func(f stubFamily) bool { return f.implemented }
 
-		// Reverse init order: real family registered before core skeleton (e.g. *_clients_e2e_test.go < *_e2e_test.go).
 		m := map[string]stubFamily{}
 		var order []string
 		order = registerIdentifierByName(m, order, "upload-clients", stubFamily{label: "real", implemented: true}, isImpl)
@@ -1484,14 +1442,12 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 			t.Fatalf("order=%v, want [upload-clients]", order)
 		}
 
-		// Normal init order: skeleton registered before real implementation.
 		order = registerIdentifierByName(m, order, "client", stubFamily{label: "skeleton", implemented: false}, isImpl)
 		order = registerIdentifierByName(m, order, "client", stubFamily{label: "real", implemented: true}, isImpl)
 		if !m["client"].implemented || m["client"].label != "real" {
 			t.Fatalf("real implementation did not replace skeleton: %+v", m["client"])
 		}
 
-		// Duplicate real implementation must panic instead of depending on file order.
 		panicked := false
 		func() {
 			defer func() {

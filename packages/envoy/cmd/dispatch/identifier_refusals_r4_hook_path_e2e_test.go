@@ -28,8 +28,6 @@ func init() {
 
 const (
 	r4HookPathCaseID = "r4/outputs/context-end-path"
-	// r4HookPathMsg is the line a test-hooked Dispatch writes when a request's context ends while
-	// its route's handler runs (api's reportsContextEnd).
 	r4HookPathMsg    = "dispatch: test hook: a request's context ended while its handler ran"
 	r4HookPathStream = "context_end"
 	r4HookPathSeed   = "r4-hook-path-seed.md"
@@ -37,9 +35,6 @@ const (
 	r4HookPathReadUA = "r4-hook-path-read"
 )
 
-// r4HookPathSide is what one build wrote for the cancelled read: its context-end line, that line's
-// attributes and its observation, every Dispatch line from the read's send to its access line, the
-// local address of the read's connection and the read's path, decoded.
 type r4HookPathSide struct {
 	obs     r4Observation
 	line    string
@@ -49,11 +44,6 @@ type r4HookPathSide struct {
 	decoded string
 }
 
-// r4HookPathCase holds the line a test-hooked Dispatch writes when a request's context ends while
-// its handler runs to D13's words for a path. On B and H a read of a document whose name holds a
-// lone CR, by that name, is cancelled while its handler waits: B's line names the decoded path in
-// the escaped spelling slog's text handler writes, and H's names the words for a path that holds a
-// lone carriage return in its place, with every other attribute B's.
 func r4HookPathCase(t *testing.T, h *identifierRefusalsHarness) {
 	tokens := r4NativeLoneCRTokens("path", r4HookPathName)
 	h.Rig.protectTokens(tokens...)
@@ -103,10 +93,6 @@ func r4HookPathCase(t *testing.T, h *identifierRefusalsHarness) {
 	r4NativeAssertHead(t, raw, r4HookPathCaseID, nil, &base.obs, head.obs, r4ComparisonConfig{}, bh)
 }
 
-// r4HookPathObserve reads, on a test-hooked stack of input, a document whose name holds a lone CR
-// by that name while the harness holds artifact_versions, which the read's handler reads once every
-// layer has passed the read (loadArtifactDetails). Once a statement waits on that hold the harness
-// cancels the read, so the request's context ends while its handler runs.
 func r4HookPathObserve(t *testing.T, h *identifierRefusalsHarness, role string, input identifierRoleInput) r4HookPathSide {
 	t.Helper()
 	eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -250,8 +236,6 @@ func r4HookPathObserve(t *testing.T, h *identifierRefusalsHarness, role string, 
 	}
 }
 
-// r4HookPathLines is each complete line s's Dispatch process wrote after the first from bytes of
-// its output.
 func r4HookPathLines(s *identifierRoleStack, from int) []string {
 	out := s.Process.Output.String()[from:]
 	out = out[:strings.LastIndexByte(out, '\n')+1]
@@ -264,9 +248,6 @@ func r4HookPathLines(s *identifierRoleStack, from int) []string {
 	return lines
 }
 
-// r4HookPathLoggedLine is line as the run's own log may hold it: each side token of the document's
-// name replaced by a marker, so that log holds none of the tokens the stop scan protects and still
-// shows how the line spells the lone CR between them.
 func r4HookPathLoggedLine(line string) string {
 	for _, tok := range r4NativeLoneCRTokens("path", r4HookPathName) {
 		line = strings.ReplaceAll(line, tok.Left, "<left token>")

@@ -45,13 +45,25 @@ func init() {
 func routeAnswerProblems() []string {
 	answersWritten.mu.Lock()
 	defer answersWritten.mu.Unlock()
+	return routeAnswerProblemsOf(answersWritten.pairs)
+}
+
+func routeAnswerProblemsOf(pairs map[routeAnswer]bool) []string {
 	routes := map[AnswerID][]string{}
 	for _, answer := range Answers() {
 		routes[answer.ID] = answer.Routes
 	}
 	problems := []string{}
-	for pair := range answersWritten.pairs {
-		if pair.pattern == "" || pair.id == AnswerRefusal || pair.id == answerUnparsed {
+	removed := RemovedRoutes()
+	for pair := range pairs {
+		if pair.pattern == "" || pair.id == AnswerRefusal {
+			continue
+		}
+		if _, retired := removed[pair.pattern]; retired {
+			problems = append(problems, fmt.Sprintf("%s wrote the answer %s, but a removed route may write only a refusal", pair.pattern, pair.id))
+			continue
+		}
+		if pair.id == answerUnparsed {
 			continue
 		}
 		if pair.id == AnswerObservedState {
@@ -77,6 +89,18 @@ func routeAnswerProblems() []string {
 	return problems
 }
 
+func TestTheAnswerCensusRejectsASuccessOnARemovedRoute(t *testing.T) {
+	const route, signoff = "POST /legion/v1/phase/retry", "POST /legion/v1/signoff"
+	problems := routeAnswerProblemsOf(map[routeAnswer]bool{
+		{pattern: route, id: AnswerEmptyObject}:   true,
+		{pattern: route, id: AnswerRefusal}:       true,
+		{pattern: signoff, id: AnswerEmptyObject}: true,
+	})
+	if len(problems) != 1 || !strings.Contains(problems[0], route) || !strings.Contains(problems[0], string(AnswerEmptyObject)) {
+		t.Fatalf("answer census problems = %v, want only the success on %s", problems, route)
+	}
+}
+
 const observedStateDoor = "GET /legion/v1/state"
 
 func askedPattern(pattern string) (method, target string) {
@@ -90,9 +114,6 @@ func askedPattern(pattern string) (method, target string) {
 }
 
 // If this test fails because it is brittle, delete it.
-// Every answer of this daemon states the contract it was written at, whatever the route and
-// whatever the answer: the wrapper sets the header before the mux chooses a route, so a success,
-// a refusal, the catch-all's 404 and a known path asked with the wrong method all carry it.
 func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
 	t.Parallel()
 	want := strconv.Itoa(DaemonAPIVersion())

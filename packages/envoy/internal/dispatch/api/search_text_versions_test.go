@@ -31,33 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheKeywordTableHoldsEachVersionOfEachItem writes, through the API, every kind of item the
-// keyword table holds and every change that starts a version of one: an issue with a primary
-// document, a second version of the document and a title change; a comment, a reply through the
-// delivery callback and the comment's edit; an issue message and a reply to it; an ask, its edit,
-// its answer and its answer restored after its block left the document; a comment and an ask on a
-// project document; a comment longer than an event carries whole, then edited, and a message that
-// long; the issue message's edit, and the deletes of the first comment and of the issue message;
-// and a second message that long, then edited. Three changes start none: an issue.updated that
-// changes only the status, the comment's resolve and a message with no issue, which the table
-// leaves out. Between each two changes the test keeps a database time at which nothing else is
-// written, and every item's search column and text as they stand then (keywordHistory.keep).
-//
-// One more comment carries the reversed pair: transaction A begins, B edits the comment through
-// the API and commits, then A writes the comment's body and an event of its own and commits, so
-// A's event has the later seq and the earlier created_at. One kept time falls inside A's window,
-// after B's commit, and one after A's commit.
-//
-// Then the fill writes the table (textversions.FillToHorizon), and at every kept time the relation
-// store.TextVersionsAt hands out gives each item that existed one version: its vector is the kept
-// column, its body the kept text and none of the text written after it, an issue's names the title
-// and the primary document version of that time, its issue, project, event and seq are its
-// event's, and its deleted_at is its post's own, as the post stands at the end, at every time.
-// Inside A's window the reversed pair's comment has A's version, and after A's commit too. No
-// version is the message with no issue's; the long comment's first version and the long
-// messages' hold their whole bodies, read from the comment's body history, from the first
-// message's row and from the second's body history; a delete's version holds the empty body; and
-// at the end every item's version is its last, equal to its present column.
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	t.Parallel()
@@ -271,17 +244,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 }
 
-// TestTheKeywordFillWritesWhileTheServerAnswers runs the fill as a serving process runs it
-// (textversions.Run, its process serving) beside the handler of a server whose log holds 2,000
-// earlier events, and once the fill has begun catching them up, runs rounds of requests that write
-// issues, comments, asks and messages and read them, until the fill has caught up. Once a batch of
-// the fill has committed, each later batch, of the fill or of its spec vector pass, waits at its
-// first statement until a round runs (keywordBatchTurns). A second server, with the same log and no
-// fill, answers the same rounds: each request answers alike, status and body, but for the ids and
-// times each server draws. At the end every event has its rows: each earlier event the rows it
-// starts, and the table, swept to its end (textversions.SweepToEnd) whatever the live pass had
-// reached when the fill stopped, is the one a fill run on the quiet database from no row, swept to
-// its end too, writes.
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
@@ -365,22 +327,6 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	}
 }
 
-// TestTheKeywordFillPausesWhileTheAnswersReadIsSlow runs the fill as a serving process runs it,
-// on the server's own sessionanswers.Latency, while it catches up a backlog of more than one
-// batch, on one fake clock that the Latency times the answers reads on and the fill runs on
-// (textversions.Config.Clock), as a serving process runs both on the wall clock. The fill's first
-// batch is held at its first statement, after it asked its pause while no read had run
-// (keywordBatchGate). Meanwhile a transaction locks message_deliveries, which the answers read
-// reads, so an answers read through the handler waits, and the fake moves past 800 ms: the read in
-// flight is slow. The batch then goes on and writes, and the fill's next line is its pause, with
-// most of the backlog still to write. For the 20 asks of the pause the lock then holds, while
-// events are written, the fill asks again at each and the cursor does not move. Once the lock is
-// released the held read ends, a slow read, and reads go on, each fast; at each ask in the 10 s
-// after the held read ended the fill still asks again and the cursor still stands; at its first
-// ask 10 s after it the fill says it continues, the cursor moves, and every event, those written
-// under the lock included, gets its rows. The test moves the fake to each moment the fill armed a
-// timer for, and through each renewal of the fill's hold before its loss deadline
-// (keywordFillClock).
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	t.Parallel()

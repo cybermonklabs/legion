@@ -124,14 +124,6 @@ func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, reque
 	}
 }
 
-// While the daemon's project release holds every start, the operator's
-// spawn, retry, resume and deliver, either door's fresh session and compaction, and the
-// controller's resume, retry and pod update are refused 409 with a sentence naming the release,
-// and the claim is asked nothing: no runtime call, no task, no state change. The same request on
-// the same claim with the mark clear goes through, so the refusal is the mark's and nothing
-// else's. Every route the server serves (server.routes) is named here, among the routes the
-// release refuses, with the cases that drive each refusal, or among the routes it lets answer,
-// with why, so a route added to the server without that decision fails this test.
 func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	refusals := map[string]func(t *testing.T){
 		"spawn": func(t *testing.T) {
@@ -360,6 +352,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":                      rolesOwn,
 		"POST /legion/v1/claims/activity":                          rolesOwn,
 		"POST /legion/v1/claims/owed":                              reads,
+		"POST /legion/v1/claims/task":                              "it reads the record and the claim's machine and starts or prompts no role: the plugin puts what it answers in front of its own agent, as a turn of that agent",
 		"POST /legion/v1/claims/release-records":                   reads,
 		"POST /legion/v1/claims/wait":                              rolesOwn,
 		"POST /legion/v1/claims/wait-news":                         rolesOwn,
@@ -464,8 +457,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	}
 }
 
-// The routes the project release does not hold still answer while it holds: an operator's suspend
-// and stop end processes and start none, which is what a release needs of a left pod's claims.
 func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
 	t.Run("suspend", func(t *testing.T) {
 		h, released := projectReleaseHarness(t)
@@ -491,15 +482,6 @@ func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
 	})
 }
 
-// A start the project release refuses at the runtime after the route's own check let it through:
-// the operator's retry of a failed architect is answered under way, 202, and its start then meets
-// runtime.ErrProjectReleased, which the machine answers marked routine (supervise's
-// startWaitsForRelease). Nobody has to act on that refusal, since the operator who released the
-// project asked for it, so the line of the start's end is at Debug (logStartEnded,
-// supervise.DecisionErrorLevel), where any other failure of the start is at Error.
-//
-// The negative control is logStartEnded logging every error through logFailure:
-// the end of the start the release refused is logged at Error.
 func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

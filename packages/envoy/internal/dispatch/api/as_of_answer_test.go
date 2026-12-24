@@ -15,23 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAPastTimeAnswerNamesItsCutAndItsAbsentFields: an issue read at a cut names its cut in
-// Dispatch-As-Of, and in Dispatch-As-Of-Absent exactly the members the answer leaves out, each
-// once by its pointer in asof.AbsentFields, and each of them is omitted from the answer, never
-// written null. The issue has a route and a session holds it, so the read leaves out the route's
-// reach and the holder's liveness, which only the route roster gives, now; it leaves out its
-// design gates and its backlink count, which keep no history; and both its open asks, the one
-// answered after the cut and the one that did not change, leave out their revision and their
-// options' part ids, which the present tables give now (reason P, leaveOutAskParts), and their
-// rewrite, which ask_rewrites gives now (askFieldsAtTheCut). Progress counts the task items of
-// the spec's version at the cut, not those of the version a write after the cut stored a count
-// for (decision 9). The present read gives every one of those members but the rewrite, which no
-// Rewrite wrote here, so the test cannot pass on an answer that leaves out nothing. A refusal at
-// the cut, of an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
-//
-// And a member that AbsentFields does not hold for the route makes the writer refuse the answer:
-// in a test build the handler panics, naming the member, rather than name a member the contract
-// does not hold.
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
@@ -168,9 +151,6 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	})
 }
 
-// TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
-// reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
-//
 //nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
 	saved := misnamedAbsentPanics
@@ -210,18 +190,6 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 	}
 }
 
-// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time
-// answer as a server runs it, where misnamedAbsent logs and does not panic: the test replaces the
-// writer's report of a misnamed member (pastAnswer.misnamed) with one that records each problem.
-// The handler's body holds the present value of /route_status, which the records at a cut do not
-// give. Each answer below names a member it may not leave out, and each is refused 500 INTERNAL
-// with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
-// no ETag and no Dispatch-Document-Retired of the refused answer: a member that AbsentFields does
-// not hold for the route (asof.WriteHeaders), a body that the members cannot be taken out of
-// (asof.OmitAbsent), and a member named after the status was decided, while the status is held. A
-// member named after the status went out cannot be answered 500: the writer sends none of the body
-// written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops the
-// connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -317,11 +285,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	})
 }
 
-// TestAPastTimeReadStoresNoDisplayTrees: a read at a cut with Dispatch-Trees draws the tree of
-// each text it answers that no row stores, as the present read does, but it stores none of them.
-// The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
-// trees under the cut fails each time and logs a warning; the read stores nothing and logs
-// nothing. A tree is keyed by its text alone, so the present read stores it.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()

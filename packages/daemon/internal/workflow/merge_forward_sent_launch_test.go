@@ -57,11 +57,6 @@ func sentAgainAtLaunch2(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// The row sent again at launch 2 ends undelivered while the merge is still owed and the claim is
-// still at launch 2: the executor read the row as ending, and by the end, under the fact lock, the
-// ask is owed again. Nothing told launch 2, and the record does not name it, so the end sends it
-// the ask once more, as a row sent at launch 2. A record that named launch 2 from the queue on
-// would skip launch 2 at the end, and no ready of launch 2 comes again.
 func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
@@ -76,10 +71,6 @@ func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	}
 }
 
-// The row sent again at launch 2 is delivered and its end names no launch told. It is still taken
-// as told to the launch it was sent at: the record's ask names launch 2, and the end sends launch 2
-// nothing more. Recording nothing for it would send the ask to launch 2 again at this end, and at
-// the end of every such row after it.
 func TestASentAgainRowDeliveredWithNoLaunchToldIsToldItsLaunch(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
@@ -92,10 +83,6 @@ func TestASentAgainRowDeliveredWithNoLaunchToldIsToldItsLaunch(t *testing.T) {
 	}
 }
 
-// A newer ask replaced the one the row was sent for before the row was delivered: the head moved,
-// and a daemon before this one asked a merge forward of the new head and told the implementer's
-// launch 1. The older row's delivery to launch 2 told launch 2 the old head's merge, not the new
-// one's, so it records nothing on the newer ask, and the end sends the newer ask to launch 2.
 func TestAnOlderAskRowDeliveredRecordsNothingOnANewerAsk(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
@@ -117,11 +104,6 @@ func TestAnOlderAskRowDeliveredRecordsNothingOnANewerAsk(t *testing.T) {
 	}
 }
 
-// The record holds a newer ask of the same head and role, as made by a daemon before this one.
-// The newer ask's own row told launch 2. The older row then ends undelivered while the claim is
-// still at launch 2: launch 2 was told, by the newer ask's row, so the end sends it nothing and
-// the record keeps launch 2. An end that read the newer ask as the row's own and took its launch
-// back would send launch 2 the ask a second time.
 func TestAnOlderAskRowEndedUndeliveredLeavesANewerAskOfItsHeadAsItIs(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
@@ -139,11 +121,6 @@ func TestAnOlderAskRowEndedUndeliveredLeavesANewerAskOfItsHeadAsItIs(t *testing.
 	}
 }
 
-// The pull request closes while the row sent again at launch 2 is queued, and the row ends
-// undelivered on the closed pull request, which sends nothing. A same-head reopen keeps the
-// recorded ask and sends it again to launch 2 with the tester held (askAtReopen). Reconfirming
-// the conflict asks nothing afresh: the merge is still owed and a new ask does not interrupt
-// the tester's round (classify.ConflictDefersForRound).
 func TestAnAskRowEndedOnAClosedPullRequestIsAskedAgainAfterTheReopen(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,13 +153,6 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-// A candidate's snippet is its title as written, with a word marked where its lexemes, or the
-// lexemes of one of its parts, are among the terms the check matched against that candidate
-// (candidateSnippet): a tag the title holds stands in it, one over 2,047 bytes included, and a
-// U+E000 the title holds is text, never a sentinel. Each of the gate's statements is read: the
-// score (duplicateScoreQuery) for a title and spec it can score, and the equality
-// (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is never cut, so a
-// long title keeps its `*`, and a compound the parser also reads in parts writes its text once.
 func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -222,12 +217,6 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 	}
 }
 
-// A candidate's snippet marks a word at its own place in the title where its lexemes, or the
-// lexemes of one of its parts, are among the terms the check matched against that candidate. Each
-// row's headline marks those words (snippetOfHeadline). The first row marks a plain word; each
-// other row's title holds a tag over 2,047 bytes beside the marked words, which ts_headline leaves
-// out, a run of more than sixteen underscore-joined segments, which search_text breaks with a
-// space after the sixteenth underscore, or a U+E000, a sentinel's character.
 func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -256,12 +245,6 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 	}
 }
 
-// A candidate's snippet marks a word at its own place after a word over 2,047 bytes that starts
-// with its letters. The default parser reads a run of CJK letters as one word, so a title of 700
-// such letters holds a word of 2,100 bytes, and a title of 1,000 characters can hold it. Each
-// row's headline is as ts_headline wrote the row's own title, searched for its marked word, the
-// long word left out: "Notes " + 語×700 + " 語学 drift", searched for 語学, as "Notes  " + start +
-// "語学" + stop + " drift" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -284,10 +267,6 @@ func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.
 	}
 }
 
-// A candidate's snippet keeps every mark of a title where a tag over 2,047 bytes is followed by
-// another tag. Under HighlightAll ts_headline writes "Astrolabe drifts " + a tag over 2,047 bytes
-// + " <b>x</b> after reseat" with the long tag left out and the short one kept as written, so the
-// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -567,16 +546,71 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 	}
 }
 
-// pickRelatedTerms drops a lexeme more than a tenth of the project holds, and never fewer than
-// relatedCommonFloor of its items (`commonAbove`). So in a project whose items have made the
-// words of a title common, a title yields no picked term at all and there is no share to score.
-//
-// dispatch://INFRA-1160/artifact/verification-md's check k4 names INFRA-432 against INFRA-431 —
-// two open issues with one title and no spec at all — as a pair the rule must refuse. Below
-// duplicateMinTerms the gate scores nothing and asks the other question instead: does an open
-// issue hold the same lexemes, title and spec alike (duplicateEqualLexemesQuery). A copy does,
-// which is this case and that pair, and a title differing in one meaning word does not, which is
-// TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord.
+var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obsidian zephyr sextant theodolite " +
+	"gyroscope pendulum armillary orrery quadrant alidade chronometer vernier plumb bezel sprocket ratchet " +
+	"flywheel gudgeon trunnion")
+
+// A share exactly on the refusal bar is at it, so the gate refuses it at every item count of the
+// project. The share is of the picked terms' weight, and where the term statistics hold none of a
+// text's words every word weighs the same, its idf at the project's item count N. Summed and
+// divided in float8, four such weights of five come out a bit above 0.80 or a bit below it as the
+// bits of that idf fall: above with no statistics yet and at 7 items, below at 2 and at 100,000.
+// The case reads the bar's own decimal, the one duplicateScoreQuery compares with, as a fraction
+// in lowest terms, and builds a copy holding its numerator of its denominator's words, so it
+// holds for any refusal bar the case can score.
+func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
+	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(duplicateRefuseScore, 'f', -1, 64))
+	if !ok || !bar.Num().IsInt64() || !bar.Denom().IsInt64() {
+		t.Fatalf("read the refusal bar %v as a fraction", duplicateRefuseScore)
+	}
+	shared, words := int(bar.Num().Int64()), int(bar.Denom().Int64())
+	if words <= duplicateMinTerms || words > len(barWords) || words > relatedTermLimit {
+		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", duplicateRefuseScore, shared, words)
+	}
+	for _, c := range []struct {
+		name, project string
+		items         int
+	}{
+		{"no statistics yet", "BARZERO", 0},
+		{"2 items", "BARTWO", 2},
+		{"7 items", "BARSEVEN", 7},
+		{"100000 items", "BARLARGE", 100000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			createDuplicateTestProject(t, handler, c.project)
+			original := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
+				"project": c.project, "title": strings.Join(barWords[:shared], " "),
+			}))
+			awaitBackgroundWrites(t, served)
+			ctx := context.Background()
+			if _, err := database.Pool.Exec(ctx, `delete from search_term_stats where project_key = $1`, c.project); err != nil {
+				t.Fatalf("clear %s's term statistics: %v", c.project, err)
+			}
+			var err error
+			if c.items == 0 {
+				_, err = database.Pool.Exec(ctx, `delete from search_term_totals where project_key = $1`, c.project)
+			} else {
+				_, err = database.Pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ($1, $2, now())
+on conflict (project_key) do update set items = excluded.items, refreshed_at = excluded.refreshed_at`, c.project, c.items)
+			}
+			if err != nil {
+				t.Fatalf("set %s's item count to %d: %v", c.project, c.items, err)
+			}
+
+			copied := createIssueRequest(t, handler, map[string]any{
+				"project": c.project, "title": strings.Join(barWords[:words], " "),
+			})
+
+			body := requireDuplicateRefusal(t, copied)
+			if len(body.Candidates) != 1 || body.Candidates[0].Key != original.Key {
+				t.Fatalf("candidates = %+v, want %s alone", body.Candidates, original.Key)
+			}
+		})
+	}
+}
+
 func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T) {
 	t.Parallel()
 	handler, database := newDuplicateTestHandler(t)
@@ -607,14 +641,6 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 	}
 }
 
-// Two short titles that differ in the one word carrying their meaning are different work, and
-// R2 says a text sharing only common words is created. pickRelatedTerms now fills its list back
-// up to duplicateMinTerms from the words it dropped as common, so in a project of two issues the
-// filled list is almost all shared words and the share the candidate holds reaches the refusal
-// bar: the second issue is refused as a near copy of the first.
-//
-// These two titles are the seed of packages/dispatch/e2e/agent-name.e2e.ts, whose ten browser
-// tests fail at this head with `POST /api/v1/issues failed: 409` on the second create.
 func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -629,13 +655,6 @@ func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *
 	}))
 }
 
-// A spec is stored as Dispatch renders it, not as the request wrote it: the seed parses the
-// markdown and stores its rendering (docs' SeedText), which renumbers an ordered list, and
-// Postgres keeps a list's numbers as lexemes. Below duplicateMinTerms the gate compares the new
-// spec's lexemes with the stored row's, so it renders the new spec the same way first
-// (storedMarkdown); built from the request's markdown instead, the copy of a spec written
-// `1.` `1.` holds no `2` where the row it copies holds one, and the exact copy R2 refuses was
-// created.
 func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -668,11 +687,6 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// The gate's bound, production's duplicateGateTimeout, is what ends a read that does not answer.
-// A read held until its context ends (gateBoundStandIn) is ended by that bound: the create of an
-// exact copy of an open issue goes in rather than being refused, and is told that no near-copy
-// check was made in that time. The test moves the server's clock once the read has begun and the
-// production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)

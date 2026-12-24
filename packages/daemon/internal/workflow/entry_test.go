@@ -25,17 +25,6 @@ const seededEntryTask = "Continue root. Issue: LEGION-208. Phase: testing."
 
 var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 
-// Every start that hands a role work it was not on raises that role's phase entry by one, writes
-// the work of that entry on the run of the role's step it starts, at the moment it starts it
-// (record.RunEntry, record.Run.StartedAt), and carries the number on the start's payload, all in
-// the transition's own transaction. The issue's run cannot do this work: one run holds every phase
-// entry, so the testing phase the tester is given after a failed round and an implementing pass
-// has to be told from the testing phase before it by something the run does not carry (the
-// entry, which rule 8 of the workflow core's report reads at a completion).
-//
-// Entering one phase twice is the case that proves the number is raised rather than set: the
-// implementer is started in implementing, completes, and is started there again, which leaves its
-// entry on the second entry's run, carrying the second entry's task.
 func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -104,13 +93,6 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	}
 }
 
-// A resume hands no new task: it is the task the worker already holds, said again for a session
-// that may have forgotten it (Engine.ResumeTask). It raises no entry, so the run keeps the number,
-// the work and the moment its phase's own start wrote, and the resumed worker's in-flight
-// completion is never refused. The claim here stands level with the entry its run names, which
-// is the claim a resume is for: one standing behind that entry is sent the work of that entry
-// instead, and raises no entry either
-// (TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork).
 func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -150,37 +132,35 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
 
-// A held phase's retry puts the issue back in the phase its worker's claim failed in, with the
-// work that phase entry already gave it. It raises no entry and writes no task, so the record
-// still names the entry the worker is on and the start carries that number: a completion still in
-// flight is never refused for an entry nothing ever delivered.
-func TestAHeldPhasesRetryRaisesNoEntry(t *testing.T) {
+// An operator's retry hands the tester back the work its current entry already gave it, without
+// changing the entry number, its work, its timestamp, or whether it was opened by a move back.
+func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
-		Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1,
-		Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1,
+		Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedTreeLifecycle(t, pool, entryIssue)
-	seedEntryRow(t, pool, claim.RoleTester, "test-claim")
+	token := wakeTokenOf(t, entryIssue, claim.RoleTester)
+	seedEntryRow(t, pool, claim.RoleTester, token)
+	if run := entryRunOf(t, pool, claim.RoleTester); run.Mark != record.RunOpen || run.Claim != token {
+		t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
+	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision})
+	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: token})
 
 	assertPhase(t, pool, phase.Testing)
 	starts := superviseRowsOf(t, pool, entryIssue, "start")
 	if len(starts) != 1 {
 		t.Fatalf("the retry queued %+v, want the one start it writes", starts)
 	}
-	if starts[0].Entry != seededEntry {
-		t.Fatalf("the retry's start is of entry %d, want the %d its worker is on: the retry hands back the work it has", starts[0].Entry, seededEntry)
+	if starts[0].Entry != seededEntry || !starts[0].ResendEntry || startClaim(t, entryIssue, starts[0]) != token {
+		t.Fatalf("the retry's start = %+v, want entry %d re-sent to %s", starts[0], seededEntry, token)
 	}
 	assertEntryUntouched(t, pool, claim.RoleTester, "the retry")
 }
 
-// A production check's look starts the role that works it after the close, on work that is no
-// phase: the issue has no phase to hand out, the report is held to the check and its look
-// instead, and the start raises no entry. So that role's record goes on naming whatever entry its
-// last phase gave it, and nothing of the check is weighed against its entry.
 func TestAProductionChecksLookRaisesNoEntry(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -197,11 +177,6 @@ func TestAProductionChecksLookRaisesNoEntry(t *testing.T) {
 	}
 }
 
-// A re-admitted tree's promotion hands its mid-phase member's role the work of its phase again,
-// so it raises that role's entry and writes the resume task as the work of the new entry, on the
-// run it starts. The re-admission cleared the task the earlier entry named with the rest of the
-// generation (Engine.ClearTreeGeneration), so the record would otherwise name an entry whose work
-// nothing could send again.
 func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -239,14 +214,6 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	}
 }
 
-// The entry a start raises carries the move that raised it: whether that start was a move back
-// to an earlier phase. One rule reads it, rule 8 of the workflow core's report, at a completion
-// (record.RunEntry.MovedBack), and nothing else of the record can answer it: Pass rises on every
-// move back and a phase is never re-entered without one, so no count tells it.
-//
-// Both readings are written, never only the true one: a role whose standing entry a move back
-// raised is handed a forward move's entry next, and a value carried over would make the fence
-// refuse work the issue moved forward into.
 func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -278,11 +245,6 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	}
 }
 
-// A claim behind its role's entry is sent the work that entry names, at that entry and with no
-// entry raised: the task the record holds for it where it holds one, and the phase's resume task
-// where it holds none, which is the run the upgrade to the entry left and the run a re-admission
-// reset. The merger reads both halves, and no task of either names a head: the merger reads the
-// head it merges on GitHub itself.
 func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
@@ -334,12 +296,6 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 	}
 }
 
-// A worker whose claim becomes ready while it stands behind the entry its run names is sent the
-// work of that entry rather than the phase's resume task (readyWorkerTask, OwedEntry): the resume
-// says to carry the existing phase work on, and the work of an entry this claim was never given is
-// work it does not have, so the resume would spend the turn on the wrong prompt and the completion
-// it answered with would be refused as behind that entry. A claim level with its run is sent the
-// resume, which is the whole of what its ready ever needed.
 func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// PauseService is the project's pause (internal/pause's Service) as the routes use it: the four
-// pause and resume routes act through it, and the claim routes read its flag to refuse a turn
-// while the project is paused (refusedWhilePaused). A test hands the real *pause.Service over a
-// database of its own.
 type PauseService interface {
 	Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error)
 	Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error)
@@ -27,35 +23,24 @@ type PauseService interface {
 	Paused() (int64, bool)
 }
 
-// ProjectPauseRequest is the controller's POST /legion/v1/project/pause: its grant, and why the
-// project is paused. It names no project: the daemon pauses its own.
 type ProjectPauseRequest struct {
 	GrantID string `json:"grantId"`
 	Reason  string `json:"reason"`
 }
 
-// ProjectResumeRequest is the controller's POST /legion/v1/project/resume: its grant.
 type ProjectResumeRequest struct {
 	GrantID string `json:"grantId"`
 }
 
-// OperatorPauseRequest is the operator's POST /legion/v1/operator/project/pause: why the project
-// is paused. The operator's resume takes no body.
 type OperatorPauseRequest struct {
 	Reason string `json:"reason"`
 }
 
-// PauseActorView is who paused the project or ended its pause (decision 19 of
-// dispatch://INFRA-3759): `kind` is `controller`, with the session the controller acted from, or
-// `operator`, with no session.
 type PauseActorView struct {
 	Kind    string `json:"kind"`
 	Session string `json:"session,omitempty"`
 }
 
-// PauseView is one pause of the project: its id, when it began, who paused and why, and, once a
-// resume has ended it, when and by whom. The pause and resume routes answer it, the refusals that
-// name a pause carry it, and the state's `lastPause` is the newest ended one.
 type PauseView struct {
 	ID      int64           `json:"id"`
 	Since   time.Time       `json:"since"`
@@ -65,10 +50,6 @@ type PauseView struct {
 	EndedBy *PauseActorView `json:"endedBy,omitempty"`
 }
 
-// PausedView is the state's `paused` (decision 25): the open pause, the claims whose stop it still
-// waits on (its open stop rows, store.OpenPauseStopsTx), and every row it holds, each with the
-// claim it is for where it names one (record.Postgres.PauseHeldRows). A held row's reason is this
-// pause, which is why the rows are listed under it. Both lists are never null.
 type PausedView struct {
 	ID      int64           `json:"id"`
 	Since   time.Time       `json:"since"`
@@ -78,7 +59,6 @@ type PausedView struct {
 	Held    []PauseHeldView `json:"held"`
 }
 
-// PauseStopView is one claim whose stop the open pause still waits on, and when it was asked.
 type PauseStopView struct {
 	Claim   claim.Token `json:"claim"`
 	Issue   string      `json:"issue"`
@@ -86,9 +66,6 @@ type PauseStopView struct {
 	AskedAt time.Time   `json:"askedAt"`
 }
 
-// PauseHeldView is one outbox row the open pause holds: its id, its kind, its issue, the claim it
-// is for (absent for a row that names none, such as an architect's notice, which the tree walk
-// routes at run time) and how long it has been due.
 type PauseHeldView struct {
 	ID            int64       `json:"id"`
 	Kind          string      `json:"kind"`
@@ -97,27 +74,15 @@ type PauseHeldView struct {
 	WaitedSeconds int64       `json:"waitedSeconds"`
 }
 
-// ProjectPauseResponse answers a pause: the pause it began.
 type ProjectPauseResponse struct {
 	Pause PauseView `json:"pause"`
 }
 
-// ProjectResumeResponse answers a resume: the pause it ended, and how many held rows it released
-// to run, which the daemon's log names one by one (pause: a held row released).
 type ProjectResumeResponse struct {
 	Pause    PauseView `json:"pause"`
 	Released int       `json:"released"`
 }
 
-// PauseFailure is the refusal of a pause, a resume, a turn while the project is paused, or a
-// project release while a pause holds the project: the Failure every workflow route refuses with,
-// and what the refusal names beside its sentence. A PAUSE_UNAVAILABLE names the setting that turns
-// the pause off (absent for a daemon with no workflow, whose sentence says why); a
-// PROJECT_ALREADY_PAUSED and a PROJECT_PAUSED name the pause that stands; a PROJECT_NOT_PAUSED
-// names the project's last pause, where one has ended. The project release's PROJECT_PAUSED
-// (releasePausedFailure) names the pause where one stands, and each pod a pause still holds
-// (HeldPods). A PROJECT_RELEASING names nothing beside its sentence, which names the release that
-// runs.
 type PauseFailure struct {
 	Failure
 	Setting   string             `json:"setting,omitempty"`
@@ -126,11 +91,6 @@ type PauseFailure struct {
 	HeldPods  []PauseHeldPodView `json:"heldPods,omitempty"`
 }
 
-// PauseHeldPodView is one pod a pause still holds, as a refused project release names it
-// (store.HeldPausePod): its issue, the pause that holds it and since when, and the claims of the
-// pod stored suspended by `released`, the source a pause stops a role by, in token order and
-// never null. An operator's `legion claims resume --claim <token>` of one of them runs a role of
-// the pod again, and its ready ends the hold.
 type PauseHeldPodView struct {
 	Issue  string        `json:"issue"`
 	Pause  int64         `json:"pause"`
@@ -272,11 +232,6 @@ func (s *server) refuseWithoutPause(w http.ResponseWriter, r *http.Request, act 
 		act)}})
 }
 
-// PauseStateTx is the state's `paused` and `lastPause` (decision 25), read through tx, the state's
-// own snapshot: while the project is paused, its open pause with the claims whose stop it still
-// waits on and every row it holds at now, and no last pause; while it runs, its newest ended
-// pause, or neither while no pause has ended. One read answers which (store.OpenOrLastPauseTx).
-// project is the Dispatch key.
 func PauseStateTx(ctx context.Context, tx pgx.Tx, project string, now time.Time) (*PausedView, *PauseView, error) {
 	p, found, err := store.OpenOrLastPauseTx(ctx, tx, project)
 	if err != nil || !found {

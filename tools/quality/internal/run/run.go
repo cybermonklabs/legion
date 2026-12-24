@@ -1,5 +1,3 @@
-// Package run selects each tool by the classes of a change's files, runs it on the base side and
-// the head side, and turns what it read into one row of the report.
 package run
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// Env is what every tool of one report reads.
 type Env struct {
 	Repo       string
 	HeadRoot   string
@@ -34,22 +31,17 @@ type Env struct {
 	Narrow       func(ctx context.Context)
 }
 
-// Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose
-// error Execute has already turned into a FAILED row before the tool's Plan.
 func (e Env) Config(name string) (string, error) {
 	p, _, err := e.ConfigSource(name)
 	return p, err
 }
 
-// Side is one side of the change as a tool reads it. A tool uses Root as it is: as a docker
-// mount, or as the root that its tool's absolute paths are read against.
 type Side struct {
 	Name  string
 	Root  string
 	Files []string
 }
 
-// Plan is what both sides of a tool read.
 type Plan struct {
 	Pin    string
 	Units  []string
@@ -57,7 +49,6 @@ type Plan struct {
 	Unread []string
 }
 
-// Result is what a tool read and found on one side.
 type Result struct {
 	Version  string
 	Inputs   int
@@ -65,13 +56,10 @@ type Result struct {
 	Unread   []string
 }
 
-// Unreadable is the error a tool's Run returns when the tool could not read its input.
 type Unreadable struct{ Reason string }
 
 func (u *Unreadable) Error() string { return u.Reason }
 
-// Tool is one linter of the report. Its Name is one of census.ToolNames, and
-// census.ClassesOf(Name()) are the classes whose changed files select it.
 type Tool interface {
 	Name() string
 	Triggers() []string
@@ -80,7 +68,6 @@ type Tool interface {
 	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error)
 }
 
-// Row is one tool's line of the report.
 type Row struct {
 	Tool, Version string
 	Status        string
@@ -94,10 +81,6 @@ type Row struct {
 	Elapsed       time.Duration
 }
 
-// The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
-// it: its counts are what it read, Unread names the rest, and it is not clean. The report writes
-// no skipped row, since a selected tool its job limits keep from running is FAILED; a stored
-// report that package runs reads can still hold one.
 const (
 	StatusRan           = "ran"
 	StatusPartial       = "PARTIAL"
@@ -106,30 +89,12 @@ const (
 	StatusFailed        = "FAILED"
 )
 
-// CleanupAfterContext is the longest a tool's Run may spend, once its context has ended, on
-// cleanup it must finish before it returns. A tool that cleans up after its context ends bounds
-// that cleanup by this constant.
 const CleanupAfterContext = time.Minute
 
 var abandonAfter = 10 * time.Second
 
 var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 
-// Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
-// is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
-// the tool's Configs through env.ConfigSource, then Plan under the tool's deadline, which names
-// the pin. (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
-// the tool's deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and
-// the tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4)
-// Drop each finding on a path whose class at its side is not one of the tool's, and count it. (5)
-// Fill each empty anchor from the side's file. (6) Compare the sides through the change's renames.
-// Each failure is a FAILED row with its reason, and Execute stops at the first. The tool's
-// deadline is env.Deadlines[t.Name()] where that names the tool, else env.Deadline, and one of 0
-// is DefaultDeadline. The Plan or a side that the deadline or ctx ends is FAILED with ctx's cause
-// once ctx has ended by the time within answers, whichever ended it (context.WithTimeoutCause
-// names the report's deadline), and FAILED "did not end within <deadline>" when only its own
-// deadline ended it. Either reason goes on with the error that the Plan or the Run returned, where
-// that error says more than the context's own (within).
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
 	row := execute(ctx, t, env, changes)

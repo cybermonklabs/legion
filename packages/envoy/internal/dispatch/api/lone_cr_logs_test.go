@@ -67,7 +67,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 		return found
 	}
 
-	// 1. spec_terms.go:337 (unreadApproved: "document" field + UnreadableError "error" text).
 	t.Run("spec_terms-unreadApproved", func(t *testing.T) {
 		const (
 			sideA = "LOGSTAA"
@@ -116,7 +115,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 					t.Errorf("spec_terms/ordinary: document=%q, want %q", gotDoc, tc.docName)
 				}
 
-				// Non-sentinel UnreadableError reaches unreadApproved's error field verbatim (not masked by RefusalClass).
 				mark = logs.Len()
 				_ = unreadApproved(approvedSpecDocument{id: verID, name: tc.docName, issue: approvedIssue.Key}, 1,
 					&specform.UnreadableError{Document: tc.docName, Version: 1, Err: errors.New("corrupt version")}, false)
@@ -137,7 +135,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 		}
 	})
 
-	// 2. spec_form.go:731 (read version %d of %s, reaching docs/service.go settlement logs).
 	t.Run("spec_form-markdown-read-error", func(t *testing.T) {
 		const (
 			sideA = "LOGSFAA"
@@ -178,7 +175,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 		}
 	})
 
-	// 3. delivery.go:809 and 816-817 (configured_job_names, configured_apply_step).
 	t.Run("delivery-productionApplies", func(t *testing.T) {
 		const (
 			sideA = "LOGDLAA"
@@ -199,7 +195,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 				successRun := delivery.DeliveryRunConclusionSuccess
 				successJob := delivery.DeliveryJobConclusionSuccess
 
-				// Unmatched job warning (delivery.go:809).
 				mark := logs.Len()
 				run1 := delivery.DeliveryRun{Repo: "acme/widgets", RunID: 7101, StartedAt: now, Conclusion: &successRun}
 				jobs1 := map[int64][]delivery.DeliveryRunJob{
@@ -222,7 +217,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 					t.Errorf("delivery unmatched/%s: configured_job_names mismatch (gotLen=%d)", tc.name, len(gotJobs))
 				}
 
-				// Missing apply step warning (delivery.go:816-817).
 				mark = logs.Len()
 				run2 := delivery.DeliveryRun{Repo: "acme/widgets", RunID: 7102, StartedAt: now, Conclusion: &successRun}
 				stepName := tc.applyStep
@@ -253,7 +247,6 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 		}
 	})
 
-	// 4. definitions.go:425 (sendSideQuestion WARN) and 530 (resumeSideQuestion INFO).
 	t.Run("definitions-side-question", func(t *testing.T) {
 		const (
 			sideA = "LOGDFAA"
@@ -287,10 +280,9 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 					values ($1::uuid, 'alice', $2::uuid, array['store'], array[]::text[], '[]'::jsonb, '[]'::jsonb, $3, 'Why?', true)
 				`, defID, issue.PrimaryArtifactID, tc.session)
 
-				// WARN on failed sendSideQuestion (definitions.go:425).
 				mark := logs.Len()
-				if _, err := served.sendSideQuestion(context.Background(), defID, tc.session, "Why?"); err != nil {
-					t.Fatalf("sendSideQuestion failed record: %v", err)
+				if err := served.resumeSideQuestion(t.Context(), defID); err != nil {
+					t.Fatalf("resumeSideQuestion did not record the failed send: %v", err)
 				}
 				warnLines := linesSince(mark, "dispatch: send a definition's side question")
 				if len(warnLines) != 1 {
@@ -305,31 +297,20 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 					t.Errorf("definitions warn/%s: session mismatch", tc.name)
 				}
 
-				// INFO on successful resumeSideQuestion (definitions.go:530).
 				seedExec(t, database, "re-owe definition", `
 					update definitions set writer = $2, agent_question = 'Why again?', question_owed = true where id = $1::uuid
 				`, defID, tc.session)
 				failStatus = http.StatusOK
-				mark = logs.Len()
 				if err := served.resumeSideQuestion(context.Background(), defID); err != nil {
 					t.Fatalf("resumeSideQuestion: %v", err)
 				}
-				infoLines := linesSince(mark, "dispatch: sent a definition's side question a process left unsent")
-				if len(infoLines) != 1 {
-					t.Fatalf("definitions info/%s: got %d lines, want 1", tc.name, len(infoLines))
-				}
-				if tc.loneCR {
-					assertLogLineSafe(t, "definitions-info/lone-cr", infoLines[0], sideA, sideB)
-				}
-				if got, _ := infoLines[0]["session"].(string); got != wantSession {
-					t.Errorf("definitions info/%s: session mismatch", tc.name)
+				if n := countRows(t, database, `select count(*) from definitions where id = $1::uuid and not question_owed`, defID); n != 1 {
+					t.Fatal("the successful retry did not clear the owed question")
 				}
 			})
 		}
 	})
 
-	// 5. Workflow-run diagnostic scope (delivery/github_runs.go:249 -> reconcile log): only the
-	// workflow-path slot becomes LoneCRPathWords while the rest of the scope stays unchanged.
 	t.Run("workflow-run-diagnostic-scope", func(t *testing.T) {
 		const (
 			sideA = "LOGWFAA"

@@ -32,44 +32,6 @@ var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders
 
 const deliveryRankCutoverLockWait = "500ms"
 
-// DeliveryRankCutover answers the hook the startup announcer runs in its transaction each time it
-// finds the fleet agreeing on this process's own build, commit (startup.Deps.Agreed, whose Commit
-// it is). deps needs Store and Events.
-//
-// The hook does nothing when the cutover is made (deliveryRankCutoverMade). Otherwise, holding a
-// bound on each lock wait (deliveryRankCutoverLockWait), its first write sets the default of
-// project_rank_orders.rank_order to one_board_order: that ACCESS EXCLUSIVE lock of the small table
-// waits for every project create in flight, which has inserted its project's row there, and holds
-// back the row of the next until the transaction commits, so the statements after it see every
-// project created before it, and every project created after it takes the default. Holding that
-// lock, it reads the table's check from the catalogue (deliveryRankCutoverAdmitted), which no
-// rollback script can narrow while the lock is held. Where the check admits no one_board_order, a
-// rollback holds while the fleet's latest announced agreement is on commit or there is none, and
-// the hook answers errDeliveryRankCutoverRefused, so the announcer's transaction rolls back with
-// the default it set: a database with no row to refuse the value, an empty one, takes no default
-// its earlier release's creates would store either. Where the latest announcement names another
-// build, the release before's that served after the rollback, the hook applies the widening's own
-// text (deliveryRankCutoverMigration), still holding the lock, and goes on. It then reads every
-// project, in key order, and takes their owner locks in one events.Broker.LockOwners call, as
-// every writer of several owners does before its first append. It reads them after the table lock,
-// so they are every project whose row the cutover stores one_board_order in: a read before the
-// lock could miss a project whose create was in flight, and a project created after the lock takes
-// the default, which no process of the release before ranks by, so it needs no event. It then
-// stores one_board_order in every row that holds another value or none, inserts a row holding it
-// for each project that has none (a project created before the release that stores the setting in
-// a table), and appends one project.updated to every project, whether or not it has a Legion
-// setting, as Dispatch's system actor model.DeliveryRankCutoverActor, with the project as
-// loadProject reads it, which moves the project's last_seq: the cutover's only write of projects.
-// The row writes come before the appends: each changes the project's stored setting, so the
-// trigger of 20261212070554 advances the project's rank revision by one, and each event, appended
-// after it, carries that revision. A Legion daemon that reads its rank from Dispatch's decision
-// stops taking a decision it read before the cutover once it hears its project's event: a daemon
-// of this release because the decision holds an earlier rank revision of the project, and a daemon
-// of the reader release, which reads no revision, because the decision's read set holds an earlier
-// sequence of it. Such a daemon can run for a project with no Legion setting. The hook answers the
-// publish of those events, for the announcer to run once the transaction has committed. Before it
-// returns, wherever the transaction continues, it sets lock_timeout back to what the transaction
-// held before the bound, so the announcer's statements after it wait as they did before it.
 func DeliveryRankCutover(deps Deps, commit string) func(ctx context.Context, tx pgx.Tx) (func(), error) {
 	s := &server{deps: deps}
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) { return s.cutDeliveryRankOver(ctx, tx, commit) }

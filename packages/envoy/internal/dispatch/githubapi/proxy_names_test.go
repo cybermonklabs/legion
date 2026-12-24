@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// proxyNameCases is each name the proxy's name tests drive: the rows of the shared table
-// (githubtest.NameCases), then every row of refs' repository name table, the JSON copy of
-// @legion/contracts' GITHUB_REPOSITORY_NAMES that refs' TestSharedRepositoryNameTable holds
-// ParseGitHubRepo to, refused where refs must refuse it. Reading refs' own table means a class of
-// names it gains reaches the proxy too, rather than waiting for a row copied by hand. The target
-// names the file in its data.
 func proxyNameCases(t *testing.T) []githubtest.NameCase {
 	t.Helper()
 	cases := githubtest.NameCases(t)
@@ -24,9 +18,6 @@ func proxyNameCases(t *testing.T) []githubtest.NameCase {
 	return cases
 }
 
-// pullPath is the proxy's path of pull request 7 of raw, each of raw's '/'-separated pieces
-// escaped, so a space, '#' or a byte past ASCII reaches the proxy, which reads the decoded path,
-// as raw writes it. A name of GitHub's characters escapes to itself.
 func pullPath(raw string) string {
 	pieces := strings.Split(raw, "/")
 	for i, piece := range pieces {
@@ -56,8 +47,6 @@ func TestTheProxyRefusesEveryNameTheSharedRuleRefusesBeforeAnyTokenLookup(t *tes
 	}
 }
 
-// Each name the shared rule accepts passes the proxy as it was asked: its installation is looked
-// up and GitHub is read at that name, not refused or answered with another error.
 func TestEachAcceptedNameOfTheSharedTablePassesTheProxy(t *testing.T) {
 	for _, name := range proxyNameCases(t) {
 		if name.Refused {

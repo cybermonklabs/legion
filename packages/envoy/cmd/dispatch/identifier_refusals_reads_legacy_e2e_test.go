@@ -63,8 +63,6 @@ type actRowLegacyFixtures struct {
 
 var actRowLegacy = &actRowLegacyFixtures{WarningLabelHits: map[string]int{}}
 
-// actRowExactRead is an unchanged reader's read of a stored legacy value by that value: the side
-// tokens of the lone-CR value it sends, and the members of its answer that return the value.
 type actRowExactRead struct {
 	tokens   []identifierSideTokenPair
 	returned []identifierReturnedMember
@@ -408,8 +406,6 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 						}
 						ans, _, logs := stack.sendBuilt(t, exactReq)
 						if identifierEnforcingRole(stack.Input.Role) {
-							// The exact read returns the stored label at its one issue's one label, and
-							// a HEAD returns no body.
 							var returned []identifierReturnedMember
 							if method == http.MethodGet {
 								returned = append(returned, identifierReturnedMember{Path: read.member, Value: actRowLegacyLabel})
@@ -504,9 +500,6 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		t.Run("unchanged-readers", func(t *testing.T) {
-			// An exact read gives the side tokens of the stored lone-CR value it reads by and the
-			// members its answer returns that value at (actRowExactRead); the head's answer and lines
-			// hold the value nowhere else (identifierLeakScan).
 			checkReader := func(name, method, path string, cred identifierCredentialKind, wantNeedle string, exact ...actRowExactRead) {
 				t.Run(name, func(t *testing.T) {
 					var read actRowExactRead

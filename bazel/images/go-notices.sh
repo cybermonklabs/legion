@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run the same collector that the Docker release uses, without an ambient Go installation or proxy.
 set -euo pipefail
 abs() { case $1 in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
 go=$(abs "$1") workspace_proxy=$(abs "$2") tool_proxy=$(abs "$3") collector=$4

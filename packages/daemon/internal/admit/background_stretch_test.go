@@ -55,17 +55,6 @@ func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first,
 	return since
 }
 
-// The tick names a worker whose session has reported background work running for longer than
-// worker_background_hours with the moment that stretch began (record.SilentIssue.BackgroundSince,
-// workflow.BackgroundStalledWorker), however often the session has reported since: one that
-// reports at the end of every turn, a turn every ten minutes, leaves a newest report minutes old,
-// and a bound read against it is never reached. LEGION-780's implementer has reported its job
-// running every ten minutes for five hours, and is named, with the first report's moment.
-//
-// The control, LEGION-790, has the same five hours of reports but for one two hours in that says
-// nothing runs and one a minute later that says work runs again: its stretch began then, under
-// three hours ago, inside the bound, so it is not named. Both workers last stepped six hours ago,
-// so both are past the silence bound, and both reports explain that quiet to the silence rule.
 func TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

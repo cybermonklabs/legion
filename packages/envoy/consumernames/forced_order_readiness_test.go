@@ -124,11 +124,6 @@ func (c *ledReadCounter) Consumer(ctx context.Context, stream, name string) (jet
 	return consumer, err
 }
 
-// awaitLed's first read of the consumer is dropped before it reaches the server, as nats-server
-// v2.15.1 answers a CONSUMER.INFO from no member while a new consumer's group elects its leader
-// (testnats.ReadWithin). The wait sends the read again rather than wait for its answer until the
-// test binary's deadline less its margin. The control: the relay counted the dropped read and a
-// read after it.
 func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[0])
 	const name = "unanswered-read"

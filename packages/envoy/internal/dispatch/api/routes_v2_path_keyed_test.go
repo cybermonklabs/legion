@@ -12,25 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestEveryPathKeyedBehaviourHoldsOnV2 runs, through its /api/v2 route, a behaviour server code
-// once keyed on a /api/v1 route path (R10 of dispatch://INFRA-4071/spec), where no test of a route
-// group already proves it. Those that one does:
-//
-//   - an issue document read on an issue path, not a project's:
-//     TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers, beside the v1 slug reads whose
-//     owner is the row's DocumentOwner;
-//   - the session check of an agent mark, which /api/v2 holds as the person scope its row needs
-//     and as the session the credential proved (403 SESSION_SCOPE): TestV2DeclaredAuthority, "an
-//     agent mark by a broker token";
-//   - the replay of a keyed message, comment and broadcast create: TestV2RouteTour's replays, every
-//     write step sent twice under one key, each of those rows' Replay among them;
-//   - the agent token's KEY_COMMITTED and the upload's own body limit: TestV2Retries, "an agent
-//     token's mint" and "a keyed upload above the JSON limit";
-//   - the comment list's kept answer read through /api/v1 and then /api/v2:
-//     TestTheIssueCommentListAnswersEachVersionItsOwnShape;
-//   - the no-route hint: TestAuthAndOriginRefusalsCarryACode in the routes package;
-//   - the answers read's timing for the keyword fill's pause: TestTheV2AnswersReadIsTimedToo.
-//
 // If this test fails because it is brittle, delete it.
 func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Parallel()

@@ -21,6 +21,7 @@ type askCountCapture struct {
 	mu     sync.Mutex
 	armed  bool
 	follow bool
+	bound  int
 	sql    string
 	args   []any
 }
@@ -41,11 +42,16 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	if !c.armed || c.sql != "" {
 		return
 	}
-	if c.follow {
+	switch {
+	case c.follow && data.SQL == store.SaveStatementTimeout:
+		c.bound = 1
+	case c.follow && c.bound > 0:
+		c.bound--
+	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
-		return
+	default:
+		c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 	}
-	c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 }
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -62,12 +68,6 @@ func relationRows(node map[string]any, into map[string]float64) {
 	}
 }
 
-// Where an ask's stored count is exact, the ask read answers it from its stored row and reads no
-// row of the tables the count is computed from: under EXPLAIN ANALYZE of the count statement the
-// read sent, with the read's own arguments, every row read is a row of the kept count's tables or
-// of the catalogs its storage identity hashes. The statement's pending-row expansion still probes
-// the counted tables, for keys no pending row names, and reads nothing there. A build that
-// computes the count on each read reads the citing rows there.
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}

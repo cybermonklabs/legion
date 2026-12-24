@@ -157,8 +157,6 @@ func sweepInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// An issue with two pull requests closes at the last merge (dispatch://INFRA-5910 D4,
-// Verification v16 c-merge rows 1-6).
 func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 	t.Parallel()
 	merging := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result, record.Issue) {
@@ -337,8 +335,6 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 	})
 }
 
-// An open linked pull request that holds an issue's close is told to the architect once, with the
-// way out (dispatch://INFRA-5910 D4, c-hold).
 func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -424,8 +420,6 @@ func projectedIssue(t *testing.T, pool *pgxpool.Pool, key string) api.Issue {
 	return state.Issues[key]
 }
 
-// A pull request that a correction of the issue's repository left open on the repository the issue
-// left is in no view of the state and holds no close.
 func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 	t.Parallel()
 	const leftRepo = "acme/widgets"
@@ -509,10 +503,34 @@ func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest
 				return nil
 			})
 			engine := noCheckEngine()
+			var run int64
+			if err := pool.QueryRow(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+				values ($1, $2, $3, 'admission') returning id`, root.Project, root.Key, engine.now().Add(-time.Hour)).Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			wantDelivery := func(wantTime *time.Time) {
+				t.Helper()
+				var at *time.Time
+				var repo *string
+				var number *int
+				if err := pool.QueryRow(t.Context(), `select delivered_at, delivery_pr_repo, delivery_pr_number from flow_runs where id=$1`,
+					run).Scan(&at, &repo, &number); err != nil {
+					t.Fatal(err)
+				}
+				if wantTime == nil {
+					if at != nil || repo != nil || number != nil {
+						t.Fatalf("incidental linked merge delivered run %d: got (%v, %v, %v), want no delivery", run, at, repo, number)
+					}
+				} else if at == nil || !at.Equal(*wantTime) || repo == nil || *repo != deployLink.Repo || number == nil || *number != deployLink.Number {
+					t.Fatalf("taken linked merge delivered run %d: got (%v, %v, %v), want (%v, %s, %d)",
+						run, at, repo, number, wantTime, deployLink.Repo, deployLink.Number)
+				}
+			}
 			apply := applyFacts(t, pool, engine)
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 			mustSpend(t, "the linked merge in retro", apply("linked-merge", deployMerged))
 			stillOpen(t, pool, root.Key, phase.Retro, "the linked merge")
+			wantDelivery(nil)
 			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged {
 				t.Fatalf("after delivery, linked pull request = %+v, want a recorded merge", pr)
 			}
@@ -530,9 +548,12 @@ func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest
 
 			if tc.withOwn {
 				stillOpen(t, pool, root.Key, phase.Merging, "entering merging with an open own pull request")
+				wantDelivery(nil)
 				return
 			}
 			closedDone(t, pool, root.Key, "entering merging after the linked merge")
+			takenAt := engine.now()
+			wantDelivery(&takenAt)
 			if got := storedIssue(t, pool, root.Key).Merge; got.Number != deployLink.Number || got.Repo != deployLink.Repo {
 				t.Fatalf("merge snapshot = %+v, want %s", got, linkedPR)
 			}

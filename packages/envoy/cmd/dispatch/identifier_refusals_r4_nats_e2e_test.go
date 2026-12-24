@@ -23,27 +23,19 @@ import (
 )
 
 type identifierNATSProxy struct {
-	listener net.Listener
-	target   string
-	mu       sync.Mutex
-	conns    map[net.Conn]struct{}
-	// clients are the open connections of clients; cutClients are those a cut closed since the
-	// last Restore, each a client that reconnects once the proxy is restored.
+	listener   net.Listener
+	target     string
+	mu         sync.Mutex
+	conns      map[net.Conn]struct{}
 	clients    map[net.Conn]struct{}
 	cutClients map[net.Conn]struct{}
 	pending    map[*sync.Map]struct{}
 	closed     bool
 	cut        bool
 	rule       *r4NativeNATSCutRule
-	// cutting is the fired rule's channel, closed once the relay that fired it has closed every
-	// connection (relay); Restore waits for it, so a cut that fired never closes the proxy again
-	// after a restore.
-	cutting <-chan struct{}
-	landing *r4NativeNATSCutLanding
-	replied []string
-	// wakes is each wake report publish a client sent through the proxy, in order, with the reply
-	// that answered it once one came (identifierWakePublish); wakeChange is closed and replaced at
-	// each change, so a wait for one wakes on the change itself.
+	cutting    <-chan struct{}
+	landing    *r4NativeNATSCutLanding
+	replied    []string
 	wakes      []identifierWakePublish
 	wakeChange chan struct{}
 }
@@ -59,22 +51,15 @@ type r4NativeNATSRequest struct {
 	body    []byte
 	rule    *r4NativeNATSCutRule
 	matched bool
-	// wake is the request's place in wakes plus one, zero for a request of no wake subject.
-	wake int
+	wake    int
 }
 
-// r4NativeNATSCutLanding is the proxy's record of where an armed cut fell among the client's
-// requests: each request whose answer it relayed after the arm, in order, the last being the one
-// the cut follows, and each request the client had sent and not yet had answered when the cut
-// closed the connections. A request the client writes after the cut never reaches the proxy, so it
-// is in neither list.
 type r4NativeNATSCutLanding struct {
 	Fired    bool
 	Answered []r4NativeNATSSeen
 	InFlight []r4NativeNATSSeen
 }
 
-// r4NativeNATSSeen is one request the proxy relayed: its subject and its body.
 type r4NativeNATSSeen struct {
 	Subject string
 	Body    []byte
@@ -153,9 +138,6 @@ func (p *identifierNATSProxy) wakeChangedLocked() {
 	p.wakeChange = make(chan struct{})
 }
 
-// identifierWakePublishOf is a wake report publish on subject as its PUB or HPUB frame carries it:
-// the Nats-Msg-Id of its header block, and the kind and session of the report its envelope's
-// payload holds as JSON text (wakeReport, cmd/listener/wake.go:76-83 at B).
 func identifierWakePublishOf(subject string, header, body []byte) identifierWakePublish {
 	out := identifierWakePublish{Subject: subject, MsgID: identifierNATSHeaderValue(header, "Nats-Msg-Id")}
 	var envelope struct {
@@ -171,8 +153,6 @@ func identifierWakePublishOf(subject string, header, body []byte) identifierWake
 	return out
 }
 
-// identifierWakeReplied records on publish the stream's reply to it: the acknowledgement's stream,
-// sequence and duplicate verdict, or the error or status the reply carries instead.
 func identifierWakeReplied(publish *identifierWakePublish, frame r4NativeNATSFrame) {
 	publish.Replied = true
 	body := frame.payload[:len(frame.payload)-2]
@@ -207,8 +187,6 @@ func identifierWakeReplied(publish *identifierWakePublish, frame r4NativeNATSFra
 	}
 }
 
-// identifierNATSHeaderValue is the first value of name in a NATS header block (a status line, then
-// one "Name: value" line each, CRLF-ended), "" where the block holds none.
 func identifierNATSHeaderValue(block []byte, name string) string {
 	lines := strings.Split(string(block), "\r\n")
 	for _, line := range lines[min(1, len(lines)):] {
@@ -374,8 +352,6 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 				}
 				header, body = body[:headerBytes], body[headerBytes:]
 			}
-			// Stored under the lock the cut takes, so a request the proxy read before the cut is
-			// in the landing's InFlight and none read after it is.
 			p.mu.Lock()
 			rule := p.rule
 			wake := 0
@@ -409,8 +385,6 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 						cutRule = rule
 						p.cutting = rule.fired
 						p.landing.Fired = true
-						// Recorded before the close below, whose read error lets the other relay
-						// drop its client from clients before cutLocked runs.
 						for conn := range p.clients {
 							p.cutClients[conn] = struct{}{}
 						}
@@ -554,7 +528,6 @@ func TestR4NativeNATSProxy(t *testing.T) {
 			}
 		}
 		if i == 0 {
-			// A request the upstream never answers, read by the proxy before the cut.
 			if _, err := io.WriteString(client, "PUB $JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.held pending 0\r\n\r\n"); err != nil {
 				t.Fatal(err)
 			}

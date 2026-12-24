@@ -106,16 +106,12 @@ func r4APIHostPreferModes() []r4APIHostPreferMode {
 }
 
 type r4APIHostVariant struct {
-	name        string
-	holderID    string
-	holderLeft  string
-	holderRight string
-	// hasOrigin distinguishes an absent actor.origin from an empty origin.session_title.
-	hasOrigin   bool
-	originTitle string
-	// preFirstStageOrigin marks titles holding raw CR/CRLF bytes that bearerSessionActor
-	// stored verbatim at 02efb736c39624d5fc8333c724dfe20a36082655 before actorWithOriginLineFeeds
-	// normalized actor origins with pmdoc.LineFeeds.
+	name                string
+	holderID            string
+	holderLeft          string
+	holderRight         string
+	hasOrigin           bool
+	originTitle         string
 	preFirstStageOrigin bool
 	expectTitlePrepared bool
 	expectHolderWords   bool
@@ -351,7 +347,6 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 	identifierServesDatabase(host.url(""), dbURL)
 	identifierRecordLaunch(dbURL, proc.Output)
 
-	// Confirm the unchanged production router serves real HTTP without adding any host-owned endpoint.
 	probe := doHTTPRequest(t, host.directHTTP, http.MethodGet, host.url("/api/v2/openapi"), idRefCanonicalHost, http.Header{"User-Agent": {"apihost-ready-" + role}}, "")
 	if probe.status != http.StatusOK {
 		t.Fatalf("%s: production GET /api/v2/openapi status=%d, want 200", label, probe.status)
@@ -366,9 +361,6 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 	return host
 }
 
-// startR4PreStageSeederProcess starts the unmodified pre-first-stage cmd/dispatch build at
-// 02efb736c39624d5fc8333c724dfe20a36082655 solely to write historical CR-bearing origin titles
-// through its real POST/PUT claim routes on an unclaimed issue.
 func startR4PreStageSeederProcess(t *testing.T, seed identifierSeedBuildInput, rig *identifierSharedRig, dbURL string) *r4APIHostProcess {
 	t.Helper()
 	label := fmt.Sprintf("pre-first-stage seeding build (normal cmd/dispatch at %s; isolated fixture DB writer only, not W/B/H/P, not serving proof)", seed.Commit)
@@ -482,8 +474,6 @@ func (p *r4APIHostProcess) sendAgentRequest(t *testing.T, method, path, body str
 	return ans, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
 }
 
-// sentRequest is req as p sent it (sendAgentRequest), recorded as a role stack records its own
-// (identifierRoleStack.sentRequest): only the target's port, p's, comes from the stack.
 func (p *r4APIHostProcess) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
 	return (&identifierRoleStack{Process: &dispatchProcess{port: p.port}}).sentRequest(req, pattern)
 }
@@ -562,14 +552,6 @@ func r4APIHostEnsureSeedProject(t *testing.T, writer *r4APIHostProcess) {
 	}
 }
 
-// r4APIHostSeedSubset writes one provenance cohort of claims through real HTTP POST/PUT claim routes.
-//
-// First-stage actorWithOriginLineFeeds (W packages/envoy/internal/dispatch/api/server.go:1822,1886-1901)
-// normalizes CR and CRLF in actor.origin.session_title to LF on write, so no W/B/H write path can
-// store a CR-bearing origin title. Only pre-first-stage bearerSessionActor at
-// 02efb736c39624d5fc8333c724dfe20a36082655 (packages/envoy/internal/dispatch/api/server.go:1745-1803)
-// stored raw origin titles verbatim; those variants are written by the pre-first-stage cmd/dispatch
-// seeder, while all remaining variants (including W-written lone-CR holder IDs) are written by W.
 func r4APIHostSeedSubset(
 	t *testing.T,
 	writer *r4APIHostProcess,
@@ -901,8 +883,6 @@ func runR4APIHostPass(
 					}
 				}
 
-				// The natively unkeyed route reads no key: it names none back and stores no row, so
-				// the compatibility list takes its request as unkeyed.
 				sentHeader := extra
 				if !rt.keyed {
 					sentHeader = extra.Clone()
@@ -944,7 +924,6 @@ func runR4APIHostPass(
 	}
 	res.obs.Window = identifierTimeWindow{Start: passStart, End: time.Now().UTC().Add(identifierWindowMargin)}
 
-	// A nil-503 pass changes no row of any table; its window, empty, is also compared.
 	effects := window.end(t)
 	for _, table := range slices.Sorted(maps.Keys(effects.Tables)) {
 		t.Errorf("%s %s nil-503 pass: changed %d rows of table %s", host.label, suiteName, len(effects.Tables[table]), table)
@@ -952,9 +931,6 @@ func runR4APIHostPass(
 	r4ObserveWindow(&res.obs, "pass", effects)
 	assertR4APIHostSeededClaimsPreserved(t, host.label+" after "+suiteName, pool, seeded)
 
-	// The seeded claims' rows, read whole after the window: W's, B's and H's passes run in turn on
-	// one database, so a column an upgrade or a lifecycle request changed outside every window
-	// differs between the sides' reads.
 	res.obs.Tables["issues"] = r4APIHostWholeRows(t, pool, "issues", []string{"key"},
 		"project_key = $1 AND key = ANY($2)", r4APIHostProjectKey, seededKeys)
 	res.obs.Tables["events"] = r4APIHostWholeRows(t, pool, "events", []string{"id"},
@@ -965,8 +941,6 @@ func runR4APIHostPass(
 	return res
 }
 
-// r4APIHostWholeRows is every row of table where whereSQL holds, each whole, keyed by its
-// pkColumns' values and in their order.
 func r4APIHostWholeRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns []string, whereSQL string, args ...any) []r4TableRow {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -1009,9 +983,6 @@ func r4APIHostWholeRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumn
 	return out
 }
 
-// verifyR4APIHostKeyLifecycle exercises re-execution after best-effort key release and
-// verifies that pre-existing committed, committed-without-answer (KEY_COMMITTED) and
-// in-flight leased (KEY_IN_FLIGHT) keys retain their native semantics under nil Envoy.
 func verifyR4APIHostKeyLifecycle(t *testing.T, host *r4APIHostProcess, pool *pgxpool.Pool, suiteName string, sampleSeeded r4APIHostSeededClaim) {
 	t.Helper()
 	ctx := context.Background()
@@ -1136,9 +1107,6 @@ func verifyR4APIHostKeyLifecycle(t *testing.T, host *r4APIHostProcess, pool *pgx
 	}
 }
 
-// checkR4APIHostHAssertions evaluates H's fresh-output and log assertions against one answer.
-// Returning failures rather than failing directly lets W and B run the exact same checks as
-// required unsafe-baseline negative controls.
 func checkR4APIHostHAssertions(caseID string, v r4APIHostVariant, ans httpAnswer, dec r4APIHostDecoded503, logLines []string) []string {
 	var problems []string
 	trimmedTitle := v.trimmedOriginTitle()
@@ -1250,8 +1218,6 @@ func buildR4APIHostComparisonConfigs(
 					cfg.LogRunScopedAttrs[stream+".peer"] = r4APIHostLoopbackPeerAttr
 					cfg.LogRunScopedAttrs[stream+".address"] = r4APIHostLoopbackPeerAttr
 				}
-				// W and B can execute slightly different internal statement counts across releases,
-				// while B and H must match db_calls directly.
 				wToBCfg.LogRunScopedAttrs[stream+".db_calls"] = r4APIHostNonNegativeIntAttr
 
 				transformed := v.expectHolderWords || v.expectTitlePrepared
@@ -1279,8 +1245,6 @@ func buildR4APIHostComparisonConfigs(
 						Slot:     v.holderID,
 					})
 				}
-				// For transformed answers, bind access.bytes to each side's actual observed body length;
-				// for safe answers, leave access.bytes unbound so the comparator checks exact equality.
 				if transformed {
 					bLen := strconv.Itoa(len(bPass.obs.Answers[ansKey].Body))
 					hLen := strconv.Itoa(len(hPass.obs.Answers[ansKey].Body))
@@ -1315,9 +1279,6 @@ func r4APIHostLoopbackPeerAttr(left, right string) error {
 	return nil
 }
 
-// verifyR4APIHostComparatorCorruptions proves the R4 comparator rejects unexplained body
-// members, manufactured structured claim members, unexpected error changes and stored claim
-// mutations on an actual observed API-host answer pair.
 func verifyR4APIHostComparatorCorruptions(t *testing.T, suiteName string, bPass, hPass r4APIHostPassResult, safeAnsKey string) {
 	t.Helper()
 	bAns, okB := bPass.obs.Answers[safeAnsKey]
@@ -1417,8 +1378,6 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	assertR4APIHostSeededClaimsPreserved(t, preStage.label+" post-write", pool, preStageSeeded)
 	preStage.stop(t)
 
-	// The rehearsal runs no W: its historical warning build writes W's fixtures and answers nothing
-	// any comparison reads.
 	raw := r4ExpectsRaw(h)
 	wInput := h.Inputs.Warning
 	if !identifierRunsWarning(h) {
@@ -1451,7 +1410,6 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 		assertR4APIHostSeededClaimsPreserved(t, bHost.label+" post-lifecycle", pool, seeded)
 		bHost.stop(t)
 		bPass = &bp
-		// In the rehearsal B's answers are the head's expectation, not a control the head must refuse.
 		if !raw {
 			r4APIHostRequireUnsafeControls(t, "B", suiteName, seeded, bPass)
 		}
@@ -1472,9 +1430,6 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	hHost.stop(t)
 
 	if raw {
-		// The rehearsal holds the head to B's bytes (r4AssertRaw below) in place of the enforcement
-		// build's fresh-output, holder-words and stderr assertions, and its lone-CR answers must
-		// differ from those of the enforcing P's API-host harness on the same database.
 		pBin, pCommit := identifierRehearsalPAPIHost(t)
 		pHost := startR4APIHostProcessLabelled(t, "P", "API-host harness against "+pCommit, pBin, pCommit, h.Rig, dbURL)
 		pPass := runR4APIHostPass(t, pHost, pool, suiteName, seeded)
@@ -1523,7 +1478,6 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 		}
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := wPass
 	var bObs *r4Observation
 	if bPass != nil {
@@ -1542,8 +1496,6 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	verifyR4APIHostComparatorCorruptions(t, suiteName, *left, hPass, safeAnsKey)
 }
 
-// r4APIHostRequireUnsafeControls holds each transformed answer of a pass that is not the head's
-// (W's or B's) to fail the head's fresh-output and log assertions.
 func r4APIHostRequireUnsafeControls(t *testing.T, role, suiteName string, seeded []r4APIHostSeededClaim, pass *r4APIHostPassResult) {
 	t.Helper()
 	for _, sc := range seeded {

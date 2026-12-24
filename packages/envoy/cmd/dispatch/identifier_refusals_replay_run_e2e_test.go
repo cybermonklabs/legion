@@ -92,8 +92,6 @@ func famReplayHoldsRawLoneCR(s string) bool {
 	return false
 }
 
-// famReplayHoldsEscapedLoneCR detects a Go %q escape `\r` that is neither `\r\n` nor an escaped
-// literal backslash followed by `r` (`\\r`).
 func famReplayHoldsEscapedLoneCR(s string) bool {
 	for i := 0; i+1 < len(s); i++ {
 		if s[i] != '\\' || s[i+1] != 'r' {
@@ -258,13 +256,6 @@ func famReplayReplaceSourceSlots(c famReplayCase, stored string, requireSources 
 	return shown, nil
 }
 
-// famReplayStoredPermissions are the corrections the head makes to a stored refusal whose source
-// slot holds a lone CR, which B replays as W stored it: the error's slots
-// (famReplayErrorCorrectionProblems) and, in a structured refusal, each of its refusal, its changes
-// reason and its findings' document, node, where and detail that holds such a slot
-// (famReplayHoldsSlot). Each holds B's member to the stored one and the head's to that member's
-// exact correction (famReplaySpecFormExpected); a member that holds no such slot takes no
-// permission and compares exactly.
 func famReplayStoredPermissions(c famReplayCase) []identifierR4Permission {
 	if !c.SlotLoneCR {
 		return nil
@@ -294,9 +285,6 @@ func famReplayStoredPermissions(c famReplayCase) []identifierR4Permission {
 	if !c.SpecForm {
 		return perms
 	}
-	// Decoded as the comparison decodes both answers, so each member compares in the same types. A
-	// stored refusal whose correction cannot be derived permits no member: the head's own check
-	// names why (famReplayAssertStoredReplay).
 	decoded, _ := decodeStrictJSON(c.StoredBody)
 	storedMap, _ := decoded.(map[string]any)
 	expected, err := famReplaySpecFormExpected(c, storedMap)
@@ -338,8 +326,6 @@ func famReplayStoredPermissions(c famReplayCase) []identifierR4Permission {
 	return perms
 }
 
-// famReplayHoldsSlot reports whether value, a stored refusal's member, is text that holds one of
-// c's declared source slots that hold a lone CR, as it stands or as Go's %q spells it.
 func famReplayHoldsSlot(c famReplayCase, value any) bool {
 	text, ok := value.(string)
 	if !ok {
@@ -353,20 +339,10 @@ func famReplayHoldsSlot(c famReplayCase, value any) bool {
 	return false
 }
 
-// refusedFirst reports whether the head refuses c's repeat before it reads the key: c's request
-// holds a value the head's pre-claim rule refuses, and it carries no going run that ended, whose
-// refused-run path in withinGoingRun runs ahead of that rule and reaches the stored answer.
 func (c famReplayCase) refusedFirst() bool {
 	return c.Early != nil && c.RunHeader == ""
 }
 
-// famReplayRunCase repeats c, a refusal W stored under a key, on the database H migrated from W's:
-// in complete mode first on migration-compatible B against the same row, then on the head. B must
-// give W's stored answer byte for byte (famReplayBaseProblems), and its repeat is compared with W's
-// repeat of the key before the migration (famReplayCompareWToB). The head gives the stored answer
-// with the stored error's lone-CR source slots corrected (famReplayAssertStoredReplay), or, where
-// it refuses first (famReplayCase.refusedFirst), its pre-claim refusal. Each repeat must have no
-// effect (famReplayEffectProblems), and B's is compared with the head's (famReplayCompareBToH).
 func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, c famReplayCase) {
 	t.Helper()
 	label := "keyed/legacy-refusal-replay/" + c.Name
@@ -414,17 +390,6 @@ func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *iden
 	}
 }
 
-// famReplaySend sends c's repeat to stack as W sent the stored request, W's credential and key
-// included, in a request capture of its own, and holds the repeat to no effect. A repeat whose slot
-// holds a lone CR carries c's side tokens, which the send protects, and an enforcement build's
-// answer and lines are held to holding no token and no lone CR the request sent
-// (identifierLeakScan), which holds a role-name value whose sides no token can name (T7, T10, T11,
-// T13). The capture
-// compares the default tables and the table guard holds every other one unchanged, since a repeat
-// changes no row: a table a list builder reads after the request (identifierWToBAfterTables) would
-// be kept whole on W's repeat until its case runs. It answers what stack answered, the observation
-// a comparison takes, with the request as stack received it on its route among entries
-// (famReplayPattern), and the log lines the repeat caused.
 func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, userAgent string, entries map[string]identifierInventoryEntry) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
 	credential, err := famReplayCredential(c.Headers)
@@ -450,9 +415,6 @@ func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, us
 	}, logLines
 }
 
-// famReplayRepeatTokens is the side tokens c's repeat carries and an enforcement build's answer to
-// it is scanned for: c's, where its slot holds a lone CR (SlotLoneCR), and none for a CRLF or
-// backslash-r form, whose stored refusal names the value it was sent and is replayed as stored.
 func famReplayRepeatTokens(c famReplayCase) []identifierSideTokenPair {
 	if !c.SlotLoneCR {
 		return nil
@@ -488,10 +450,6 @@ func TestFamReplayProtectsOnlyALoneCRRepeat(t *testing.T) {
 	}
 }
 
-// famReplayPattern is the route pattern of method and path among entries, the identifier
-// inventory (identifierRouteOf): the one pattern the route's entries share, or "" where no entry
-// is the route or its entries name more than one pattern, so no entry of the W-to-B list chosen by
-// its route applies.
 func famReplayPattern(method, path string, entries map[string]identifierInventoryEntry) string {
 	route, _, _, ok := identifierRouteOf(identifierBuiltRequest{Method: method, Path: path}, entries)
 	if !ok || len(route) == 0 {
@@ -505,9 +463,6 @@ func famReplayPattern(method, path string, entries map[string]identifierInventor
 	return route[0].Pattern
 }
 
-// famReplayCompareWToB compares W's repeat of c's key, sent before the migration, with B's after
-// it, as a repeat of a key W created, under the compatibility list's entries for the case and no
-// other rule.
 func famReplayCompareWToB(c famReplayCase, wObs, bObs identifierObservedAnswer, effects identifierEffectConfig) identifierComparisonResult {
 	request := identifierWToBRequestOf(bObs.Sent)
 	request.ProvedSession = r4CredentialSession(request.Credential)
@@ -517,10 +472,6 @@ func famReplayCompareWToB(c famReplayCase, wObs, bObs identifierObservedAnswer, 
 	}))
 }
 
-// famReplayCredential is the kind of the credential W sent a stored request with
-// (famReplayRig.credHeaders), which names the tables its own use stamps in a repeat's capture
-// (identifierOwnRequestTablesOf): the shared agent token, the personal token the seeder minted, or
-// the person's cookie.
 func famReplayCredential(headers http.Header) (identifierCredentialKind, error) {
 	switch auth := headers.Get("Authorization"); {
 	case auth == "Bearer "+dispatchTestAgentToken:
@@ -533,8 +484,6 @@ func famReplayCredential(headers http.Header) (identifierCredentialKind, error) 
 	return "", errors.New("the stored request carries none of the credentials the seeder sends")
 }
 
-// famReplayBaseProblems names each way B's answer to a repeat is not W's stored answer replayed
-// under its key: B keeps every stored byte, the stored error's source slots included.
 func famReplayBaseProblems(c famReplayCase, ans httpAnswer) []string {
 	var problems []string
 	if ans.status != c.StoredStatus {
@@ -556,10 +505,6 @@ func famReplayBaseProblems(c famReplayCase, ans httpAnswer) []string {
 	return problems
 }
 
-// famReplayEffectProblems names what a repeat's capture shows it did: a row outside the tables a
-// request's own credential stamps (identifierOwnRequestTables), which the capture judges itself, a
-// probe that moved, or a call it sent; or that the capture observed nothing, which rules out none.
-// A row is named by its key's digest, since a key can hold a value the case protects.
 func famReplayEffectProblems(effects *identifierRequestEffectDelta) []string {
 	if !identifierRequestEffectsObserved(effects) {
 		return []string{"has no observed effects, so no write can be ruled out"}
@@ -586,13 +531,6 @@ func famReplayEffectProblems(effects *identifierRequestEffectDelta) []string {
 	return problems
 }
 
-// famReplayCompareBToH compares B's repeat of c with the head's, each with its request effects and
-// under no compatibility rule. Where the head refuses first (famReplayCase.refusedFirst), the two
-// answers differ by the head's own rule and each is held alone (famReplayBaseProblems,
-// famKeyedAssertPreClaimRefusal), so the two captures alone are compared, as window answers;
-// elsewhere the answers compare whole under the stored refusal's corrections
-// (famReplayStoredPermissions) and the head's refusal Link on its route among routes
-// (famReplayUnfilledLink).
 func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, effects identifierEffectConfig, routes identifierV1Routes) identifierComparisonResult {
 	cfg := identifierComparisonConfig{Mode: compareBToH, Effects: effects}
 	if c.refusedFirst() {
@@ -605,14 +543,6 @@ func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, 
 	return compareIdentifierAnswers(bObs, hObs, cfg)
 }
 
-// famReplayUnfilledLink is the permission of the head's Link on its repeat of c, a stored refusal,
-// on the /api/v1 route sent names among routes. Where a value the route's successor fills from c's
-// path or query holds a lone CR, B fills the Link with it as with any value (writeParts,
-// api/v1_successor.go:205 at B d00d0711), while the head checks each raw value of a refusal before
-// escaping and answers the route's unfilled successor Link (writeParts and unfilledFor, :208 and
-// :154 at H), the Link identifierV1RefusalLink derives. Off the routes identifierRefusedBeforeHandler
-// names, whose refusal on B links the unfilled successor too, that derived Link is the unfilled one
-// only for such a value; every other repeat takes no permission, so its Link compares exactly.
 func famReplayUnfilledLink(c famReplayCase, sent *identifierSentRequest, routes identifierV1Routes) (identifierR4Permission, bool) {
 	if c.StoredStatus < http.StatusBadRequest || sent == nil {
 		return identifierR4Permission{}, false
@@ -631,7 +561,6 @@ func famReplayUnfilledLink(c famReplayCase, sent *identifierSentRequest, routes 
 	}), true
 }
 
-// famReplayWindow is obs's capture alone, as an R4 window's answer holds it (r4ObserveWindow).
 func famReplayWindow(obs identifierObservedAnswer) identifierObservedAnswer {
 	window := identifierObservedAnswer{Window: obs.Window, BuildCommit: obs.BuildCommit, BuiltCommit: obs.BuiltCommit, RequestEffects: obs.RequestEffects}
 	if obs.RequestEffects != nil {
@@ -658,9 +587,6 @@ func famReplaySpecFormProblems(c famReplayCase, storedMap, gotMap map[string]any
 	return nil
 }
 
-// famReplaySpecFormExpected is the structured refusal the head replays for storedMap: every
-// declared lone-CR source slot of its error, refusal and changes reason, and of its findings'
-// document names and places, shown as the placeholder words, and every other member as stored.
 func famReplaySpecFormExpected(c famReplayCase, storedMap map[string]any) (map[string]any, error) {
 	expected := maps.Clone(storedMap)
 	for _, key := range []string{"error", "refusal", "changes_reason"} {
@@ -780,9 +706,6 @@ func famReplayCheckFixtureIndex(t *testing.T) {
 		len(storedTemplates), len(metaFiles))
 }
 
-// famReplayRunT14Unkeyed confirms PUT /api/v2/settings/delivery is unkeyed (OfINFRA979). A duplicate
-// lone-CR job name is a form the field's own duplicate check already refuses, so it keeps that
-// refusal, its name slot shown as the placeholder words, with no key echo and no row.
 func famReplayRunT14Unkeyed(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
 	left, right := "FRTFOURTEENLA", "FRTFOURTEENLB"
 	name := left + "\r" + right
@@ -912,10 +835,6 @@ func famReplayRunT35OnHead(t *testing.T, h *identifierRefusalsHarness, head *ide
 	}
 }
 
-// famReplayRunT2InFlightBarrier exercises corrected replay of an early-refusal template through
-// answerDrainedRepeat: B holds an in-flight T2 PATCH behind an issue owner lock while H runs
-// requestKeyInFlight behind a request_keys table lock, then B settles its 409 EXTERNAL_LINK_TAKEN
-// before H's chunked body finishes arriving.
 func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
 	baseOnH := h.ensureBaseOn(t, head.DatabaseURL)
 	const proj = "FRIB"
@@ -1040,8 +959,6 @@ func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, h
 		return 0, false
 	})
 
-	// Release request_keys lock so H's liveness read observes B's in-flight row and enters
-	// answerDrainedRepeat, waiting on pw before reading the rest of the body.
 	if err := tx2.Rollback(ctx); err != nil {
 		t.Fatalf("release request_keys lock: %v", err)
 	}
@@ -1092,8 +1009,6 @@ func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, h
 	}, hAns, logLines)
 }
 
-// famReplayRequestDigest mirrors api.writeRequestFields + body SHA-256 so native-captured W/B
-// responses can be seeded into request_keys without altering any captured byte.
 func famReplayRequestDigest(method, pattern string, pathValues []string, query, contentType string, body []byte) string {
 	d := sha256.New()
 	field := func(v string) {

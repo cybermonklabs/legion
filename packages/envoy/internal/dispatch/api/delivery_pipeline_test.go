@@ -51,7 +51,7 @@ func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, j
 			rows[i].Conclusion = new(delivery.DeliveryJobConclusion(job.conclusion))
 		}
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, true); err != nil {
+	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 	}
 }
@@ -122,8 +122,6 @@ func pipelineSettings() delivery.DeliverySettings {
 	}
 }
 
-// TestDeliveryPipelineProductionCardMergesJobNames proves one production card follows both names
-// across a deploy-job rename.
 func TestDeliveryPipelineProductionCardMergesJobNames(t *testing.T) {
 	t.Parallel()
 	const oldName, newName = "widgets-release / widgets-release", "release / release"
@@ -148,8 +146,6 @@ func TestDeliveryPipelineProductionCardMergesJobNames(t *testing.T) {
 	}
 }
 
-// TestDeliveryPipelineCardKeysSurviveReorderedCards proves each response field reads its card's
-// key, not the order cards were assembled in.
 func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 	t.Parallel()
 	started := pipelineFixtureTime(32, 8, 0)
@@ -218,8 +214,6 @@ func TestGetDeliveryPipelineRejectsMalformedAt(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryPipelineIsAgentReadable: an agent reads the Pipeline numbers with its bearer, as a
-// person's browser does; an anonymous caller reads nothing.
 func TestGetDeliveryPipelineIsAgentReadable(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -233,9 +227,6 @@ func TestGetDeliveryPipelineIsAgentReadable(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryPipelineComputesTheFixture reads Task 11's rows back through the route: the
-// numbers are the prototype's (measures/pipeline_test.go cites the command that produced them),
-// and the merge_group, workflow_dispatch and feature/x runs are left out by the store's selection.
 func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -322,8 +313,6 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryPipelineAnswersEmptyListsAsArrays: with no run stored, the lists are [] and the
-// optional cards null, never omitted.
 // If this test fails because it is brittle, delete it.
 func TestGetDeliveryPipelineAnswersEmptyListsAsArrays(t *testing.T) {
 	t.Parallel()

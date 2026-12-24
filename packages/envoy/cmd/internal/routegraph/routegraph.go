@@ -92,9 +92,6 @@ func Load(cfg LoadConfig, patterns ...string) (*Program, error) {
 			}
 		})
 	}
-	// Dependencies keep their declarations alone, so ssautil would count every module package
-	// ill-typed through them and build none: each module package is built from its own syntax, and
-	// every other package from its types.
 	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
 	out := &Program{SSA: prog, Infos: map[*types.Package]*types.Info{}}
 	packages.Visit(pkgs, nil, func(p *packages.Package) {

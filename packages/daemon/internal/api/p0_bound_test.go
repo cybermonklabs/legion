@@ -109,9 +109,6 @@ func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testi
 	}
 }
 
-// The controller's set and clear answer the bodies the TypeScript client parses: each is written
-// from what the real route answers, a set of 2 over legion.yaml's 3, a set of none after it, and
-// the clear after that, so the contract's schema and the plugin's tool read the daemon's own bytes.
 func TestP0BoundRouteGoldens(t *testing.T) {
 	t.Parallel()
 	h := newP0BoundHarness(t, new(3))
@@ -125,8 +122,6 @@ func TestP0BoundRouteGoldens(t *testing.T) {
 	golden(t, "p0-bound-clear.json", p0BoundAnswer(t, h, p0BoundClearRoute, ProjectP0BoundClearRequest{GrantID: grant, Reason: "back to the file"}, nil))
 }
 
-// The operator's route sets the bound under the operator's bearer, as `legion project set-p0-bound`
-// sends it, and the change is the operator's.
 func TestTheOperatorsP0BoundRouteSetsTheBoundAsTheOperator(t *testing.T) {
 	t.Parallel()
 	h := newP0BoundHarness(t, nil)

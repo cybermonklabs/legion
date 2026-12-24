@@ -110,22 +110,6 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: role, Key: id}}}
 }
 
-// Each start of a task joins its needs at the one place that starts a step (Engine.start): the
-// move of a task into running from waiting or stopped writes that its step waits for its join
-// (Engine.moveTask, record.Store.WaitForJoin) where its branch is not the issue's own or it needs
-// other tasks, and the start queues the task's task_branch row and keeps the wait, so nothing of
-// the step starts until the end of the join (intake.TaskJoined) starts it. A task that holds the
-// issue's own branch and needs none queues no row, and its step starts at once, as the one task of
-// a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
-//
-// The fault it catches is a first step whose entry is raised before the join of its needs ended
-// (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
-// and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
-// a move back (its control: Engine.moveTask writing the wait on every move into running), or the
-// start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
-// true). Under either control that step queues a task_branch row, starts nothing and waits, and
-// each of the three assertions of its case fails: the two cases end no join after their act
-// (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
 func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("the first start of a task with needs waits for its join", func(t *testing.T) {
@@ -247,16 +231,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 }
 
-// A join that waited at a re-admission starts again: task d, which needs c, runs at its first
-// step, which waits for its join, and the task_branch row of its join at generation 1 has not run.
-// The re-admission of the issue carries its run to generation 2, d's wait among it, and the row of
-// generation 1 will finish without acting (the outbox's taskBranch), so the settle of the
-// re-admission's fact queues d's join at generation 2 (the workflow core's joinCarried), and d
-// keeps its wait: nothing of its step starts. The end of the join of generation 1 changes nothing;
-// the end of the join of generation 2 starts d's step.
-//
-// The fault it catches is a join that nothing queues again, so its task waits for ever (its
-// control: the settle without the core's joinCarried: no row at generation 2, and the test fails).
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -307,17 +281,6 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	}
 }
 
-// The one task of a plan of one starts at its first step at once, on the issue's own branch: it
-// needs none and takes that branch at its first start (record.Store.AssignTaskBranch), so the start
-// queues no task_branch row and its step waits for no join, the outcome of a task of several that
-// holds the issue's branch and needs none.
-//
-// It is the twin of TestEachStartOfATaskWaitsForItsJoin's last case on a plan of one task, and
-// ends no join after the start (firstStepRaw), so a step that waited is read waiting.
-//
-// The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
-// waits, and the assertions of the rows, the starts and the wait each fail).
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

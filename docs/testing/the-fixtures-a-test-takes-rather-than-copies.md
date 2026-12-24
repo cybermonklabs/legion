@@ -66,6 +66,14 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
   It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
 
+- A test that must show the code under test never opened a path, or opened it, watches it with `packages/envoy/testopen`, which `packages/daemon` imports through its `replace` of `packages/envoy`.
+  `Watch(t, paths...)` puts an inotify watch on the file each path names, and `Opened` answers whether any was opened since the watch began or since it last answered true, from the kernel's own record of the open (an open through another name of the same file counts), whether or not a read then succeeded.
+  It exists on Linux alone; a test that also runs elsewhere makes its other checks there and leaves out the open check (`packages/daemon/internal/config`'s `opensOf`).
+  It counts opens only (`IN_OPEN`), not reads, writes or a stat, and it does not say which path was opened.
+  Once a watched file is moved (the watch then follows the file and no longer the path), its last name goes with nothing holding it open, its file system is unmounted, or the kernel drops events, `Opened` answers an error that names why from then on, never "no open".
+  It follows the file, not the path, so a path that comes to name another file with none of those events goes unseen with no error: an unlink while another name or an open descriptor still holds the file, a parent directory renamed, a symlink re-pointed, or a mount over the path.
+  So a test keeps a control that opens each watched path by name after the code under test ran (`TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles` opens each of its four).
+
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
@@ -129,6 +137,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   One exception is `packages/dispatch/e2e/harness-bus.ts`, which starts `flock` rather than go to serialize its natsd build across runs of one checkout.
   The other is a go command under a part's bound, which runs through `spawnWithin` or `spawnWithinAsync` (`packages/test-fixtures/src/row-clock.ts`).
   Their bound kills go, and the failure that names the part carries the last 64 KiB of what go wrote on standard error before the kill.
+
+- A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
+  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
+  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers and reads its ordered stream of events.
+  `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another process can bind it and accept a dial the test expects refused, and can answer a dial meant for the closed server, HTTP included.

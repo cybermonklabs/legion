@@ -103,8 +103,6 @@ func entryTime(t *testing.T, entry map[string]any, key string, before, after tim
 	return at
 }
 
-// GET /api/v2/merge-bot/journal answers each row's id, the id the bot's journal gave the row when it
-// wrote it, so a reader names a row by its id rather than by its whole text.
 func TestMergeBotJournalAnswersEachRowsID(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -122,8 +120,6 @@ func TestMergeBotJournalAnswersEachRowsID(t *testing.T) {
 	}
 }
 
-// GET /api/v2/merge-bot/journal answers failure_posted_at, when the bot recorded the merge-bot
-// failure it posted on the row's heads that did not merge, and lists the row on that day too.
 func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

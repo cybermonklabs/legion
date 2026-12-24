@@ -25,13 +25,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// CHILD_RELEASE_STALLED tells the caller which architect was told of the stall, so it names only
-// an architect a child-release-stalled notice was queued for. The retry is kept per child and the
-// notice is queued once, by the call that runs out of attempts, on that caller's own issue; both the
-// root's architect and the architect of the child's ancestor C may release the child. When the
-// root's architect's call ran out the attempts, a later release by C's architect is refused as
-// stalled too, and its answer must not say that the architect of C was notified: nothing was
-// queued on C.
 func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 	t.Parallel()
 	const root, own, parent, child = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"

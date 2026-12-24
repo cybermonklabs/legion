@@ -1,17 +1,27 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerInboxDismisses,
   answerIssueComments,
 } from "../../__tests__/send-answers";
+import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { Ask, Comment, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type {
+  Ask,
+  Comment,
+  GraphReferences,
+  InboxRow,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -27,6 +37,7 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  onChangeAnswer,
   renderInbox,
   rowIds,
   selectedIds,
@@ -36,13 +47,14 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath } from "./inbox-route";
 import { layDismissedRows } from "./inbox-window-fixture";
+import { clearReplyDraft } from "./reply-drafts";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const apiMocks = installInboxApiMocks();
 
 const THREAD = "reply:comment-1";
 const NEXT = "ask-b";
@@ -859,17 +871,17 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   }
 });
 
-function openQuestions() {
-  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+function openQuestions(first: Partial<InboxRow> = {}) {
+  const shown = inboxIssue("ask-a", "CORE-1", "Which approach?", first);
   const second = inboxIssue(NEXT, "CORE-2", "Which format?");
-  let served = [first, second];
+  let served = [shown, second];
   const mocks = [
     spyOn(api, "getInbox").mockImplementation(async () => served),
-    mockAskReads([first, second]),
+    mockAskReads([shown, second]),
     mockIssueReads(),
   ];
   return {
-    first,
+    first: shown,
     leave: async (client: QueryClient) => {
       served = [second];
       await act(async () => {
@@ -950,6 +962,56 @@ test("beside the list, a question whose own Answer is out when a read drops it k
   }
 });
 
+test.each(["listed", "kept"] as const)(
+  "beside the list, a Referenced by Retry pressed from the keyboard in a question %s in the column hands the focus to Referenced by once its read lands",
+  async (where) => {
+    const user = userEvent.setup();
+    const width = widenToReadingPane();
+    const reads = openQuestions({ referenced_by_count: 1 });
+    apiMocks.getReferences.mockRejectedValue(new Error("offline"));
+    const references = Promise.withResolvers<GraphReferences>();
+    const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a", { main: true });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const answer = await within(pane).findByLabelText("Your answer");
+      await user.click(answer);
+      await user.keyboard("The second one");
+      act(() => answer.blur());
+      if (where === "kept") {
+        await reads.leave(queryClient);
+        expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+      }
+      expect(rowIds()).toEqual(where === "kept" ? [NEXT] : ["ask-a", NEXT]);
+      const toggle = within(pane).getByRole("button", { name: "Referenced by (1)" });
+      await user.click(toggle);
+      const retry = await within(pane).findByRole("button", { name: "Retry" });
+      apiMocks.getReferences.mockReturnValue(references.promise);
+      act(() => retry.focus());
+
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      expect(retry).toHaveFocus();
+      await act(async () => {
+        references.resolve({ edges: [], node: graphNode({ id: "ask-a", kind: "ask" }) });
+        await references.promise;
+      });
+      await waitFor(() => expect(retry.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        onBody: document.activeElement === document.body,
+        onToggle: document.activeElement === toggle,
+        shown:
+          screen.getByTestId("inbox-pane") === pane &&
+          within(pane).queryByTestId("ask-ask-a") !== null,
+      }).toEqual({ onBody: false, onToggle: true, shown: true });
+    } finally {
+      unmount();
+      width();
+      reads.restore();
+    }
+  }
+);
+
 function ownAnsweredAskThread() {
   const open = inboxIssue(NEXT, "CORE-2", "Which format?");
   const settled = issueAsk({
@@ -972,9 +1034,10 @@ function ownAnsweredAskThread() {
   ];
   const sent = Promise.withResolvers<Comment>();
   const reply = answerIssueComments().mockReturnValue(sent.promise);
+  const asks: InboxRow[] = [open, settled];
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([open]),
-    mockAskReads([open, settled]),
+    mockAskReads(asks),
     mockIssueReads(),
     spyOn(api, "listMyReplies").mockImplementation(
       async (): Promise<MyRepliesResponse> => ({
@@ -990,6 +1053,14 @@ function ownAnsweredAskThread() {
   return {
     leave: async (client: QueryClient) => {
       threadRows = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+    },
+    reopen: async (client: QueryClient) => {
+      asks[1] = { ...settled, state: "open" };
       await act(async () => {
         await client.invalidateQueries();
       });
@@ -1098,6 +1169,80 @@ test("beside the list, an answered question's thread kept for a change of its re
   }
 });
 
+test("beside the list, Cancel of a change pressed from the keyboard in an answered question's thread that a written reply still keeps hands the focus to its Change answer", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const first = await screen.findByTestId("inbox-pane");
+    const reply = await within(first).findByRole("textbox", { name: "Reply" });
+    await user.click(reply);
+    await user.keyboard("Hold for review");
+    act(() => reply.blur());
+    const { pane } = await reads.change(user);
+    await reads.leave(queryClient);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    const cancel = within(pane).getByRole("button", { name: "Cancel" });
+    act(() => cancel.focus());
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(within(pane).queryByLabelText("Your answer")).toBeNull());
+    await afterFrameAndTasks();
+    expect({
+      address: address(),
+      cancel: cancel.isConnected,
+      onChangeAnswer: onChangeAnswer(),
+      reply: within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+    }).toEqual({
+      address: buildInboxPath({ item: "reply:ask-done" }),
+      cancel: false,
+      onChangeAnswer: true,
+      reply: "Hold for review",
+    });
+  } finally {
+    act(() => {
+      clearReplyDraft("ask-done", "Hold for review");
+    });
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+test("beside the list, an answered question's thread kept for the reply typed in its box, whose box another session's reopening takes away, leaves the focus on the body and scrolls nothing", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.keyboard("Raise it");
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(box).toHaveFocus();
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    await reads.reopen(queryClient);
+    expect({
+      box: box.isConnected,
+      kept: screen.getByTestId("inbox-pane") === pane,
+      onBody: document.activeElement === document.body,
+      scrolls,
+    }).toEqual({ box: false, kept: true, onBody: true, scrolls: [] });
+  } finally {
+    stopWatching();
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
 test("beside the list, the reader's own Dismiss from the column's head takes an answered question's thread out while a change of its recorded answer is open, and the next row is selected", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1190,6 +1335,59 @@ test("beside the list, a thread whose Send Dispatch refuses in the commit of the
     reads.restore();
   }
 });
+
+test.each(["listed", "kept"] as const)(
+  "beside the list, Discard draft of a stopped Send pressed from the keyboard in a comment thread %s in the column hands the focus to the thread box's field",
+  async (where) => {
+    const user = userEvent.setup();
+    const width = widenToReadingPane();
+    const reads = threadAboveAsk();
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    await stopSend(
+      client,
+      threadSendKey("comment-1"),
+      sentRequest("Raise it", {
+        actor: { id: "bob", kind: "user" },
+        excerpt: "",
+        id: "comment-1",
+        parentKind: "comment",
+      }),
+      [reads.createComment]
+    );
+    const { unmount } = renderInbox(buildInboxPath({ item: THREAD }), { client });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const discard = await within(pane).findByRole("button", { name: "Discard draft" });
+      expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+      if (where === "kept") {
+        await reads.leave(client);
+        expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+      }
+      expect(rowIds()).toEqual(where === "kept" ? [NEXT] : [THREAD, NEXT]);
+      act(() => discard.focus());
+
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(discard.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      const field = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      expect({
+        draft: field.value,
+        refusal: within(pane).queryByRole("alert") !== null,
+        shown: screen.getByTestId("inbox-pane") === pane,
+      }).toEqual({ draft: "", refusal: false, shown: true });
+      expect({
+        onBody: document.activeElement === document.body,
+        onField: document.activeElement === field,
+      }).toEqual({ onBody: false, onField: true });
+    } finally {
+      unmount();
+      width();
+      reads.restore();
+    }
+  }
+);
 
 function askRefusalKept(pane: HTMLElement): void {
   expect(rowIds()).toEqual([NEXT]);

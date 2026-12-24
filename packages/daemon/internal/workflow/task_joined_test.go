@@ -51,17 +51,6 @@ func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	}
 }
 
-// The end of a join is a fact that starts the step that waits for it: task d, `implementer`, needs
-// c, which is done, and runs at its first step, which waits for its join. The end of the join of c
-// into d's branch, which GitHub refused as a conflict, writes c as d's join conflict and that its
-// join branch did not merge, ends d's wait and starts d's step in the same transaction: its start
-// is counted and queued once, for d's agent. A fact of an earlier generation, and one of a join
-// onto another branch or from other needs (a row a stop and a later version of d left behind, which
-// the start again replaced with a row of its own), change nothing; so do the same fact again and
-// the end of another row of the same join, since d's step waits for nothing then.
-//
-// The fault it catches is a join that ends and starts nothing, so its task waits for ever (its
-// control: the handler without its start: no start is queued, and the test fails).
 func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -123,11 +112,6 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 	}
 }
 
-// Where the agent of the step whose join ends runs a step of another task, the step waits for its
-// agent instead: task m runs its step of agent k, and d's step, of agent k too, waits for its join.
-// The end of d's join writes its conflicts and moves its wait to its agent: no start of d's step is
-// counted or queued. Task z, needing d and m and not started, is the plan's one task that no task
-// needs, as intake requires (record.HoldPlanSinks).
 func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -171,20 +155,6 @@ func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply f
 	return root, wait
 }
 
-// The start of the task whose start its issue's wait on open Dispatch children holds, the wait's
-// owner, waits for the return out of awaiting_children, and the join of a task the wait does not
-// hold runs as it would with no child open: a plan of several tasks has its starts held by no
-// unbound child (unboundChildrenHold), and no task inherits the owner's wait
-// (record.StartHeldByChildren). Version 2 adds f beside the owner a:
-//
-//   - an unrelated task joins and starts while the child is open: f's step waits for its join, the
-//     join is queued (task_branch), and its end starts f's implementer once, while the child is
-//     still open and a's reviewer starts nothing;
-//   - the owner's start waits for the return: once the child is done, the return starts a's
-//     reviewer once, and neither queues f's join again nor starts f a second time.
-//
-// The fault it catches is a blanket gate of an unbound child over a plan of several tasks,
-// under which f's start is held and its join never queued while the child is open.
 func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -224,22 +194,6 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 	})
 }
 
-// A move that opens a generation clears the wait on open children with its owner, so the plan
-// carried to the new generation holds no held start and every task of it joins as it would with no
-// child open: version 2 adds f beside the owner a, whose join is queued at generation 1 and has
-// not ended, and the re-admission of the issue clears the wait and carries its run to generation 2
-// (record.Store.CarryPlan). The settle of that fact has the workflow core join its carried waits
-// (joinCarried), which queues f's join at generation 2:
-//
-//   - an unrelated task at a new generation joins and starts while the child is open: the end of
-//     that join starts f's implementer once, the child still open, and a at generation 2 stands at
-//     its own reviewer's step under no wait;
-//   - no wait carries to the new generation: the return out of awaiting_children finds no wait,
-//     starts no reviewer of a, and starts f no second time.
-//
-// The faults it catches: a blanket gate of an unbound child, under which f's join is never queued
-// at generation 2, and a generation advance that carries the wait to a's same-named task,
-// under which a stands in awaiting_children at generation 2.
 func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -29,8 +29,6 @@ type approvalRequestAsk struct {
 	Version int `json:"version"`
 }
 
-// One request covers a spec and its issue's Verification document: one Inbox card names both at
-// their current versions, and the human's one answer records an approved review on each.
 func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -88,8 +86,6 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	}
 }
 
-// Without the flag the request names the spec alone and writes nothing on the Verification
-// document, as it always has.
 func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -119,7 +115,6 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	}
 }
 
-// An issue with no Verification document has nothing to name beside its spec.
 func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -137,10 +132,6 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *
 	}
 }
 
-// include_verification asks for the issue's spec and its Verification document together, so it
-// is refused on any other document. On the Verification document itself it would name that
-// document twice, and the human's one answer would write two reviews and two artifact.approved
-// events on it.
 func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -175,8 +166,6 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 	}
 }
 
-// A new settled version of either document moves the one request, as a new spec version moves a
-// request on the spec alone: the card names the new version and waits on the agent again.
 func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# BrowserRows' seed-phase script for CI run 50040966273, kept as written: the reference e2e/tools/lane-cost.ts --requests ports (seed phase, seed calls, duplicate seed groups).
 """Per spec: the time each row spends before its first navigation (after Before Hooks), which is
 where the API seeding runs, the share of rows whose seed (the server routes its own Node process
 called, with counts) and first navigation match another row's in the same spec and project, and

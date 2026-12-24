@@ -36,12 +36,6 @@ func upgradedPair(t *testing.T) (served, client *gws.Conn) {
 	return served, client
 }
 
-// A read deadline renewed after its timer has already ended the reads replaces the deadline that
-// timer set on the connection, as a SetReadDeadline replaces an expired one. A pong already in the
-// read buffer when the deadline falls due renews it before the next network read (the pong
-// handler's awaitPong), and that read must then wait for the page, not time out on the deadline the
-// pong replaced. The socket's clock is a fake the test moves: the move to the deadline returns once
-// the timer's function has ended the reads, so the renewal comes after it, as in that race.
 func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) {
 	t.Parallel()
 	served, client := upgradedPair(t)

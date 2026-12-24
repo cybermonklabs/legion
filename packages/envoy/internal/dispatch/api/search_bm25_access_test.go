@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestBM25ReadRejectsPrivateCandidates checks the read itself, before its page joins candidates.
-// Removing the owner filter must expose each private kind in the body and newest lists and both
-// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm.
 func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -82,8 +79,6 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 	}
 }
 
-// Private candidates must not use places in a ranked or newest list before access is checked.
-// The unfiltered control fills that list with a private crowd and loses OPEN's comment.
 func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -139,8 +134,6 @@ func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccess
 	}
 }
 
-// TestBM25NamedKeyChecksAccess exercises the named-key branch without a read candidate. Its
-// control removes that branch's access predicate and must expose the private issue.
 // If this test fails because it is brittle, delete it.
 func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	t.Parallel()

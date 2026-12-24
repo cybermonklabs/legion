@@ -68,7 +68,6 @@ func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervi
 	return stored
 }
 
-// The agent's tool step is stored with U+FFFD where its tool name and its call id held a NUL.
 func TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -95,8 +94,6 @@ func TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID(t *testing
 	}
 }
 
-// A start the runtime refused with a NUL and a lone 0xff in its text is stored with U+FFFD for
-// each, as the claim's last start failure and in the failure its spent budget wrote.
 func TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -114,9 +111,6 @@ func TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t
 	}
 }
 
-// A start refusal of a megabyte, as a relayed command's whole stderr is, is stored as the bounded
-// far-side text: its first words, U+FFFD for its NUL and its lone 0xff, cut to 2048 runes ending
-// with an ellipsis.
 func TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -155,9 +149,6 @@ func listedClaim(t *testing.T, h *harness, token claim.Token) OperatorClaim {
 	return OperatorClaim{}
 }
 
-// A leak-check cause the launcher wrote with a NUL and a URL that carries a token is held by the
-// claim as the store holds it: the operator's listing, which reads the machine's claim, answers
-// the stored cause, with U+FFFD for the NUL and the URL without its query, before any restart.
 func TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -177,8 +168,6 @@ func TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testi
 	}
 }
 
-// A death whose runtime account holds a NUL and a lone 0xff is stored with U+FFFD for each as the
-// claim's last death cause, and the death's own write of the claim is taken.
 func TestADeathDetailWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -217,10 +206,6 @@ func phaseFinishedSummaries(t *testing.T, h *harness, issue string, role claim.R
 	return summaries
 }
 
-// The completion of a summary that holds a NUL, applied below the API as the completion route
-// applies it (applyCompletion: the workflow core's runner, then the engine, on the harness's pool),
-// is taken with no error: the tester's phase row and the phase-finished notice it queues for the
-// architect hold the summary with U+FFFD.
 func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
@@ -250,12 +235,6 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	}
 }
 
-// The operator's delivery of a task that holds a NUL reaches the agent as the task is stored. The
-// stored delivery reads U+FFFD where the request had the NUL, and a restart reads that copy back,
-// so the operator's listing and the prompt the agent is sent before any restart read it too; the
-// deliver route answers a body holding a NUL with its decoder's 400, so the same delivery is handed
-// to the claim's machine below the API. A claim that keeps the request's own text hands the agent,
-// and the operator's listing, a NUL the store never shows.
 func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -297,9 +276,6 @@ func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	}
 }
 
-// A refused turn's message, the provider's words with a NUL and a URL that carries a token, is
-// held in the claim's window of turn outcomes as the store holds it: U+FFFD for the NUL and the
-// URL without its query, so the refusal a retry's log line names is the stored one.
 func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -329,9 +305,6 @@ func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *
 	}
 }
 
-// An update round's reasons, which quote what the runtime read of the pod, and the head the
-// worker answered it with are held by the claim as the store holds them, U+FFFD for each NUL:
-// the operator's listing answers the stored head, and the claim holds the stored reasons.
 func TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

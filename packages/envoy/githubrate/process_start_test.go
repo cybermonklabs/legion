@@ -12,10 +12,6 @@ import (
 
 const processStartChild = "GITHUBRATE_PROCESS_START_CHILD"
 
-// Two processes with one host name write their lines with different process_started_at values,
-// each inside that process's own life, and every line of one process, a conflict line too, names
-// the same start. So a reader splits one host name's own counts into runs by (process,
-// process_started_at), and never reads a restarted process as the one before it.
 func TestEachProcessNamesItsStart(t *testing.T) {
 	if os.Getenv(processStartChild) == "1" {
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))

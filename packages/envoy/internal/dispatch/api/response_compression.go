@@ -31,10 +31,6 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// AcceptsEncoding reads an Accept-Encoding header and reports whether the caller takes coding:
-// coding named with any weight above zero, or `*` with one where coding is not named.
-// `coding;q=0` is a refusal and outranks a `*` beside it (RFC 9110 §12.5.3). This layer asks it
-// for gzip, and the static handler for br and gzip (routes.serveAsset).
 func AcceptsEncoding(header, coding string) bool {
 	if header == "" {
 		return false
@@ -168,8 +164,6 @@ func (w *typedWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Write names the type for a handler that writes a body without a status of its own, which
-// net/http answers 200 for.
 func (w *typedWriter) Write(body []byte) (int, error) {
 	if !w.wrote {
 		w.wrote = true
@@ -180,10 +174,6 @@ func (w *typedWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom, Flush and Hijack are forwarded so wrapping costs a handler none of the interfaces
-// net/http's own writer offers it: the event stream flushes, an upgrade hijacks, and a file's
-// bytes are copied with ReadFrom. Each names the media type first, since each can be the moment
-// the answer's head goes out.
 func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.wrote {
 		w.wrote = true
@@ -231,8 +221,6 @@ func (w *compressingWriter) WriteHeader(status int) {
 	}
 }
 
-// Write holds the answer's first bytes until they are worth compressing. A body that arrives in
-// one piece, as json.Encoder writes it, is never copied into the held buffer at all.
 func (w *compressingWriter) Write(body []byte) (int, error) {
 	if w.settled {
 		return w.pass(body, false)
@@ -250,8 +238,6 @@ func (w *compressingWriter) Write(body []byte) (int, error) {
 	return len(body), nil
 }
 
-// ReadFrom keeps the server's own copy (sendfile, and its buffer reuse) for an answer that is not
-// compressed, so an artifact download still streams as it did (accesslog.recorder.ReadFrom).
 func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.settled && compressibleAnswer(w.Header()) {
 		return io.Copy(writeOnly{w}, body)
@@ -270,8 +256,6 @@ func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 
 type writeOnly struct{ io.Writer }
 
-// Flush sends what the answer has so far, which makes the choice if it is still open: a handler
-// that flushes has bytes it wants on the wire now, and below the threshold they go as they are.
 func (w *compressingWriter) Flush() {
 	if !w.settled {
 		_, _ = w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum)
@@ -284,9 +268,6 @@ func (w *compressingWriter) Flush() {
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-// Hijack hands over the connection for a handler that writes its own answer on it, the websocket
-// upgrade. Nothing of such an answer is compressed, and whatever the handler held before taking
-// the connection goes out as it was written.
 func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := w.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -299,8 +280,6 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
-// connection's deadlines reaches it through this wrapper (accesslog.recorder.Unwrap).
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *compressingWriter) finish() {

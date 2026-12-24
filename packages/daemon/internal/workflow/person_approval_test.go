@@ -22,15 +22,6 @@ func reviewerCompletesAt(commit string) intake.HandoffComplete {
 		Summary: "reviewed", Commit: commit, HandoffRecord: "review-1", HandoffVersion: 1}
 }
 
-// A person's approval ends the review round only once the reviewer has completed the round at the
-// approved head. An agent can submit an approval on a person's account, and it reads as the
-// person's: had it ended the round before the reviewer completed, a head the reviewer never
-// approved would go on to accepting, or to the retro and the merge where no acceptance step
-// follows. So the approval waits in reviewing, and neither a clean read of the head by GitHub nor
-// the pull request's merge ends the round. The reviewer's own review that follows is the newest
-// deciding one, so it decides the round: its request for changes sends the work back, and its
-// approval ends the round with no completion. The reviewer's completion at the approved head with
-// no review of its own ends the round on the person's approval.
 func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -76,12 +67,6 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 	}
 }
 
-// A completion counts for a person's approval only where it names the approved head: the reviewer
-// read head A, a push moved the pull request to B, and a person approved B. The reviewer's own
-// review of A is set aside, since its footer names a head the pull request has left, and a
-// completion at A, or at no head, says the reviewer never read B. So the round stays in reviewing,
-// stuck on code the reviewer has not read, and the architect is told once, with both heads. The
-// reviewer's own approval of B then ends the round.
 func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -122,10 +107,6 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	}
 }
 
-// A person's approval that comes after the reviewer completed at the approved head ends the round
-// at once. One of a head GitHub answers `behind` for, with the head's own checks not concluded,
-// tells nobody before the completion, and the completion leaves it waiting on GitHub as any
-// approval of that head waits.
 func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)

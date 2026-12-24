@@ -328,6 +328,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.
@@ -386,11 +387,11 @@ def tree_checks_targets():
         ],
     )
 
-    # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
-    # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
-    # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
-    # is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the names census
-    # and the editor import check are targets of //packages/dispatch.
+    # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The test
+    # inventory asks Bazel about the tree, which a Bazel test cannot do, and the image trigger check
+    # walks the whole tree: neither is a target, and .github/scripts/graph-checks.sh runs both. The
+    # Gazelle diff is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the
+    # names census and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
@@ -480,9 +481,18 @@ def tree_checks_targets():
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
-        src = "check-biome-tree.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "LEGION_BASE_SHA",
+            ".github/scripts/check-biome-tree.sh",
+            "--design",
+        ],
         checkout = True,
         data = ["//:tree"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "resources:memory:3500",
@@ -655,7 +665,7 @@ def tree_checks_targets():
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
-            "//packages/envoy:.golangci-boundaries.yml",
+            "//packages/envoy/cmd/dispatch-modules:dependency-order.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.

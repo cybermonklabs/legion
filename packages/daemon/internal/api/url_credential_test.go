@@ -18,11 +18,6 @@ const urlCredentialToken = "plantedUrlCredential7q"
 
 const urlCredentialUserinfo = "user:" + urlCredentialToken
 
-// A death's runtime account is a pod's events and the last lines of its log, and a log line can
-// name a URL with a token in its query or its userinfo. The claim keeps the account as its last
-// death cause, every other word of it and its last line included, with neither credential: the
-// stored claim, the claim's view as the state serves it (ClaimViewOf), and the ended work the
-// claim carries into its next process's prompt hold no part of the token.
 func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -74,11 +69,6 @@ func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 	}
 }
 
-// An error answer can quote the error a far side's read met, and that error names the URL it
-// asked: a Dispatch transport error names dispatch_url with its user name, a GitHub one the
-// redirect it followed with its query. Both refusal shapes (writeFailure's coded one and refuse's
-// sentence-only one) answer the message with every URL's host and path and every other word kept,
-// and no part of the credential.
 func TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage(t *testing.T) {
 	t.Parallel()
 	const message = `Dispatch did not answer the read of handoff record H-7 (Get "https://x/y?token=` + urlCredentialToken + `": EOF), ` +

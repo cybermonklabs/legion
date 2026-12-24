@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestPastTimeSearchAppliesTheConversationFilesOwnerRule runs the actual historical
-// keyword statement over legacy posts of a conversation file. Their owner is the
-// session, not HOME: even a restricted member of HOME must not read them.
 func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

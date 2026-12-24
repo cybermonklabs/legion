@@ -125,12 +125,6 @@ func issueChildrenRows(t *testing.T, database *store.Store, statement, key strin
 	return read
 }
 
-// The children statement answers, row for row and in the same order, what main's statement
-// answered over the same issues: the same subtree counts, the same newest updated_at and the
-// same external links. A leaf with no descendant is read as well as a branch with a subtree,
-// because the walk now carries the columns the rollup counts. The needs and the claim this
-// statement adds are the three columns past main's seven, the needs array and the claim's two,
-// which the issue read's own test checks.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
@@ -145,8 +139,6 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The walk must use the parent index without reading a walked child again by key. The one
-// issues_pkey lookup permitted here is for a blocker named by an issue_links target.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
@@ -195,11 +187,6 @@ func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {
 	}
 }
 
-// Each child of the issue read carries what it waits on and who holds it: the child waiting on
-// two issues answers their keys sorted as `needs` and no claim, the claimed child answers the
-// claim and no `needs`, and both answers are what that child's own issue read gives — the
-// elements of its `blocked_by` and its `claim` — so the page reads a child as it reads an issue.
-// A child with nothing to say for either leaves the field out rather than sending it empty.
 func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)

@@ -62,19 +62,14 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	return state, claims, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
 
-// ObservedState answers the empty state for the observed view: `legion state` reads the whole
-// state.
 func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
 	project, err := legionclaim.ProjectToken(slotsProject)
 	if err != nil {
@@ -110,27 +105,6 @@ func slotsLineMinute(at *time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04Z")
 }
 
-// The slots reading is the same through every surface that reads it: one project's records, a tick
-// applied to them through the daemon's own handler chain (intake.ApplyFact over admit.Handlers),
-// and then the state the daemon's own projection reads of the same records, served by the real
-// state route. The text line `legion state` prints, the `admission.slots` of `legion state
-// --json` and the `slots` of the tick notice the tick queued give the same number and the same
-// oldest time for each of the five states, for both readings of started work without a slot, and
-// for the holders below the first issue that waits for one, and the same number of P0 holders,
-// which is also the `admission.p0Holders` of the state; and the JSON gives the numbers worked out
-// by hand from the records below.
-//
-// The records, at 2026-11-16T09:00Z under a cap of four, six slots held, four of them counted by
-// the cap: ACME-1 at work, its implementer in a turn for fifty minutes; ACME-2 held from
-// implementing; ACME-3 waiting on a person's answer to an ask for two hours; ACME-4 resting, its
-// implementer's last turn ended twenty minutes ago. Two more holders start outside the cap,
-// ACME-8 at work, P0 by the priority Dispatch resolves for it from another issue, and ACME-9
-// resting, P0 by its own priority, so the slots in use stand above the cap and two of them are
-// P0. In the line: ACME-7, released for a wait 150 minutes ago and still waiting on a link, so it
-// is in reading (b) and holds nothing back; ACME-6, released for a wait 100 minutes ago whose
-// link has finished, so it is in both readings and is the first issue that waits for a slot; and
-// ACME-5, a root waiting for its tree to be opened. ACME-6 ranks below ACME-1 and above the
-// other three holders the cap counts, and below the two P0 holders, which the line places first.
 func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -69,8 +69,6 @@ var famWholeSetState = &famWholeSetSeedState{}
 var famWholeSetStateMu sync.Mutex
 
 func init() {
-	// Its delivery settings write checks the deploy repository through the App before it writes
-	// (PUT /api/v1/settings/delivery).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famWholeSetSeed", App: true, Seed: famWholeSetSeedOnWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "whole-set",
@@ -348,8 +346,6 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 
 	t.Run("delivery-settings", func(t *testing.T) {
-		// PUT /settings/delivery calls GitHub.CheckSource, so run this subtest on a short-lived
-		// App-enabled process on the upgraded DB and stop it before the next subtest.
 		started := time.Now()
 		deliveryStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-ws-delivery", h.Inputs.Head, h.Rig, identifierStackOptions{
 			DatabaseURL: stack.DatabaseURL,

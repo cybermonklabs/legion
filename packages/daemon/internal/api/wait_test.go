@@ -121,9 +121,6 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}
 }
 
-// A wake time under a minute after the declaration is taken, and so is one that had passed by the
-// declaration: each is recorded on the worker's run with the wake time it names, and its timer is
-// due at that time, or at the declaration where the time had passed, so that its time comes at once.
 func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -198,8 +195,6 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
-// A wait id is matched whole, whatever it holds, a slash among it: news of the id's part before its
-// slash, or of the id and more, ends nothing, and news of the whole id ends exactly that wait.
 func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
 	t.Parallel()
 	h, _, worker := newWaitWorker(t)
@@ -241,13 +236,6 @@ func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
 	}
 }
 
-// An update ask reaches a waiting worker under the key the daemon publishes it with
-// (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
-// holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
-// either form, and the route answers that it was the claim's own update ask without applying news:
-// the declared wait stays open on its stored run and in the owed answer. The forwarded key of
-// another claim, the role's second agent on the issue, is no update ask of this claim: the report
-// takes the ordinary news path, which ends the wait and answers no update ask.
 func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
 	t.Parallel()
 	h, _, worker := newWaitWorker(t)
@@ -367,10 +355,6 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	}
 }
 
-// A worker that declares a wait in the turn of a task of no entry, such as the task a wait's time
-// sends, still works the entry its role last served, and the declaration records that entry beside
-// the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
-// hand the worker no new work, and neither ends the wait.
 func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
@@ -421,11 +405,6 @@ func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 	standing("the level resume of the entry the role serves")
 }
 
-// A worker that declares a wait while the daemon has queued its claim a task of a newer entry
-// still works the entry its role last served: the claim was given the newer entry
-// (supervise.Claim.GivenEntry), but no turn of the worker confirmed it. The declaration takes the
-// served entry, so the send of the queued task is new work, which ends the wait rather than being
-// held by it as a repeat of the work the declaration took.
 func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
@@ -475,9 +454,6 @@ func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *t
 	}
 }
 
-// Each refusal of a wait route that no workflow judges writes one log line, which names the route,
-// the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
-// refusal of a declaration it judges itself.
 func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 	t.Parallel()
 	h, _, worker := newWaitWorker(t)
@@ -544,13 +520,6 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id strin
 	}
 }
 
-// A merger in merging whose merge waits on a hold it cannot move, such as the merge window,
-// declares its wait, and the wait is recorded on the run the merger works: the merge run of the
-// task that merges, which is the claim's stored run (record.Store.RunOfClaim) as a step's run is
-// its worker's. The owed answer, which the plugin reads before it sends a reminder, carries that
-// wait. The issue and its task stand unheld in merging with the pull request open, so the merger
-// owes its merge before and after the declaration: the hold is the wait's text, not a hold the
-// daemon records.
 func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Both restore routes refuse every restore 409 RESTORE_NOT_AVAILABLE and write nothing: the
-// restore of a document a database holds marked deleted, whose mark, count, asks and events stay
-// as they were, and the restore of a live document. What a restore names that is no document is
-// answered first, as it always was: an id Dispatch does not hold 404 ARTIFACT_NOT_FOUND, and a
-// picture 400 ARTIFACT_KIND_MISMATCH.
 func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -98,10 +93,6 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 	requireNoDeletionRow(t, database, live.ID)
 }
 
-// The by-id text read answers a document Dispatch does not hold 404 ARTIFACT_TEXT_NOT_FOUND - an id
-// no document ever had, a document a removal took, and a short id no document carries - and a live
-// document's text as it always did. The read of a document's text by its owner and slug keeps 404
-// ARTIFACT_NOT_FOUND, which the first upload of a name reads.
 func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -143,13 +134,6 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	}
 }
 
-// A removal that commits after the by-id text read has read the document but before it reads the
-// document's count of deletes leaves that second read with no row (pgx.ErrNoRows). The by-id read
-// answers it 404 ARTIFACT_TEXT_NOT_FOUND with the words that the browser's saved edits are kept, as
-// it answers a document it never found, and not 404 NOT_FOUND (textNotFound, which only
-// getArtifactTextByID applies; the read by owner and slug maps no error, and its 404
-// ARTIFACT_NOT_FOUND is TestByIdTextOfAMissingDocumentAnswersTextNotFound's). An error that is no
-// missing row stays what it was.
 // If this test fails because it is brittle, delete it.
 func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
@@ -169,11 +153,6 @@ func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) 
 	}
 }
 
-// A restore is a lookup and holds no write path: it reads the document's row and answers, and
-// takes no owner's lock. While another transaction holds the issue's owner lock, a restore of
-// the issue's document, at /api/v1 and at /api/v2, still answers 409 RESTORE_NOT_AVAILABLE, and an
-// id Dispatch does not hold 404 ARTIFACT_NOT_FOUND. The control is a write that does take that
-// lock, the removal of an untouched document of the same issue, which waits until the lock goes.
 func TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

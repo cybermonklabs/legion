@@ -146,8 +146,6 @@ func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
 	return inv
 }
 
-// readIdentifierInventory is loadIdentifierInventory with the SHA-256 of the bytes it decoded,
-// which a run's shard record carries so the union can require one inventory of every shard.
 func readIdentifierInventory(t *testing.T) (identifierInventoryFile, string) {
 	t.Helper()
 	path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
@@ -165,10 +163,6 @@ func readIdentifierInventory(t *testing.T) (identifierInventoryFile, string) {
 	sum := sha256.Sum256(data)
 	return inv, hex.EncodeToString(sum[:])
 }
-
-// Entry builders and subtest families are registered from the other
-// identifier_refusals_*_e2e_test.go files through init(), so one file per inventory row or family
-// owns its requests.
 
 type identifierEntryKey struct {
 	Method  string
@@ -205,97 +199,42 @@ type identifierBuiltRequest struct {
 	HeadVolatileTimestamps []string
 	R4Permissions          []identifierR4Permission
 	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
-	// RecipientSeeds is what the builder's seeds give B's recipient selection for this request: the
-	// events B's answer names and each stored value the selection reads (identifierRecipientSeeds),
-	// from which refusal-build predicts WB-1's value for a route whose class has items. Nil where
-	// the builder fills none.
-	RecipientSeeds *identifierRecipientSeeds
-	// RewriteRun is, on a request that starts an ask's rewrite, the run the case's model stand-in
-	// scripts, which refusal-build gives WB-52's ask_rewrites rule (identifierWToBFixture.RewriteRun).
-	RewriteRun        *identifierWToBRewriteRun
-	AfterWarningWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
-	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
-	// AfterWarningWrite runs on W's answer in warning-build.
-	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
-	// AfterComparison binds the generated values of one comparison's two answers to each side's own
-	// rows. It runs on B and H, and under a soft handle (identifierRunSoftly) on W and B, and on W
-	// and H where AfterWToHComparison is nil, so a check that fails leaves values unbound rather than
-	// failing the case.
-	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
-	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
-	// Renew registers again, on the stack that serves the request, a session of the case's own that
-	// the request acts as, once the stack has renewed its fixture sessions and before the request's
-	// window opens (sendBuiltWitnessed), so that session reads live at the request on every build. A
-	// caller that opens a window of its own before the send gives none: it would write inside it.
-	Renew func(t *testing.T)
-	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
-	// case, at that request (identifierExchangeHook).
-	ExchangeHook identifierExchangeHook
-	// ReadTables are tables whose rows the request's capture reads for the W-to-B list's builders
-	// (identifierRequestEffectDelta.AfterRows) without adding them to its compared set: one the set
-	// names anyway is compared as the set's, and no comparison sees any other, which the table guard
-	// holds unchanged across the window by its fingerprint, as every table outside the set.
-	ReadTables []string
-	// WindowBound is the span bound the case names for the window of the request's capture, where
-	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
-	WindowBound      time.Duration
-	inventoryEffects *identifierRequestEffectDelta
-	// FreshBrokerToken, where set, is the broker token a credBrokerPerson request presents in place
-	// of the rig's (identifierSharedRig.freshBrokerPersonToken): one no Dispatch process answered
-	// before the request's window, so its capture waits out no earlier introspection, and the
-	// window must hold the introspection of this token or the case fails (identifierFreshBrokerAnswer).
-	FreshBrokerToken string
-	// UnprotectedLoneCR is why a lone-CR value the request sends in an identifier carries no side
-	// token, with where its family proves that reason; the shared send path's check then leaves the
-	// request out (identifierSharedRig.noteLoneCRSend).
-	UnprotectedLoneCR string
-	// priorState, where set, receives the before snapshot of the request's inventory capture where
-	// the capture read one, which mixed-build holds to the other database's (famMiscPriorStateDiffs).
-	priorState *identifierEffectSnapshot
-	// writerTerms, where set, receives the mark of the related checks deferred on the request's
-	// database, read while the request's capture holds the sweep, for the writer window that closes
-	// after it (famMiscWriterLog.recordClosed).
-	writerTerms *identifierWriterTerms
-	// SettleIdentity, on a request whose statement count a comparison binds exactly, settles the
-	// identity reads its credential costs (identifierIdentityRead): where the identity cache keeps
-	// that credential, the send first waits out the cache's bound since the stack's last request
-	// presenting it, and reads a personal token's last use before and after the exchange.
-	SettleIdentity bool
+	RecipientSeeds         *identifierRecipientSeeds
+	RewriteRun             *identifierWToBRewriteRun
+	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	AfterBaseWrite         func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	AfterComparison        func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
+	AfterWToHComparison    func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	Renew                  func(t *testing.T)
+	ExchangeHook           identifierExchangeHook
+	ReadTables             []string
+	WindowBound            time.Duration
+	inventoryEffects       *identifierRequestEffectDelta
+	FreshBrokerToken       string
+	UnprotectedLoneCR      string
+	priorState             *identifierEffectSnapshot
+	writerTerms            *identifierWriterTerms
+	SettleIdentity         bool
 }
 
-// identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
 type identifierExchangeMoment string
 
 const (
-	// identifierBeforeExchange is just before the request is written.
 	identifierBeforeExchange identifierExchangeMoment = "before"
-	// identifierAfterExchange is right after the request's whole answer is read.
-	identifierAfterExchange identifierExchangeMoment = "after"
+	identifierAfterExchange  identifierExchangeMoment = "after"
 )
 
-// identifierExchangePoint is one call of a request's exchange hook: the stack that serves the
-// request, the method it is sent with (GET for a HEAD's paired GET) and the moment.
 type identifierExchangePoint struct {
 	Stack  *identifierRoleStack
 	Method string
 	Moment identifierExchangeMoment
 }
 
-// identifierExchangeHook reads, on the stack that serves a request, a source the case binds a
-// value of the answer to, at the request itself: a read when the comparison runs finds what the
-// stack's later requests wrote there (a pin, a singleton's updated_at, a token's last_used_at).
-// sendBuiltWitnessed calls Read on that stack before and after every request it sends, warning-build's
-// W, refusal-build's B and H and each HEAD's paired GET, and keeps what it answers on that stack
-// under Key (identifierRoleStack.exchangeReads), where the case's binder reads each side's from its
-// own stack in AfterComparison. A Read only reads: it runs inside the request's capture window.
 type identifierExchangeHook struct {
-	// Key names the case's reads on each stack. Every build of a case shares it (the case's Seq),
-	// so the W-to-B binder, which runs with B's request, finds W's reads under it on W's stack.
 	Key  string
 	Read func(ctx context.Context, at identifierExchangePoint) (any, error)
 }
 
-// identifierExchangeRead is what one call of a request's exchange hook answered.
 type identifierExchangeRead struct {
 	Method string
 	Moment identifierExchangeMoment
@@ -303,12 +242,8 @@ type identifierExchangeRead struct {
 	Err    error
 }
 
-// identifierExchangeReads is each read one key's exchange hook made on one stack, in the order made.
 type identifierExchangeReads []identifierExchangeRead
 
-// value is what the last read at moment of an exchange sent with method answered, and whether it
-// answered one: a binder that finds none leaves its value unbound. A binder that binds a HEAD's
-// paired GET reads method GET.
 func (r identifierExchangeReads) value(method string, moment identifierExchangeMoment) (any, bool) {
 	for i := len(r) - 1; i >= 0; i-- {
 		if read := r[i]; strings.EqualFold(read.Method, method) && read.Moment == moment {
@@ -344,10 +279,6 @@ type identifierFamilyHook struct {
 
 type identifierWarningSeedHook struct {
 	Name string
-	// App is whether a request of the seeder reaches a route that reads GitHub through the GitHub
-	// App: the legacy seeding runs it on a W process with the App, inside that process's
-	// rate-reading window, and every other seeder on a W process without it, as B and H read the
-	// migrated database (seedWarningOnce).
 	App  bool
 	Seed func(t *testing.T, w *identifierRoleStack)
 }
@@ -355,11 +286,9 @@ type identifierWarningSeedHook struct {
 type identifierStackEnvContributor func(t *testing.T, role string, env map[string]string)
 
 type identifierStackOptions struct {
-	DatabaseURL string
-	GitHub      bool
-	DisableNATS bool
-	// inventoryPhase names the boot in the difference inventory when it is not a fresh start
-	// (a newer build migrating an older build's database).
+	DatabaseURL    string
+	GitHub         bool
+	DisableNATS    bool
 	inventoryPhase string
 }
 
@@ -429,9 +358,6 @@ func registerIdentifierGitHubEntries(ids ...string) {
 	}
 }
 
-// registerIdentifierOwnStackEntries names entries whose warning-build and refusal-build run on
-// stacks of their own, without the GitHub App (startEntryStack): an entry whose accepted forms leave
-// state a later entry's request reads on every stack it runs on, so the state ends with its stacks.
 func registerIdentifierOwnStackEntries(ids ...string) {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
@@ -475,8 +401,6 @@ func registerIdentifierStackEnv(fn identifierStackEnvContributor) {
 }
 
 func init() {
-	// Every family the check requires starts unimplemented, so inventory/every-entry-ran names
-	// a family whose file is missing instead of the run passing without it.
 	allModes := []string{idRefModeComplete, idRefModeProduction}
 	completeOnly := []string{idRefModeComplete}
 	for _, spec := range []struct {
@@ -614,7 +538,6 @@ func (c *identifierCoverageTracker) ran(u identifierShardUnit) bool {
 	return false
 }
 
-// units lists every unit the run ran, sorted. The r4 family is listed by its cases.
 func (c *identifierCoverageTracker) units() []identifierShardUnit {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -766,7 +689,6 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.Head.RehearsalImage = identifierRehearsalLoadImage(t, in.Head)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
 		in.HistoricalBaseSeed = in.Base
-		// W only writes fixtures here; in.Warning stays empty, so no case compares W.
 		in.HistoricalWarningSeed = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, "", idRefWarningTreeEnv)
 	case idRefModeComplete:
 		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
@@ -850,9 +772,7 @@ type listenerProxyCall struct {
 	Status int
 
 	Request *identifierCapturedRequest `json:"-"`
-	// Answer is the body the listener answered a send with (POST /v1/messages/send), which an R4
-	// fault proxy keeps for the sends it forwards (r4NativeFaultProxy).
-	Answer []byte `json:"-"`
+	Answer  []byte                     `json:"-"`
 }
 
 type listenerCutRule struct {
@@ -863,8 +783,6 @@ type listenerCutRule struct {
 	fired      chan struct{}
 }
 
-// identifierListenerProxy fronts a real native envoy-listener so tests count every
-// request/send and can arm a deterministic count/barrier-triggered cut after N reads.
 type identifierListenerProxy struct {
 	server         *httptest.Server
 	inventoryCalls []listenerProxyCall
@@ -873,19 +791,12 @@ type identifierListenerProxy struct {
 	totalRequests  atomic.Int64
 	sendRequests   atomic.Int64
 	cutRule        *listenerCutRule
-	// sends is each send the listener answered (POST /v1/messages/send), in order
-	// (identifierListenerSend); sendChange is closed and replaced at each, so a wait for one wakes
-	// on the send itself.
-	sends      []identifierListenerSend
-	sendChange chan struct{}
-	// holds are the send holds a case armed, by target session (HoldSends).
-	holds map[string]*identifierSendHold
-	// interestHolds are the interests-read holds a case armed, by subject (HoldInterestsUntil).
-	interestHolds map[string]*identifierInterestHold
+	sends          []identifierListenerSend
+	sendChange     chan struct{}
+	holds          map[string]*identifierSendHold
+	interestHolds  map[string]*identifierInterestHold
 }
 
-// identifierSendHold keeps each send to one session from the listener until the case that armed
-// it releases it; reached records that a send arrived while it held.
 type identifierSendHold struct {
 	release chan struct{}
 	once    sync.Once
@@ -918,7 +829,6 @@ func (lp *identifierListenerProxy) HoldSends(session string) (release func() (he
 	}
 }
 
-// heldSend is the hold armed for sends to target, nil where none is, marking that a send arrived.
 func (lp *identifierListenerProxy) heldSend(target string) *identifierSendHold {
 	lp.mu.Lock()
 	defer lp.mu.Unlock()
@@ -929,9 +839,6 @@ func (lp *identifierListenerProxy) heldSend(target string) *identifierSendHold {
 	return hold
 }
 
-// identifierInterestHold keeps each interests read of one subject from the listener until settled
-// reports its fact, polled while the read waits, or bound has passed since the read arrived;
-// reached records that a read arrived, and failed why a wait ended without the fact.
 type identifierInterestHold struct {
 	bound   time.Duration
 	settled func(context.Context) (bool, error)
@@ -968,8 +875,6 @@ func (lp *identifierListenerProxy) HoldInterestsUntil(subject string, bound time
 	}
 }
 
-// heldInterests is the hold armed for interests reads of subject, nil where none is, marking that
-// a read arrived.
 func (lp *identifierListenerProxy) heldInterests(subject string) *identifierInterestHold {
 	lp.mu.Lock()
 	defer lp.mu.Unlock()
@@ -980,8 +885,6 @@ func (lp *identifierListenerProxy) heldInterests(subject string) *identifierInte
 	return hold
 }
 
-// await waits, for the read whose context is ctx, until the hold's fact holds, recording why where
-// the read ended or the bound passed first.
 func (h *identifierInterestHold) await(ctx context.Context) {
 	deadline := time.Now().Add(h.bound)
 	for {
@@ -1120,9 +1023,6 @@ func TestIdentifierListenerProxyHoldsAnInterestsReadUntilItsFact(t *testing.T) {
 	}
 }
 
-// identifierListenerSend is a send the listener answered: the session its body targets, and the
-// status and body of the listener's answer, by which a wake it owes is judged
-// (identifierSendOwesWake).
 type identifierListenerSend struct {
 	Target string
 	Status int
@@ -1149,11 +1049,6 @@ func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierLis
 	return startIdentifierProxy(t, targetURL, false)
 }
 
-// startIdentifierBlobProxy is the proxy in front of a stack's blob stand-in. Its answers carry no
-// Date: the AWS SDK signs each call at its own clock plus the skew it measured from the Date of an
-// earlier answer (aws/middleware RecordResponseTiming), and the stand-in's Date has one-second
-// resolution, so a measured skew could date a call's X-Amz-Date up to a second before its capture
-// window. With no Date the SDK measures none, and each call is signed at Dispatch's own clock.
 func startIdentifierBlobProxy(t *testing.T, targetURL string) *identifierListenerProxy {
 	t.Helper()
 	return startIdentifierProxy(t, targetURL, true)
@@ -1175,7 +1070,6 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 	}
 	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dateless {
-			// A nil value keeps net/http from adding a Date of its own.
 			w.Header()["Date"] = nil
 		}
 		var request *identifierCapturedRequest
@@ -1286,8 +1180,7 @@ func TestIdentifierBlobProxyAnswersWithoutDate(t *testing.T) {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
-	// body, where set, keeps a copy of what the answer writes.
-	body *bytes.Buffer
+	body   *bytes.Buffer
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
@@ -1352,21 +1245,13 @@ type nativeListenerProcess struct {
 	*cmdtest.Process
 	port      int
 	binarySHA string
-	// label names the listener: envoy-listener-<label> in a failure, listener-<label> in the
-	// private store.
-	label string
-	// enforcing is whether the listener serves an enforcement build's stack
-	// (identifierEnforcingRole), and rig is the run whose protected tokens its output is scanned
-	// for (keepOutput).
+	label     string
 	enforcing bool
 	rig       *identifierSharedRig
-	// store keeps the listener's output, nil where the run keeps no private store.
-	store *identifierPrivateAnswerStore
-	// dumpSent is set once the harness has sent the listener SIGQUIT for its goroutine dump, which
-	// ends it; dump says where that dump went once dumpOnce has run (goroutineDump).
-	dumpSent atomic.Bool
-	dumpOnce sync.Once
-	dump     string
+	store     *identifierPrivateAnswerStore
+	dumpSent  atomic.Bool
+	dumpOnce  sync.Once
+	dump      string
 }
 
 func (l *nativeListenerProcess) url(path string) string {
@@ -1375,22 +1260,10 @@ func (l *nativeListenerProcess) url(path string) string {
 
 func (l *nativeListenerProcess) name() string { return "envoy-listener-" + l.label }
 
-// identifierNativeListeners is every native listener process this test process started
-// (nativeListenerProcess.start), by the address it serves on, 127.0.0.1:<port>, until it exits, or
-// until its test ends where the harness ended it for its goroutine dump: the end of a harness call
-// that fails finds there the exact process it called (identifierListenerCallFailure).
 var identifierNativeListeners sync.Map
 
-// identifierListenerDumpWait is how long a native listener has to write its goroutine dump and exit
-// once the harness has sent it SIGQUIT. The Go runtime does both at once; the bound is for a
-// process too stuck to take the signal.
 const identifierListenerDumpWait = 15 * time.Second
 
-// identifierListenerStderrHeld is whether a protected token in the output of an enforcement build's
-// native listener fails the run, as one in its Dispatch process's stderr does at its stop
-// (identifierScanStoppedStderr). A listener's output is diagnostic evidence outside the leak scan's
-// scope, so its scan's counts are logged and the output is kept in the private store, failing
-// nothing.
 const identifierListenerStderrHeld = false
 
 func startNativeListenerProcess(t *testing.T, role string, input identifierRoleInput, natsURL string, rig *identifierSharedRig, extraEnv ...string) *nativeListenerProcess {
@@ -1410,8 +1283,6 @@ func startNativeListenerProcess(t *testing.T, role string, input identifierRoleI
 		"ENVOY_OIDC_ISSUER=" + rig.issuerURL,
 		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience,
 		"ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
-		// The listener stores an absent agent's wake before acknowledging its delivery,
-		// rather than leaving that write for the production 60s retry window.
 		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s",
 		"ENVOY_CONSUMER_NAMES=fixed",
 	}, extraEnv...)
@@ -1421,9 +1292,6 @@ func startNativeListenerProcess(t *testing.T, role string, input identifierRoleI
 	return proc
 }
 
-// newNativeListenerProcess starts cmd, which serves on port, as the native listener of the stack
-// label names, a stack of input's build, whose output is scanned for rig's protected tokens and
-// kept in the run's private store (start).
 func newNativeListenerProcess(t *testing.T, label string, input identifierRoleInput, rig *identifierSharedRig, cmd *exec.Cmd, port int) *nativeListenerProcess {
 	t.Helper()
 	store, _ := identifierPrivateAnswersGlobal()
@@ -1432,13 +1300,9 @@ func newNativeListenerProcess(t *testing.T, label string, input identifierRoleIn
 	return l
 }
 
-// start starts cmd as l and records it in identifierNativeListeners. Once t ends and the process
-// has exited, it keeps the listener's whole output (keepOutput).
 func (l *nativeListenerProcess) start(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	addr := "127.0.0.1:" + strconv.Itoa(l.port)
-	// Registered before cmdtest.StartThen registers its own cleanup, so it runs after that one has
-	// ended the process, when the output is whole.
 	t.Cleanup(func() {
 		identifierNativeListeners.CompareAndDelete(addr, l)
 		if l.Process == nil {
@@ -1461,11 +1325,6 @@ func (l *nativeListenerProcess) start(t *testing.T, cmd *exec.Cmd) {
 	}
 }
 
-// keepOutput scans raw, output of the listener under label, for every token the run protected
-// (identifierStderrLeaks), logs the scan's counts, fails t on a finding only where
-// identifierListenerStderrHeld holds an enforcement build's listener to it, and keeps raw, every
-// byte as written, in the private store (identifierPrivateAnswerStore.retainStderr). It answers
-// the kept file's path, "" where the run keeps no private store.
 func (l *nativeListenerProcess) keepOutput(t testing.TB, label, raw string) (string, error) {
 	t.Helper()
 	var tokens []identifierSideTokenPair
@@ -1487,11 +1346,6 @@ func (l *nativeListenerProcess) keepOutput(t testing.TB, label, raw string) (str
 	return l.store.retainStderr(label, raw)
 }
 
-// goroutineDump sends SIGQUIT to the listener's own process, on which the Go runtime writes every
-// goroutine's stack to the listener's stderr and exits with status 2, waits up to
-// identifierListenerDumpWait for that exit, and keeps what the listener wrote after the signal
-// (keepOutput), or logs it where the run keeps no private store. It answers where the dump went.
-// The dump ends the listener, so it is taken once: every later call answers the first one's words.
 func (l *nativeListenerProcess) goroutineDump(t testing.TB) string {
 	t.Helper()
 	l.dumpOnce.Do(func() {
@@ -1524,8 +1378,6 @@ func (l *nativeListenerProcess) goroutineDump(t testing.TB) string {
 	return l.dump
 }
 
-// identifierNativeListenerAt is the native listener identifierNativeListeners holds for target's
-// address, nil for any other target.
 func identifierNativeListenerAt(target string) *nativeListenerProcess {
 	u, err := url.Parse(target)
 	if err != nil {
@@ -1536,19 +1388,13 @@ func identifierNativeListenerAt(target string) *nativeListenerProcess {
 	return l
 }
 
-// identifierTimedOut reports whether err says a call's own time ran out: the client's timeout
-// before the answer's headers or within its body, or a context's deadline.
 func identifierTimedOut(err error) bool {
 	var timeout net.Error
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
-// identifierTimeoutMarker begins the error text of a harness call that identifierTimedOut judged a
-// timeout, so a reader of the failure tells a timeout by the harness's word, never by Go's
-// wording of it, which varies with where the deadline ends the request.
 const identifierTimeoutMarker = "timed out: "
 
-// identifierCallError is err as a harness call's failure states it, marked where it is a timeout.
 func identifierCallError(err error) string {
 	if identifierTimedOut(err) {
 		return identifierTimeoutMarker + err.Error()
@@ -1556,13 +1402,6 @@ func identifierCallError(err error) string {
 	return err.Error()
 }
 
-// identifierListenerCallFailure is the failure of a harness HTTP call to a native listener that
-// failed with err, which its caller reports once: t.Fatal on the test's goroutine, t.Error off it.
-// Where err is a timeout and target is a listener this test process runs, it first takes that
-// listener's goroutine dump (goroutineDump) and then answers a failure naming the call, the
-// listener, its pid and the marked error (identifierCallError); where the harness has already
-// ended target's listener for its dump, it answers one naming that end. It answers "" for any
-// other call or error, which its caller fails as it fails any call.
 func identifierListenerCallFailure(t testing.TB, method, target string, err error) string {
 	t.Helper()
 	l := identifierNativeListenerAt(target)
@@ -1578,10 +1417,6 @@ func identifierListenerCallFailure(t testing.TB, method, target string, err erro
 	return fmt.Sprintf("%s %s: %s (pid %d) did not answer: %s; %s", method, target, l.name(), l.Cmd.Process.Pid, identifierCallError(err), dump)
 }
 
-// identifierListenerHealthReading is waitNativeListenerHealthy's last reading, which its wait
-// formats only as it gives up: the failure identifierListenerCallFailure answers for the last error,
-// with the listener's goroutine dump where that call timed out, or else the error and the
-// listener's output.
 type identifierListenerHealthReading struct {
 	t    testing.TB
 	proc *nativeListenerProcess
@@ -1624,14 +1459,9 @@ func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerPr
 	proc.binarySHA = verifyRunningProcessExecutable(t, "envoy-listener-"+role, proc.Cmd.Process.Pid, binary)
 }
 
-// identifierStandInListener starts a stand-in for a native listener under label, whose output is
-// scanned for rig's tokens and kept in store: a shell that holds the listening socket the harness
-// hands a listener and never accepts on it, so a call to it connects and is never answered. It
-// prints first, and on SIGQUIT prints a goroutine header and exits 2, as the Go runtime does.
 func identifierStandInListener(t *testing.T, label, first string, rig *identifierSharedRig, store *identifierPrivateAnswerStore) *nativeListenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
-	// The sleep closes the socket and the output it inherits, so the shell's exit closes both.
 	cmd := exec.Command("sh", "-c", `trap 'echo "goroutine 1 [stand-in]:"; exit 2' QUIT
 echo "$0"
 while :; do sleep 1 3>&- >/dev/null 2>&1 & wait $!; done`, first)
@@ -1642,9 +1472,6 @@ while :; do sleep 1 3>&- >/dev/null 2>&1 & wait $!; done`, first)
 	return l
 }
 
-// identifierFailureWitness is a TB that hands the text of each failure to failed, and of each log
-// line to logged, before it passes them on, so a control reads what a helper reported and what had
-// happened by then.
 type identifierFailureWitness struct {
 	testing.TB
 	failed, logged func(string)
@@ -1837,26 +1664,13 @@ type githubProxyCall struct {
 	BodySHA256 string `json:"body_sha256"`
 	Status     int    `json:"status"`
 
-	Request *identifierCapturedRequest `json:"-"`
-	// Answered is the token a mint's answer carried (identifierInstallationMint), which a
-	// comparison holds each call carrying a token to (identifierOrderConcurrent), and Expires the
-	// expiry that answer carried, zero where it carried none the front could read.
-	Answered string    `json:"-"`
-	Expires  time.Time `json:"-"`
-	// Granted is the installation a grant read's answer named (identifierInstallationGrant), which a
-	// comparison holds a grant read it takes out of a mint race to (identifierGrantReadOwn), 0 where
-	// the answer named none the front could read.
-	Granted int64 `json:"-"`
-	// Connection is how the call reached the front that logged it (r4ServeGitHubFront).
-	Connection identifierCallConnection `json:"-"`
+	Request    *identifierCapturedRequest `json:"-"`
+	Answered   string                     `json:"-"`
+	Expires    time.Time                  `json:"-"`
+	Granted    int64                      `json:"-"`
+	Connection identifierCallConnection   `json:"-"`
 }
 
-// identifierCallConnection is the connection a front read a call on: the client's address, the
-// call's place among the requests the front read on that connection, 1 for the first, the time the
-// front received it, and a digest of its method, target and Authorization, which a request the
-// client's transport sends again repeats. Go's transport sends a request again only on a connection
-// it reused (net/http persistConn.shouldRetryRequest), so a repeat on a later request of a
-// connection is its transport's, not its caller's.
 type identifierCallConnection struct {
 	Remote   string
 	Request  int64
@@ -1883,28 +1697,14 @@ type identifierBrokerFront struct {
 	calls          []brokerRelayCall
 
 	introspectionCalls []brokerRelayCall
-	// lastIntrospection is when the front last answered an introspection: every Dispatch process
-	// remembers a broker's answer for ciphertoken.AffirmativeCacheTTL from its answer.
-	lastIntrospection time.Time
-	// lastMetadata is when the front last relayed the broker's metadata document with 200, which
-	// every Dispatch process answers from for identifierBrokerMetadataTTL from its read.
-	lastMetadata time.Time
+	lastIntrospection  time.Time
+	lastMetadata       time.Time
 }
 
-// identifierBrokerMetadataPath is the broker's RFC 8414 metadata document, which Dispatch reads to
-// learn what the broker serves (internal/dispatch/cipher's metadataPath).
 const identifierBrokerMetadataPath = "/.well-known/oauth-authorization-server"
 
-// identifierBrokerMetadataTTL is how long a Dispatch process answers from one read of the broker's
-// metadata (internal/dispatch/cipher's metadataTTL, the same five seconds in W's build).
 const identifierBrokerMetadataTTL = 5 * time.Second
 
-// identifierBrokerCacheWait is how long a capture opening at now waits for every Dispatch process
-// to have let go of each broker answer it can still hold, so each stack asks the broker itself
-// inside its own window wherever its request reads one: the introspection the front last answered,
-// for a request that presents a broker token (identifierPresentsBrokerToken), and for every request
-// the metadata document it last relayed. Each cache counts from Dispatch's own clock reading once
-// the answer arrives, a moment after the front wrote it.
 func identifierBrokerCacheWait(now, lastIntrospection, lastMetadata time.Time, introspects bool) time.Duration {
 	const margin = 250 * time.Millisecond
 	until := lastMetadata.Add(identifierBrokerMetadataTTL + margin)
@@ -1914,9 +1714,6 @@ func identifierBrokerCacheWait(now, lastIntrospection, lastMetadata time.Time, i
 	return max(until.Sub(now), 0)
 }
 
-// awaitAnswerCaches waits out identifierBrokerCacheWait for a request that introspects or not, and
-// answers the shared wait's give-up (testwait.InHelper) where the test binary's deadline comes
-// first.
 func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) error {
 	bf.mu.Lock()
 	lastIntrospection, lastMetadata := bf.lastIntrospection, bf.lastMetadata
@@ -1926,17 +1723,10 @@ func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) error {
 	})
 }
 
-// identifierPresentsBrokerToken reports whether req presents a broker token, which Dispatch
-// introspects unless it holds the broker's answer: by its credential, or by the DPoP proof of a
-// token of its own (an approval form's), which sendBuiltWitnessed signs again.
 func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
 	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
 }
 
-// identifierPresentedBrokerToken is the broker token req goes with, as sendBuiltWitnessed sets its
-// Authorization: the one a DPoP Authorization of its own headers names (an approval form's), else
-// its fresh token, else rigToken, the rig's, for a broker credential; "" where req presents none,
-// as with an Authorization of another scheme.
 func identifierPresentedBrokerToken(req identifierBuiltRequest, rigToken string) string {
 	if auth := req.Headers.Get("Authorization"); auth != "" {
 		if token, ok := strings.CutPrefix(auth, "DPoP "); ok {
@@ -1953,11 +1743,6 @@ func identifierPresentedBrokerToken(req identifierBuiltRequest, rigToken string)
 	return ""
 }
 
-// identifierFreshBrokerAnswer is nil where the window of delta, a request's capture, holds the
-// broker's introspection of token, the fresh broker token the request presented: Dispatch, the
-// front's one caller, then asked the broker itself (ciphertoken/introspect.go sends the token as
-// the form's token field). Without it, the request was answered from a cache entry an earlier
-// window filled.
 func identifierFreshBrokerAnswer(delta *identifierRequestEffectDelta, token string) error {
 	calls := delta.Calls["broker-introspection"]
 	for _, call := range calls {
@@ -1970,13 +1755,6 @@ func identifierFreshBrokerAnswer(delta *identifierRequestEffectDelta, token stri
 	return fmt.Errorf("its broker answer came from a cache entry a prior window filled: its window holds no introspection of its own broker token %s (%d introspection(s) of other tokens)", token, len(calls))
 }
 
-// identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
-// writes: the proof a broker token presents spends a dpop_proofs row, and its verification ties the
-// session it proves to the person it names, once, in session_owners (identifierSessionTieChanges),
-// which the B-to-H comparison then compares; a personal token stamps its last use on its own row
-// (agent_tokens, or agent_read_tokens for a read token). A cookie's sign-in refresh of people is
-// left out: it happens where each side's own confirmation has lapsed, so the guard judges it on each
-// side alone (identifierJudgedViolations).
 func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 	var tables []string
 	if identifierPresentsBrokerToken(req) {
@@ -1991,12 +1769,6 @@ func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 	return tables
 }
 
-// identifierWToBEventTables is, by event type, the tables a capture reads beside those the write
-// changes: the thread's user_threads rows, the messages up to a message event's thread root, the
-// ask's ask_followers rows, an ask event's ask with its project, and a project.updated's project
-// rows of project_rank_orders and delivery_rank_project_revisions, which WB-34 binds W's rank_order
-// and WB-17 B's rank_revision to. A comment event names an ask only where it is in an ask's thread,
-// and no entry writes a comment there, so a comment type reads no asks.
 var identifierWToBEventTables = map[string][]string{
 	"comment.created":  {"user_threads", "ask_followers"},
 	"comment.answered": {"user_threads"},
@@ -2015,14 +1787,6 @@ var identifierWToBEventTables = map[string][]string{
 	"project.updated":  {"project_rank_orders", "delivery_rank_project_revisions"},
 }
 
-// identifierWToBCaptureTables is the tables of identifierWToBAfterTables a request of entry adds to
-// its read list (ReadTables), since an effect snapshot holds a table's rows only where it reads
-// that table and the compatibility list's builders bind the answer to rows the write read but did
-// not change. On a route of WB-11a or WB-14a that is every one of them (a comment's mentions and
-// deliveries, a document's reviews, versions and retirement). Elsewhere it is the tables of each
-// event type the entry's effects name (identifierWToBEventTables), and all of them for an events
-// effect that names no type, which may be any of them, an ask rewrite's ask.rewriting among them.
-// POST /api/v2/comments/{id}/deliveries alone also reads comment_mentions.
 func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	route := identifierWToBRouteKey{entry.Method, entry.Pattern}
 	if slices.Contains(identifierWB11aRoutes, route) || slices.Contains(identifierWB14aRoutes, route) {
@@ -2030,10 +1794,6 @@ func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	}
 	var tables []string
 	if route == (identifierWToBRouteKey{http.MethodPost, "/api/v2/comments/{id}/deliveries"}) {
-		// WB-15 keys the delivery's wake by the mode the comment recorded on its mention
-		// (wtobWB15DeliveryKey), which that mention's comment_mentions row alone holds; only the
-		// comment's create writes the table (api/comment_create.go:780 at B), so the delivery
-		// leaves it as read.
 		tables = []string{"comment_mentions"}
 	}
 	for _, effect := range entry.Effects {
@@ -2047,10 +1807,6 @@ func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	return tables
 }
 
-// identifierWToBCapturingBuilders is a copy of builders in which each builder adds the tables
-// identifierWToBCaptureTables names for its entry to each request's read list (ReadTables), so the
-// capture reads them for the compatibility list's builders and compares only those the request's
-// compared set names anyway.
 func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder) map[string]registeredEntryBuilder {
 	out := make(map[string]registeredEntryBuilder, len(builders))
 	for id, reg := range builders {
@@ -2125,16 +1881,15 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		}
 	}
 	for id, want := range map[string][]string{
-		"accept":   identifierWToBAfterTables,
-		"restore":  identifierWToBAfterTables,
-		"comment":  {"user_threads", "ask_followers"},
-		"answer":   {"user_threads", "ask_followers", "asks", "projects"},
-		"message":  {"messages", "user_threads"},
-		"resolve":  {"ask_followers", "asks", "projects"},
-		"review":   {"user_threads", "messages", "ask_followers", "asks", "projects"},
-		"asked-of": {"asks", "projects"},
-		"settings": nil,
-		// Only the v2 comment delivery reads its mention's row (wtobWB15DeliveryKey).
+		"accept":              identifierWToBAfterTables,
+		"restore":             identifierWToBAfterTables,
+		"comment":             {"user_threads", "ask_followers"},
+		"answer":              {"user_threads", "ask_followers", "asks", "projects"},
+		"message":             {"messages", "user_threads"},
+		"resolve":             {"ask_followers", "asks", "projects"},
+		"review":              {"user_threads", "messages", "ask_followers", "asks", "projects"},
+		"asked-of":            {"asks", "projects"},
+		"settings":            nil,
 		"comment-delivery-v1": nil,
 		"comment-delivery-v2": {"comment_mentions"},
 		"message-delivery-v2": nil,
@@ -2278,10 +2033,7 @@ func (bf *identifierBrokerFront) RelayCalls() []brokerRelayCall {
 }
 
 type identifierExternalProbes struct {
-	ListenerProxy *identifierListenerProxy
-	// ListenerURL is where Dispatch calls its listener when a front stands before ListenerProxy (a
-	// prepared stack's hook, r4PreparedStartHookProxy); the front forwards each call with the Host
-	// Dispatch sent, so the proxy logs the front's host. Empty where Dispatch calls the proxy itself.
+	ListenerProxy    *identifierListenerProxy
 	ListenerURL      string
 	ListenerNATS     *identifierNATSProxy
 	Broker           *ciphertokentest.StubBroker
@@ -2302,9 +2054,6 @@ type identifierExternalProbes struct {
 	agentStreamFrames []map[string]any
 	AgentRelay        *identifierAgentRelay
 
-	// GitHubFrontCloses has the R4 GitHub front answer each call with Connection: close
-	// (r4ServeGitHubFront), so the process's transport, which sends a request again only on a
-	// connection it reused, keeps none on which to send a call whose connection the stand-in dropped.
 	GitHubFrontCloses bool
 }
 
@@ -2320,10 +2069,6 @@ func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
 	p.githubCalls = append(p.githubCalls, c)
 }
 
-// recordAgentStreamFrame keeps msg, a frame Dispatch sent on an agent's control subject that one
-// of the stack's responders took, in the agent-stream call log, and counts it among the stack's
-// stops. A responder records the frame before it answers, so the frame is kept by the time
-// Dispatch's answer to the request that sent it comes.
 func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 	p.agentStreamMu.Lock()
 	defer p.agentStreamMu.Unlock()
@@ -2333,15 +2078,6 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 	p.AgentStreamStops.Add(1)
 }
 
-// captureEffectSnapshot reads a snapshot of the compared set on pool, and moves the stack serving
-// pool among its windows (identifierWindowState): the snapshot after an opener (openWindow) opens a
-// window, failing t where no hold of the suggestion outcome sweep is taken on the database then,
-// and the next one closes it, logs its span (logWindowSpan), releases the hold its opener took and
-// fails t naming each pass of a sweep no window may start inside (identifierWindowSweeps) that
-// started from the window's readying to its close (identifierSweepsStartedIn): the held lease keeps
-// the compaction sweep's out (identifierIdleDuties), and the day's interval the maintenance sweep's
-// (identifierQuietBackground).
-// A snapshot no opener readied fails t.
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -2380,9 +2116,6 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	return snap
 }
 
-// captureEffectSnapshotResult is captureEffectTables, with readTables read beside extraTables and
-// not compared, and then what the probes recorded (readEffectFronts). Inventory collection returns
-// errors instead of changing the caller's test verdict.
 func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool, readTables ...string) (identifierEffectSnapshot, error) {
 	snap, err := captureEffectTables(ctx, pool, extraTables, readTables)
 	if err != nil {
@@ -2394,8 +2127,6 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 	return snap, nil
 }
 
-// readEffectFronts puts on snap, whose Probes it fills, the probes' counters and, where calls,
-// their call logs and the notification stream's messages. It reads no table.
 func readEffectFronts(ctx context.Context, snap *identifierEffectSnapshot, probes *identifierExternalProbes, calls bool) error {
 	if probes != nil {
 		if probes.ListenerProxy != nil {
@@ -2482,8 +2213,6 @@ type identifierSharedRig struct {
 	brokerAccountFile string
 	agentCaller       *ciphertokentest.Caller
 	brokerPersonToken string
-	// brokerAnswer is the broker's introspection of brokerPersonToken, which every token
-	// freshBrokerPersonToken mints is answered with too.
 	brokerAnswer      ciphertoken.Introspection
 	issuerURL         string
 	clientID          string
@@ -2494,43 +2223,22 @@ type identifierSharedRig struct {
 	githubKey         *rsa.PrivateKey
 	dutyMu            sync.Mutex
 	dutyHolders       map[string]*identifierDutyHolder
-	// fillHeld is each database whose stacks hold identifierFillDuty from before their process
-	// launches (holdFillOn, holdFillBeforeLaunch); dutyMu guards it.
-	fillHeld map[string]bool
-	// protected is the side tokens of every lone-CR identifier the run sent or seeded
-	// (protectTokens), which each enforcement build's stop scans its whole stderr for.
-	protectedMu   sync.Mutex
-	protected     []identifierSideTokenPair
-	protectedSeen map[[2]string]bool
-	// seedLines is each seeding write's access line the stop scan of the stack it ran on sets aside
-	// for the tokens of the id it seeded (setAsideSeedLine).
-	seedLines []identifierSeedLine
-	// loneCRSends is each request the shared send path sent with a lone CR in an identifier and no
-	// side token (noteLoneCRSend), which the run's check holds to a protected or scanned token
-	// (loneCRSendFindings).
-	loneCRSends []identifierLoneCRSend
-	// inventory is the identifier inventory's entries by ID, whose routes name the identifier slots
-	// of a sent request (identifierSentLoneCRValues).
-	inventory map[string]identifierInventoryEntry
-	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
-	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
-	nextUserAgent func(prefix string) string
+	fillHeld          map[string]bool
+	protectedMu       sync.Mutex
+	protected         []identifierSideTokenPair
+	protectedSeen     map[[2]string]bool
+	seedLines         []identifierSeedLine
+	loneCRSends       []identifierLoneCRSend
+	inventory         map[string]identifierInventoryEntry
+	nextUserAgent     func(prefix string) string
 }
 
-// freshBrokerPersonToken is the broker token named name, which the stub broker answers as it
-// answers brokerPersonToken. Every call with one name answers the same token, so the stacks of one
-// comparison present one token: Dispatch keeps a broker's answer in each process alone, keyed by
-// the token (ciphertoken's Verifier.known), so each process meets it new in its own window.
 func (rig *identifierSharedRig) freshBrokerPersonToken(name string) string {
 	token := rig.brokerPersonToken + "-" + name
 	identifierBrokerSays(rig.broker, token, rig.brokerAnswer)
 	return token
 }
 
-// presentFreshBrokerToken gives req, a captured request of entry id's form, the broker token that
-// form presents on every build: W's at warning-build, and B's and H's at refusal-build, which each
-// compare with W's stored answer. A request whose builder signs a broker token of its own in its
-// headers (an approval form's, a daemon's) keeps that token and the capture's wait.
 func (h *identifierRefusalsHarness) presentFreshBrokerToken(req *identifierBuiltRequest, id, form string) {
 	if req.inventoryEffects != nil && req.Credential == credBrokerPerson && req.Headers.Get("DPoP") == "" {
 		req.FreshBrokerToken = h.Rig.freshBrokerPersonToken("entry-" + id + "-" + form)
@@ -2540,29 +2248,12 @@ func (h *identifierRefusalsHarness) presentFreshBrokerToken(req *identifierBuilt
 type identifierDutyHolder struct {
 	conn  *pgx.Conn
 	users int
-	// held is the idle duties the holder holds: identifierIdleDuties but those the stacks of its
-	// database drive.
-	held []string
-	// fill is whether it holds identifierFillDuty, taken before a process launched on its database
-	// (holdFillBeforeLaunch).
-	fill bool
+	held  []string
+	fill  bool
 }
 
-// identifierFillDuty is the lease of the display tree fill (texttreefill.Run, fillLease,
-// texttreefill.go:70-71 at B d00d0711, :68-69 at W 6cece6d2), a pass that serves one aligned hour
-// and ticks first as its process starts (texttreefill.go:386-389, duty.TickAtStart). A tick runs
-// where its database's duty_passes holds no pass of that hour (the constants readPeriod and
-// recordPass, duty/exclusive.go:172-180 at B, docs at :100-103 and :167-171), and a copy carries its
-// source's record, so a process that starts in a later hour than those of the database it was copied
-// from fills that copy alone: whether one side of a comparison holds display trees the other lacks
-// would then depend on the clock. So the upgraded database, in every run, from after W's seeding
-// (holdUpgradedFill), and each database the mixed-build family creates, from before any process
-// launches there, hold it (holdFillOn), and a stop on such a database fails where its processes ran
-// a pass of it; R4's and the recovery exercise's databases leave it to run.
 const identifierFillDuty = "text-tree-fill"
 
-// holdFillOn marks databaseURL as a database whose stacks hold identifierFillDuty from before
-// their process launches (holdFillBeforeLaunch).
 func (r *identifierSharedRig) holdFillOn(databaseURL string) {
 	r.dutyMu.Lock()
 	defer r.dutyMu.Unlock()
@@ -2572,7 +2263,6 @@ func (r *identifierSharedRig) holdFillOn(databaseURL string) {
 	r.fillHeld[databaseURL] = true
 }
 
-// holdsFill reports whether databaseURL is marked to hold identifierFillDuty (holdFillOn).
 func (r *identifierSharedRig) holdsFill(databaseURL string) bool {
 	if r == nil {
 		return false
@@ -2582,9 +2272,6 @@ func (r *identifierSharedRig) holdsFill(databaseURL string) bool {
 	return r.fillHeld[databaseURL]
 }
 
-// identifierFillPassRefusal names role, a stack whose database holds the fill, by the first line of
-// output, its processes' log, that records a display tree fill pass as run (duty.Exclusive's
-// "leased pass ran" line of identifierFillDuty); nil where no line does.
 func identifierFillPassRefusal(role, output string) error {
 	for line := range strings.Lines(output) {
 		fields := parseSlogTextLine(line)
@@ -2595,10 +2282,6 @@ func identifierFillPassRefusal(role, output string) error {
 	return nil
 }
 
-// holdFillBeforeLaunch takes identifierFillDuty on the duty holder of s's database where the rig
-// marks it (holdFillOn), before s's process launches, so the display tree fill's first tick at
-// start is skipped whatever the hour. The holder it opens has no user until s holds its idle duties
-// on it (holdIdleDuties), whose last release closes it; one no stack came to use closes as t ends.
 func (s *identifierRoleStack) holdFillBeforeLaunch(t *testing.T) {
 	t.Helper()
 	s.Rig.dutyMu.Lock()
@@ -2639,17 +2322,12 @@ func (s *identifierRoleStack) holdFillBeforeLaunch(t *testing.T) {
 	t.Logf("role %s holds duty %s from before its launch: holder_backend_pid=%d", s.Role, identifierFillDuty, holder.conn.PgConn().PID())
 }
 
-// launchHoldingFill takes identifierFillDuty where s's database holds it (holdFillBeforeLaunch),
-// then starts s's process with start: the fill's first tick runs as the process starts, so a hold
-// taken after start would come after the pass it is to refuse.
 func (s *identifierRoleStack) launchHoldingFill(t *testing.T, start func() *dispatchProcess) *dispatchProcess {
 	t.Helper()
 	s.holdFillBeforeLaunch(t)
 	return start()
 }
 
-// fillHeld reports whether s's database is one whose stacks hold identifierFillDuty (holdFillOn)
-// and its duty holder holds it.
 func (s *identifierRoleStack) fillHeld() bool {
 	s.Rig.dutyMu.Lock()
 	defer s.Rig.dutyMu.Unlock()
@@ -2657,15 +2335,8 @@ func (s *identifierRoleStack) fillHeld() bool {
 	return s.Rig.fillHeld[s.DatabaseURL] && holder != nil && holder.fill
 }
 
-// identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
-// stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
-// takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped. W has
-// no hnsw-freeze timer, so on its databases that hold keeps nothing from running.
 var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction", "hnsw-freeze"}
 
-// identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
-// case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
-// the pass its case means to run.
 func identifierIdleDutiesBut(driven []string) ([]string, error) {
 	for _, duty := range driven {
 		if !slices.Contains(identifierIdleDuties, duty) {
@@ -2675,10 +2346,6 @@ func identifierIdleDutiesBut(driven []string) ([]string, error) {
 	return slices.DeleteFunc(slices.Clone(identifierIdleDuties), func(duty string) bool { return slices.Contains(driven, duty) }), nil
 }
 
-// identifierQuietBackground is the schedule a stack whose windows a case compares runs its
-// background work on: no timed pass comes due within a case and none runs at start, a process
-// stamps its heartbeat rarely (identifierProcessHeartbeat), and a document's edit notice waits a
-// day. A case that drives a pass sets that pass's own schedule over it.
 func identifierQuietBackground() map[string]string {
 	return map[string]string{
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
@@ -2734,7 +2401,6 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 	if m == nil {
 		t.Fatalf("dev-oidc-issuer printed no listening URL:\n%s", issuerProc.Output.String())
 	}
-	// Wait until dev-oidc-issuer has written Dispatch's listener identity token file.
 	testwait.Until(t, "dev-oidc-issuer to populate listener token file "+listenerTokenFile, func() (string, bool) {
 		info, err := os.Stat(listenerTokenFile)
 		if err != nil {
@@ -2787,99 +2453,60 @@ type identifierCredentials struct {
 }
 
 type identifierRoleStack struct {
-	Role        string
-	Input       identifierRoleInput
-	Rig         *identifierSharedRig
-	DatabaseURL string
-	Pool        *pgxpool.Pool
-	NATSServer  *testnats.Server
-	NATSURL     string
-	Listener    *nativeListenerProcess
-	Probes      *identifierExternalProbes
-	Process     *dispatchProcess
-	// servingOutput, on a stack with no Process of its own (the recovery exercise's database
-	// stack), is each line holding text that the Dispatch process serving its database has logged
-	// (servingLines), and servingAPI how a settle reaches that process (noteCompaction).
-	servingOutput      func(text string) (string, error)
-	servingAPI         identifierServingAPI
-	BinarySHA          string
-	Health             dispatchHealthzSnapshot
-	ClockAlignment     *identifierProcessAlignment
-	FrontDoor          string
-	HTTPClient         *http.Client
-	DirectHTTP         *http.Client
-	Creds              identifierCredentials
-	natsDisabled       bool
-	listenerSessionsMu sync.Mutex
-	listenerSessions   identifierListenerRegistrations
-	// fixtureRenewedAt is when renewFixtureSessions last finished, lastSentAt when
-	// sendBuiltWitnessed last sent a request, and identitySent, by credential the identity cache
-	// keeps, the request of its that last presented it, ended at lastSentAt; listenerSessionsMu
-	// guards all three.
-	fixtureRenewedAt time.Time
-	lastSentAt       time.Time
-	identitySent     map[identifierCredentialKind]identifierIdentityUse
-	// identityUsesMu guards identityUses and identityUsesFrom: identityUses is, by credential the
-	// identity cache keeps, the last request the access log of the process whose output
-	// identityUsesFrom is shows presenting it, whichever path sent it (observeIdentityUses).
-	identityUsesMu     sync.Mutex
-	identityUses       map[identifierCredentialKind]identifierIdentityUse
-	identityUsesFrom   *cmdtest.LockedBuffer
-	stopped            bool
-	startupDur         time.Duration
-	dutyLeaseConn      *pgx.Conn
-	githubWindowStart  time.Time
-	listenerReadyMu    sync.Mutex
-	listenerReadyCount int
-	listenerReadyAt    time.Time
-	// rewriteRuns are the ask rewrite runs whose end a case saw (recordRewriteRun);
-	// rewriteRunsMu guards them.
-	rewriteRunsMu sync.Mutex
-	rewriteRuns   []identifierRewriteRun
-	// readyExposure is how long the stack's last R4 window lay open to its listener's
-	// listener_ready reports, from its settle's last reading of the next one's due time to the
-	// window's count of them, and readyExposureWindow that window's label (r4ListenerReadyLead);
-	// listenerReadyMu guards both.
+	Role                string
+	Input               identifierRoleInput
+	Rig                 *identifierSharedRig
+	DatabaseURL         string
+	Pool                *pgxpool.Pool
+	NATSServer          *testnats.Server
+	NATSURL             string
+	Listener            *nativeListenerProcess
+	Probes              *identifierExternalProbes
+	Process             *dispatchProcess
+	servingOutput       func(text string) (string, error)
+	servingAPI          identifierServingAPI
+	BinarySHA           string
+	Health              dispatchHealthzSnapshot
+	ClockAlignment      *identifierProcessAlignment
+	FrontDoor           string
+	HTTPClient          *http.Client
+	DirectHTTP          *http.Client
+	Creds               identifierCredentials
+	natsDisabled        bool
+	listenerSessionsMu  sync.Mutex
+	listenerSessions    identifierListenerRegistrations
+	fixtureRenewedAt    time.Time
+	lastSentAt          time.Time
+	identitySent        map[identifierCredentialKind]identifierIdentityUse
+	identityUsesMu      sync.Mutex
+	identityUses        map[identifierCredentialKind]identifierIdentityUse
+	identityUsesFrom    *cmdtest.LockedBuffer
+	stopped             bool
+	startupDur          time.Duration
+	dutyLeaseConn       *pgx.Conn
+	githubWindowStart   time.Time
+	listenerReadyMu     sync.Mutex
+	listenerReadyCount  int
+	listenerReadyAt     time.Time
+	rewriteRunsMu       sync.Mutex
+	rewriteRuns         []identifierRewriteRun
 	readyExposure       time.Duration
 	readyExposureWindow string
-	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
-	// pool is open (identifierPassRecord.settle).
-	passes []*identifierPassRecord
-	// The gone horizon and reaper interval the stack's listener logged at its start, zero until
-	// awaitSessionReaps first reads them.
-	sessionWindowsMu sync.Mutex
-	sessionWindows   identifierSessionWindows
-	// exchanges are the reads each request's exchange hook made on the stack, by the hook's key
-	// (exchangeReads).
-	exchangeMu sync.Mutex
-	exchanges  map[string]identifierExchangeReads
-	// relaunched are the stack's earlier Dispatch processes that a relaunch replaced (an R4 stack's
-	// restart, the legacy W seeding's change of App), whose stderr its stop scans beside the
-	// current process's.
-	relaunched []*dispatchProcess
-	// dispatchEnv and dispatchNATS are the settings each Dispatch process of the stack starts with
-	// (launch), the GitHub App's apart.
-	dispatchEnv  map[string]string
-	dispatchNATS string
-	// window is where the stack stands among its probes' windows (identifierWindowState), which
-	// windowMu guards.
-	windowMu sync.Mutex
-	window   identifierWindowState
-	// startXact is the database's transaction snapshot, pg_current_snapshot(), as read before the
-	// stack's process first migrated or wrote it: a row whose xmin committed before it was written by
-	// what served the database earlier (famMiscPriorStateClass).
-	startXact string
-	// setupXacts and setupTime are the transactions and the time of the stack's own writes once it
-	// serves: its sign-in, which writes the person's people row, its token mints, the seed project
-	// and the listener sessions (famMiscWriterLog.setUp).
-	setupXacts identifierXactWindow
-	setupTime  identifierTimeWindow
-	// compactionNotes are the documents a settle noted on the compaction queue of the stack's
-	// serving process itself (compactionReading).
-	compactionNotes identifierCompactionNotes
-	// inFlight counts the requests the harness has sent the stack on HTTPClient or DirectHTTP whose
-	// answer's body is not yet closed (identifierCountedTransport).
-	inFlight *atomic.Int64
+	passes              []*identifierPassRecord
+	sessionWindowsMu    sync.Mutex
+	sessionWindows      identifierSessionWindows
+	exchangeMu          sync.Mutex
+	exchanges           map[string]identifierExchangeReads
+	relaunched          []*dispatchProcess
+	dispatchEnv         map[string]string
+	dispatchNATS        string
+	windowMu            sync.Mutex
+	window              identifierWindowState
+	startXact           string
+	setupXacts          identifierXactWindow
+	setupTime           identifierTimeWindow
+	compactionNotes     identifierCompactionNotes
+	inFlight            *atomic.Int64
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -2887,12 +2514,6 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 	return startIdentifierRoleStackWith(t, role, input, rig, identifierStackOptions{DatabaseURL: databaseURL})
 }
 
-// identifierProcessHeartbeat is how often each stack's Dispatch process stamps its row in the
-// registry of live server processes (server_processes.heartbeat_at), 5 s by default
-// (processes.HeartbeatInterval), so that few case windows hold a beat; a beat that still lands in
-// one is judged by the own-row rule (identifierOwnRowChanges). It stays well below
-// processes.PruneAge, 10 minutes at W, B and H, past which the prune deletes a process's own row.
-// identifierProcessHeartbeatSource is where each build reads the setting.
 const (
 	identifierProcessHeartbeat       = 5 * time.Minute
 	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :44 at B d00d0711 and at H, applied at startup_preflight.go:44-46 in each"
@@ -2939,8 +2560,6 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	}
 	ghURL := startIdentifierGitHubStandIn(t, probes)
 	probes.GitHubURL = ghURL
-	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
-	// calls of two stacks name one bucket in their paths.
 	blobBucket := idRefBlobBucket
 	blobStore := filestest.NewS3Server(t, blobBucket)
 	probes.BlobStore = blobStore
@@ -3043,7 +2662,6 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	}
 	stack.setupXacts = identifierXactWindow{Before: setupBefore, After: setupAfter}
 	if opts.DisableNATS {
-		// Every test-hook entry's builder publishes to idRefBrokerSession (actRowBuildWrite).
 		probes.AgentRelay = stack.watchAgentRelay(t, idRefBrokerSession)
 	}
 
@@ -3065,9 +2683,6 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	return stack
 }
 
-// launch starts the stack's Dispatch process on its database, NATS and listener, with the GitHub
-// App or without it, and binds the stack to that process: its executable, health, clock alignment
-// and front door. A process it replaces stays among the stack's processes (relaunched).
 func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	t.Helper()
 	identifierRehearsalCheckLaunch(t, s.Input)
@@ -3109,8 +2724,6 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	s.countRequests(s.HTTPClient)
 }
 
-// dispatchPIDs is the pid of each Dispatch process s launched, the ones a relaunch replaced first,
-// which a window's delta carries (identifierRequestEffectDelta.DispatchPIDs).
 func (s *identifierRoleStack) dispatchPIDs() []int {
 	var pids []int
 	for _, process := range append(slices.Clone(s.relaunched), s.Process) {
@@ -3121,9 +2734,6 @@ func (s *identifierRoleStack) dispatchPIDs() []int {
 	return pids
 }
 
-// identifierLaunchSpans is, by identifierDatabaseKey, each Dispatch process a stack launched on the
-// database: the role of its build and the span from its launch to its first healthy answer, inside
-// which it ran each migration of its build that the database did not hold.
 var (
 	identifierLaunchSpansMu sync.Mutex
 	identifierLaunchSpans   = map[string][]identifierLaunchSpan{}
@@ -3141,11 +2751,6 @@ func identifierRecordLaunchSpan(databaseURL, role string, span identifierTimeWin
 	identifierLaunchSpans[key] = append(identifierLaunchSpans[key], identifierLaunchSpan{role: role, span: span})
 }
 
-// identifierMigrationSpan is the span of the first process a stack launched on the database at
-// databaseURL whose build is neither W's nor a historical seed's, zero where none was: W's build
-// lacks the migrations of B's that W's schema lacks, and B's and the head's builds hold them, so
-// that process ran them, and each column they add took its default, once, into every row the
-// database held before it.
 func identifierMigrationSpan(databaseURL string) identifierTimeWindow {
 	identifierLaunchSpansMu.Lock()
 	defer identifierLaunchSpansMu.Unlock()
@@ -3157,13 +2762,6 @@ func identifierMigrationSpan(databaseURL string) identifierTimeWindow {
 	return identifierTimeWindow{}
 }
 
-// relaunch stops the stack's Dispatch process by its own shutdown, calls beforeLaunch with it once
-// it has exited, while no process serves the database, and starts the same build again on the same
-// database, NATS and listener, with the GitHub App or without it. The stack keeps its sign-in, its
-// fixture sessions, its fronts and its idle-duty leases, so a step after the relaunch meets the
-// stack the steps before it left. A process with the App opens a rate-reading window of its own
-// (githubWindowStart) and waits for its first reading, as a stack's start does; one without the
-// App has no window.
 func (s *identifierRoleStack) relaunch(t *testing.T, app bool, beforeLaunch func(stopped *dispatchProcess)) {
 	t.Helper()
 	stopped := s.Process
@@ -3253,18 +2851,10 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 	}
 }
 
-// identifierEnforcingRole reports whether role, a role input's (identifierRoleInput.Role), is the
-// enforcement build: H, or P in production mode. W and B are unprotected baselines, so no scan
-// holds their output to the protected identifiers.
 func identifierEnforcingRole(role string) bool {
 	return role == "H" || role == "P"
 }
 
-// identifierScanStoppedStderr scans raw, the whole stderr of an enforcement build's process that
-// has exited, for every protected token, so a line logged after a request's own log slice was read
-// is scanned too; the one line each of seeds names is scanned as identifierStderrLeaks says. label
-// names the process in the findings. Each line a finding is in, and each line set aside, is logged
-// by its message, method, route, status, User-Agent and request id, which name no value.
 func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair, seeds ...identifierSeedLine) {
 	t.Helper()
 	lines := strings.Split(raw, "\n")
@@ -3296,22 +2886,6 @@ func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []ident
 	}
 }
 
-// identifierSeedLine is a line the stop scan of Role's stack sets aside for Tokens, in one of two
-// ways.
-//
-// Without Spelling, it is the access line of one seeding write that names, as its caller, the id a
-// lone-CR probe then spells: the reply family's definition writer, whose ask only that session can
-// write (reviewer.AskSubject's writerOf), so that session is the ask request's noted caller
-// (bearerSessionActor, accesslog.Note). The line is that request's, by its method, path and
-// User-Agent as the access line names them, logged before Before, the probe's window; Tokens are
-// the probe's side tokens.
-//
-// With Spelling, it is the access line of the one request whose User-Agent is UserAgent, a value
-// that names the request's case and that no other request of the run sends, since Dispatch logs a
-// request id only for a browser timing request: a request that sent an ordinary spelling of a
-// protected value, such as its LF spelling, which the line logs as it logs any value. Spelling is
-// that spelling as the line writes it, and the stack's stderr must hold exactly one line that
-// carries UserAgent (identifierSpelledSeedLines).
 type identifierSeedLine struct {
 	Role, Method, Path, UserAgent string
 	Before                        time.Time
@@ -3319,7 +2893,6 @@ type identifierSeedLine struct {
 	Spelling                      string
 }
 
-// names reports whether line is the seed's access line.
 func (seed identifierSeedLine) names(line string) bool {
 	fields := parseSlogTextLine(line)
 	if fields["msg"] != "dispatch: request" || fields["user_agent"] != seed.UserAgent {
@@ -3332,7 +2905,6 @@ func (seed identifierSeedLine) names(line string) bool {
 	return err == nil && at.Before(seed.Before) && fields["method"] == seed.Method && fields["path"] == seed.Path
 }
 
-// identifierSeedLineIndexes is, by its index in lines, the first line each of seeds names.
 func identifierSeedLineIndexes(lines []string, seeds []identifierSeedLine) map[int]identifierSeedLine {
 	setAside := map[int]identifierSeedLine{}
 	for _, seed := range seeds {
@@ -3346,10 +2918,6 @@ func identifierSeedLineIndexes(lines []string, seeds []identifierSeedLine) map[i
 	return setAside
 }
 
-// identifierSpelledSeedLines counts, for each of seeds with a Spelling, the lines of lines, a stopped
-// stack's whole stderr, that carry its User-Agent and how many of those are its access line, one
-// count line each, and is a problem for each whose lines are not exactly that one access line: such
-// a set-aside names no one request's line. Both name the User-Agent and the counts, never a value.
 func identifierSpelledSeedLines(lines []string, seeds []identifierSeedLine) (counts, problems []string) {
 	for _, seed := range seeds {
 		if seed.Spelling == "" {
@@ -3373,13 +2941,6 @@ func identifierSpelledSeedLines(lines []string, seeds []identifierSeedLine) (cou
 	return counts, problems
 }
 
-// identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
-// first line each of seeds names. A seed without Spelling sets that line aside for its own tokens,
-// and it is scanned for every other token and for each CR spelling of the seed's, raw or escaped
-// (its left token followed by a CR, a CR followed by its right one). A seed with Spelling has that
-// line scanned for every token with each place it writes Spelling left out, so the line passes
-// only where the seed's tokens stand in that exact spelling. A second line holding the seed's
-// tokens, the seed's own line among them, is scanned as any line is.
 func identifierStderrLeaks(label string, lines []string, tokens []identifierSideTokenPair, seeds []identifierSeedLine) []identifierLeakFinding {
 	cfg := identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens}
 	setAside := identifierSeedLineIndexes(lines, seeds)
@@ -3418,7 +2979,6 @@ func identifierStderrLeaks(label string, lines []string, tokens []identifierSide
 	return findings
 }
 
-// setAsideSeedLine records seed, whose line the stop scan of seed.Role's stack sets aside.
 func (r *identifierSharedRig) setAsideSeedLine(seed identifierSeedLine) {
 	r.protectedMu.Lock()
 	defer r.protectedMu.Unlock()
@@ -3437,11 +2997,6 @@ func (r *identifierSharedRig) seedLinesOf(role string) []identifierSeedLine {
 	return out
 }
 
-// identifierRetainWStderr keeps the whole stderr of each of a W stack's processes, a relaunch's
-// replaced ones among them, and of each W process a seed starts apart from its stack, in the
-// private store (identifierPrivateAnswerStore.retainStderr), where the store is on: each process
-// logs the server_processes row it registered and deregistered, so a later window's prune of a row
-// no stack stopped names the W process that left it.
 func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchProcess) {
 	t.Helper()
 	store, err := identifierPrivateAnswersGlobal()
@@ -3458,10 +3013,6 @@ func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchPr
 	}
 }
 
-// identifierRoutesHitDir holds, in the evidence directory, the routes each Dispatch process the run
-// stopped served, under its build's role (identifierRecordRoutesHit): cmd/identifier-shard-reach
-// reads a shard's records as the routes its run reached on H and on B, from which it judges whether
-// a later merge of main reaches the shard.
 const identifierRoutesHitDir = "routes-hit"
 
 var idRefRoutesHit struct {
@@ -3469,10 +3020,6 @@ var idRefRoutesHit struct {
 	counts map[string]int
 }
 
-// identifierRecordRoutesHit writes the routes raw, the whole output of a stopped Dispatch process
-// of the build role that ran under label, served (identifierRoutesHit), one pair a line, to
-// routes-hit/<role>/<label>-<n>.txt in the evidence directory, where n counts the role's processes
-// of that label (identifierFileLabel names both). A run with no evidence directory writes none.
 func identifierRecordRoutesHit(t testing.TB, role, label, raw string) {
 	t.Helper()
 	evidence := strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv))
@@ -3512,10 +3059,6 @@ func identifierRecordRoutesHit(t testing.TB, role, label, raw string) {
 	}
 }
 
-// protectTokens records tokens as the side tokens of a lone-CR identifier the run sent or seeded,
-// so each enforcement build's stop scans its whole stderr for them. sendBuiltWitnessed records a
-// request's own (protectSent); a case records what it seeds another way: a stored row, listener
-// state, a request it sends itself.
 func (r *identifierSharedRig) protectTokens(tokens ...identifierSideTokenPair) {
 	r.protectedMu.Lock()
 	defer r.protectedMu.Unlock()
@@ -3532,7 +3075,6 @@ func (r *identifierSharedRig) protectTokens(tokens ...identifierSideTokenPair) {
 	}
 }
 
-// protectSent records req's side tokens where req sends a lone CR (identifierRequestHoldsLoneCR).
 func (r *identifierSharedRig) protectSent(req identifierBuiltRequest) {
 	if identifierRequestHoldsLoneCR(req) {
 		r.protectTokens(req.SideTokens...)
@@ -3545,32 +3087,17 @@ func (r *identifierSharedRig) protectedTokens() []identifierSideTokenPair {
 	return slices.Clone(r.protected)
 }
 
-// identifierRequestHoldsLoneCR reports whether req sends a lone CR where Dispatch reads one: in its
-// target (identifierTargetHoldsLoneCR), in its body (identifierBodyHoldsLoneCR), or as a \r escape
-// in a body Dispatch reads as JSON. Only such a request's side tokens are a protected identifier's:
-// an ordinary, LF or CRLF form carries side tokens of its own, and an enforcement build logs that
-// accepted value as it logs any other (the access log's caller, an interrupt's turn_id).
 func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
 	contentType := req.Headers.Get("Content-Type")
 	return identifierTargetHoldsLoneCR(req.Path) || identifierBodyHoldsLoneCR(contentType, req.Body) ||
 		(contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
 }
 
-// identifierLoneCRSend is one request the shared send path sent with a lone CR in an identifier and
-// no side token: the test that sent it, the stack it went to, its method, a digest of its target,
-// the request's key (identifierRequestKey), and the identifier text on each side of each such lone
-// CR (identifierLoneCRSides).
 type identifierLoneCRSend struct {
 	Test, Role, Method, TargetSHA256, Key string
 	Sides                                 [][2]string
 }
 
-// noteLoneCRSend records req, which test sent to role's stack, where it sends a lone CR in an
-// identifier with identifier text beside it (identifierSentLoneCRValues), carries no side token,
-// and gives no reason it carries none (UnprotectedLoneCR). A request with side tokens is protected
-// as it is sent (protectSent); one this records must be held by a protected or scanned token, or
-// its enforcement build's answer scanned by the lone-CR layer, by the run's end
-// (loneCRSendFindings).
 func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBuiltRequest) {
 	if req.UnprotectedLoneCR != "" || slices.ContainsFunc(req.SideTokens, func(tok identifierSideTokenPair) bool { return tok.Left != "" || tok.Right != "" }) {
 		return
@@ -3587,21 +3114,15 @@ func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBu
 	r.loneCRSends = append(r.loneCRSends, identifierLoneCRSend{Test: test, Role: role, Method: req.Method, TargetSHA256: sha256HexString(req.Path), Key: identifierRequestKey(req), Sides: sides})
 }
 
-// identifierRequestKey names req by a digest of its method, target and body, which every stack's
-// copy of one request shares.
 func identifierRequestKey(req identifierBuiltRequest) string {
 	return sha256HexString(req.Method + "\x00" + req.Path + "\x00" + req.Body)
 }
 
-// identifierLoneCRLayerScans holds the keys (identifierRequestKey) of the requests whose
-// enforcement build's answer and lines the lone-CR layer scanned (identifierNoteLoneCRLayerScan).
 var identifierLoneCRLayerScans struct {
 	mu   sync.Mutex
 	keys map[string]bool
 }
 
-// identifierNoteLoneCRLayerScan records that the lone-CR layer scanned an enforcement build's
-// answer to req and its lines, which holds req's lone-CR value where no side token can.
 func identifierNoteLoneCRLayerScan(req identifierBuiltRequest) {
 	identifierLoneCRLayerScans.mu.Lock()
 	defer identifierLoneCRLayerScans.mu.Unlock()
@@ -3617,11 +3138,6 @@ func identifierLoneCRLayerScanned(key string) bool {
 	return identifierLoneCRLayerScans.keys[key]
 }
 
-// identifierSentLoneCRValues is each value req sends that holds a lone CR where its route reads an
-// identifier. Where the inventory names req's route, that is each value in one of the route's
-// identifier slots (identifierRequestLoneCRValues), so free text is in none. Where it names none, no
-// slot list says which values the route reads, so it is each sent value (identifierSentValues) that
-// holds one.
 func identifierSentLoneCRValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) []string {
 	if route, _, _, ok := identifierRouteOf(req, entries); ok && len(route) > 0 {
 		return identifierRequestLoneCRValues(req, entries)
@@ -3629,8 +3145,6 @@ func identifierSentLoneCRValues(req identifierBuiltRequest, entries map[string]i
 	return identifierSentValues(req, r4StringHoldsLoneCR)
 }
 
-// identifierSentValues is each path segment, query value, JSON string and multipart field that is no
-// file of req, or its whole body where that is neither JSON nor multipart, for which keep is true.
 func identifierSentValues(req identifierBuiltRequest, keep func(string) bool) []string {
 	var out []string
 	add := func(value string) {
@@ -3693,16 +3207,10 @@ func identifierSentValues(req identifierBuiltRequest, keep func(string) bool) []
 	return out
 }
 
-// identifierSentBackslashRValues is each value req sends (identifierSentValues) that holds a literal
-// backslash-r, whose count bounds the exemption the lone-CR layer gives in its scan of req's answer
-// and lines (identifierLoneCRPlaces).
 func identifierSentBackslashRValues(req identifierBuiltRequest) []string {
 	return identifierSentValues(req, func(value string) bool { return strings.Contains(value, `\r`) })
 }
 
-// identifierLoneCRSides is the identifier text on each side of each lone CR value holds: the bytes
-// up to the nearest control byte, space or double quote. A lone CR with no such text on either side,
-// as an "only" form sends, names no identifier and has none.
 func identifierLoneCRSides(value string) [][2]string {
 	text := func(b byte) bool { return b > ' ' && b != 0x7f && b != '"' }
 	var out [][2]string
@@ -3724,8 +3232,6 @@ func identifierLoneCRSides(value string) [][2]string {
 	return out
 }
 
-// identifierLoneCRSidesHeld reports whether tokens hold each lone CR of sides: a side of some token
-// is found in the text on one side of it.
 func identifierLoneCRSidesHeld(sides [][2]string, tokens []identifierSideTokenPair) bool {
 	for _, side := range sides {
 		held := slices.ContainsFunc(tokens, func(tok identifierSideTokenPair) bool {
@@ -3743,11 +3249,6 @@ func identifierLoneCRSidesHeld(sides [][2]string, tokens []identifierSideTokenPa
 	return true
 }
 
-// loneCRSendFindings counts the sends noteLoneCRSend recorded by what holds them, and is one failure
-// for each whose lone CRs neither a protected token (protectTokens) nor a token some layered leak
-// scan looked for (identifierLeakScanned) holds, and whose request no enforcement build's answer the
-// lone-CR layer scanned (identifierNoteLoneCRLayerScan) was to, named by the family that sent it:
-// the first element of its test's name under the top-level test. No failure names a sent value.
 func (r *identifierSharedRig) loneCRSendFindings() (counts identifierLoneCRSendCounts, findings []string) {
 	protected, scanned := r.protectedTokens(), identifierLeakScanned.all()
 	r.protectedMu.Lock()
@@ -3776,28 +3277,14 @@ func (r *identifierSharedRig) loneCRSendFindings() (counts identifierLoneCRSendC
 	return counts, findings
 }
 
-// identifierLoneCRSendCounts is how many sends noteLoneCRSend recorded, and how many of them a
-// protected token held, a token a layered leak scan looked for held, and the lone-CR layer's scan
-// of their enforcement build's answer held, each send counted once, in that order.
 type identifierLoneCRSendCounts struct {
 	Recorded, Protected, Scanned, LoneCRLayer int
 }
 
-// identifierReturnedMember is a place where an exact read returns the stored value it looked up, and
-// that value as the place holds it: a member of the answer's body by its JSON path, as
-// scanRefusalBody names it, or one value of a header by the header's name.
 type identifierReturnedMember struct {
 	Path, Header, Value string
 }
 
-// identifierLeakScan runs the layered leak scan (scanIdentifierLeaks) for tokens over an enforcement
-// build's answer to sent and the Dispatch lines it logged while it answered, and, where sent holds a
-// raw lone CR (identifierRequestHoldsLoneCR), the lone-CR scan (identifierLoneCRPlaces); it logs
-// their counts as leak-scan and fails t on a finding. Each of returned is left out of both scans
-// only where it holds its value exactly: a body member through identifierStructuredException, a
-// header value by leaving that one value out. A returned place the answer does not hold fails t,
-// and so does a refused answer given any, since a refusal returns no stored value; so the stored
-// value may stand only where a successful read returns it.
 func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest, ans httpAnswer, lines []string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) {
 	t.Helper()
 	cfg := identifierLeakScanConfig{CaseID: caseID, Tokens: tokens, StructuredExceptions: slices.Clone(sent.StructuredExceptions)}
@@ -3855,9 +3342,6 @@ func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest
 	}
 }
 
-// identifierSuccessorLink is the Link a successful /api/v1 answer carries for successor, the
-// /api/v2 path and query its route's Successor names with the request's own values in place, as
-// api's successorLink fills it (v1_successor.go): rel successor-version, nothing else.
 func identifierSuccessorLink(successor string) string {
 	return "</api/v2" + successor + `>; rel="successor-version"`
 }
@@ -4185,8 +3669,6 @@ func TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine(t *testing.T) {
 	}
 }
 
-// identifierExitedProcess is a Dispatch process that has exited after writing lines, for a stop
-// control that runs no binary.
 func identifierExitedProcess(lines ...string) *dispatchProcess {
 	done := make(chan struct{})
 	close(done)
@@ -4197,19 +3679,11 @@ func identifierExitedProcess(lines ...string) *dispatchProcess {
 	return &dispatchProcess{Process: &cmdtest.Process{Output: output, Exited: done}}
 }
 
-// identifierStopFailures stops a stack of role whose current process is current and whose
-// relaunches replaced relaunched, under rig's protected tokens, and answers how many checks its
-// stop failed.
 func identifierStopFailures(t testing.TB, role string, rig *identifierSharedRig, current *dispatchProcess, relaunched ...*dispatchProcess) int {
 	stack := &identifierRoleStack{Role: role, Input: identifierRoleInput{Role: role}, Rig: rig, Process: current, relaunched: relaunched}
 	return identifierRunSoftly(t, func(tb testing.TB) { stack.stop(tb) })
 }
 
-// holdIdleDuties holds, on one connection the stacks of s's database share, the lease of each idle
-// duty but those driven names (identifierIdleDutiesBut), until the last of them stops. A stack
-// whose database another stack already holds them on must name the same driven duties. Where a
-// holder holds only identifierFillDuty from before s's launch (holdFillBeforeLaunch), it takes them
-// on that holder.
 func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	t.Helper()
 	held, err := identifierIdleDutiesBut(driven)
@@ -4249,17 +3723,6 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 			}
 		}()
 	}
-	// duty.Exclusive uses this two-key session lock on both W and B/H.
-	// Holding the real lease also waits for any boot pass to release it.
-	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
-	// (such as RebuildDocument's recordLatestEditSource, docs/rebuild.go:299 on W)
-	// from waking on the 1-minute resumption timer inside a later case window.
-	// The block-index object pass periodically gives older fixture rows their graph nodes and
-	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
-	// every request window, as block_index_lease_test.go does for measured process windows.
-	// The reference forms drain, every 30 s, indexes each document a seed wrote by SQL, which the
-	// version's triggers leave owed (the rebuild builder's), so it would index one side's seed before
-	// its window and the other's inside it; held, each seed stays owed until its own request.
 	for _, name := range held {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
@@ -4272,12 +3735,6 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	t.Cleanup(func() { s.releaseIdleDuties(t) })
 }
 
-// releaseIdleDuties gives back s's share of the hold of its database's idle duties, closing the
-// holder once no stack shares it. The last stack to give it back, while the hold of
-// search-term-stats still stands, first fails t naming each refresh of a project the stacks of the
-// database deferred a related check of that wrote since (takeDeferredWrites), read on the holder's
-// own connection; an earlier release names none, since the database's other stacks still read the
-// deferred checks.
 func (s *identifierRoleStack) releaseIdleDuties(t interface{ Errorf(string, ...any) }) {
 	s.Rig.dutyMu.Lock()
 	defer s.Rig.dutyMu.Unlock()
@@ -4329,9 +3786,6 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 	t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
 }
 
-// cmd/listener unconditionally publishes a listener_ready wake report on
-// notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 at W, :29 at B and H; listener/main.go:2381 at W, :1587 at B and H).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -4396,13 +3850,8 @@ func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id strin
 	return s
 }
 
-// startEntryStack starts a stack of the role input names for one entry's warning-build or
-// refusal-build, as every stack starts (startIdentifierRoleStackWith), on a database of its own, and
-// stops it as t ends.
 func (h *identifierRefusalsHarness) startEntryStack(t *testing.T, input identifierRoleInput, opts identifierStackOptions) *identifierRoleStack {
 	t.Helper()
-	// W's database must outlive its entry process: later W-to-H callbacks bind
-	// source columns through a read-only pool, never by restarting W.
 	opts.DatabaseURL = storetest.Empty(h.ownerT(t))
 	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, opts)
 	t.Cleanup(func() { s.stop(t) })
@@ -4415,8 +3864,6 @@ func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes
 	installTokenPath := fmt.Sprintf("/app/installations/%d/access_tokens", idRefGitHubInstallationID)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		request := captureIdentifierHTTPRequest(r)
-		// r.RequestURI is the line as sent, under the stand-in's own path, which each stand-in draws
-		// anew; the comparison holds the request as GitHub names it.
 		request.RequestURI = githubtest.Path(request.RequestURI)
 		probes.GitHubRequests.Add(1)
 
@@ -4620,14 +4067,6 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 	return creds
 }
 
-// identifierSettingsTokenScopes is the scope set idref-settings is minted with on the build role
-// runs (identifierRoleInput.Role). The warning release and production mode's two historical seeds
-// (W 6cece6d2 and b5d25026, neither holding 05bd599272) know no settings scope: their mint refuses
-// the word 400 TOKEN_SCOPES_INPUT (tokenWords and tokenScopes, api/agent_tokens.go:273,293-296 at W),
-// so their token holds person alone, which their settings writes ask for. Every other build the
-// harness runs, B, H, P and the rehearsal's head, takes the word (tokenWords,
-// api/agent_tokens.go:340 at B d00d0711) and holds person and settings, so a refusal of it there
-// fails the stack's setup (identifierMintProblem).
 func identifierSettingsTokenScopes(role string) []string {
 	switch role {
 	case "W", "HISTORICAL-WARNING-SEED", "HISTORICAL-BASE-SEED":
@@ -4636,8 +4075,6 @@ func identifierSettingsTokenScopes(role string) []string {
 	return []string{model.ScopePerson, model.ScopeSettings}
 }
 
-// identifierMintProblem is what fails a stack's setup when its mint of fixture token name did not
-// answer 201: the stack, the route, the status and the code the answer names; "" for a 201.
 func identifierMintProblem(role, name string, status int, body []byte) string {
 	if status == http.StatusCreated {
 		return ""
@@ -4676,18 +4113,11 @@ func TestIdentifierSettingsTokenHoldsTheSettingsScopeOnEachBuildThatKnowsIt(t *t
 	}
 }
 
-// identifierStackMints is, by stack and fixture token name, the SHA-256 of each secret the stack
-// minted under that name, the token_hash its row holds (agentTokenInsert): on a database W seeded
-// before H upgraded it, a fixture name has W's row and H's, and only the hash tells a stack's own.
 var identifierStackMints = struct {
 	mu     sync.Mutex
 	hashes map[*identifierRoleStack]map[string][][]byte
 }{hashes: map[*identifierRoleStack]map[string][][]byte{}}
 
-// noteTokenExpiry notes the expires_at the row of the fixture token name s just minted with secret
-// holds (identifierTokenExpiries), by which the comparison binds the Dispatch-Token-Expires header
-// each answer to a request carrying the token names. A row with no expires_at is W's, whose token
-// tables have no such column, and notes nothing.
 func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name, secret string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(secret))
@@ -4716,10 +4146,6 @@ func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name, secret string)
 	identifierTokenExpiries.note(at, s.Role, name)
 }
 
-// identifierMintedTokenExpiry is the expires_at, as JSON text, of the one row of the person's
-// fixture token name whose token_hash is one of hashes, the secrets a stack minted under that name;
-// nil where its table has no such column. Any count of rows other than one fails naming it: a
-// stack that minted the name twice holds two.
 func identifierMintedTokenExpiry(ctx context.Context, db r4FactReader, name string, hashes [][]byte) (*string, error) {
 	rows, err := db.Query(ctx, `
 		SELECT `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1 AND name = $2 AND token_hash = ANY($3::bytea[])
@@ -4739,16 +4165,6 @@ func identifierMintedTokenExpiry(ctx context.Context, db r4FactReader, name stri
 	return expiries[0], nil
 }
 
-// identifierGateTokenExpiry is the Dispatch-Token-Expires that the limited-token gate names on
-// each answer to a request presenting authorization, read from db, the database of the server the
-// request is sent to: the expires_at of the personal token its bearer is, where that token's row in
-// agent_tokens or agent_read_tokens is neither revoked nor expired, written as nameTokenExpiry
-// writes it, in RFC 3339 in UTC with every fractional digit (api/agent_tokens.go:579-583 at B
-// ccd91893 and H). The bearer is read as auth.BearerToken reads it (auth/agent_token.go:40-50 at
-// H). It is empty for every other request, which the gate resolves to no personal token: one that
-// presents no bearer (a cookie, a broker token's DPoP, no credential), and one whose bearer no such
-// row holds (the shared agent token, a revoked, expired or unknown token). W's token tables hold
-// no expires_at (actRowTokenExpiryColumn) and W names no expiry, so on W's database it is empty.
 func identifierGateTokenExpiry(ctx context.Context, db r4FactReader, authorization string) (string, error) {
 	bearer, ok := strings.CutPrefix(strings.TrimSpace(authorization), "Bearer ")
 	if !ok || bearer == "" {
@@ -4780,8 +4196,6 @@ func identifierGateTokenExpiry(ctx context.Context, db r4FactReader, authorizati
 	return "", fmt.Errorf("%d live token rows hold the bearer's hash; want at most one", len(expiries))
 }
 
-// gateTokenExpiry is identifierGateTokenExpiry on s's database, failing t by name where the read
-// fails.
 func (s *identifierRoleStack) gateTokenExpiry(t *testing.T, authorization string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -4793,9 +4207,6 @@ func (s *identifierRoleStack) gateTokenExpiry(t *testing.T, authorization string
 	return expires
 }
 
-// presentedToken is the personal token req presents to s, by the Authorization sendBuiltWitnessed
-// sends (famKeyedBuiltAuthorization), as s's database holds its row (identifierGateTokenExpiry); a
-// read that fails, or a stack with no database to read, leaves why in Unread.
 func (s *identifierRoleStack) presentedToken(req identifierBuiltRequest) identifierSentToken {
 	var db r4FactReader
 	if s.Pool != nil {
@@ -4931,12 +4342,6 @@ func TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow(t *testing.T) {
 	}
 }
 
-// ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build
-// makes one (identifierAwaitRankCutover): the create then stores the cutover's one_board_order and
-// starts the project's revision row at 1, and the cutover appends no project.updated to the
-// project, which WB-17 binds a B project's rank_revision 1 to. On a stack whose Dispatch runs
-// without NATS, which runs no outbox, it waits for the cutover alone, not for its events'
-// publication.
 func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	t.Helper()
 	if err := identifierAwaitRankCutover(context.Background(), s.Pool, r4PreparedWait, !s.natsDisabled); err != nil {
@@ -4956,15 +4361,6 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	}
 }
 
-// identifierAwaitRankCutover waits, on a database whose build makes the delivery rank cutover (its
-// migration, r4RankCutoverMigration, applied), until the cutover is made and, where published is
-// set, its own events are published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads
-// it), asking every 200 ms, and fails after bound naming what the cutover still owes. A build
-// without the migration, W's, makes no cutover and is not waited for. A Dispatch process with NATS
-// disabled starts an outbox that only relays delivery intents and has no publisher (startOutbox,
-// cmd/dispatch/startup_outbox.go:33-34 and :52-63 at B d00d0711 and H), so nothing publishes the
-// cutover's events on its database, and a wait for that process reads the cutover's check alone
-// (published false, r4RankCutoverCheckPending).
 func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration, published bool) error {
 	var cuts bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, r4RankCutoverMigration).Scan(&cuts); err != nil {
@@ -5047,21 +4443,12 @@ func TestIdentifierAwaitRankCutoverWaitsForTheCutover(t *testing.T) {
 	}
 }
 
-// identifierListenerRegistrations is when a stack last registered each of its fixture sessions on
-// its listener: the sessions its start registers (ensureListenerSession), which no case owns.
 type identifierListenerRegistrations map[string]time.Time
 
-// renewal is each fixture session a case's settle registers again: every one, whatever its age. A
-// session reads live only within session.LiveWindow of its last registration, and past
-// session.GoneHorizon its listener's reaper deletes it, so a fixture session registered once stands
-// in a state its stack's age sets, which differs between the builds a case compares. Registered
-// again seconds before each request, it stands live on every build, and owes no reap.
 func (r identifierListenerRegistrations) renewal() []string {
 	return slices.Sorted(maps.Keys(r))
 }
 
-// ensureListenerSession registers sessionID on this stack's native listener as one of its fixture
-// sessions (registerListenerSession), unless the stack has registered it already.
 func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID string) {
 	t.Helper()
 	if s == nil || s.Listener == nil || sessionID == "" {
@@ -5075,8 +4462,6 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 	}
 }
 
-// renewFixtureSessions registers each of the stack's fixture sessions again (renewal) and records
-// when the last registration was listed.
 func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	t.Helper()
 	if s == nil || s.Listener == nil {
@@ -5093,10 +4478,6 @@ func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	s.listenerSessionsMu.Unlock()
 }
 
-// logFixtureSessions logs, on the line prefixed "fixture-sessions:", the state of each fixture
-// session of the stack just before req is sent: its label, its state as the listener lists it and
-// the age bucket of its last registration (identifierRegistrationAgeBucket), so one case of each
-// family shows whether W, B and H met the same state. A listing that fails is logged as such.
 func (s *identifierRoleStack) logFixtureSessions(t *testing.T, req identifierBuiltRequest) {
 	t.Helper()
 	if s.Listener == nil {
@@ -5127,7 +4508,6 @@ func (s *identifierRoleStack) logFixtureSessions(t *testing.T, req identifierBui
 	t.Logf("fixture-sessions: role=%s method=%s listing=%s %s", s.Role, req.Method, listing, strings.Join(parts, " "))
 }
 
-// identifierFixtureSessionLabel names a fixture session in the fixture-sessions log line.
 func identifierFixtureSessionLabel(id string) string {
 	switch id {
 	case idRefSharedAgentSess:
@@ -5138,9 +4518,6 @@ func identifierFixtureSessionLabel(id string) string {
 	return "other"
 }
 
-// registerListenerSession registers sessionID on this stack's native listener directly (bypassing
-// ListenerProxy so probes stay zero), waits until GET /v1/sessions lists it, and records it as a
-// fixture session registered then.
 func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -5188,31 +4565,11 @@ func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID st
 	s.listenerSessionsMu.Unlock()
 }
 
-// quiesce is quiesceFor the window of identifierWindowSpanBound it readies, where it readies one.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
 	s.quiesceFor(t, label, identifierWindowSpanBound)
 }
 
-// quiesceFor, in a settle that readies a window, first waits for the refreshes earlier related
-// checks may have started (awaitEarlierTermStats). It then gives every project of the stack's
-// database its meaning vector partition (settlePartitions), registers the stack's fixture sessions
-// again (renewFixtureSessions) and waits up to 20s for background outbox publishing and delivery
-// retries on this stack to settle before taking an effect snapshot or cross-build comparison read,
-// and then for every reap the listener's session reaper owes within identifierSessionReapLead
-// (awaitSessionReaps) and, in a settle that readies a window, every takeover record write its
-// kept-role sweep owes within the lead its place gives it (awaitTakeoverWrites), reading the reaper
-// again after each takeover wait, which can bring a reap within the reaper's lead, and settling the
-// rest again after such a wait (identifierQuiesceSteps). It waits out a listener_ready report, a
-// document compaction and the relay viewer's confirmation lapse due within the lead its place gives
-// it (settleReadyLead): the bound of the window it readies, bound, plus identifierReadyLeadMargin,
-// and none inside a window on its database, where it is the settle that closes the window or one
-// inside it. No columns are excluded from table fingerprints; if background work stays busy past
-// the deadline, the case fails naming exactly what remained busy. It waits for no pass of the
-// suggestion outcome sweep, so a settle that closes a window lets none in: the window's hold keeps
-// every pass out (openWindow). It logs how long each of those phases took on one line prefixed
-// "quiesce-phases:", with its lead and each settle's time beside what it waited on
-// (identifierSettleWaits), so the phase a long settle sits in is read from the log.
 func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.Duration) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
@@ -5229,8 +4586,6 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	phases.note("takeovers", fmt.Sprintf("held=%d", written))
 }
 
-// quiesceSteps is quiesceFor's steps on s for the settle labelled label with readyLead, each
-// noting on phases how long it took (identifierQuiesceSteps).
 func (s *identifierRoleStack) quiesceSteps(t *testing.T, label string, readyLead time.Duration, phases *identifierPhases) identifierQuiesceSteps {
 	at := time.Now()
 	kept := &identifierKeptCountsSettle{}
@@ -5281,19 +4636,11 @@ func (s *identifierRoleStack) quiesceSteps(t *testing.T, label string, readyLead
 	}
 }
 
-// identifierQuiesceSteps are the steps of quiesceFor, which run runs in their order. In a settle
-// that readies a window (readyLead above 0) the wait for the refreshes earlier related checks may
-// have started (earlier) comes first: it can hold up to identifierTermStatsBound, and each step
-// after it reads what comes due within its lead from its own reading, which a long wait after
-// them would leave behind as the window opens. Then come the settle, the waits for the reaper and
-// the kept-role sweep (identifierAwaitReapsAndSweeps), and the settle again where either held.
 type identifierQuiesceSteps struct {
 	earlier, settle, resettle func()
 	reaps, sweeps             func() int
 }
 
-// run runs q's steps for a settle with readyLead, and answers what the reaper's and the sweep's
-// waits held.
 func (q identifierQuiesceSteps) run(readyLead time.Duration) (reaped, swept int) {
 	if readyLead > 0 {
 		q.earlier()
@@ -5306,10 +4653,6 @@ func (q identifierQuiesceSteps) run(readyLead time.Duration) (reaped, swept int)
 	return reaped, swept
 }
 
-// identifierAwaitReapsAndSweeps runs a settle's wait for the session reaper and then its wait for
-// the kept-role sweep, again for as long as the sweep's wait held a record: a takeover wait can
-// last past the reaper's lead, which brings another reap within it. It answers what each wait held
-// in all.
 func identifierAwaitReapsAndSweeps(reaps, sweeps func() int) (reaped, swept int) {
 	for {
 		reaped += reaps()
@@ -5321,8 +4664,6 @@ func identifierAwaitReapsAndSweeps(reaps, sweeps func() int) (reaped, swept int)
 	}
 }
 
-// identifierPhases is how long each phase of one settle, seed or send took, which its caller logs on
-// one line, so the phase a case's long wait sits in is read from the run's log.
 type identifierPhases struct {
 	began time.Time
 	order []string
@@ -5334,8 +4675,6 @@ func newIdentifierPhases() *identifierPhases {
 	return &identifierPhases{began: time.Now(), took: map[string]time.Duration{}, notes: map[string]string{}}
 }
 
-// since adds the time from start until now to the phase name and answers now, from which the next
-// phase is timed.
 func (p *identifierPhases) since(name string, start time.Time) time.Time {
 	now := time.Now()
 	if _, timed := p.took[name]; !timed {
@@ -5345,7 +4684,6 @@ func (p *identifierPhases) since(name string, start time.Time) time.Time {
 	return now
 }
 
-// note is what the phase name waited on, logged beside its time.
 func (p *identifierPhases) note(name, what string) {
 	p.notes[name] = what
 }
@@ -5368,13 +4706,6 @@ func (p *identifierPhases) String() string {
 	return strings.Join(parts, " ")
 }
 
-// settlePartitions is the partition step of the settle before a window on the stack's database
-// (identifierAwaitPartitions): it reads every project's meaning vector partition from the catalog,
-// runs the product's own partition step once where a project lacks one (ensurePartitions), and
-// reads again until none does. A settle that runs inside an open window, the capture's inside a
-// case's own window or a case's settle after its request, finds every partition attached by the
-// settle before that window, since nothing in such a window creates a project before it, and so
-// runs no step there. A stack with no database to read is left to quiesceResult, which names it.
 func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierPartitionSettle, error) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return identifierPartitionSettle{}, nil
@@ -5384,17 +4715,6 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 	}, s.ensurePartitions, identifierPartitionBound)
 }
 
-// ensurePartitions runs store.EnsureMeaningVectorPartitions, the partition step
-// RunMeaningVectorIndexBuild runs at the start of each pass (api/meaning_vectors_indexes.go:25),
-// once on the stack's database through a store of its own, which it closes again. For each project
-// without its partition the step creates the table, adds its check constraint, moves the project's
-// rows out of meaning_vectors_default, queuing their owners' repairs, and attaches the table, in one
-// transaction (store/meaning_vectors_partitions.go:16-116); the settle refuses a project with such
-// rows before the step runs (identifierAwaitPartitions). The HNSW index builds are the pass's next
-// step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
-// The step this binary holds is the one B's process runs: the store package, the function
-// meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
-// same at B ccd91893 and H.
 func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	opened, err := store.Open(ctx, s.DatabaseURL)
 	if err != nil {
@@ -5404,26 +4724,13 @@ func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	return opened.EnsureMeaningVectorPartitions(ctx)
 }
 
-// logPartitionSettle logs one settle's partition step as one line naming the stack's role, the
-// case and how long the step took, so each case's wait for its partitions is measured.
 func (s *identifierRoleStack) logPartitionSettle(t testing.TB, label string, settle identifierPartitionSettle) {
 	t.Logf("partition settle role=%s case=%s label=%q missing=%d step_ran=%t waited=%s",
 		s.Role, t.Name(), label, settle.Missing, settle.Ensured, settle.Waited.Round(time.Millisecond))
 }
 
-// identifierReadyLeadMargin is how much past the bound of the window it readies a settle's lead
-// reaches: between the settle's last reading of what comes due and the window's start, from which
-// its bound counts (identifierWindowReadiness), lie the rest of that settle and the hold's taking.
 const identifierReadyLeadMargin = 10 * time.Second
 
-// identifierSettleReadyLead is the readyLead of a settle (quiesceResult) by its place: one that
-// readies a window bounded at bound waits out the listener's next listener_ready report, a document
-// compaction and the relay viewer's confirmation lapse due within that bound plus
-// identifierReadyLeadMargin, so none comes due inside a window that keeps its bound; one inside a
-// window on its database (inWindow), the settle that closes it or one nested in it, waits out none,
-// since a wait there could only bring what it waits for into that window, whose own readying settle
-// waited out whatever was due within it. A report that lands inside a request capture's or an R4
-// window anyway still fails it (identifierListenerReadyInWindow).
 func identifierSettleReadyLead(inWindow bool, bound time.Duration) time.Duration {
 	if inWindow {
 		return 0
@@ -5431,20 +4738,10 @@ func identifierSettleReadyLead(inWindow bool, bound time.Duration) time.Duration
 	return bound + identifierReadyLeadMargin
 }
 
-// settleReadyLead is the readyLead of a settle on s that readies a window bounded at bound
-// (identifierSettleReadyLead). The settle is inside a window where one is open on its database
-// (windowOpenOnDatabase), and also where a window's hold of the suggestion outcome sweep is taken
-// there (identifierSweepHeld) before that window's opening snapshot: the window's span counts from
-// the hold's taking, and its opener settled with the whole lead before it took the hold
-// (identifierWindowReadiness), having first released a hold of its own (openWindowWithin).
 func (s *identifierRoleStack) settleReadyLead(bound time.Duration) time.Duration {
 	return identifierSettleReadyLead(s.windowOpenOnDatabase() || identifierSweepHeld(s.DatabaseURL), bound)
 }
 
-// identifierListenerReadyOwed is how far off the listener's next listener_ready report is, due
-// idRefListenerReadyInterval after its last at lastReady, as a settle with readyLead reads it at
-// now, and whether the settle waits it out: owed where it is due within readyLead. A settle with
-// no lead, or a listener that has logged no report, owes none.
 func identifierListenerReadyOwed(lastReady, now time.Time, readyLead time.Duration) (time.Duration, bool) {
 	if readyLead <= 0 || lastReady.IsZero() {
 		return 0, false
@@ -5453,17 +4750,10 @@ func identifierListenerReadyOwed(lastReady, now time.Time, readyLead time.Durati
 	return until, until <= readyLead
 }
 
-// runsListener reports whether s runs a listener of its own. That listener publishes its
-// listener_ready reports and its wakes on the stack's stream whether or not Dispatch has NATS
-// (natsDisabled), so every wait for what it publishes asks this.
 func (s *identifierRoleStack) runsListener() bool {
 	return s != nil && s.Listener != nil
 }
 
-// listenerReadyDue is a settle's reading at now of s's next listener_ready report: how far off it
-// is (identifierListenerReadyOwed), the last report it counts from and how many s's listener has
-// logged, both kept on s, and whether a settle with readyLead waits it out. A stack that runs no
-// listener, or a settle with no lead, owes none.
 func (s *identifierRoleStack) listenerReadyDue(now time.Time, readyLead time.Duration) (until time.Duration, readyAt time.Time, count int, owed bool) {
 	if !s.runsListener() || readyLead <= 0 {
 		return 0, time.Time{}, 0, false
@@ -5483,10 +4773,6 @@ func (s *identifierRoleStack) listenerReadyDue(now time.Time, readyLead time.Dur
 	return until, readyAt, count, owed
 }
 
-// identifierListenerReadyInWindow is the failure of a window across which role's listener logged
-// listener_ready reports, opened of them as the window opened and closed as it closed, nil where it
-// logged none: the listener publishes them on its own schedule (cmd/listener/wake.go
-// startListenerReadyReports) and no request causes one.
 func identifierListenerReadyInWindow(role string, opened, closed int) error {
 	if closed == opened {
 		return nil
@@ -5494,28 +4780,16 @@ func identifierListenerReadyInWindow(role string, opened, closed int) error {
 	return fmt.Errorf("%s listener logged %d listener_ready reports inside the window", role, closed-opened)
 }
 
-// identifierSessionReapLead bounds what follows a wait for the session reaper before a case's
-// second snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it
-// waits out, a caller's own settle steps) and the case's own request.
 const identifierSessionReapLead = 2 * time.Minute
 
 type identifierSessionWindows struct{ horizon, reapInterval time.Duration }
 
-// reapBound is how long a session may stay owed from the read that first found it owed: the lead,
-// within which its record reaches the gone horizon, two reaper passes past that, and a margin.
 func (w identifierSessionWindows) reapBound() time.Duration {
 	return identifierSessionReapLead + 2*w.reapInterval + 30*time.Second
 }
 
-// identifierOwedReaps is each session a wait for the reaper holds owed, by the moment a read first
-// found it owed. Each is bounded from that moment and not from the wait's start: sessions
-// registered minutes apart come within the lead minutes apart, and the wait reads the next of them
-// owed only once the reaps before it are made, so a run of them outlasts one session's bound while
-// the reaper takes each on time.
 type identifierOwedReaps map[string]time.Time
 
-// hold holds each session of owed it does not hold yet, as found owed at now, and answers how many
-// it newly holds.
 func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) int {
 	added := 0
 	for id := range owed {
@@ -5527,7 +4801,6 @@ func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) int {
 	return added
 }
 
-// longest is the session held longest and how long it has been held at now, "" while none is.
 func (o identifierOwedReaps) longest(now time.Time) (id string, held time.Duration) {
 	for each, since := range o {
 		if waited := now.Sub(since); id == "" || waited > held {
@@ -5537,23 +4810,12 @@ func (o identifierOwedReaps) longest(now time.Time) (id string, held time.Durati
 	return id, held
 }
 
-// identifierSessionReapReading is what one read of a session found: whether the session bucket
-// holds its record and when that record was last written (zero for a record that holds no time),
-// and whether its consumer stands on the stream.
 type identifierSessionReapReading struct {
 	record    bool
 	updatedAt time.Time
 	consumer  bool
 }
 
-// identifierSessionReapOwed decides whether the listener's session reaper owes a session a reap that
-// can publish the session's resume floor within lead of now. The reaper deletes the record of a
-// session past the gone horizon and then its consumer, and that delete records the consumer's floor
-// on notifications.envoy.resume.<session id> before it removes the consumer (session.ReapSessions,
-// cmd/listener's sessionDelivery.deleteConsumer, bus.SessionConsumers.Delete):
-//   - a record within lead of the horizon, past it or undated is owed: the next pass takes it;
-//   - a gone record whose consumer stands is owed: the delete that records the floor is under way;
-//   - a gone record whose consumer is gone is settled: the floor was stored before the consumer went.
 func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, horizon, lead time.Duration) bool {
 	if !r.record {
 		return r.consumer
@@ -5561,15 +4823,6 @@ func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, ho
 	return r.updatedAt.IsZero() || now.Sub(r.updatedAt) >= horizon-lead
 }
 
-// awaitSessionReaps waits until the session reaper of the stack's listener owes no reap within
-// identifierSessionReapLead (identifierSessionReapOwed). A session registered once and never
-// refreshed, as each session a case registers is but the replier a reply case registers again
-// before each of its ordinary replies, reaches the listener's gone horizon that long after it
-// registered, and its reap publishes on the stack's notification stream although no request made
-// it. Each owed session is waited for until it registered again, or until its record and its
-// consumer are both gone, for at most the stack's reapBound from the read that first found it owed
-// (identifierOwedReaps). It answers how many owed sessions it held, none where it did not wait, so
-// the caller settles the stack's other writers again after a wait.
 func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) int {
 	t.Helper()
 	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
@@ -5602,8 +4855,6 @@ func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) int 
 	return held
 }
 
-// listenerSessionWindows is the gone horizon and the reaper's interval the stack's listener runs
-// with, as it logs them at its start.
 func (s *identifierRoleStack) listenerSessionWindows(t *testing.T) identifierSessionWindows {
 	t.Helper()
 	s.sessionWindowsMu.Lock()
@@ -5638,9 +4889,6 @@ func (s *identifierRoleStack) listenerSessionWindows(t *testing.T) identifierSes
 	return identifierSessionWindows{}
 }
 
-// sessionReapsOwed is each session the reaper of the stack's listener owes a reap, of those whose
-// record the session bucket holds and those whose consumer stands on the stream: a reap whose record
-// delete came before this read leaves the consumer until it has recorded the consumer's floor.
 func (s *identifierRoleStack) sessionReapsOwed(t *testing.T, horizon time.Duration) map[string]bool {
 	t.Helper()
 	ids := map[string]bool{}
@@ -5669,8 +4917,6 @@ func (s *identifierRoleStack) sessionReapsOwed(t *testing.T, horizon time.Durati
 	return owed
 }
 
-// readSessionReap reads session id's record from kv, the stack's session bucket (nil while it holds
-// none), and its consumer from the stream.
 func (s *identifierRoleStack) readSessionReap(t *testing.T, kv natsgo.KeyValue, id string) identifierSessionReapReading {
 	t.Helper()
 	var reading identifierSessionReapReading
@@ -5706,7 +4952,6 @@ func (s *identifierRoleStack) readSessionReap(t *testing.T, kv natsgo.KeyValue, 
 	return reading
 }
 
-// sessionBucket is the session bucket of the stack's listener, nil while it holds none.
 func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 	t.Helper()
 	kv, err := s.Probes.NATSJetStream.KeyValue(bus.SessionBucket)
@@ -5719,26 +4964,10 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 	return kv
 }
 
-// identifierTakeoverRecordRefresh is how old a record's last write may be before a pass that changed
-// nothing of it writes it again (takeoverRecordRefresh, cmd/listener/role_takeover.go:521 at W, :353
-// at B; the pass's settle at :625-631 at W, :380-386 at B).
 const identifierTakeoverRecordRefresh = 15 * time.Minute
 
-// identifierTakeoverRecordLife is how long after its claim a takeover record's passes run before the
-// first pass that reads to the end of the previous holder's subject finishes it and writes it so
-// (takeoverRecordLife = roleKeepWindow = roleholder.KeptRoleWindow, an hour, role_takeover.go:26 and
-// roleholder/roleholder.go:40 at both builds; finished at role_takeover.go:614, :799 at W, :369,
-// :537 at B). A handover record lives for the stream's retention (role_handover.go:25), so no
-// case outlives it.
 const identifierTakeoverRecordLife = time.Hour
 
-// identifierTakeoverReading is what one read of a takeover record (bus.TakeoverSubject) or a
-// handover record (bus.HandoverSubject) found: the session it takes from or replaces, the claimant
-// of a handover record ("" for a takeover record), the record's last write (its stream sequence and
-// stored time), the claim's time, where its passes next read the previous session's own agent
-// subject from (0 while no pass has found where to start), whether a pass found no floor to start
-// from, whether it is finished, and, for a handover record, the last sequence that subject holds (0
-// for none).
 type identifierTakeoverReading struct {
 	subject, previous, successor string
 	sequence, next, last         uint64
@@ -5746,13 +4975,6 @@ type identifierTakeoverReading struct {
 	floorMissed, finished        bool
 }
 
-// passed reports whether a handover record owes no copy. A handover pass copies nothing while the
-// replaced session reads live; the first pass after that starts past the session's floor, copies
-// each unread message to the successor's subject and writes the record with where it stopped, at the
-// end of the subject (runTakeoverPass and takeoverStart, cmd/listener/role_takeover.go:606-818 and
-// :847 at W, :361-556 and :567 at B; role_handover.go:1-22 and :48-65 at W, :25 at B). So a record has
-// passed once it reads past its subject's last message, or once a pass that found no floor has no
-// message to start from.
 func (r identifierTakeoverReading) passed() bool {
 	if r.next == 0 {
 		return r.floorMissed && r.last == 0
@@ -5760,14 +4982,6 @@ func (r identifierTakeoverReading) passed() bool {
 	return r.next > r.last
 }
 
-// nextWrite is the write the record owes next and the moment a pass may make it at the earliest,
-// none for a finished record, which no pass runs: a refresh once its last write is
-// identifierTakeoverRecordRefresh old; for a handover record that has not passed, the copy once the
-// replaced session stops reading live (handoverFence's judge, role_handover.go:357-379 at W,
-// :208-225 at B), which is that session's last registration plus the live window
-// (contracts.SessionLiveWindow, five minutes at both builds), or at once where the session bucket
-// holds no record of it; and for a takeover record, its finish once its life has passed since the
-// claim. The first sweep at or after that moment makes it.
 func (r identifierTakeoverReading) nextWrite(registration func(session string) identifierSessionReapReading) (kind string, at time.Time, owed bool) {
 	if r.finished {
 		return "", time.Time{}, false
@@ -5790,8 +5004,6 @@ func (r identifierTakeoverReading) nextWrite(registration func(session string) i
 	return kind, at, true
 }
 
-// identifierTakeoverReadings reads each takeover and handover record js's notification stream holds,
-// with the last sequence of the agent subject of the session each handover record replaces.
 func identifierTakeoverReadings(js natsgo.JetStreamContext) ([]identifierTakeoverReading, error) {
 	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: bus.TakeoverSubjectPrefix + ">"})
 	if err != nil {
@@ -5830,9 +5042,6 @@ func identifierTakeoverReadings(js natsgo.JetStreamContext) ([]identifierTakeove
 	return readings, nil
 }
 
-// identifierOwedTakeovers is each record a settle holds owed a write, by subject, with the reading
-// it was held at, the write it owes and the moment from which it is bounded: the moment that write
-// comes due, or the read that first found it owed where that is later.
 type identifierOwedTakeovers map[string]identifierOwedTakeover
 
 type identifierOwedTakeover struct {
@@ -5841,8 +5050,6 @@ type identifierOwedTakeover struct {
 	from    time.Time
 }
 
-// hold holds each of readings not held yet whose next write comes due within lead of now, the
-// previous session of a handover record read by registration, and answers how many it newly holds.
 func (o identifierOwedTakeovers) hold(readings []identifierTakeoverReading, registration func(session string) identifierSessionReapReading, now time.Time, lead time.Duration) int {
 	added := 0
 	for _, reading := range readings {
@@ -5863,8 +5070,6 @@ func (o identifierOwedTakeovers) hold(readings []identifierTakeoverReading, regi
 	return added
 }
 
-// release drops each held record that readings find written since it was held, finished, or no
-// longer hold.
 func (o identifierOwedTakeovers) release(readings []identifierTakeoverReading) {
 	read := map[string]identifierTakeoverReading{}
 	for _, reading := range readings {
@@ -5877,14 +5082,8 @@ func (o identifierOwedTakeovers) release(readings []identifierTakeoverReading) {
 	}
 }
 
-// identifierTakeoverWriteBound is how long a held record may stay owed from its from: one sweep
-// interval for the first sweep after the write comes due, which the sweep just before may have found
-// too early, one more for a handover pass that found no floor and leaves its start to the next, and
-// a margin.
 const identifierTakeoverWriteBound = 2*identifierKeptRoleSweepInterval + 30*time.Second
 
-// overdue names the first held record still owed identifierTakeoverWriteBound after its from, nil
-// while none is.
 func (o identifierOwedTakeovers) overdue(now time.Time) error {
 	for _, subject := range slices.Sorted(maps.Keys(o)) {
 		owed := o[subject]
@@ -5899,8 +5098,6 @@ func (o identifierOwedTakeovers) overdue(now time.Time) error {
 	return nil
 }
 
-// moved is a held record readings find written since it was held, the first by subject, and
-// whether there is one: a write made while a settle waited, which only the sweep makes then.
 func (o identifierOwedTakeovers) moved(readings []identifierTakeoverReading) (identifierTakeoverReading, bool) {
 	for _, reading := range readings {
 		if owed, held := o[reading.subject]; held && reading.sequence != owed.reading.sequence {
@@ -5910,19 +5107,8 @@ func (o identifierOwedTakeovers) moved(readings []identifierTakeoverReading) (id
 	return identifierTakeoverReading{}, false
 }
 
-// identifierSweepWriteSlack is how far from one of its ticks a write of the kept-role sweep may land
-// either way: a pass starts at its tick and writes each record it changes within a few seconds, and
-// the tick a settle keeps is the stored time of one such write, which lags its own tick as much.
-// Twice it and a window's ready lead stay far below identifierKeptRoleSweepInterval, so a settle
-// meets at most one tick within its lead.
 const identifierSweepWriteSlack = 15 * time.Second
 
-// identifierSweepTicks is the tick of one listener process's kept-role sweep. The sweep runs every
-// identifierKeptRoleSweepInterval at a fixed phase of the epoch (startSweep and untilPhase,
-// cmd/listener/main.go:2481-2510 at W, :1662-1686 at B d00d0711 and H), so the stored time of one
-// write it made fixes every tick of that process (t0), learned from that write's record; the phase
-// is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :1694-1699 at B and
-// H), so a new process is learned again.
 type identifierSweepTicks struct {
 	t0      time.Time
 	learned string
@@ -5930,7 +5116,6 @@ type identifierSweepTicks struct {
 
 func (k identifierSweepTicks) known() bool { return !k.t0.IsZero() }
 
-// next is the first tick whose span, identifierSweepWriteSlack either way, has not ended at now.
 func (k identifierSweepTicks) next(now time.Time) time.Time {
 	since := now.Sub(k.t0) - identifierSweepWriteSlack
 	ticks := since / identifierKeptRoleSweepInterval
@@ -5940,17 +5125,12 @@ func (k identifierSweepTicks) next(now time.Time) time.Time {
 	return k.t0.Add(ticks * identifierKeptRoleSweepInterval)
 }
 
-// identifierTickWrite is a record's write owed at a tick, and whether it came due before the tick's
-// span opens, so that tick is sure to make it; one due inside the span may fall to the next tick.
 type identifierTickWrite struct {
 	reading identifierTakeoverReading
 	kind    string
 	sure    bool
 }
 
-// identifierTickWrites is the next tick of ticks after now and the writes owed by it, by subject,
-// when its span opens within lead of now and some record's next write comes due by it; none
-// otherwise, so a tick with no write due, or one beyond the lead, holds no window.
 func identifierTickWrites(ticks identifierSweepTicks, readings []identifierTakeoverReading, registration func(session string) identifierSessionReapReading, now time.Time, lead time.Duration) (time.Time, map[string]identifierTickWrite) {
 	tick := ticks.next(now)
 	if tick.Add(-identifierSweepWriteSlack).After(now.Add(lead)) {
@@ -5967,11 +5147,6 @@ func identifierTickWrites(ticks identifierSweepTicks, readings []identifierTakeo
 	return tick, due
 }
 
-// identifierTickLanded judges readings at now against the writes due at tick: each due record
-// written since must have been written within the tick's span, and once that span has ended each
-// write sure to be due must have landed. It answers whether the tick's writes have landed, every
-// due one written or the span ended, or names the first that broke its tick: an off-phase write, or
-// a late tick or a write that did not come at its tick.
 func identifierTickLanded(ticks identifierSweepTicks, tick time.Time, due map[string]identifierTickWrite, readings []identifierTakeoverReading, now time.Time) (bool, error) {
 	read := map[string]identifierTakeoverReading{}
 	for _, reading := range readings {
@@ -5999,8 +5174,6 @@ func identifierTickLanded(ticks identifierSweepTicks, tick time.Time, due map[st
 	return ended || written == len(due), nil
 }
 
-// identifierListenerProcess names one process of a stack's listener: a restart, or a new process,
-// is another, whose sweep tick is learned again.
 type identifierListenerProcess struct {
 	listener *nativeListenerProcess
 	pid      int
@@ -6013,10 +5186,6 @@ func identifierListenerProcessOf(l *nativeListenerProcess) identifierListenerPro
 	return identifierListenerProcess{listener: l, pid: l.Cmd.Process.Pid}
 }
 
-// identifierWindowMetTick names a window, labelled label and readied at readyAt with bound, that has
-// run past its bound by now and met a tick of ticks: the tick's span falls between readyAt and now.
-// The settle that readied it held no tick beyond the bound's lead, so only a window that outlasts
-// its bound can meet one; nil for any other window, or where the tick is not known.
 func identifierWindowMetTick(ticks identifierSweepTicks, label string, readyAt time.Time, bound time.Duration, now time.Time) error {
 	if !ticks.known() || now.Sub(readyAt) <= bound {
 		return nil
@@ -6029,31 +5198,8 @@ func identifierWindowMetTick(ticks identifierSweepTicks, label string, readyAt t
 		label, bound, now.Sub(readyAt).Round(time.Millisecond), readyAt.Format(time.RFC3339Nano), tick.Format(time.RFC3339Nano), identifierSweepWriteSlack)
 }
 
-// identifierSweepTickOf is each listener process's sweep tick once a settle has learned it, and
-// identifierTakeoverWaited each stack's whole wait for its records' writes (awaitTakeoverWrites),
-// which each wait logs, so a run's cost of the wait is read from its log.
 var identifierSweepTickOf, identifierTakeoverWaited sync.Map
 
-// awaitTakeoverWrites waits, in a settle that readies a window (readyLead above zero, the bound of
-// that window plus identifierReadyLeadMargin), until no takeover or handover record on the stack's
-// stream owes a write due within that lead. The listener's kept-role sweep makes each such write on
-// the stack's stream although no request made it: a handover's copy of the replaced session's unread
-// messages, with the successor's wake, a record's refresh, a takeover record's finish.
-//
-// Until it knows the tick of the stack's listener process, it holds each record whose write comes
-// due within the lead until a read finds it written, for at most identifierTakeoverWriteBound from
-// the moment its write came due (identifierOwedTakeovers); the first such write teaches it the tick
-// (identifierSweepTicks), which it logs on one line, "sweep-tick:". Once it knows the tick, it waits
-// only where the next tick's span opens within the lead and some record's write is due by that
-// tick, and only until that tick's writes have landed (identifierTickWrites, identifierTickLanded),
-// failing by name a write off the tick, and a late tick or a due write that did not come at it.
-//
-// A settle inside a window waits for none: a wait there could only bring the write into that window,
-// whose readying settle waited out every write due within its lead. That settle fails by name a
-// window of the stack's own that has outlasted its bound and met a tick (identifierWindowMetTick).
-// A wait logs one line, "takeover-settle:", with the writes it held by kind, the tick it waited for,
-// how long it took and the stack's whole wait so far, and it answers how many records it held, so
-// the caller settles the stack's other writers again after a wait.
 func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, readyLead time.Duration) int {
 	t.Helper()
 	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
@@ -6152,29 +5298,13 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 	return held
 }
 
-// identifierLapse is what a lapse of a session took (lapseListenerSession): the wait for its
-// consumer to stand after its registration, the reap's wait from the rewrite, and the deletes of its
-// consumer its relay made before the reap's own.
 type identifierLapse struct {
 	consumerWait, reapWait time.Duration
 	restarts               int
 }
 
-// identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
-// (identifierAwaitConsumer). The registration creates the consumer before it answers
-// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :2781 at B d00d0711) and then
-// hands the session to its relay (:4228 at W, :2867 at B), whose restart deletes a consumer holding
-// unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
-// then :702 at W, :739 then :755 at B) within one call budget of 5 s (relayRestartCallBudget,
-// cmd/listener/session_relay.go:1339 at W, :1242 at B; sessionConsumerCallTimeout,
-// session_delivery.go:88 at W, :47 at B). The fixture's sessions answer no frame, so their consumers
-// hold such frames. A read can fall just after the delete, so the bound is twice that budget.
 const identifierConsumerRestartBound = 10 * time.Second
 
-// identifierAwaitConsumer waits until read finds a registered session's consumer standing, reading
-// again at each create advisory of that consumer on created, for at most bound, and answers how
-// long it waited. A session whose record read finds none is no registration to wait on, and fails at
-// once.
 func identifierAwaitConsumer(read func() identifierSessionReapReading, created <-chan *natsgo.Msg, bound time.Duration) (time.Duration, error) {
 	began := time.Now()
 	timer := time.NewTimer(bound)
@@ -6195,7 +5325,6 @@ func identifierAwaitConsumer(read func() identifierSessionReapReading, created <
 	}
 }
 
-// identifierReapEvent is one event a wait for a session's reap reads (identifierReapWatch).
 type identifierReapEvent int
 
 const (
@@ -6204,24 +5333,11 @@ const (
 	identifierReapConsumerDeleted
 )
 
-// identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
-// the record (internal/session/reaper.go:239 at W 6cece6d2, :194 at B d00d0711) and then, in the
-// same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :213 at
-// B), records the consumer's resume floor before it deletes the consumer
-// (internal/bus/session_consumers.go:849 then :854 at W, :925 then :930 at B). The session's relay
-// deletes that consumer and creates it again under the same lock each time it restarts one holding
-// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :739 then :755 at B): at a registration
-// that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
-// (cmd/listener/session_relay.go:78,96-97 at W, :124-126 at B). So a delete advisory before the
-// floor is a restart's, and the consumer counts as deleted only where a read made at the floor or at
-// a delete advisory after it finds none: the reaper's delete drops the start a restart would create
-// the consumer at (session_consumers.go:853 at W, :929 at B), so no restart brings it back after the floor.
 type identifierReapWatch struct {
 	deleted, floored, removed bool
 	restarts                  int
 }
 
-// observe takes in event, reading whether the consumer stands (stands) where event can settle it.
 func (w *identifierReapWatch) observe(event identifierReapEvent, stands func() bool) {
 	switch event {
 	case identifierReapRecordDeleted:
@@ -6240,18 +5356,8 @@ func (w *identifierReapWatch) observe(event identifierReapEvent, stands func() b
 	}
 }
 
-// done reports whether the reap's record delete, floor and consumer delete have all been observed.
 func (w identifierReapWatch) done() bool { return w.deleted && w.floored && w.removed }
 
-// lapseListenerSession has the stack's listener reap sessionID as it reaps a session left
-// unrenewed past its gone horizon. It waits for the session's consumer to stand
-// (identifierAwaitConsumer), rewrites the session's record at its current revision with only
-// updated_at changed, moved a minute past the gone horizon the listener runs with
-// (listenerSessionWindows), and reads that revision back. It then waits, for at most reapBound from
-// the rewrite, until the listener's own reaper has deleted the record, written the resume floor and
-// deleted the consumer (identifierReapWatch), and reads each state back. It fails t, naming the
-// stack, where the session holds no record, its consumer does not stand in time, its revision moved
-// before the rewrite, the rewrite reads back other than written, or the reap does not end in time.
 func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID string) identifierLapse {
 	t.Helper()
 	windows := s.listenerSessionWindows(t)
@@ -6270,8 +5376,6 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 		t.Fatalf("%s: subscribe to the session consumer's create advisory: %v", s.Role, err)
 	}
 	defer func() { _ = createSub.Unsubscribe() }()
-	// One channel takes the floor and the delete advisories, so they reach identifierReapWatch in the
-	// order the server sent them on this connection.
 	floorSubject := bus.SessionResumeSubject(sessionID)
 	reaped := make(chan *natsgo.Msg, 16)
 	floorSub, err := nc.ChanSubscribe(floorSubject, reaped)
@@ -6292,7 +5396,6 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 	if lapse.consumerWait, err = identifierAwaitConsumer(read, created, identifierConsumerRestartBound); err != nil {
 		t.Fatalf("%s: %v", s.Role, err)
 	}
-	// The relay's later creates would fill a channel nobody reads any more.
 	_ = createSub.Unsubscribe()
 	watcher, err := kv.Watch(sessionID, natsgo.UpdatesOnly())
 	if err != nil {
@@ -6362,8 +5465,6 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 	return lapse
 }
 
-// identifierUpdatedAtSpan is where the digits of a session record's one updated_at member stand in
-// its bytes, as the listener writes it: `"updated_at":` and a non-negative integer.
 func identifierUpdatedAtSpan(raw []byte) (start, end int, err error) {
 	key := []byte(`"updated_at":`)
 	if n := bytes.Count(raw, key); n != 1 {
@@ -6380,15 +5481,11 @@ func identifierUpdatedAtSpan(raw []byte) (start, end int, err error) {
 	return start, end, nil
 }
 
-// identifierSessionConsumerPrefix is what bus.SessionConsumerName puts before a session id.
 var identifierSessionConsumerPrefix = func() string {
 	name, _ := bus.SessionConsumerName("x")
 	return strings.TrimSuffix(name, "x")
 }()
 
-// identifierSessionOfConsumer is the session whose consumer the stream names name, and whether name
-// is one: the harness's listeners name each session consumer as bus.SessionConsumerName does
-// (ENVOY_CONSUMER_NAMES=fixed).
 func identifierSessionOfConsumer(name string) (string, bool) {
 	id, ok := strings.CutPrefix(name, identifierSessionConsumerPrefix)
 	if !ok {
@@ -6937,8 +6034,6 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 	}
 }
 
-// identifierSettleWaits is how long one settle (quiesceResult) held for each kind of work it found
-// busy: the time up to each read that found work busy counts to every kind that read found.
 type identifierSettleWaits map[string]time.Duration
 
 // String is each kind as kind=time, longest first, joined by commas, "" where nothing was busy.
@@ -6953,25 +6048,13 @@ func (w identifierSettleWaits) String() string {
 	return strings.Join(parts, ",")
 }
 
-// identifierWindowSpanBound is the span bound of a window whose case names none: a settle that
-// readies the window waits out what comes due within the bound plus identifierReadyLeadMargin
-// (identifierSettleReadyLead), and a window that lasts past it is logged (logWindowSpan). A case
-// names a longer one on its window's opener (openWindowWithin, beginR4WindowWithin,
-// identifierBuiltRequest.WindowBound).
 const identifierWindowSpanBound = 20 * time.Second
 
-// identifierSuggestionOwedRead reads whether the suggestion outcome cursor is set, and how many
-// events past it and suggestions not swept the sweep has yet to judge.
 const identifierSuggestionOwedRead = `
 SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
        (SELECT count(*) FROM events WHERE id > (SELECT event_id FROM suggestion_outcome_cursor)),
        (SELECT count(*) FROM write_suggestions WHERE NOT swept)`
 
-// identifierSuggestionOwed is what the suggestion outcome sweep has yet to do on a database, from a
-// read of whether its cursor is set and of the events past it and suggestions not swept. A cursor
-// still unset owes the first pass on the database, which judges every suggestion and sets the
-// cursor whatever their ages (api/suggestion_outcomes.go judgeSuggestionPage, :348-360 at W
-// 6cece6d2, :218-230 at B d00d0711 and H).
 func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
 	var unset int64
 	if !cursorSet {
@@ -6984,11 +6067,8 @@ func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identif
 	}
 }
 
-// identifierOwed is, by the work that owes them, how many rows that work still owes.
 type identifierOwed map[string]int64
 
-// names is each work that still owes a row, with how many, in name order; none where nothing is
-// owed.
 func (owed identifierOwed) names() []string {
 	var names []string
 	for _, work := range slices.Sorted(maps.Keys(owed)) {
@@ -6999,7 +6079,6 @@ func (owed identifierOwed) names() []string {
 	return names
 }
 
-// identifierReadOwed reads the counts of work in one round trip.
 func identifierReadOwed(ctx context.Context, pool *pgxpool.Pool, work []struct{ work, count string }) (identifierOwed, error) {
 	owed := identifierOwed{}
 	batch := &pgx.Batch{}
@@ -7019,15 +6098,11 @@ func identifierReadOwed(ctx context.Context, pool *pgxpool.Pool, work []struct{ 
 	return owed, nil
 }
 
-// identifierDrainClock is the time a drain reads and how it asks its question again: until asks
-// done until it answers true.
 type identifierDrainClock struct {
 	now   func() time.Time
 	until func(what string, done func() bool)
 }
 
-// identifierRealDrainClock reads the wall clock and asks again every 200 ms, under t's shared wait
-// (testwait.UntilPolling): each question reads the database of the server the case measures.
 func identifierRealDrainClock(t testing.TB) identifierDrainClock {
 	return identifierDrainClock{now: time.Now, until: func(what string, done func() bool) {
 		t.Helper()
@@ -7038,9 +6113,6 @@ func identifierRealDrainClock(t testing.TB) identifierDrainClock {
 	}}
 }
 
-// identifierDrain reads what is owed until nothing is, and answers its first read and how long it
-// waited. Once bound has passed it answers an error naming each work that still owes rows, and a
-// read that fails it answers as it is.
 func identifierDrain(bound time.Duration, clock identifierDrainClock, read func() (identifierOwed, error)) (identifierOwed, time.Duration, error) {
 	began := clock.now()
 	var first identifierOwed
@@ -7071,8 +6143,6 @@ func identifierDrain(bound time.Duration, clock identifierDrainClock, read func(
 	return first, waited, failed
 }
 
-// suggestionsOwed is what the suggestion outcome sweep has yet to do on the stack's database
-// (identifierSuggestionOwed); nothing on a database without its cursor.
 func (s *identifierRoleStack) suggestionsOwed(ctx context.Context) (identifierOwed, error) {
 	var sweeps bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.suggestion_outcome_cursor') IS NOT NULL`).Scan(&sweeps); err != nil {
@@ -7089,9 +6159,6 @@ func (s *identifierRoleStack) suggestionsOwed(ctx context.Context) (identifierOw
 	return identifierSuggestionOwed(cursorSet, events, suggestions), nil
 }
 
-// logSuggestionDrain logs, on a line prefixed "suggestion-drain:", what the suggestion outcome
-// sweep had yet to do as a window took its hold, or the read that failed, so what each hold kept
-// out of its window is read from the log.
 func (s *identifierRoleStack) logSuggestionDrain(t testing.TB, label string, owed identifierOwed, err error) {
 	found := "nothing"
 	if names := owed.names(); err != nil {
@@ -7102,33 +6169,19 @@ func (s *identifierRoleStack) logSuggestionDrain(t testing.TB, label string, owe
 	t.Logf("suggestion-drain: role=%s case=%s label=%q owed=%q", s.Role, t.Name(), label, found)
 }
 
-// identifierSweepHoldBound is how long taking a hold waits for its lock, and how long each of the
-// hold's statements may run: a pass of the suggestion outcome sweep holds the cursor table for one
-// page's transaction (judgeSuggestionPageInTransaction), which the lock waits to end.
 const identifierSweepHoldBound = time.Minute
 
-// identifierSweepMark is what the suggestion outcome sweep has written on a database, as a hold
-// reads it: the cursor's event and, by id, what each suggestion holds of the sweep's judgment. Only
-// the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
-// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :61-186 at B d00d0711 and H); a request
-// inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
-// W, :895 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
-// suggestion's source removes the row (0070's cascades). present is false on a database without
-// the cursor table, which no sweep writes.
 type identifierSweepMark struct {
 	present     bool
 	cursor      *int64
 	suggestions map[string]identifierSuggestionJudgment
 }
 
-// identifierSuggestionJudgment is what a write_suggestions row holds of the sweep's judgment.
 type identifierSuggestionJudgment struct {
 	swept   bool
 	outcome string
 }
 
-// writes names each table the sweep wrote between m and after: a moved cursor, or a suggestion
-// whose judgment changed, or that a request inserted and the sweep then judged.
 func (m identifierSweepMark) writes(after identifierSweepMark) []string {
 	if !m.present || !after.present {
 		return nil
@@ -7150,17 +6203,11 @@ func (m identifierSweepMark) writes(after identifierSweepMark) []string {
 	return tables
 }
 
-// identifierSweepLock is a taken lock of the suggestion outcome sweep: mark reads what the sweep
-// has written (identifierSweepMark) and release lets the sweep go.
 type identifierSweepLock interface {
 	mark() (identifierSweepMark, error)
 	release() error
 }
 
-// identifierSweepHold is the hold one window, labelled label, took on the database the registry
-// names key (identifierSweepHoldKey), with what the sweep had written as it took it, and terms, what
-// it read then of the related checks deferred on the database (identifierMarkDeferredTerms), nil
-// where none is.
 type identifierSweepHold struct {
 	key, label string
 	lock       identifierSweepLock
@@ -7168,8 +6215,6 @@ type identifierSweepHold struct {
 	terms      *identifierDeferredTermsMark
 }
 
-// identifierSweepHoldKey is how the registry names the database at databaseURL: its server and its
-// name, which every URL of the database shares whatever else it sets.
 func identifierSweepHoldKey(databaseURL string) (string, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -7178,8 +6223,6 @@ func identifierSweepHoldKey(databaseURL string) (string, error) {
 	return fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.Database), nil
 }
 
-// identifierSweepHoldRegistry is the holds taken, by database: at most one each, since a second
-// lock of the cursor table would wait for the first.
 type identifierSweepHoldRegistry struct {
 	mu    sync.Mutex
 	byKey map[string]*identifierSweepHold
@@ -7187,9 +6230,6 @@ type identifierSweepHoldRegistry struct {
 
 var identifierSweepHolds = &identifierSweepHoldRegistry{byKey: map[string]*identifierSweepHold{}}
 
-// take takes the hold on the database key names for the window labelled label, opening its lock
-// with open, and answers it. Where a hold is taken on that database already it takes no second and
-// answers nil: a window opened inside another is held by the outer window's hold.
 func (r *identifierSweepHoldRegistry) take(key, label string, open func() (identifierSweepLock, error)) (*identifierSweepHold, error) {
 	r.mu.Lock()
 	if r.byKey[key] != nil {
@@ -7215,21 +6255,12 @@ func (r *identifierSweepHoldRegistry) take(key, label string, open func() (ident
 	return hold, nil
 }
 
-// held reports whether a hold is taken on the database key names.
 func (r *identifierSweepHoldRegistry) held(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.byKey[key] != nil
 }
 
-// release releases hold, and answers an error naming each table the sweep wrote while it was held
-// (identifierSweepMark.writes), each refresh of a deferred check's project that wrote inside the
-// window (identifierDeferredTermsMark.writes), or the window where its hold was lost before it
-// closed (its connection or transaction ended, as idle_in_transaction_session_timeout would end it)
-// or did not release. Every request's, R4 and probe window that opens outside another closes through
-// its hold; one inside another holds none, and the outer window's release reads it, and a mixed-build
-// writer window reads its own mark (famMiscDeferredWindow). A nil hold, or one released already,
-// releases nothing.
 func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	if hold == nil {
 		return nil
@@ -7262,29 +6293,16 @@ func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	return errors.Join(wrote, deferred, err, released)
 }
 
-// identifierSweepHeld reports whether a hold is taken on the database at databaseURL.
 func identifierSweepHeld(databaseURL string) bool {
 	key, err := identifierSweepHoldKey(databaseURL)
 	return err == nil && identifierSweepHolds.held(key)
 }
 
-// identifierPGSweepLock holds the suggestion outcome sweep on one database: its connection's
-// transaction holds suggestion_outcome_cursor in EXCLUSIVE mode, which every pass's first lock, the
-// cursor's `select ... for update` (api/suggestion_outcomes.go:345 at W, :215 at B and H), waits behind,
-// and which waits itself for a pass's page in progress to commit; a plain read of the table takes
-// ACCESS SHARE, which EXCLUSIVE does not block. tx is nil on a database without the table.
 type identifierPGSweepLock struct {
 	conn *pgx.Conn
 	tx   pgx.Tx
 }
 
-// identifierOpenSweepLock opens a connection of its own on databaseURL and, where the database has
-// the cursor table, takes the table in EXCLUSIVE mode there, waiting at most
-// identifierSweepHoldBound. A pass waiting on the lock waits under its session's lock_timeout and
-// statement_timeout, and the lock lasts under the hold's idle_in_transaction_session_timeout;
-// Dispatch's connections set none of them (store.go sessionSettings), so the defaults a session of
-// the database starts with are the pass's, and a default that sets any refuses the hold rather
-// than let a waiting pass fail inside the window or the lock end before it closes.
 func identifierOpenSweepLock(databaseURL string) (identifierSweepLock, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), identifierSweepHoldBound)
 	defer cancel()
@@ -7318,11 +6336,6 @@ func identifierOpenSweepLock(databaseURL string) (identifierSweepLock, error) {
 	return lock, nil
 }
 
-// mark sends its reads by the simple protocol: an extended-protocol read leaves its unnamed portal
-// open with a registered snapshot until the transaction's next statement, so the idle hold would
-// keep an xmin, and every CREATE INDEX CONCURRENTLY on the database (B's and H's meaning vector and
-// search index builds) would wait on the hold in its wait for older snapshots, under its 5-minute
-// lock_timeout.
 func (l *identifierPGSweepLock) mark() (identifierSweepMark, error) {
 	if l.tx == nil {
 		return identifierSweepMark{}, nil
@@ -7362,11 +6375,6 @@ func (l *identifierPGSweepLock) release() error {
 	return errors.Join(err, l.conn.Close(ctx))
 }
 
-// identifierTakeSweepHold takes the hold on the database at databaseURL for the window labelled
-// label, opening its lock there (identifierOpenSweepLock), and reads the mark of the related checks
-// deferred on it (identifierMarkDeferredTerms), or answers nil where another window's hold is taken
-// there (identifierSweepHoldRegistry.takeFor). Where the mark cannot be read it releases the hold and
-// answers nil, so no later window takes the stale hold for its own.
 func identifierTakeSweepHold(t identifierAgentRelayCase, databaseURL, label string) (*identifierSweepHold, error) {
 	key, err := identifierSweepHoldKey(databaseURL)
 	if err != nil {
@@ -7384,8 +6392,6 @@ func identifierTakeSweepHold(t identifierAgentRelayCase, databaseURL, label stri
 	return hold, nil
 }
 
-// takeFor is take, and releases what it took as t ends where the window has not by then, so a
-// failed or abandoned window leaves no hold taken.
 func (r *identifierSweepHoldRegistry) takeFor(t identifierAgentRelayCase, key, label string, open func() (identifierSweepLock, error)) (*identifierSweepHold, error) {
 	hold, err := r.take(key, label, open)
 	if hold != nil {
@@ -7394,21 +6400,16 @@ func (r *identifierSweepHoldRegistry) takeFor(t identifierAgentRelayCase, key, l
 	return hold, err
 }
 
-// releaseFor releases hold (release) and fails t where the sweep wrote inside the window or the
-// release failed.
 func (r *identifierSweepHoldRegistry) releaseFor(t identifierAgentRelayCase, hold *identifierSweepHold) {
 	if err := r.release(hold); err != nil {
 		t.Errorf("%v", err)
 	}
 }
 
-// identifierReleaseSweepHold is releaseFor on the run's holds.
 func identifierReleaseSweepHold(t identifierAgentRelayCase, hold *identifierSweepHold) {
 	identifierSweepHolds.releaseFor(t, hold)
 }
 
-// identifierHeldWindowRefusal is the failure of the window labelled label where it opens with no
-// hold of the sweep taken on its database (held false); nil where one is.
 func identifierHeldWindowRefusal(label string, held bool) error {
 	if held {
 		return nil
@@ -7416,10 +6417,6 @@ func identifierHeldWindowRefusal(label string, held bool) error {
 	return fmt.Errorf("window %q opened without the hold of the suggestion outcome sweep", label)
 }
 
-// identifierWindowReadiness is how a window is readied on a stack: settle settles the stack, hold
-// takes the hold of the suggestion outcome sweep on its database (identifierTakeSweepHold), owed
-// reads what the sweep has yet to do (suggestionsOwed), logOwed logs it (logSuggestionDrain) and now
-// reads the clock. nested is whether the window opens inside another window open on its database.
 type identifierWindowReadiness struct {
 	nested  bool
 	settle  func(label string) error
@@ -7429,11 +6426,6 @@ type identifierWindowReadiness struct {
 	now     func() time.Time
 }
 
-// ready settles the stack, takes the hold and logs what the sweep had yet to do then, which the
-// hold keeps it from doing until the window has closed. It answers the hold it took, nil where
-// another window's hold is taken on the database already, and when it took it, from which the
-// window's span counts (identifierWindowSpan), or what kept it from taking it. A nested window only
-// settles, and answers the zero time: the outer window's hold holds it.
 func (r identifierWindowReadiness) ready(label string) (*identifierSweepHold, time.Time, error) {
 	if err := r.settle(label); err != nil {
 		return nil, time.Time{}, err
@@ -7451,7 +6443,6 @@ func (r identifierWindowReadiness) ready(label string) (*identifierSweepHold, ti
 	return hold, readyAt, nil
 }
 
-// windowReadiness readies windows on s, settling it with settle.
 func (s *identifierRoleStack) windowReadiness(t *testing.T, settle func(t *testing.T, label string)) identifierWindowReadiness {
 	return identifierWindowReadiness{
 		settle: func(label string) error {
@@ -7469,19 +6460,11 @@ func (s *identifierRoleStack) windowReadiness(t *testing.T, settle func(t *testi
 	}
 }
 
-// openWindow is openWindowWithin for a window of identifierWindowSpanBound.
 func (s *identifierRoleStack) openWindow(t *testing.T, label string) {
 	t.Helper()
 	s.openWindowWithin(t, label, identifierWindowSpanBound)
 }
 
-// openWindowWithin readies the stack for a probe's window bounded at bound, whose before snapshot
-// follows it: it settles the stack (quiesceFor, with the lead of a window of bound) and takes the
-// hold of the suggestion outcome sweep on its database (identifierWindowReadiness), which the
-// window's closing snapshot releases (captureEffectSnapshot), and readies the next window of each
-// stack serving the database (heldWindows). A settle waits for no pass of the sweep: the hold keeps
-// every pass out of the window. It first releases the hold of a window s readied before and never
-// closed, and abandons this one as t ends where it has not closed by then, releasing its hold.
 func (s *identifierRoleStack) openWindowWithin(t *testing.T, label string, bound time.Duration) {
 	t.Helper()
 	s.windowMu.Lock()
@@ -7501,8 +6484,6 @@ func (s *identifierRoleStack) openWindowWithin(t *testing.T, label string, bound
 	})
 }
 
-// windowOpenOnDatabase reports whether a window is open on s or on another stack serving its
-// database (identifierWindowState.open).
 func (s *identifierRoleStack) windowOpenOnDatabase() bool {
 	for _, each := range identifierStacksOnDatabaseOf(s) {
 		each.windowMu.Lock()
@@ -7515,10 +6496,6 @@ func (s *identifierRoleStack) windowOpenOnDatabase() bool {
 	return false
 }
 
-// heldWindows readies the next window, labelled label and bounded at bound from readyAt, of s with
-// the hold its opener took, and of each other stack serving its database
-// (identifierStacksOnDatabaseOf) whose window is not open, with none: the database has one sweep,
-// which the hold holds for each of them.
 func (s *identifierRoleStack) heldWindows(label string, readyAt time.Time, bound time.Duration, hold *identifierSweepHold) {
 	for _, each := range identifierStacksOnDatabaseOf(s) {
 		each.windowMu.Lock()
@@ -7532,8 +6509,6 @@ func (s *identifierRoleStack) heldWindows(label string, readyAt time.Time, bound
 	}
 }
 
-// identifierStacksOnDatabaseOf is s and each other stack registered (registerR4WindowStack) on the
-// database s serves.
 func identifierStacksOnDatabaseOf(s *identifierRoleStack) []*identifierRoleStack {
 	r4WindowStacksMu.Lock()
 	stacks := slices.Collect(maps.Values(r4WindowStacks))
@@ -7544,18 +6519,12 @@ func identifierStacksOnDatabaseOf(s *identifierRoleStack) []*identifierRoleStack
 	return slices.DeleteFunc(stacks, func(each *identifierRoleStack) bool { return each.DatabaseURL != s.DatabaseURL })
 }
 
-// identifierStackOfPool is the stack registered on pool (registerR4WindowStack), nil for a pool no
-// stack is registered on.
 func identifierStackOfPool(pool *pgxpool.Pool) *identifierRoleStack {
 	r4WindowStacksMu.Lock()
 	defer r4WindowStacksMu.Unlock()
 	return r4WindowStacks[pool]
 }
 
-// identifierWindowState is where a stack stands among its probes' windows. An opener (openWindow)
-// readies the next window, from readyAt, once the hold of the suggestion outcome sweep is taken on
-// the stack's database: the first snapshot after it opens the window, and the second closes it and
-// releases the hold the window's opener took on this stack (hold, nil where it took none).
 type identifierWindowState struct {
 	readied   bool
 	label     string
@@ -7565,26 +6534,15 @@ type identifierWindowState struct {
 	snapshots int
 }
 
-// identifierWindowSpan is how long the window labelled label lasted, from when its opener took the
-// hold (identifierWindowReadiness) to when its closing snapshot began, beside its bound.
 type identifierWindowSpan struct {
 	label       string
 	span, bound time.Duration
 }
 
-// ready readies the next window, labelled label and bounded at bound, from readyAt, with the hold
-// its opener took.
 func (w *identifierWindowState) ready(label string, readyAt time.Time, bound time.Duration, hold *identifierSweepHold) {
 	*w = identifierWindowState{readied: true, label: label, readyAt: readyAt, bound: bound, hold: hold}
 }
 
-// holdFor answers whether a hold of the sweep is taken on the stack's database for the snapshot
-// about to begin, where held is whether one is now. A window another stack's opener readied with no
-// hold of its own (heldWindows) and that opens after that opener's window released the hold takes
-// it with take first and releases it at its own close, from which its span counts; its before
-// snapshot follows the take, so no pass of the sweep can land between its two snapshots. Any other
-// window keeps held as it is, so a window no opener readied, or an opener's whose hold was lost,
-// still fails at its snapshot.
 func (w *identifierWindowState) holdFor(held bool, take func(label string) (*identifierSweepHold, error), now func() time.Time) (bool, error) {
 	if held || !w.readied || w.snapshots != 0 || w.hold != nil {
 		return held, nil
@@ -7597,13 +6555,10 @@ func (w *identifierWindowState) holdFor(held bool, take func(label string) (*ide
 	return true, nil
 }
 
-// open reports whether a readied window is open: its opening snapshot read, its closing one not.
 func (w *identifierWindowState) open() bool {
 	return w.readied && w.snapshots == 1
 }
 
-// abandon leaves the window readied at readyAt, closed or not, and answers the hold it took and has
-// not released, for its release; nil where another opener has readied the stack since.
 func (w *identifierWindowState) abandon(readyAt time.Time) *identifierSweepHold {
 	if !w.readied || !w.readyAt.Equal(readyAt) {
 		return nil
@@ -7613,11 +6568,6 @@ func (w *identifierWindowState) abandon(readyAt time.Time) *identifierSweepHold 
 	return hold
 }
 
-// snapshot records a snapshot begun at at, where held is whether a hold of the sweep is taken on the
-// stack's database then. The first snapshot after an opener readied the window opens it, and fails
-// where no hold is taken (identifierHeldWindowRefusal); the second closes it, and answers its span
-// and the hold the window took, for its release. Any other snapshot opens a window no opener
-// readied, without the hold, and fails.
 func (w *identifierWindowState) snapshot(at time.Time, held bool) (*identifierWindowSpan, *identifierSweepHold, error) {
 	switch {
 	case w.readied && w.snapshots == 0:
@@ -7637,53 +6587,10 @@ func (w *identifierWindowState) snapshot(at time.Time, held bool) (*identifierWi
 	return nil, nil, errors.New("a snapshot opens a window no opener readied, without the hold of the suggestion outcome sweep (openWindow)")
 }
 
-// logWindowSpan logs a window's span on a line prefixed "window-span:", beside its bound.
 func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowSpan) {
 	t.Logf("window-span: role=%s case=%s label=%q span=%s bound=%s", s.Role, t.Name(), span.label, span.span.Round(time.Millisecond), span.bound)
 }
 
-// quiesceResult waits for the stack's background writers to settle, the search coverage fold among
-// them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
-// the workers a request's writes start whose tables a case compares: the search index
-// (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy), the term statistics
-// refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
-// a goroutine of its own (identifierDisplayTreeStoreBusy). It waits for the Legion facts loop's
-// events cursor to pass the newest event too (identifierLegionFactsBusy), as for the keyword
-// fill's: the table guard holds both cursors at or past every event a window wrote
-// (identifierCursorViolations). It waits too for the check states settler of B and H to settle
-// each mark due (identifierCheckStatesOwedBusy), and for the kept backlink counts' worker of B and
-// H to leave no mark, no pending row and no ask without a count (identifierKeptCountsOwed), each
-// fact its own kind of wait. Once those have settled it waits for the keyword
-// spec vector pass to mark each issue version that a version the keyword fill wrote replaced
-// (identifierAwaitSpecVectors). It also waits for a listener_ready report
-// (identifierListenerReadyOwed), a document compaction the stack's serving process will make
-// (identifierCompactionOwed, over compactionReading, which first notes on that process's queue each
-// document no queue of it may hold, identifierCompactionToNote) and the lapse of the sign-in confirmation of
-// the person the stack signed in as (signInConfirmationBusy) due within readyLead, which its caller takes
-// from its place (identifierSettleReadyLead); a readyLead of 0, a settle's inside an open window,
-// waits for none of these three. A compaction it waits for has bounds of its own
-// (identifierCompactionWait), which fail the settle naming the document, so the time it waits on
-// compactions alone counts against no other kind's deadline, and every other kind's counts in full
-// (identifierSettleBudget). It waits for no pass of the suggestion outcome sweep, whose writes would
-// land in the window a settle closes: a window's hold keeps every pass out (openWindow). It adds to
-// waits, where waits is not nil, how long it held for each kind of work it found busy
-// (identifierSettleWaits), and as compaction_alone how long a document compaction was the only work
-// it held for, the time compactions added to it, and to kept, where kept is not nil, the kept
-// backlink counts' work its first check found owed and how long it waited for that work
-// (identifierKeptCountsSettle). A ctx that ends first fails it naming what was
-// still busy. Where leaveHeldCopies holds, the closing settle of a capture, it waits for no copy the
-// listener holds for its session's own consumer (identifierDurableBusy), which the capture waits
-// for after its closing snapshot (heldWakeGap). It first fails, naming the ask, its case and the
-// event, where an ask a case saw a rewrite run of end was edited after the first quiesce that
-// ended past that run (lateRewriteEdits), and as it ends it marks each run recorded since with the
-// newest event (closeRewriteRuns). Once every other kind holds, it reads whether the
-// decisions step owes a node backfill (identifierNodeBackfillOwed), whose rows a write leaves to
-// that step's next tick, and while one is owed waits for it as for any other kind, within
-// identifierNodeBackfillBound, then reads every kind once more, since the backfill's writes can
-// start work of their own. A coverage fold it finds busy may take identifierCoverageFoldBound.
-// Where step is not nil, the settle closes the window of a write, a request's (closingSettle) or a
-// step's (awaitContinuations), and also waits for the work that write owes (identifierStepWork).
-// Both read this one list, so a kind added here is waited for by both.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool, step *identifierStepWork) (err error) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -7769,9 +6676,6 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		clear(kinds)
 		keptOwed := false
 		if hasAskRewrites {
-			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously: the run writes ask.edited or ask.rewrite_failed
-			// when its model call ends, and the row leaves 'rewriting' (api/ask_rewrite.go:28-53, :341-446, :772-791 at B and H); a refine
-			// from an answer to the side question within sideQuestionWait (60s, api/rewrite_define.go:13) writes a second ask.edited later.
 			var rewriting int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
 				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
@@ -7784,10 +6688,6 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 		}
 		if hasSettlements {
-			// Live edits and restores arm a 2s settle timer (DefaultSettle, docs/service.go:60)
-			// that clears doc_settlements_pending. RebuildDocument writes doc_settlements_pending
-			// via recordLatestEditSource (docs/rebuild.go:299 at W, :220 at B and H) without arming a timer; because
-			// holdIdleDuties holds settlement-resumption, rows older than 5s cannot wake mid-case.
 			var pending int
 			var oldest *time.Time
 			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending WHERE marked_at > now() - interval '5 seconds'`
@@ -7827,12 +6727,6 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 		}
 		if !s.natsDisabled && hasEvents {
-			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
-			// non-pending event that is fresh or due again, whatever its notify column. An event
-			// backing off until a later next_attempt_at is left out, so that a case that makes one
-			// does not hang this settle; a retry of it inside a later window is a write that window's
-			// snapshot diff reports as unexplained. An R4 window's end waits for such an event instead
-			// (r4SettleRules), since its poll is that window's only exit.
 			var unpublished int
 			if err := s.Pool.QueryRow(ctx, `
 				SELECT COUNT(*) FROM events
@@ -8115,28 +7009,17 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	return nil
 }
 
-// identifierRewriteRun is an ask's rewrite run whose end a case saw (actRowHoldRewrite): the ask,
-// the case, and the newest event when the first quiesce that ended past the run ended, once one
-// has (closed). B's run refines an applied rewrite with a second, quiet ask.edited where the
-// asking session answered its side question within sideQuestionWait (api/ask_rewrite.go:333-345
-// and :567-573 at d00d0711). No case's inputs make that answer (actRowRewriteSideQuestion), so no
-// quiesce waits for a refine, and an edit of the ask past the mark is one no window held.
 type identifierRewriteRun struct {
 	ask, caseID string
 	closed      bool
 	mark        int64
 }
 
-// identifierAskEdit is one ask.edited event: its id and its ask's.
 type identifierAskEdit struct {
 	id  int64
 	ask string
 }
 
-// identifierLateRewriteEdits names each of edits whose ask is a closed run's of runs and whose id
-// is above that run's mark, and answers runs without each run it named, so one late edit fails
-// one check. An edit of an ask no run holds, one at or below the mark, and one of a run not yet
-// closed are none.
 func identifierLateRewriteEdits(runs []identifierRewriteRun, edits []identifierAskEdit) ([]string, []identifierRewriteRun) {
 	var late []string
 	kept := make([]identifierRewriteRun, 0, len(runs))
@@ -8156,17 +7039,12 @@ func identifierLateRewriteEdits(runs []identifierRewriteRun, edits []identifierA
 	return late, kept
 }
 
-// recordRewriteRun keeps the rewrite run of ask whose end the case caseID saw, for the check each
-// later quiesce and the stack's end make (lateRewriteEdits, endRewriteRuns).
 func (s *identifierRoleStack) recordRewriteRun(ask, caseID string) {
 	s.rewriteRunsMu.Lock()
 	defer s.rewriteRunsMu.Unlock()
 	s.rewriteRuns = append(s.rewriteRuns, identifierRewriteRun{ask: ask, caseID: caseID})
 }
 
-// lateRewriteEdits reads the ask.edited events of the stack's closed rewrite runs' asks above the
-// lowest mark and answers those identifierLateRewriteEdits names, dropping their runs, and how many
-// closed runs it read for.
 func (s *identifierRoleStack) lateRewriteEdits(ctx context.Context) ([]string, int, error) {
 	if s == nil || s.Pool == nil {
 		return nil, 0, nil
@@ -8203,9 +7081,6 @@ func (s *identifierRoleStack) lateRewriteEdits(ctx context.Context) ([]string, i
 	return late, len(asks), nil
 }
 
-// endRewriteRuns makes the stack's last late-edit check (lateRewriteEdits), failing t on each edit
-// it names, logs how many runs it read for on a line prefixed "rewrite-runs:", and drops the runs,
-// so the check is made once, by the stack's stop or by its pool's close, whichever comes first.
 func (s *identifierRoleStack) endRewriteRuns(t testing.TB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -8225,8 +7100,6 @@ func (s *identifierRoleStack) endRewriteRuns(t testing.TB) {
 	s.rewriteRunsMu.Unlock()
 }
 
-// closeRewriteRuns closes each of the stack's rewrite runs not yet closed at the newest event, as
-// the quiesce label ends.
 func (s *identifierRoleStack) closeRewriteRuns(ctx context.Context, label string) error {
 	s.rewriteRunsMu.Lock()
 	defer s.rewriteRunsMu.Unlock()
@@ -8279,8 +7152,6 @@ func TestIdentifierLateRewriteEditFailsByName(t *testing.T) {
 	}
 }
 
-// identifierRewriteEndT is the TB a control runs endRewriteRuns under: it keeps each failure's text
-// instead of failing the test.
 type identifierRewriteEndT struct {
 	testing.TB
 	failures []string
@@ -8352,10 +7223,6 @@ func TestIdentifierRewriteRunsEndCheckFailsALateEditFromEitherEnd(t *testing.T) 
 	}
 }
 
-// identifierBackfillReadAgain reports, for a settle's poll that found every other kind quiet and
-// the node backfill owed or not, whether the settle must read every kind once more before it ends,
-// and keeps in backfilling whether a poll found the backfill owed since the last read again: the
-// backfill's own writes can start work, such as a backlink mark, that the poll read before them.
 func identifierBackfillReadAgain(owed bool, backfilling *bool) bool {
 	if owed {
 		*backfilling = true
@@ -8366,20 +7233,12 @@ func identifierBackfillReadAgain(owed bool, backfilling *bool) bool {
 	return again
 }
 
-// identifierStepWork is the work a write owes that a settle closing its window can know only from
-// the write's own window (stepWork): termStats reads whether a term-statistics refresh one of its
-// related-item checks started is still owed, and what it read, and termStatsBound is the most a
-// refresh takes. Where settling is not nil, each read of the settlements adds to it every document
-// pending settlement then.
 type identifierStepWork struct {
 	termStats      func(ctx context.Context) (string, bool, error)
 	termStatsBound time.Duration
 	settling       map[string]bool
 }
 
-// poll reads whether the write still owes a term-statistics refresh (termStats), answers what it
-// read, and moves deadline, that of a settle that began at start, to start plus termStatsBound on a
-// read that finds a refresh owed where that is later.
 func (w *identifierStepWork) poll(ctx context.Context, start time.Time, deadline *time.Time) (string, bool, error) {
 	reason, owed, err := w.termStats(ctx)
 	if err != nil || !owed {
@@ -8391,28 +7250,8 @@ func (w *identifierStepWork) poll(ctx context.Context, start time.Time, deadline
 	return reason, true, nil
 }
 
-// identifierTermStatsBound is the most a term-statistics refresh takes to commit once a
-// related-item check started it: SearchTermStatsInterval (api/related_terms.go:35 at B d00d0711),
-// which bounds the refresh's context (:301). Every wait for a refresh holds this one bound.
 const identifierTermStatsBound = 10 * time.Minute
 
-// identifierRelatedCheckStarts classes the reason a related_checks row records by whether the
-// check reached the term-statistics refresh's start (api/related_terms.go:483-487 at B d00d0711),
-// as api/suggestions.go there shows it:
-//   - none: blank_text, returned before the pick (:302) or for a pick that found no lexeme
-//     (:374-375), which the pick answers at related_terms.go:480-482; project_unresolved (suggestions.go:294,
-//     :296), before the pick; too_many_blocks (suggestions.go:139-148), a check never run; already_exists, the
-//     check of a create Dispatch already holds the issue of, recorded as not run with no pick
-//     (relatedCheckNotRun, suggestions.go:87-96, from api/issue_create.go:953-957 at B);
-//   - starts: no reason, and each reason a check records only once it has waited for the pick
-//     (suggestions.go:366-375) and the pick answered neither an error nor no lexeme: keywords_only_requested,
-//     no_embedder, meaning_failed, meaning_timeout, embed_failed;
-//   - ambiguous: search_failed, timeout and cancelled, which a check records before the pick
-//     (:264-308), on a pick error that can come after the start (:372, related_terms.go:494-496),
-//     while the pick still runs in its goroutine (suggestions.go:369), or after it (:414, :429, :433). A
-//     search_failed row whose terms hold the pick's (:377-379; they start empty at :241 and :92,
-//     the same at B d00d0711 and H) is the keyword stage's failure after the pick answered (:429), the
-//     one search_failed site past the pick, so it started its refresh (identifierRelatedCheckClass).
 var identifierRelatedCheckStarts = map[string]string{
 	"":                        identifierCheckStarts,
 	"keywords_only_requested": identifierCheckStarts,
@@ -8435,17 +7274,12 @@ const (
 	identifierCheckAmbiguous  = "ambiguous"
 )
 
-// identifierRelatedCheck is a related_checks row: its project, its reason ("" for none), whether it
-// recorded the terms a pick answered (picked), and when its check began (began: created_at less
-// total_ms), from which a failure line of its project's refresh is one it may have started.
 type identifierRelatedCheck struct {
 	project, reason string
 	picked          bool
 	began           time.Time
 }
 
-// identifierRelatedCheckClass is c's class by its reason (identifierRelatedCheckStarts), but for a
-// search_failed check that recorded its pick's terms, which started its refresh: its pick answered.
 func identifierRelatedCheckClass(c identifierRelatedCheck) string {
 	if c.reason == "search_failed" && c.picked {
 		return identifierCheckStarts
@@ -8453,16 +7287,6 @@ func identifierRelatedCheckClass(c identifierRelatedCheck) string {
 	return identifierRelatedCheckStarts[c.reason]
 }
 
-// identifierChecksOwed is each of checks a wait for its project's term-statistics refresh holds
-// for, one that started a refresh (identifierRelatedCheckClass), and, where own is false, each whose
-// record does not show whether it did (deferred). own checks are the writer's own: a check of those
-// whose record does not show it fails that write by name, as its case cannot know what the refresh
-// will land in. Other checks are an earlier case's. Their refresh takes no lease
-// (ensureSearchTermStats, api/related_terms.go:299-315 at B d00d0711), so the stack's hold of
-// search-term-stats does not keep it from writing, and a check whose record does not show whether
-// one started may never get a fact: no window waits for it, a window its refresh writes in fails
-// naming it (identifierDeferredTermsMark), and so does the last release of the database's hold
-// (identifierDeferredWrites). A check whose reason no class names is an error naming it.
 func identifierChecksOwed(checks []identifierRelatedCheck, own bool) (owed, deferred []identifierRelatedCheck, err error) {
 	for _, c := range checks {
 		switch identifierRelatedCheckClass(c) {
@@ -8481,10 +7305,6 @@ func identifierChecksOwed(checks []identifierRelatedCheck, own bool) (owed, defe
 	return owed, deferred, nil
 }
 
-// identifierTermStatsOwed is, in order, each project without a search_term_totals row as the write
-// began (not in totals, so one the write created too) whose term-statistics refresh one of checks,
-// the write's own, started (identifierChecksOwed). A check there whose reason does not show whether
-// it started one, or whose reason no class names, is an error naming it.
 func identifierTermStatsOwed(totals map[string]bool, checks []identifierRelatedCheck) ([]string, error) {
 	var unheld []identifierRelatedCheck
 	for _, c := range checks {
@@ -8503,8 +7323,6 @@ func identifierTermStatsOwed(totals map[string]bool, checks []identifierRelatedC
 	return slices.Sorted(maps.Keys(projects)), nil
 }
 
-// identifierChecksSince is a check of each of projects that began at since, the start of the write
-// whose own checks owe their refresh.
 func identifierChecksSince(projects []string, since time.Time) []identifierRelatedCheck {
 	checks := make([]identifierRelatedCheck, 0, len(projects))
 	for _, project := range projects {
@@ -8513,13 +7331,8 @@ func identifierChecksSince(projects []string, since time.Time) []identifierRelat
 	return checks
 }
 
-// identifierTermStatsFailedLine is the line the term-statistics refresh logs when it fails
-// (api/related_terms.go:306 at B d00d0711), after which it commits nothing.
 const identifierTermStatsFailedLine = "refresh the search term statistics of a project the related-item check found without them"
 
-// identifierTermStatsFailedSince reports whether output, lines of a process's log, holds the failure
-// line of the term-statistics refresh of project (identifierTermStatsFailedLine) logged at or after
-// since: a line logged before it is a refresh no check since may have started.
 func identifierTermStatsFailedSince(output, project string, since time.Time) bool {
 	for line := range strings.Lines(output) {
 		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
@@ -8533,10 +7346,6 @@ func identifierTermStatsFailedSince(output, project string, since time.Time) boo
 	return false
 }
 
-// identifierReadTermTotals reads, as a write begins on q's database, the projects that hold a
-// search_term_totals row: any other project, one the write creates among them, has its first
-// related-item check start a term-statistics refresh. It answers nil where the database keeps no
-// related_checks or no search_term_totals.
 func identifierReadTermTotals(ctx context.Context, q r4FactReader) (map[string]bool, error) {
 	var kept bool
 	if err := q.QueryRow(ctx, `SELECT to_regclass('public.related_checks') IS NOT NULL AND to_regclass('public.search_term_totals') IS NOT NULL`).Scan(&kept); err != nil || !kept {
@@ -8553,9 +7362,6 @@ func identifierReadTermTotals(ctx context.Context, q r4FactReader) (map[string]b
 	return totals, nil
 }
 
-// identifierTermStatsWaiting reads which of owed, checks whose project's term-statistics refresh a
-// wait holds for (identifierChecksOwed), are still waiting (identifierChecksWaiting over the
-// projects that hold a search_term_totals row now), and answers the busy reason naming them.
 func identifierTermStatsWaiting(ctx context.Context, q r4FactReader, failed string, owed []identifierRelatedCheck) (string, []identifierRelatedCheck, error) {
 	projects := make([]string, 0, len(owed))
 	for _, c := range owed {
@@ -8573,11 +7379,6 @@ func identifierTermStatsWaiting(ctx context.Context, q r4FactReader, failed stri
 	return fmt.Sprintf("term-statistics refreshes owed for %s, waiting for %s", identifierChecksNamed(owed), identifierChecksNamed(waiting)), waiting, nil
 }
 
-// identifierChecksWaiting is each of owed still waiting for its project's term-statistics refresh:
-// one whose project is not in totals, the projects holding a search_term_totals row, which the
-// refresh writes with the statistics in one transaction (api/related_terms.go:196-226 at B
-// d00d0711), and whose project's failure failed, lines of the serving process's log, does not hold
-// logged since the check began (identifierTermStatsFailedSince).
 func identifierChecksWaiting(totals map[string]bool, failed string, owed []identifierRelatedCheck) []identifierRelatedCheck {
 	var waiting []identifierRelatedCheck
 	for _, c := range owed {
@@ -8588,8 +7389,6 @@ func identifierChecksWaiting(totals map[string]bool, failed string, owed []ident
 	return waiting
 }
 
-// identifierChecksNamed names each of checks by its project, its reason where it has one, and when
-// it began where that is known.
 func identifierChecksNamed(checks []identifierRelatedCheck) string {
 	names := make([]string, 0, len(checks))
 	for _, c := range checks {
@@ -8605,20 +7404,12 @@ func identifierChecksNamed(checks []identifierRelatedCheck) string {
 	return "[" + strings.Join(names, "; ") + "]"
 }
 
-// identifierUnrefreshedChecksQuery reads each related check recorded at or after $1, of project $2
-// or of every project where $2 is empty, whose project holds no search_term_totals row: its project,
-// its reason, "" for none, whether it recorded terms, and when the check began. A check recorded
-// before $1, the serving process's registration (identifierRoleStack.servingSince), started its
-// refresh on the lifetime of an earlier process (ensureSearchTermStats,
-// api/related_terms.go:299-315 at B d00d0711), whose stop lost it.
 const identifierUnrefreshedChecksQuery = `SELECT project_key, coalesce(reason, ''), coalesce(cardinality(terms), 0) > 0,
 	  created_at - coalesce(total_ms, 0) * interval '1 millisecond'
 	FROM public.related_checks c
 	WHERE c.created_at >= $1 AND ($2 = '' OR c.project_key = $2)
 	  AND NOT EXISTS (SELECT FROM public.search_term_totals t WHERE t.project_key = c.project_key)`
 
-// identifierUnrefreshedChecks reads identifierUnrefreshedChecksQuery from served, of project alone
-// where it is not empty.
 func identifierUnrefreshedChecks(ctx context.Context, q r4FactReader, served time.Time, project string) ([]identifierRelatedCheck, error) {
 	rows, err := q.Query(ctx, identifierUnrefreshedChecksQuery, served, project)
 	if err != nil {
@@ -8635,15 +7426,6 @@ func identifierUnrefreshedChecks(ctx context.Context, q r4FactReader, served tim
 	return checks, nil
 }
 
-// identifierAwaitTermStatsRefresh waits, within bound, until no related check the serving process
-// recorded since served, of project alone where it is not empty, on a project still without term
-// statistics owes a wait (identifierChecksOwed over own), each read by identifierTermStatsWaiting
-// against failed, the serving processes' log, where failed is not nil. It answers each check any of
-// its reads found owed, empty where it held for none; those it deferred, each check whose record
-// leaves it unclear that any of its reads found, but, where the wait ended on every project's fact,
-// for one of a project a check it waited for started a refresh of; and how long it held. An error
-// names a check an own write's record leaves unclear at once, and once bound passes the checks still
-// waiting.
 func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, failed func() string, served time.Time, project string, own bool, bound time.Duration) (owedSeen, deferred []identifierRelatedCheck, held time.Duration, err error) {
 	began := time.Now()
 	var waiting, unclearSeen []identifierRelatedCheck
@@ -8693,21 +7475,6 @@ func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, failed
 	return owedSeen, deferred, held, nil
 }
 
-// awaitTermStats waits on s before a write, within identifierTermStatsBound, for the refresh each
-// related check s's serving process recorded since it registered may have started, of project alone
-// where it is not empty (identifierAwaitTermStatsRefresh), against the failure lines of every
-// process serving the database (termStatsFailures): with own, the write's own seed's checks, whose
-// unclear record fails the seed at once; else an earlier case's, waited out so the next window
-// starts clean, but for those whose record does not show whether they started one, kept on the
-// database's deferred set (identifierDeferredSet): no window waits for one, a window its refresh
-// writes in fails naming it (identifierDeferredTermsMark), and so does the last release of the hold
-// of search-term-stats (identifierDeferredWrites). A wait that ended on the fact of each project it
-// waited for settles those projects' deferred checks (settleDeferred); a failed one settles none. A
-// stack no Dispatch process serves waits for nothing: a refresh runs on the process whose check
-// started it, and a check recorded before the next process registers is not read
-// (identifierUnrefreshedChecksQuery). A wait that held for any check is logged on a
-// "term-stats-wait:" line through logf, with s's role, caseName, label, the checks, the time it held
-// and the bound, and each check first deferred on the database on a "term-stats-deferred:" line.
 func (s *identifierRoleStack) awaitTermStats(caseName string, logf func(string, ...any), label, project string, own bool) error {
 	if s.Process == nil && s.servingOutput == nil {
 		return nil
@@ -8737,9 +7504,6 @@ func (s *identifierRoleStack) awaitTermStats(caseName string, logf func(string, 
 	return errors.Join(err, settleErr, deferErr)
 }
 
-// termStatsFailures is each term-statistics refresh failure line every process serving s's
-// database has logged (identifierStacksOnDatabaseOf): a check s's wait reads may be another
-// process's, whose refresh logs its failure there alone. A stack with no serving process adds none.
 func (s *identifierRoleStack) termStatsFailures() string {
 	var lines strings.Builder
 	for _, each := range identifierStacksOnDatabaseOf(s) {
@@ -8750,7 +7514,6 @@ func (s *identifierRoleStack) termStatsFailures() string {
 	return lines.String()
 }
 
-// identifierProjectsOf is the project of each of checks.
 func identifierProjectsOf(checks []identifierRelatedCheck) []string {
 	projects := make([]string, 0, len(checks))
 	for _, c := range checks {
@@ -8759,23 +7522,15 @@ func identifierProjectsOf(checks []identifierRelatedCheck) []string {
 	return projects
 }
 
-// awaitEarlierTermStats is the wait for earlier cases' related checks of every project before a
-// window opens on s (awaitTermStats, own false).
 func (s *identifierRoleStack) awaitEarlierTermStats(caseName string, logf func(string, ...any), label string) error {
 	return s.awaitTermStats(caseName, logf, label, "", false)
 }
 
-// identifierDeferredCheck is a related check deferred on a database (identifierChecksOwed): the
-// check, and the case and label of the window whose wait first found it.
 type identifierDeferredCheck struct {
 	check           identifierRelatedCheck
 	caseName, label string
 }
 
-// identifierDeferredSet is the related checks deferred on one database, which every stack serving
-// it shares: head and base serve one database in mixed-build, and each one's opening wait reads
-// every process's checks, so a check is kept once, a wait on either stack settles it for both, and a
-// window or the last release names its write once. mu guards checks.
 type identifierDeferredSet struct {
 	mu     sync.Mutex
 	checks []identifierDeferredCheck
@@ -8786,8 +7541,6 @@ var (
 	identifierDeferredSets   = map[string]*identifierDeferredSet{}
 )
 
-// identifierDeferredOn is the deferred set of the database at databaseURL, named as the holds name
-// it (identifierSweepHoldKey).
 func identifierDeferredOn(databaseURL string) (*identifierDeferredSet, error) {
 	key, err := identifierSweepHoldKey(databaseURL)
 	if err != nil {
@@ -8803,8 +7556,6 @@ func identifierDeferredOn(databaseURL string) (*identifierDeferredSet, error) {
 	return set, nil
 }
 
-// add keeps each of checks d does not hold yet, found by the wait of caseName's window labelled
-// label, and answers those it added.
 func (d *identifierDeferredSet) add(checks []identifierRelatedCheck, caseName, label string) []identifierRelatedCheck {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -8819,9 +7570,6 @@ func (d *identifierDeferredSet) add(checks []identifierRelatedCheck, caseName, l
 	return added
 }
 
-// settle drops from d the checks of projects, each a project whose fact was read: a wait that
-// ended on its totals row or its failure, or a window that named its write, so no later read names
-// that row again.
 func (d *identifierDeferredSet) settle(projects []string) {
 	if len(projects) == 0 {
 		return
@@ -8831,14 +7579,12 @@ func (d *identifierDeferredSet) settle(projects []string) {
 	d.checks = slices.DeleteFunc(d.checks, func(each identifierDeferredCheck) bool { return slices.Contains(projects, each.check.project) })
 }
 
-// list is the checks d holds.
 func (d *identifierDeferredSet) list() []identifierDeferredCheck {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.checks)
 }
 
-// take answers the checks d holds, after which it holds none.
 func (d *identifierDeferredSet) take() []identifierDeferredCheck {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -8847,8 +7593,6 @@ func (d *identifierDeferredSet) take() []identifierDeferredCheck {
 	return checks
 }
 
-// deferTermStats keeps each of checks on the deferred set of s's database (identifierDeferredSet.add)
-// and answers those it added.
 func (s *identifierRoleStack) deferTermStats(checks []identifierRelatedCheck, caseName, label string) ([]identifierRelatedCheck, error) {
 	set, err := identifierDeferredOn(s.DatabaseURL)
 	if err != nil {
@@ -8857,8 +7601,6 @@ func (s *identifierRoleStack) deferTermStats(checks []identifierRelatedCheck, ca
 	return set.add(checks, caseName, label), nil
 }
 
-// settleDeferred drops from the deferred set of s's database the checks of projects, once a wait
-// has read each one's fact (identifierDeferredSet.settle).
 func (s *identifierRoleStack) settleDeferred(projects []string) error {
 	set, err := identifierDeferredOn(s.DatabaseURL)
 	if err != nil {
@@ -8868,10 +7610,6 @@ func (s *identifierRoleStack) settleDeferred(projects []string) error {
 	return nil
 }
 
-// takeDeferredWrites is identifierDeferredWrites over the checks deferred on s's database, read
-// through q, after which the database keeps none: the last release of the hold of
-// search-term-stats reads it, and past that release the leased pass may write the projects too.
-// None where none is deferred.
 func (s *identifierRoleStack) takeDeferredWrites(ctx context.Context, q r4FactReader) ([]string, error) {
 	set, err := identifierDeferredOn(s.DatabaseURL)
 	if err != nil {
@@ -8884,10 +7622,6 @@ func (s *identifierRoleStack) takeDeferredWrites(ctx context.Context, q r4FactRe
 	return identifierDeferredWrites(ctx, q, deferred)
 }
 
-// identifierDeferredTotals reads on q the search_term_totals row of each project of deferred, as
-// "refreshed_at <time> xmin <id>", "" for a project that holds none. A refresh writes the row in the
-// transaction that writes the project's search_term_stats (api/related_terms.go:154 and :176 at B
-// d00d0711), and any write of the row moves its xmin.
 func identifierDeferredTotals(ctx context.Context, q r4FactReader, deferred []identifierDeferredCheck) (map[string]string, error) {
 	totals := make(map[string]string, len(deferred))
 	projects := make([]string, 0, len(deferred))
@@ -8913,12 +7647,6 @@ func identifierDeferredTotals(ctx context.Context, q r4FactReader, deferred []id
 	return totals, nil
 }
 
-// identifierDeferredWrites names, for each of deferred, a refresh of its project that wrote: the
-// project holds a search_term_totals row, which it lacked as the check was deferred
-// (identifierUnrefreshedChecksQuery), so a refresh wrote it since the check began, and neither a
-// wait read the project's fact nor a window named the write, either of which settles the check
-// (identifierDeferredSet.settle). The last release of a database's hold of search-term-stats reads
-// it while the hold stands (releaseIdleDuties), so no leased pass has written.
 func identifierDeferredWrites(ctx context.Context, q r4FactReader, deferred []identifierDeferredCheck) ([]string, error) {
 	totals, err := identifierDeferredTotals(ctx, q, deferred)
 	if err != nil {
@@ -8934,18 +7662,12 @@ func identifierDeferredWrites(ctx context.Context, q r4FactReader, deferred []id
 	return named, nil
 }
 
-// identifierDeferredTermsMark is what a window read, as it opened on a database, of the related
-// checks deferred there: the window's label, the database's URL and deferred set, which a read
-// again reads, and before, each deferred project's totals row as "refreshed_at <time> xmin <id>",
-// "" where it held none (identifierDeferredTotals).
 type identifierDeferredTermsMark struct {
 	label, databaseURL string
 	set                *identifierDeferredSet
 	before             map[string]string
 }
 
-// identifierMarkDeferredTerms reads the mark of the window labelled label on the database at
-// databaseURL, over its deferred set (identifierDeferredOn); nil where nothing is deferred there.
 func identifierMarkDeferredTerms(databaseURL, label string) (*identifierDeferredTermsMark, error) {
 	set, err := identifierDeferredOn(databaseURL)
 	if err != nil {
@@ -8962,12 +7684,6 @@ func identifierMarkDeferredTerms(databaseURL, label string) (*identifierDeferred
 	return &identifierDeferredTermsMark{label: label, databaseURL: databaseURL, set: set, before: before}, nil
 }
 
-// identifierWriterTerms is the mark of the related checks deferred on a request's database for the
-// writer window labelled label that closes after the request's capture (recordClosed), read while
-// the capture still holds the sweep (read): the capture's own release names and settles a deferred
-// write inside the capture, and the writer window names one in the tail after that release, which a
-// mark read only as the tail begins would hold in its before. err is what kept it from being read,
-// and taken whether it was.
 type identifierWriterTerms struct {
 	label string
 	mark  *identifierDeferredTermsMark
@@ -8975,14 +7691,11 @@ type identifierWriterTerms struct {
 	taken bool
 }
 
-// read reads w's mark on the database at databaseURL (identifierMarkDeferredTerms).
 func (w *identifierWriterTerms) read(databaseURL string) {
 	w.mark, w.err = identifierMarkDeferredTerms(databaseURL, w.label)
 	w.taken = true
 }
 
-// identifierReadDeferredTotals is identifierDeferredTotals on a connection of its own to the
-// database at databaseURL, which needs no stack serving it.
 func identifierReadDeferredTotals(databaseURL string, deferred []identifierDeferredCheck) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 	defer cancel()
@@ -8994,9 +7707,6 @@ func identifierReadDeferredTotals(databaseURL string, deferred []identifierDefer
 	return identifierDeferredTotals(ctx, conn, deferred)
 }
 
-// writes names, by the check whose project it is, each project of a check still deferred whose
-// totals row changed since m was read (identifierDeferredWritesBetween), and settles those checks,
-// so neither a later window nor the last release names the row again; none for a nil m.
 func (m *identifierDeferredTermsMark) writes() ([]string, error) {
 	if m == nil {
 		return nil, nil
@@ -9014,12 +7724,6 @@ func (m *identifierDeferredTermsMark) writes() ([]string, error) {
 	return named, nil
 }
 
-// identifierDeferredWritesBetween names each of deferred whose project's totals row before, as the
-// window labelled label opened, does not match after, as it closed, and answers those projects: a
-// refresh of the project wrote in the window, which no step of the window started, since a wait
-// that read the fact of a refresh of its own settles the project's deferred checks first, and the
-// check's refresh, which takes no lease, is its likely writer. A check deferred after the window
-// opened is not read.
 func identifierDeferredWritesBetween(before, after map[string]string, deferred []identifierDeferredCheck, label string) (named, projects []string) {
 	for _, d := range deferred {
 		was, marked := before[d.check.project]
@@ -9033,14 +7737,6 @@ func identifierDeferredWritesBetween(before, after map[string]string, deferred [
 	return named, projects
 }
 
-// stepWork answers the work a write owes on s's database that only its window shows
-// (identifierStepWork), and the projects it owes a refresh of: window is the write's own
-// transactions, totals what identifierReadTermTotals read as it began, nil owing none, and since
-// when it began. Each term-statistics refresh a related-item check the write committed started
-// (identifierTermStatsOwed) is owed until identifierTermStatsWaiting reads it settled, a failure
-// line counting only where it was logged since; the poll that first reads every one settled settles
-// those projects' deferred checks (settleDeferred), and a wait that ends before it settles none. A
-// check whose reason does not show whether it started one is an error naming it.
 func (s *identifierRoleStack) stepWork(ctx context.Context, window identifierXactWindow, totals map[string]bool, since time.Time) (*identifierStepWork, []string, error) {
 	work := &identifierStepWork{termStatsBound: identifierTermStatsBound}
 	if totals == nil {
@@ -9084,25 +7780,10 @@ func (s *identifierRoleStack) stepWork(ctx context.Context, window identifierXac
 	return work, owed, nil
 }
 
-// identifierCoverageFoldBound is the most the coverage fold takes to move a delta once its write
-// commits: one fold period with its jitter and one fold's timeout (coverageFoldInterval,
-// coverageFoldJitter, coverageFoldTimeout, embedqueue/counts.go:43-45 at B d00d0711).
 const identifierCoverageFoldBound = 21 * time.Second
 
-// identifierNodeBackfillBound is two ticks of the decisions step, since a row that lands just after
-// one tick's read waits for the next, and 15 s for that tick's backfill to write and commit its
-// batches: a node still owed after it is a backfill that fails, not one that is slow.
 const identifierNodeBackfillBound = 2*docs.BlockIndexReconcileInterval + 15*time.Second
 
-// identifierNodeBackfillOwed reads whether the decisions step owes a node on pool's database, and
-// what it read. While processes of more than one build serve the database, each tick of the step
-// writes the node of every row that no node names (docs' DecisionStep.probe, graphcensus.AsksOwed),
-// such as a document a builder inserts by SQL, dated at the row's created_at, so its graph_nodes
-// and graph_tuples rows commit after the write that left the row returned. Every process ticks each
-// docs.BlockIndexReconcileInterval. While one build serves the database, the step stops reading
-// what it owes once a read finds nothing, so nothing would write and nothing is owed. Builds are
-// counted as each server counts them (identifierLiveBuildsSQL), not through this binary's
-// processes.Live.
 func identifierNodeBackfillOwed(ctx context.Context, pool *pgxpool.Pool) (string, bool, error) {
 	var builds int
 	if err := pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
@@ -9121,8 +7802,6 @@ func identifierNodeBackfillOwed(ctx context.Context, pool *pgxpool.Pool) (string
 	return fmt.Sprintf("the decisions step owes nodes, %d builds live", builds), true, nil
 }
 
-// identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
-// busy while search_items_queue holds a row the worker has yet to drain into search_items.
 func identifierSearchIndexBusy(queued int) (string, bool) {
 	if queued == 0 {
 		return "", false
@@ -9130,9 +7809,6 @@ func identifierSearchIndexBusy(queued int) (string, bool) {
 	return fmt.Sprintf("search_items_queue rows the search index has not drained: %d", queued), true
 }
 
-// identifierKeywordFillBusy is the settle's reading of the keyword fill (textversions.Run), as
-// r4AwaitCursors reads it: on a stack where it runs (runs, its cursor row exists), busy while its
-// cursor stands before newest, the newest event.
 func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool) {
 	if !runs || position >= newest {
 		return "", false
@@ -9140,15 +7816,8 @@ func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool)
 	return fmt.Sprintf("keyword fill cursor at event %d, before the newest event %d", position, newest), true
 }
 
-// identifierKeywordFillBound is how long a settle waits for the keyword fill's cursor: a hold
-// whose holder stopped is taken within 25 s of its last renewal (textversions' holdOptions.TTL and
-// standbyRetry), a fill paused by a slow answers read waits 10 s past it (sessionanswers.SlowWithin),
-// and its next pass passes every event up to the safe horizon.
 const identifierKeywordFillBound = time.Minute
 
-// identifierLegionFactsBusy is the settle's reading of the Legion facts loop (legionfacts.Run), as
-// r4AwaitCursors reads it: on a stack where it runs (runs, its events cursor row exists), busy
-// while that cursor stands before newest, the newest event.
 func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool) {
 	if !runs || position >= newest {
 		return "", false
@@ -9156,56 +7825,29 @@ func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool)
 	return fmt.Sprintf("Legion facts events cursor (issue_facts_cursor) at event %d, before the newest event %d", position, newest), true
 }
 
-// identifierLegionFactsBound is how long a settle waits for the Legion facts loop's events cursor:
-// a pass moves it over an event within the pass running when the event commits, one lease retry
-// (PassRetry, 10 s, and up to a tenth more) and its own pass, and over an event a write held back
-// within PassRetry of that write's end, inside the minute the loop allows a row to stand behind
-// its event (legionfacts.Freshness; legionfacts/consumer.go:29-58 and :94 at W 6cece6d2, :30-59 and
-// :104 at B d00d0711 and H).
 const identifierLegionFactsBound = time.Minute
 
-// identifierSpecVectorLeft is one build's own predicate of a spec version the keyword spec vector
-// pass leaves unmarked for a later sweep (its specVectorLeftSQL): SQL over artifact_versions
-// aliased av, and Forms, whether a version whose form row records a text form is a document version
-// there, as identifierSpecVectorLeft.holds reads a snapshot. Build names the build in a refusal.
 type identifierSpecVectorLeft struct {
 	Build string
 	SQL   string
 	Forms bool
 }
 
-// identifierSpecVectorLeftW is W's: a version that holds markdown and no vector
-// (textversions/specvectors.go:138 at W 6cece6d2).
 var identifierSpecVectorLeftW = identifierSpecVectorLeft{Build: "W 6cece6d2", SQL: `av.markdown is not null and av.search is null`}
 
-// identifierSpecVectorLeftB is B's: a document version, whole or delta, with no vector
-// (specVectorLeftSQL, versions.IsDocument("av") and versions.SearchOf("av") is null,
-// textversions/specvectors.go:141 at B d00d0711; versions/versions.go:256-260 and :238-241 there),
-// written out, so a delta version, whose text its form row records (artifact_version_forms), and
-// which holds no markdown, counts too.
 var identifierSpecVectorLeftB = identifierSpecVectorLeft{Build: "B d00d0711", Forms: true,
 	SQL: `(av.markdown is not null or exists (select from public.artifact_version_forms version_form where version_form.version_id = av.id and version_form.text_form is not null)) and artifact_version_search(av.search) is null`}
 
-// identifierSpecVectorLeftH is H's, composed of H's own versions package as its
-// textversions/specvectors.go:141 composes it.
 var identifierSpecVectorLeftH = identifierSpecVectorLeft{Build: "H", Forms: true,
 	SQL: dispatchversions.IsDocument("av") + ` and ` + dispatchversions.SearchOf("av") + ` is null`}
 
-// identifierSpecVectorBuilds are the commits whose own spec vector left predicate the harness
-// cites: W, the warning release, and B, main at d00d0711.
 var identifierSpecVectorBuilds = map[string]identifierSpecVectorLeft{
 	"6cece6d2631cdcae657df24b08c873a9acc6e08d": identifierSpecVectorLeftW,
 	"d00d0711341df8d9c0551ca3261a506646c8ac75": identifierSpecVectorLeftB,
 }
 
-// identifierStoreTestBuild is the build a test stack on a storetest database names, whose schema is
-// the head's: B at d00d0711, whose spec vector left predicate is the head's
-// (TestIdentifierSpecVectorOwedCountIsEachBuildsOwn).
 const identifierStoreTestBuild = "d00d0711341df8d9c0551ca3261a506646c8ac75"
 
-// identifierSpecVectorLeftOf is the spec vector left predicate of the build input runs: W's or B's
-// by its commit (identifierSpecVectorBuilds), or H's for the head under test (idRefDispatchCommitEnv).
-// A build of any other commit has no cited predicate and is refused naming it.
 func identifierSpecVectorLeftOf(input identifierRoleInput) (identifierSpecVectorLeft, error) {
 	if left, ok := identifierSpecVectorBuilds[input.DispatchCommit]; ok {
 		return left, nil
@@ -9217,17 +7859,6 @@ func identifierSpecVectorLeftOf(input identifierRoleInput) (identifierSpecVector
 		input.Role, input.DispatchCommit, idRefDispatchCommitEnv)
 }
 
-// identifierSpecVectorOwedSQL is whether the keyword spec vector pass of the build whose left
-// predicate is left has yet to mark the keyword table's row k: an issue row with no mark in
-// search_text_versions_spec and a later row of the same issue, the pass's own candidates
-// (textversions/specvectors.go sweepCandidatesSQL), less a row whose spec version the build's pass
-// leaves unmarked for a later sweep (specVectorLeftSQL in sweepKeysQuery). Those statements are at
-// :158-174, :138 and :202-209 at W 6cece6d2, and at :161-177, :141 and :205-212 at B d00d0711 and
-// H; only the left predicate differs. The keyword fill's holder runs the pass after each fill pass
-// that caught up (textversions/run.go:161-168 and :368 at W, :179-182 and :399 at B and H), so the
-// fill's cursor at the newest event says nothing of the marks, and every row the condition holds
-// is one the pass marks next. Each term is an EXISTS or a comparison of columns no row holds null,
-// so it is never null.
 func identifierSpecVectorOwedSQL(left identifierSpecVectorLeft) string {
 	return `k.kind = 'issue'
 	  AND NOT EXISTS (SELECT FROM search_text_versions_spec s WHERE s.id = k.id AND s.event_seq = k.event_seq)
@@ -9236,8 +7867,6 @@ func identifierSpecVectorOwedSQL(left identifierSpecVectorLeft) string {
 		WHERE av.artifact_id = k.spec_artifact_id AND av.number = k.spec_version AND ` + left.SQL + `)`
 }
 
-// identifierSpecVectorsOwedQuery counts the replaced issue versions the keyword spec vector pass of
-// left's build has yet to mark (identifierSpecVectorOwedSQL).
 func identifierSpecVectorsOwedQuery(left identifierSpecVectorLeft) string {
 	return `SELECT count(*) FROM search_text_versions k WHERE ` + identifierSpecVectorOwedSQL(left)
 }
@@ -9346,8 +7975,6 @@ func TestIdentifierSpecVectorOwedCountIsEachBuildsOwn(t *testing.T) {
 	}
 }
 
-// identifierSpecVectorsBusy is the settle's reading of the keyword spec vector pass: busy while
-// owed (identifierSpecVectorsOwedQuery) replaced issue versions lack their mark.
 func identifierSpecVectorsBusy(owed int) (string, bool) {
 	if owed == 0 {
 		return "", false
@@ -9355,19 +7982,8 @@ func identifierSpecVectorsBusy(owed int) (string, bool) {
 	return fmt.Sprintf("replaced issue versions the keyword spec vector pass has not marked in search_text_versions_spec: %d", owed), true
 }
 
-// identifierSpecVectorBound is how long a settle waits for the keyword spec vector pass: it runs
-// once the fill's pass caught up, pausing before each batch while answers reads are slow
-// (sessionanswers.SlowWithin, 10 s), and a hold's first sweep rests after each batch as long as the
-// batch ran. A pass that writes nothing while a process of an earlier build serves, or whose batch
-// failed and waits for the fill's next pass, is named past it.
 const identifierSpecVectorBound = time.Minute
 
-// identifierAwaitSpecVectors reads owed every poll until the keyword spec vector pass has marked
-// each replaced issue version (identifierSpecVectorsBusy), and fails naming the pass and what it
-// still owes once bound has passed. A mark the pass writes after a window closes lands inside a
-// later window, so the settle that closes a window waits for the marks of the versions its request
-// replaced, and the settle that readies one for those an earlier write left. It answers how long
-// it waited, zero where the pass owed nothing.
 func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) (int, error), bound, poll time.Duration) (time.Duration, error) {
 	start := time.Now()
 	var waited time.Duration
@@ -9392,16 +8008,6 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 	}
 }
 
-// identifierCheckStatesOwedBusy is the settle's reading of the check states settler
-// (api.runCheckStates, which every B and H process runs; W has no such table): on a database that
-// has check_states_owed (present), busy while due marks (due_at <= now()) stand. A write to a
-// watched table inserts its mark in the writer's own transaction (check_states_owe, migration
-// 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
-// that publishes its issue's states, in its next pass, which starts a second after the pass before
-// it at the soonest, or after the process's next LISTEN where the notification came while it was
-// not listening (api/check_states.go:31-35, :44-47, :118-140 and :1037 at B d00d0711 and H), so a
-// window closed before that pass holds the mark, a table outside every compared set. A mark due
-// later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
 	if !present || due == 0 {
 		return "", false
@@ -9409,10 +8015,6 @@ func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
 	return fmt.Sprintf("check_states_owed marks due that the check states settler has not settled: %d", due), true
 }
 
-// identifierTermStatsRefreshBusy is the settle's reading of the term statistics refresh
-// (api.refreshSearchTermStats), which a related-item check starts for a project with no totals row
-// and which no row marks: busy while active, the database's statements naming search_term_totals
-// or search_term_stats, is above zero.
 func identifierTermStatsRefreshBusy(active int) (string, bool) {
 	if active == 0 {
 		return "", false
@@ -9420,10 +8022,6 @@ func identifierTermStatsRefreshBusy(active int) (string, bool) {
 	return fmt.Sprintf("term statistics refresh active queries: %d", active), true
 }
 
-// identifierDisplayTreeStoreBusy is the settle's reading of the display tree store a committed
-// write hands to a goroutine of its own where api's storeTreesDetached exists, which runs after
-// the answer and which no row marks: busy while active, the database's statements naming
-// text_trees, is above zero.
 func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 	if active == 0 {
 		return "", false
@@ -9493,8 +8091,6 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForTheSpecVectorPass(t *testing.T) {
 	t.Parallel()
 	const markTable = "search_text_versions_spec"
-	// pass is the stand-in's state: the replaced versions without a mark, the marks the table
-	// holds, and how many moments pass before the pass writes the mark it owes.
 	type pass struct{ owed, marks, lag int }
 	moment := func(p *pass) {
 		switch {
@@ -9514,10 +8110,6 @@ func TestIdentifierClosingSettleWaitsForTheSpecVectorPass(t *testing.T) {
 		}
 		return snap
 	}
-	// run sends a request that replaces an issue version, whose mark lands lag moments later, then
-	// the next case's request, each read of the pass taking a moment; wait is whether each window's
-	// settle waits for the pass. It answers the request's window's closing snapshot, what the table
-	// guard finds in the next window, and the error of a settle that failed.
 	run := func(lag int, bound time.Duration, wait bool) (identifierEffectSnapshot, []identifierTableChange, error) {
 		p := &pass{}
 		settle := func() error {
@@ -9729,9 +8321,6 @@ func TestIdentifierHookStackSettleWaitsOutItsListenersReport(t *testing.T) {
 	}
 }
 
-// identifierFakeSweepLock is a lock of the suggestion outcome sweep a test takes without a
-// database: it answers its marks in turn, the last again once they run out, answers lost instead
-// for every mark after the first where lost is set, and counts its releases.
 type identifierFakeSweepLock struct {
 	marks    []identifierSweepMark
 	lost     error
@@ -9870,8 +8459,6 @@ func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 		at := func(seconds int) func() time.Time {
 			return func() time.Time { return began.Add(time.Duration(seconds) * time.Second) }
 		}
-		// H's opener takes the hold and readies its own window with it and B's, on the same
-		// database, with none (heldWindows); H's window opens and closes before B's opens.
 		first, err := take(label)
 		if err != nil || first == nil {
 			t.Fatalf("the opener's hold: %v %v", first, err)
@@ -9902,7 +8489,6 @@ func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 		if holds.held(key) || lock.released != 2 {
 			t.Errorf("B's close left the hold taken=%t, released %d times, want 2", holds.held(key), lock.released)
 		}
-		// A held database, an opener's own window and a window no opener readied take nothing.
 		var underHold identifierWindowState
 		underHold.ready(label, began, identifierWindowSpanBound, nil)
 		if took, err := underHold.holdFor(true, refuse, at(6)); !took || err != nil {
@@ -10141,19 +8727,8 @@ func init() {
 	})
 }
 
-// identifierSweepHoldProject is the project the suggestion-sweep-hold family's window creates, so
-// the window writes events the suggestion outcome sweep owes a pass.
 const identifierSweepHoldProject = "SWHOLD"
 
-// runIdentifierSweepHoldFamily proves on one stack of H (P in production mode), on a database of
-// its own, that a pass of the suggestion outcome sweep that comes due inside a held probe window
-// waits on the window's hold and lands after the window's closing snapshot. Inside the window a
-// request writes events, which wake the sweep; the case waits until a backend's `select ... for
-// update` of the cursor waits on a lock the hold's connection blocks (pg_locks, pg_blocking_pids),
-// reads the closing snapshot, which releases the hold, and then waits until that backend's lock
-// wait ends and the cursor passes the window's newest event. Both snapshots read the cursor's row,
-// which must not change between them. While the pass waits, the hold's backend holds no snapshot
-// (backend_xmin null), so no CREATE INDEX CONCURRENTLY waits on it.
 func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 	stack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-sweep-hold", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
 	t.Cleanup(func() { stack.stop(t) })
@@ -10237,16 +8812,6 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 	})
 }
 
-// compactionsDue is what a settle reads of each document of the stack that holds rows after its
-// first (identifierCompactionDoc), against the database's clock, which the queue and the tail rule
-// read row ages by (docs' checkCompaction and foldPointSQL), and over the rows at or below each
-// document's head, which a compaction folds under: how long until it is due
-// (identifierCompactionDueIn); which of those rows were created at or after serving, when the stack's
-// serving process registered (servingSince), and so are that process's writes, its newest write of
-// the document the one that left its room resident; and how many rows were created a tail before
-// that newest write plus identifierRoomIdleTimeout, the earliest moment its room's eviction
-// compacts it, and how many a tail before that write plus identifierRoomIdleTimeout and
-// identifierRoomIdleSweep, the latest (identifierNextCompaction).
 func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE later AND age_rank <= $1),
@@ -10331,10 +8896,6 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 	return h
 }
 
-// resignProof signs h's DPoP proof again for method and path, with the token its DPoP
-// Authorization presents. A proof is dated and spent once: Dispatch refuses one whose iat is more
-// than ciphertoken.ProofLifespan plus ProofClockSkew old, or one it has accepted before, 401
-// BROKER_TOKEN_PROOF_INVALID.
 func (s *identifierRoleStack) resignProof(t *testing.T, method, path string, h http.Header) {
 	t.Helper()
 	token, ok := strings.CutPrefix(h.Get("Authorization"), "DPoP ")
@@ -10358,9 +8919,6 @@ func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltR
 	return ans, te, win, lines
 }
 
-// sendBuiltWitnessed is sendBuiltWithTE with the witness of each mapped clock value the answer can
-// carry (identifierMappedClockPaths): the producer's clock read just before the request is written
-// and just after its whole answer is read, so the access-log wait widens no witness.
 func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string, map[string]identifierClockValue) {
 	t.Helper()
 	identifierInventoryPhase(t, "request")
@@ -10378,23 +8936,11 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
 	}
 	at := time.Now()
-	// The capture's own settle has 120 s and the lead of its window's bound, and a run of
-	// compactions falling due less than that lead apart keeps it busy past both. This settle has
-	// no such limit and one identifierReadyLeadMargin more lead, so it waits such a run out and the
-	// capture's settle that follows within that margin owes no compaction. A capture nested in an
-	// open window settles with no lead, under that window's readying.
 	if req.inventoryEffects != nil && !s.windowOpenOnDatabase() {
 		s.quiesceFor(t, s.Role+" before inventory capture", cmp.Or(req.WindowBound, identifierWindowSpanBound)+identifierReadyLeadMargin)
 		identifierInventoryPhase(t, "request")
 		at = phases.since("pre-settle", at)
 	}
-	// Every request meets the stack's fixture sessions freshly registered, as the same request
-	// does on each other build. The renewal is done before the window opens and writes nothing
-	// inside it: here only where no settle has renewed them since the stack's last request
-	// (identifierFixtureRenewalDue), since a caller that settled and then took its own before
-	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
-	// A session of the case's own that the request acts as (Renew) is registered again after them,
-	// so the window's check and its clearance below hold for that renewal too.
 	s.listenerSessionsMu.Lock()
 	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt)
 	s.listenerSessionsMu.Unlock()
@@ -10410,17 +8956,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		renewedAt = time.Now()
 		at = phases.since("case-renewal", at)
 	}
-	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
-	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
-	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
-	// proof's window, so that proof is signed again here. What the request's own credential writes
-	// (identifierOwnRequestTablesOf) joins the compared set of its capture; its read list
-	// (ReadTables) is read beside that set and stays outside it.
 	var windowOpen time.Time
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
-		// No process has answered a fresh broker token before this window, so the capture waits out
-		// no earlier introspection for it; the window's own introspection of it is checked instead.
 		introspects := identifierPresentsBrokerToken(req) && req.FreshBrokerToken == ""
 		capture := s.beginInventoryEffectCapture(t, tables, req.ReadTables, introspects, cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
@@ -10537,20 +9075,10 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
 }
 
-// identifierIdentityCached are the credentials the identity cache keeps an answer for: the
-// person's sign-in cookie, by login, and each personal token, by its hash (identity/cache.go:63-71
-// at B d00d0711).
 var identifierIdentityCached = map[identifierCredentialKind]bool{credPersonCookie: true, credPersonalPerson: true, credPersonalRead: true, credPersonalSettings: true}
 
-// identifierIdentityRead is what a settled send (identifierBuiltRequest.SettleIdentity) knows of
-// the identity statements its request ran: Settled, that the cache held no answer for its
-// credential, so the request read it; and UseWritten, that a personal token's last use moved
-// across the exchange, the write a read that finds the use due makes (lookUpPersonalToken,
-// api/agent_tokens.go:596-636 at B d00d0711).
 type identifierIdentityRead struct{ Settled, UseWritten bool }
 
-// identifierIdentityReads holds each settled send's identifierIdentityRead by the request's
-// User-Agent and window start, from which its request log reads it (r4OutputsRequestLogOf).
 var identifierIdentityReads = &identifierIdentityReadRegistry{byRequest: map[string]identifierIdentityRead{}}
 
 type identifierIdentityReadRegistry struct {
@@ -10564,23 +9092,12 @@ func (r *identifierIdentityReadRegistry) note(userAgent string, windowStart time
 	r.byRequest[userAgent+"\x00"+windowStart.Format(time.RFC3339Nano)] = read
 }
 
-// of is the identifierIdentityRead of the request sent with userAgent in the window that starts at
-// windowStart, the zero value where no settled send noted one.
 func (r *identifierIdentityReadRegistry) of(userAgent string, windowStart time.Time) identifierIdentityRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.byRequest[userAgent+"\x00"+windowStart.Format(time.RFC3339Nano)]
 }
 
-// settleIdentity waits, where the identity cache keeps kind, until identifierIdentityCacheTTL has
-// passed since the last request presenting kind on s ended, so the next such request reads its
-// credential afresh: the cache's answer was read inside that request and stands no longer than
-// the bound from its read. That last request is the later of sendBuiltWitnessed's own last send
-// and the last one the process's access log shows (observeIdentityUses), which a request sent by
-// any other path, a client's, a fixture step's or a case's own, reaches too; the send's own record
-// covers its line before the process's output pipe has delivered it. A caller that opens a window
-// of its own settles before it opens, so the wait falls outside it; sendBuiltWitnessed settles
-// again and then finds the bound passed.
 func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCredentialKind) {
 	t.Helper()
 	if !identifierIdentityCached[kind] {
@@ -10608,16 +9125,11 @@ func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCreden
 	}
 }
 
-// identifierIdentityUse is a request that presented a credential the identity cache keeps: when
-// it ended and its method, route and User-Agent.
 type identifierIdentityUse struct {
 	at                       time.Time
 	method, route, userAgent string
 }
 
-// identifierIdentitySettleFrom is when a settle's wait runs from: the later end of sent, the
-// harness's own last send presenting the credential, and seen, the last request the access log
-// shows presenting it; untracked is whether seen is later and another request than sent.
 func identifierIdentitySettleFrom(sent, seen identifierIdentityUse) (from time.Time, untracked bool) {
 	if seen.at.After(sent.at) {
 		return seen.at, seen.userAgent != sent.userAgent
@@ -10625,12 +9137,6 @@ func identifierIdentitySettleFrom(sent, seen identifierIdentityUse) (from time.T
 	return sent.at, false
 }
 
-// identifierIdentityUseOf is the credentials of owner's an access line shows its request
-// presenting, with the request, its end the line's time, and false for any other line. The line
-// names them as identifierAccessLine says: a personal token as caller_kind token with owner as
-// caller, or as credential token:<owner> where a session took the caller, and a sign-in cookie as
-// caller_kind user with owner as caller and no credential. It names no token apart from its owner,
-// so a personal token's line counts as both personal tokens', which only lengthens a wait.
 func identifierIdentityUseOf(line, owner string) ([]identifierCredentialKind, identifierIdentityUse, bool) {
 	if !strings.Contains(line, identifierAccessLogMessage) {
 		return nil, identifierIdentityUse{}, false
@@ -10655,11 +9161,6 @@ func identifierIdentityUseOf(line, owner string) ([]identifierCredentialKind, id
 	return kinds, identifierIdentityUse{at: at, method: fields["method"], route: fields["route"], userAgent: fields["user_agent"]}, true
 }
 
-// observeIdentityUses records, from the access log of s's current process, the last request
-// presenting each credential the identity cache keeps: the access line is the one place every
-// request reaching the process passes, whatever path sent it. It observes each process once
-// (logtest.Buffer.Observe, which gives every line already written and then each new one as it
-// arrives), and a restarted process, whose identity cache starts empty, starts the record again.
 func (s *identifierRoleStack) observeIdentityUses() {
 	if s.Process == nil || s.Process.Process == nil || s.Process.Output == nil {
 		return
@@ -10744,8 +9245,6 @@ func TestIdentifierIdentitySettleWaitsOutEveryLoggedUse(t *testing.T) {
 	}
 }
 
-// tokenLastUse is the last_used_at, as text, of the personal token a request presenting kind
-// carries on s; nil for a credential that is no personal token, and for a token never used.
 func (s *identifierRoleStack) tokenLastUse(t *testing.T, kind identifierCredentialKind) *string {
 	t.Helper()
 	secret := map[identifierCredentialKind]string{credPersonalPerson: s.Creds.PersonalPersonToken, credPersonalRead: s.Creds.PersonalReadToken, credPersonalSettings: s.Creds.PersonalSettingsToken}[kind]
@@ -10763,15 +9262,6 @@ func (s *identifierRoleStack) tokenLastUse(t *testing.T, kind identifierCredenti
 	return used
 }
 
-// sentRequest is req as s sent it (sendBuiltWitnessed), for the inventory entry whose route pattern
-// is pattern: the target's path and query as they went on the wire, the Content-Type the request
-// went with (doHTTPRequestWithTE sends a body that names none as application/json), the body, the
-// Idempotency-Key it went with (req.IdempotencyKey over a key its headers carry), whether its one
-// Prefer line is exactly the recipients preference, the credential it was sent with, the tie of the
-// broker token it presented (identifierPresentedBrokerToken), and the personal token its
-// Authorization presented as s's database holds it (presentedToken). A request_keys row's
-// request_digest is taken over all but the last five on the side that stored
-// the row.
 func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
 	target, err := url.Parse(s.Process.url(req.Path))
 	if err != nil {
@@ -10796,9 +9286,6 @@ func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern st
 	}
 }
 
-// readAroundExchange calls req's exchange hook on s at moment and keeps what it read on s under the
-// hook's key. A read that failed is kept as failed and logged: the binder then finds no value and
-// leaves the value it would bind unbound, a difference, rather than the read failing the case.
 func (s *identifierRoleStack) readAroundExchange(t *testing.T, req identifierBuiltRequest, moment identifierExchangeMoment) {
 	t.Helper()
 	hook := req.ExchangeHook
@@ -10823,13 +9310,6 @@ func (s *identifierRoleStack) keepExchangeRead(key string, read identifierExchan
 	s.exchanges[key] = append(s.exchanges[key], read)
 }
 
-// exchangeReads is each read the exchange hook keyed key made on s, in the order made: W's at
-// warning-build on W's stack, which a W-to-B comparison finds on the same stack, B's and H's at
-// refusal-build on theirs, and a HEAD's paired GET's after the HEAD's own. A case binder reads each
-// side's from its own stack in AfterComparison:
-//
-//	l, lok := leftStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
-//	r, rok := rightStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
 func (s *identifierRoleStack) exchangeReads(key string) identifierExchangeReads {
 	if s == nil {
 		return nil
@@ -10887,8 +9367,6 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 	return s.sendPairedGETWitnessed(t, label, headReq, headAns, headWindow, nil)
 }
 
-// sendPairedGETWitnessed is sendPairedGET for a HEAD whose own generated clock values headClocks
-// witnesses (sendBuiltWitnessed), which its Content-Length check binds against.
 func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow, headClocks map[string]identifierClockValue) *identifierObservedAnswer {
 	t.Helper()
 	if !strings.EqualFold(headReq.Method, http.MethodHead) {
@@ -10942,8 +9420,6 @@ func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string,
 	return getObs
 }
 
-// assertReadSnapshotUnchanged requires every database table and write-effect probe to remain
-// identical across a paired GET (read-only queries to listener/broker/GitHub are permitted).
 func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
 	t.Helper()
 	diffs := identifierSnapshotTableDiffs(before, after, nil)
@@ -11001,7 +9477,6 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
 }
 
-// countRequests counts, in s.inFlight, each request c sends until its answer's body is closed.
 func (s *identifierRoleStack) countRequests(c *http.Client) {
 	if s.inFlight == nil {
 		s.inFlight = new(atomic.Int64)
@@ -11013,8 +9488,6 @@ func (s *identifierRoleStack) countRequests(c *http.Client) {
 	c.Transport = identifierCountedTransport{next: next, inFlight: s.inFlight}
 }
 
-// identifierCountedTransport counts, in inFlight, each request it sends through next from its send
-// until its answer's body is closed, or until the send fails.
 type identifierCountedTransport struct {
 	next     http.RoundTripper
 	inFlight *atomic.Int64
@@ -11031,7 +9504,6 @@ func (c identifierCountedTransport) RoundTrip(r *http.Request) (*http.Response, 
 	return resp, nil
 }
 
-// identifierCountedBody is an answer's body that ends its request's count once it is closed.
 type identifierCountedBody struct {
 	io.ReadCloser
 	once     sync.Once
@@ -11044,12 +9516,6 @@ func (b *identifierCountedBody) Close() error {
 	return err
 }
 
-// identifierDirectClient is the client the harness sends a process's requests on straight to its
-// port, a stack's Dispatch and listener and the API host's alike: it follows no redirect, so a case
-// reads each answer as sent, and it sends each request over a connection of its own
-// (identifierOneConnectionEach). Dispatch answers a request on a connection past a set age with
-// Connection: close, and a keyed write stores that header with the answer it keeps, so a request on
-// a reused connection would store a header that says only how long the harness waited before it.
 func identifierDirectClient() *http.Client {
 	return &http.Client{
 		Transport:     identifierOneConnectionEach{},
@@ -11058,9 +9524,6 @@ func identifierDirectClient() *http.Client {
 	}
 }
 
-// identifierOneConnectionEach sends each request over a connection of its own, closed once its
-// answer's body is: a transport retries a request only on a connection it reused, and one that may
-// not reuse connections writes Connection: close on each request instead.
 type identifierOneConnectionEach struct{}
 
 func (identifierOneConnectionEach) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -11074,7 +9537,6 @@ func (identifierOneConnectionEach) RoundTrip(r *http.Request) (*http.Response, e
 	return resp, nil
 }
 
-// identifierClosingBody is an answer's body that calls closed once it is closed.
 type identifierClosingBody struct {
 	io.ReadCloser
 	closed func()
@@ -11160,34 +9622,32 @@ func tailLines(text string, n int) string {
 }
 
 type identifierRefusalsHarness struct {
-	Inputs           identifierRefusalsInputs
-	Inventory        identifierInventoryFile
-	ByID             map[string]identifierInventoryEntry
-	Rig              *identifierSharedRig
-	Coverage         *identifierCoverageTracker
-	topT             *testing.T
-	stackMu          sync.Mutex
-	WarningDB        string
-	Warning          *identifierRoleStack
-	warningSeeded    bool
-	Base             *identifierRoleStack
-	Head             *identifierRoleStack
-	UpgradedDB       string
-	Upgraded         *identifierRoleStack
-	hookStacks       map[string]*identifierRoleStack
-	warningReadPools map[string]*pgxpool.Pool
-	baseOnDB         map[string]*identifierRoleStack
-	warningMu        sync.Mutex
-	warningAnswers   map[string]identifierObservedAnswer
-	warningSources   map[string]*identifierRoleStack
-	refusalForms     map[string]bool
-	caseSeqs         map[string]int64
-	caseCounter      atomic.Int64
-	tokenKeysOnce    sync.Once
-	tokenKeys        map[string]*rsa.PublicKey
-	tokenKeysErr     error
-	// upgradedReference is mixed-build's B-own database: a copy of UpgradedDB as W's seeding left
-	// it (famMiscReference), "" where the run holds no mixed-build.
+	Inputs            identifierRefusalsInputs
+	Inventory         identifierInventoryFile
+	ByID              map[string]identifierInventoryEntry
+	Rig               *identifierSharedRig
+	Coverage          *identifierCoverageTracker
+	topT              *testing.T
+	stackMu           sync.Mutex
+	WarningDB         string
+	Warning           *identifierRoleStack
+	warningSeeded     bool
+	Base              *identifierRoleStack
+	Head              *identifierRoleStack
+	UpgradedDB        string
+	Upgraded          *identifierRoleStack
+	hookStacks        map[string]*identifierRoleStack
+	warningReadPools  map[string]*pgxpool.Pool
+	baseOnDB          map[string]*identifierRoleStack
+	warningMu         sync.Mutex
+	warningAnswers    map[string]identifierObservedAnswer
+	warningSources    map[string]*identifierRoleStack
+	refusalForms      map[string]bool
+	caseSeqs          map[string]int64
+	caseCounter       atomic.Int64
+	tokenKeysOnce     sync.Once
+	tokenKeys         map[string]*rsa.PublicKey
+	tokenKeysErr      error
 	upgradedReference string
 }
 
@@ -11196,16 +9656,10 @@ func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
 	return fmt.Sprintf("l3242-%s-%d", prefix, n)
 }
 
-// nextUserAgent names a request the stack sends as the harness names each request
-// (identifierRefusalsHarness.nextUserAgent), so its access line is the only one that carries it
-// (identifierAccessOf).
 func (s *identifierRoleStack) nextUserAgent(prefix string) string {
 	return s.Rig.nextUserAgent(prefix)
 }
 
-// caseSeq is the Seq every build of id/form is sent with: the first build takes it, warning-build's
-// W where it runs, and refusal-build's H and B take the same one. Builders derive keys, names and
-// bodies from Seq, so W, B and H are sent the same inputs, each on a database of its own.
 func (h *identifierRefusalsHarness) caseSeq(id, form string) int64 {
 	h.warningMu.Lock()
 	defer h.warningMu.Unlock()
@@ -11244,8 +9698,6 @@ func (h *identifierRefusalsHarness) warningAnswer(id, form string) (identifierOb
 	return obs, ok
 }
 
-// recordWarningSource keeps the W stack whose database holds id/form's W rows, which the
-// refusal-build W-to-B comparison reads its source columns from.
 func (h *identifierRefusalsHarness) recordWarningSource(id, form string, stack *identifierRoleStack) {
 	h.warningMu.Lock()
 	defer h.warningMu.Unlock()
@@ -11264,8 +9716,6 @@ func (h *identifierRefusalsHarness) markRefusalForm(id, form string) {
 	h.refusalForms[id+"/"+form] = true
 }
 
-// warningOnlyForms lists the warning-build forms that no refusal-build case ran, so none has a
-// W-to-B comparison.
 func (h *identifierRefusalsHarness) warningOnlyForms() []string {
 	h.warningMu.Lock()
 	defer h.warningMu.Unlock()
@@ -11279,8 +9729,6 @@ func (h *identifierRefusalsHarness) warningOnlyForms() []string {
 	return only
 }
 
-// releaseWarningEffects drops the request effects of W's stored answer for id/form once the form's
-// refusal-build comparisons have read them.
 func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 	h.warningMu.Lock()
 	defer h.warningMu.Unlock()
@@ -11290,11 +9738,6 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 	}
 }
 
-// identifierMissingWarningAnswer is the verdict on a comparison of mode whose form warning-build
-// stored no W answer for: outside collect mode the case fails, naming the comparison (failure); in
-// collect mode it is recorded not compared for reason, which the union of a collect census fails
-// (identifierCollectFailingReasons), in every mode, so a production case whose one comparison is
-// W-to-P keeps no no-b-in-mode reason for a form it never compared.
 func identifierMissingWarningAnswer(mode identifierComparisonMode, id, form string, collect bool) (failure, reason string) {
 	if collect {
 		return "", "w-answer-not-observed"
@@ -11303,17 +9746,12 @@ func identifierMissingWarningAnswer(mode identifierComparisonMode, id, form stri
 	return fmt.Sprintf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1]), ""
 }
 
-// identifierMissingAnswerT is the part of *testing.T the step for a missing W answer reads.
 type identifierMissingAnswerT interface {
 	identifierInventoryT
 	Error(args ...any)
 	Helper()
 }
 
-// identifierRecordMissingWarningAnswer is compareWarningAnswer's step for a comparison of mode
-// whose form warning-build stored no W answer for: with no inventory (inv nil) it fails the case
-// by identifierMissingWarningAnswer's failure; with one it records the case not compared for that
-// verdict's reason, over any reason the case named before.
 func identifierRecordMissingWarningAnswer(t identifierMissingAnswerT, inv *identifierDifferenceInventory, mode identifierComparisonMode, id, form string) {
 	t.Helper()
 	failure, reason := identifierMissingWarningAnswer(mode, id, form, inv != nil)
@@ -11325,7 +9763,6 @@ func identifierRecordMissingWarningAnswer(t identifierMissingAnswerT, inv *ident
 	inv.markNotCompared(inv.bind(t, ""), reason, "warning-build stored no W answer for this form")
 }
 
-// missingAnswerT is a case's fakeInventoryT that keeps each error it is given.
 type missingAnswerT struct {
 	*fakeInventoryT
 	errors []string
@@ -11410,19 +9847,6 @@ func TestIdentifierRefusalsMissingWarningAnswer(t *testing.T) {
 	}
 }
 
-// compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
-// answer B (compareWToB) or the head role (compareWToH) gave req, the same form's request on that
-// side, under the compatibility list's entries for the case (identifierWToBRulesFor) and, W-to-H,
-// the case's R4 permissions: H incorporates B's main, so W may differ from either only as the list
-// and R4 allow, and production mode compares W with P by the same rules
-// (identifierRefusalBuildComparesWToHead).
-// Outside collect mode each difference fails the case, and so does a form warning-build
-// stored no W answer for; in collect mode, which gathers the differences the list does not yet
-// name, the comparison is recorded alone (identifierWarningComparisonFailure), and a form with no
-// W answer is recorded not compared (identifierRecordMissingWarningAnswer). The binder runs on
-// W's stack and the right side's, W on the left: the builder's W-to-H binder where it has one, and
-// otherwise its own binder under a soft handle, so a check of it that fails, or a database read
-// that fails, leaves a value unbound, a difference, rather than failing the case by itself.
 func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode identifierComparisonMode, id, form string, req identifierBuiltRequest, right identifierObservedAnswer, rightStack *identifierRoleStack) {
 	t.Helper()
 	inv, _ := identifierInventoryGlobal()
@@ -11516,15 +9940,6 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 	}
 }
 
-// identifierWarningComparison is the comparison compareWarningAnswer makes of case caseID once the
-// case's binder has run: W's stored answer with right, req's answer on the other side, under the
-// compatibility list's entries for the case, which the comparison asks the registry for
-// (identifierWToBRulesFor), and, W-to-H, req's R4 permissions. built holds req's paths with those
-// the binder declared; loneCR is each identifier value of req that holds a lone CR
-// (identifierRequestLoneCRValues), which no entry permits H or P to differ by; fixture is what the
-// case's stored rows give its new read routes (identifierInboxCountsFixture), and, for a write
-// refusal-build compares W-to-B, its route class's prediction of B's recipients
-// (identifierRefusalBuildFixture).
 func identifierWarningComparison(mode identifierComparisonMode, caseID string, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, loneCR []string, fixture identifierWToBFixture, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
 	in := identifierRefusalBuildWToB{
 		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
@@ -11537,10 +9952,6 @@ func identifierWarningComparison(mode identifierComparisonMode, caseID string, w
 	return compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
 }
 
-// identifierRefusalBuildWToBRequest is req as the compatibility list's entries read it: what the
-// side sent for it (sent, identifierRoleStack.sentRequest), the session its credential proves, and
-// loneCR, its identifier values that hold a lone CR. Refusal-build sends each form once on each
-// build, each build on a database of its own, so a keyed form's key is fresh on both sides.
 func identifierRefusalBuildWToBRequest(req identifierBuiltRequest, sent *identifierSentRequest, loneCR []string) identifierWToBRequest {
 	out := identifierWToBRequest{Method: req.Method, Credential: req.Credential}
 	if sent != nil {
@@ -11553,10 +9964,6 @@ func identifierRefusalBuildWToBRequest(req identifierBuiltRequest, sent *identif
 	return out
 }
 
-// identifierRequestLoneCRValues is each value req sends in an identifier slot of its route that
-// holds a lone CR, a CR no LF follows: a slot is a field entries, the identifier inventory, names
-// for the route, read from the request's own path, query and body as the server decodes them
-// (identifierSlotValues). Free text is in no slot.
 func identifierRequestLoneCRValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) []string {
 	var out []string
 	for value := range identifierSlotValues(req, entries) {
@@ -11568,8 +9975,6 @@ func identifierRequestLoneCRValues(req identifierBuiltRequest, entries map[strin
 	return out
 }
 
-// identifierInboxRow is one ask as GET /api/v1/inbox lists it: the members the count routes'
-// rules read (api/inbox_counts.go, whose inboxCountRow takes the Inbox's JSON names) and its id.
 type identifierInboxRow struct {
 	ID     string `json:"id"`
 	Author struct {
@@ -11581,12 +9986,6 @@ type identifierInboxRow struct {
 	SnoozedUntil *time.Time `json:"snoozed_until"`
 }
 
-// identifierInboxCounts is what the count routes answer from the asks the Inbox lists: all, every
-// listed ask, and mine, the ones that wait on the caller's person (the ?assignee=me listing). An ask
-// waits on the caller where it is the caller's, its turn is the human's and the caller's snooze, if
-// any, is not past now. bySession has one entry per session that wrote a listed ask, sorted by
-// session_id, with its asks waiting on the caller, its asks whose turn is the agent's and the
-// distinct keys of their issues, ascending; waiting is the caller's asks waiting on the caller.
 func identifierInboxCounts(all, mine []identifierInboxRow, now time.Time) (bySession []map[string]any, waiting int64) {
 	waitsOnCaller := map[string]bool{}
 	for _, ask := range mine {
@@ -11630,13 +10029,6 @@ func identifierInboxCounts(all, mine []identifierInboxRow, now time.Time) (bySes
 	return bySession, waiting
 }
 
-// identifierInboxCountsFixture is the fixture of a refusal-build read of a count route s answered
-// 200 (or a HEAD whose paired GET it answered 200): me/asks/by-session's sessions, or a waiting
-// count, as the asks and snoozes stored in s's database give them through the Inbox's filters.
-// Those are s's own Inbox listing as the same person, read right after the answer, every listed ask
-// and the person's own, within the path's project for a project's count, counted by the rules the
-// count routes share with the Inbox (identifierInboxCounts). A request's window holds no asks it
-// did not change, so no snapshot gives them. Any other read has no such fixture.
 func identifierInboxCountsFixture(t *testing.T, right identifierObservedAnswer, s *identifierRoleStack) identifierWToBFixture {
 	t.Helper()
 	answered := right
@@ -11680,10 +10072,6 @@ func identifierInboxCountsFixture(t *testing.T, right identifierObservedAnswer, 
 	return identifierWToBFixture{WaitingCount: &waiting}
 }
 
-// identifierRefusalBuildComparesWToHead reports whether refusal-build compares W's stored answer to
-// a form of class with the head role's answer in mode: with H's in complete mode, and with P's in
-// production mode, which runs no B, by the same rules (compareWarningAnswer, compareWToH). The head
-// refuses a control or answered-by form, and that refusal is held to the approved one instead.
 func identifierRefusalBuildComparesWToHead(mode string, class identifierFormClass) bool {
 	if mode != idRefModeComplete && mode != idRefModeProduction {
 		return false
@@ -11895,10 +10283,6 @@ func TestIdentifierSentRequestNamesItsBrokerTokensTie(t *testing.T) {
 	}
 }
 
-// identifierRefusalBuildBToH is refusal-build's B-to-H comparison of a form: B's answer to baseReq
-// with H's answer to req, each with the request effects its own request's capture collected, bound
-// by the case's binder, req's declared paths and the case's R4 permissions, and by no compatibility
-// rule, since H incorporates B's main.
 func identifierRefusalBuildBToH(baseObs, headObs identifierObservedAnswer, baseReq, req identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
 	baseObs.RequestEffects, headObs.RequestEffects = baseReq.inventoryEffects, req.inventoryEffects
 	return compareIdentifierAnswers(baseObs, headObs, identifierComparisonConfig{
@@ -11964,9 +10348,6 @@ func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
 	}
 }
 
-// effectConfig is how a refusal-build comparison of req's case binds its request effects: by the
-// keys that sign each credential a stack sends, the secret each stack signs its blob calls with,
-// and, for a broadcast, the listener reads the route makes at once (identifierBroadcastLookups).
 func (h *identifierRefusalsHarness) effectConfig(t *testing.T, req identifierBuiltRequest) identifierEffectConfig {
 	keys, err := h.signingKeys()
 	if err != nil {
@@ -11979,9 +10360,6 @@ func (h *identifierRefusalsHarness) effectConfig(t *testing.T, req identifierBui
 	}
 }
 
-// signingKeys are the public keys of each issuer whose tokens a stack sends: the sign-in issuer's
-// key set, read once from its discovery document, which signs the listener account token, and the
-// GitHub App's key, which signs each App JWT under the App's client ID (internal/githubappjwt).
 func (h *identifierRefusalsHarness) signingKeys() (map[string]*rsa.PublicKey, error) {
 	h.tokenKeysOnce.Do(func() {
 		h.tokenKeys = map[string]*rsa.PublicKey{}
@@ -11997,8 +10375,6 @@ func (h *identifierRefusalsHarness) signingKeys() (map[string]*rsa.PublicKey, er
 	return h.tokenKeys, h.tokenKeysErr
 }
 
-// readIssuerKeys adds to keys each RSA key of the issuer at issuerURL, named by the issuer its
-// discovery document states and the key's id (identifierTokenKeyName).
 func readIssuerKeys(issuerURL string, keys map[string]*rsa.PublicKey) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -12042,9 +10418,6 @@ func readIssuerKeys(issuerURL string, keys map[string]*rsa.PublicKey) error {
 	return nil
 }
 
-// sourceStack answers s with a pool on its database: s's own while s runs, and once it has stopped,
-// a read pool the top-level test owns (readPool), set on s itself, so each record a builder keyed by
-// s is still found by s.
 func (h *identifierRefusalsHarness) sourceStack(t *testing.T, s *identifierRoleStack) (*identifierRoleStack, error) {
 	pool, err := h.readPool(t, s)
 	if err != nil {
@@ -12058,8 +10431,6 @@ func (h *identifierRefusalsHarness) sourceStack(t *testing.T, s *identifierRoleS
 	return s, nil
 }
 
-// bindWriteRecipientRows binds the generated values of each side's write_recipients to the rows its
-// own request wrote on its own database (identifierBindWriteRecipients).
 func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifierRoleStack, leftAns, rightAns httpAnswer, leftWin, rightWin identifierTimeWindow, binder *identifierIDBinder) {
 	rows := func(pool *pgxpool.Pool) identifierWriteRecipientRows {
 		ctx := context.Background()
@@ -12089,18 +10460,8 @@ func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifier
 	identifierBindWriteRecipients(leftAns.body, rightAns.body, leftWin, rightWin, rows(left.Pool), rows(right.Pool), binder, req.IDPaths)
 }
 
-// identifierFixtureTokenNames are the personal tokens of idRefPersonEmail that each stack's
-// fixtures mint once on that stack: idref-person, idref-read and idref-settings at its start
-// (signInAndMintTokens) and actrow-approve for the act family's approval forms
-// (actRowEnsurePersonalApproveToken).
 var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "idref-settings", "actrow-approve"}
 
-// bindFixtureTokenRows binds the id of each fixture token on left to its counterpart on right
-// (identifierBindFixtureTokens), each side's own mint read from its own database
-// (identifierOwnFixtureTokens). A request sent with one of them writes its id into the rows and
-// messages it makes (an actor's act.token_id, a writing_check_events row's token_id), and no answer
-// carries it. A read that fails, or a minted name that does not read as one row, fails the case by
-// name. It also binds the own paths of the two stacks' GitHub stand-ins (identifierBindStandInPaths).
 func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
 	t.Helper()
 	if left.Probes != nil && right.Probes != nil {
@@ -12126,8 +10487,6 @@ func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder
 	identifierBindFixtureTokens(lRows, rRows, binder)
 }
 
-// identifierStackMintsOf is a copy of the SHA-256 of each secret s minted, by fixture token name
-// (identifierStackMints).
 func identifierStackMintsOf(s *identifierRoleStack) map[string][][]byte {
 	identifierStackMints.mu.Lock()
 	defer identifierStackMints.mu.Unlock()
@@ -12138,11 +10497,6 @@ func identifierStackMintsOf(s *identifierRoleStack) map[string][][]byte {
 	return out
 }
 
-// identifierOwnFixtureTokens reads, for each fixture token name in mints, a stack's secrets'
-// SHA-256 by name, the one row of the fixture person's tokens whose token_hash is among that name's,
-// with its table and id: on a database W seeded before H upgraded it, each name has W's row and
-// H's, and the hash tells the stack's own. A minted name that reads as any other count of rows
-// fails naming it and the count; a name the stack minted none of reads no row.
 func identifierOwnFixtureTokens(ctx context.Context, db r4FactReader, mints map[string][][]byte) (map[string][]identifierFixtureTokenRow, error) {
 	var names []string
 	var hashes [][]byte
@@ -12258,17 +10612,11 @@ func TestIdentifierFixtureTokenRowsReadEachStacksOwnMint(t *testing.T) {
 	}
 }
 
-// identifierWarningSeedGroup is a run of consecutive registered W seeders that share their need of
-// the GitHub App (identifierWarningSeedHook.App), which one W process runs.
 type identifierWarningSeedGroup struct {
 	App     bool
 	Seeders []identifierWarningSeedHook
 }
 
-// identifierWarningSeedGroups splits seeders, in registration order, into its runs of consecutive
-// seeders of one need. The seeders run in registration order across the groups too, so each meets
-// the rows the seeders before it wrote and none of those the seeders after it write, as on one
-// process.
 func identifierWarningSeedGroups(seeders []identifierWarningSeedHook) []identifierWarningSeedGroup {
 	var groups []identifierWarningSeedGroup
 	for _, seeder := range seeders {
@@ -12281,9 +10629,6 @@ func identifierWarningSeedGroups(seeders []identifierWarningSeedHook) []identifi
 	return groups
 }
 
-// identifierAppRoutes is the route of each inventory entry whose builder needs the GitHub App
-// (registerIdentifierGitHubEntries), as Dispatch's access line names it ("METHOD pattern"): a route
-// that reads GitHub through the App, or whose fixture does.
 func identifierAppRoutes(inv identifierInventoryFile) map[string]bool {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
@@ -12296,10 +10641,6 @@ func identifierAppRoutes(inv identifierInventoryFile) map[string]bool {
 	return routes
 }
 
-// identifierSeederRoutes is each route the requests of each seeder reached on one W process, by
-// seeder, from the process's own access lines ("dispatch: request", with its method and route): a
-// line belongs to the last of names whose start (started, in the same order) its time has reached.
-// A line before the first start is the process's own start's.
 func identifierSeederRoutes(output string, names []string, started []time.Time) map[string][]string {
 	routes := map[string][]string{}
 	for line := range strings.Lines(output) {
@@ -12329,8 +10670,6 @@ func identifierSeederRoutes(output string, names []string, started []time.Time) 
 	return routes
 }
 
-// identifierAppRoutesReached is each route of appRoutes among routes, once, in the order first
-// reached.
 func identifierAppRoutesReached(routes []string, appRoutes map[string]bool) []string {
 	var reached []string
 	for _, route := range routes {
@@ -12341,9 +10680,6 @@ func identifierAppRoutesReached(routes []string, appRoutes map[string]bool) []st
 	return reached
 }
 
-// identifierSeedNeedFaults names each seeder of a group without the GitHub App whose requests
-// reached a route of appRoutes: W answered it without the App, so what the seeder wrote or observed
-// is not what W writes or answers with it.
 func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[string][]string, appRoutes map[string]bool) []string {
 	if group.App {
 		return nil
@@ -12357,11 +10693,6 @@ func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[strin
 	return faults
 }
 
-// identifierProcessHandover reads, from each process's own log, that role's process that stopped
-// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2,
-// :186 at B d00d0711 and H) before role's process started on the same database registered (:82 at
-// W, :100 at B and H), so no two of its processes served the database at once, and answers the
-// record of it.
 func identifierProcessHandover(role, stopped, started string) (string, error) {
 	before, after := identifierStackProcessOf(stopped), identifierStackProcessOf(started)
 	switch {
@@ -12377,22 +10708,11 @@ func identifierProcessHandover(role, stopped, started string) (string, error) {
 		role, before.Instance, before.Deregistered.Format(time.RFC3339Nano), role, after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
 }
 
-// identifierWarningPruneAge and identifierWarningPruneInterval are W's processes.PruneAge and
-// processes.PruneInterval (internal/dispatch/processes/processes.go:73 and :75 at W 6cece6d2): once
-// each interval, under a lease, W's prune loop deletes each registry row whose heartbeat is older
-// than the age (RunPrune, :769-778 at W).
 const (
 	identifierWarningPruneAge      = 10 * time.Minute
 	identifierWarningPruneInterval = time.Minute
 )
 
-// identifierForeignRegistrations is the failure of a W seeding process whose database's registry of
-// server processes holds, as the process ends, a row of any process but own, the instance its log
-// registered, naming each such row with what the logs of the processes launched on the database
-// say of it (identifierLaunchedProcesses); nil where every row is own's. A row no process
-// deregistered stays until its heartbeat is identifierWarningPruneAge old, and then whichever
-// process holds the prune's lease deletes it on that process's own timer, which can fall inside a
-// window.
 func identifierForeignRegistrations(own string, rows []string, launched []identifierStackProcess) error {
 	if own == "" {
 		return errors.New("the process logged no registration of itself, so its own registry row cannot be told from another process's")
@@ -12420,8 +10740,6 @@ func identifierForeignRegistrations(own string, rows []string, launched []identi
 	return fmt.Errorf("as process %q ends, server_processes holds %d rows of other processes: %s", own, len(foreign), strings.Join(foreign, "; "))
 }
 
-// foreignRegistrations reads the registry of server processes on s's database and answers
-// identifierForeignRegistrations of it for s's current process.
 func (s *identifierRoleStack) foreignRegistrations(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `SELECT instance::text FROM server_processes ORDER BY instance`)
 	if err != nil {
@@ -12434,9 +10752,6 @@ func (s *identifierRoleStack) foreignRegistrations(ctx context.Context) error {
 	return identifierForeignRegistrations(identifierStackProcessOf(s.Process.Output.String()).Instance, instances, identifierLaunchedProcesses(s.DatabaseURL))
 }
 
-// identifierWarningSeedRun is one W process of the legacy seeding: the group it runs, its place
-// among the processes, when it launched, and when each seeder of the group it ran started and
-// ended.
 type identifierWarningSeedRun struct {
 	group          identifierWarningSeedGroup
 	label          string
@@ -12444,10 +10759,6 @@ type identifierWarningSeedRun struct {
 	started, ended []time.Time
 }
 
-// finish records run from the log of its process once the process has exited: each seeder it ran,
-// how long the seeder took and each route of appRoutes its requests reached, then the group's
-// line, which for a process with the GitHub App holds its time against its rate-reading window. A
-// seeder that ran without the App and reached a route of appRoutes fails the seeding, named.
 func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *dispatchProcess, appRoutes map[string]bool) {
 	t.Helper()
 	elapsed := time.Since(run.launched)
@@ -12476,17 +10787,6 @@ func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *
 	}
 }
 
-// seedWarningOnce seeds db with every registered W seeder, in registration order, on one W stack
-// whose Dispatch process serves the GitHub App only while a group of seeders that need it runs
-// (identifierWarningSeedGroups). Between two groups the process stops by its own shutdown and W
-// starts again, with the App or without it, on the same database, NATS and listener, once the
-// stopped process's log shows it deregistered (identifierProcessHandover). A process with the App
-// gets the 10 minutes before its App's second rate reading: the reading runs as the process starts
-// and then every githubrate.Interval, 10 minutes at W 6cece6d2 (githubrate/githubrate.go:42, by
-// NextWithin, :612-613, from cmd/dispatch/ratereading.go:181-189), since the GitHub stand-in lists
-// no installation whose counter reset could bring it sooner. Each process ends with its database's
-// registry of server processes holding its own row alone (identifierForeignRegistrations), so no
-// later window holds the prune of a row the seeding left.
 func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db string) {
 	t.Helper()
 	if h.warningSeeded {
@@ -12572,8 +10872,6 @@ func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 		deliveryPut = "PUT /api/v1/settings/delivery"
 	)
 	appRoutes := map[string]bool{sourcePut: true, deployPost: true, deliveryPut: true}
-	// The constructed seeders stand for the registered ones, in their order, each reaching the
-	// kinds of route its namesake's requests reach.
 	order := []string{"keyed", "legacy", "misc", "baselines", "legacy-readers", "replay", "wholeset"}
 	reaches := map[string][]string{
 		"keyed":          {"POST /api/v1/issues", sourcePut, deployPost},
@@ -12596,10 +10894,6 @@ func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 		method, pattern, _ := strings.Cut(route, " ")
 		return fmt.Sprintf("time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s path=%s status=200\n", stamp(at), method, pattern, pattern)
 	}
-	// seed runs groups as seedWarningOnce runs them, one W process each, whose log holds an access
-	// line of its own start before its first seeder and one of each route each seeder reaches,
-	// each seeder a second after the one before it. It answers whether the process each seeder ran
-	// on had the App, the routes the record reads for each seeder, and the faults it names.
 	seed := func(groups []identifierWarningSeedGroup) (map[string]bool, map[string][]string, []string) {
 		ranWithApp, routes := map[string]bool{}, map[string][]string{}
 		var faults []string
@@ -12735,8 +11029,6 @@ func (h *identifierRefusalsHarness) ensureWarningStack(t *testing.T) *identifier
 	return h.Warning
 }
 
-// Legacy fixtures use a separate W database: App-backed seeders must not enable
-// periodic GitHub work on the long-lived row stack or change its source bindings.
 func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *identifierRoleStack {
 	t.Helper()
 	h.stackMu.Lock()
@@ -12745,12 +11037,8 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 		return h.Upgraded
 	}
 	owner := h.ownerT(t)
-	// Run W seeding inline rather than inside a subtest so focused -run selectors
-	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
 	h.UpgradedDB = storetest.Empty(owner)
 	h.seedWarningOnce(t, owner, h.UpgradedDB)
-	// B-own's copy, and legacy B's, are taken here, the one point where W has stopped and H has not
-	// yet booted on it.
 	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famMiscMixedBuildFamily, h.Inventory) {
 		h.upgradedReference = famMiscReference(owner, h.UpgradedDB, "_ref")
 	}
@@ -12765,12 +11053,6 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	return h.Upgraded
 }
 
-// holdUpgradedFill marks the upgraded database, and B-own's copy of it where the run took one, to
-// hold the display tree fill (holdFillOn) in every run, whichever families it holds, so no family's
-// verdict on it depends on the hour an H or B process there started. It runs after W's seeding,
-// whose fill passes on the new database, the first as its first process starts, at any hour, every
-// copy carries with their record (the legacy family's copy needs that record), and before
-// H-upgraded launches.
 func (h *identifierRefusalsHarness) holdUpgradedFill() {
 	h.Rig.holdFillOn(h.UpgradedDB)
 	if h.upgradedReference != "" {
@@ -12778,8 +11060,6 @@ func (h *identifierRefusalsHarness) holdUpgradedFill() {
 	}
 }
 
-// ensureBaseOn starts a migration-compatible B process on an existing database (e.g.
-// h.UpgradedDB or h.Head.DatabaseURL), owned by the top-level test and memoised per db.
 func (h *identifierRefusalsHarness) ensureBaseOn(t *testing.T, db string) *identifierRoleStack {
 	t.Helper()
 	if db == "" {
@@ -12862,9 +11142,6 @@ func (h *identifierRefusalsHarness) ensureHookStack(t *testing.T, role string) *
 	return stack
 }
 
-// readPool returns s's pool while s runs, and once s has stopped a pool on its database that the
-// top-level test owns. Every App-backed entry keeps a W database of its own, so each read pool
-// holds at most two connections and lets idle ones close.
 func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStack) (*pgxpool.Pool, error) {
 	if s == nil {
 		return nil, fmt.Errorf("no stack recorded")
@@ -12906,8 +11183,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	inv, inventorySHA256 := readIdentifierInventory(t)
 	coverage := newIdentifierCoverageTracker()
 	var rule *identifierEntryRule
-	// Registered before every cleanup that can fail, so it runs after them and the record holds
-	// the whole verdict.
 	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, inventorySHA256, rule, coverage) })
 	identifierMemTicker(t)
 	identifierInventoryStart(t, map[string]string{
@@ -12926,19 +11201,13 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 	slotsNeeded := 2
 	if inputs.Mode != idRefModeWarningOnly {
-		// Up to H or P, B or a W seeder, the upgraded head, B-on-DB, and NATS-less hook stacks can run
-		// at once.
 		slotsNeeded = 7
 	}
 	dispatchSlots.reserve(t, slotsNeeded)
 
 	rig := newIdentifierSharedRig(t, inputs.IssuerBin)
 	rig.inventory = byID
-	// The union scans every shard's public evidence for each token any shard protected
-	// (identifierShardEvidenceLeaks), so the run keeps its own in a private file.
 	t.Cleanup(func() { writeIdentifierProtectedTokens(t, inputs.EvidenceDir, rig.protectedTokens()) })
-	// Registered before every stack's stop, so it runs once every request and scan of the run is
-	// done: a token a family protects or scans after it sent the value still holds that send.
 	t.Cleanup(func() {
 		counts, findings := rig.loneCRSendFindings()
 		t.Logf("lone-CR sends: %d sent with no side token: %d held by a protected token, %d by a token a layered leak scan looked for, %d by the lone-CR layer's scan of the enforcement build's answer, %d held by neither a protected nor a scanned token",
@@ -12995,7 +11264,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	}
 	slices.Sort(builderIDs)
 
-	// Validate every registered builder's forms against its inventory entry before running cases.
 	formSpecs := map[string]map[string]identifierFormSpec{}
 	for _, id := range builderIDs {
 		reg := builders[id]
@@ -13019,11 +11287,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	entryRule := identifierEveryEntryRanRule(inputs.Mode, inv, builders, formSpecs, familyOrder, families, r4RegisteredCases())
 	rule = &entryRule
 
-	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB. Every mode runs
-	// W: production mode's W is the historical warning seed build, whose answers refusal-build
-	// compares with P's.
-	// Entries with warningBuild "absent" or "ignores" run under warning-build/not-applicable/<id>/<form>
-	// as observed evidence only (never counted as warning passes).
 	w := h.ensureWarningStack(t)
 	t.Run("warning-build", func(t *testing.T) {
 		runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
@@ -13048,8 +11311,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					req := reg.Builder(t, env, entry, form)
 					if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) || identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
 						req.inventoryEffects = &identifierRequestEffectDelta{}
-						// W's router answers a route W lacks before it authenticates, so that window holds
-						// no introspection to check, and keeps the wait.
 						if entry.warningBuildMode() != "absent" {
 							h.presentFreshBrokerToken(&req, id, form)
 						}
@@ -13183,7 +11444,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		}
 	})
 
-	// W's row database stays at W for later source-column reads.
 	if h.Warning != nil && !h.Warning.stopped && inputs.Mode != idRefModeWarningOnly {
 		h.Warning.stop(t)
 	}
@@ -13191,8 +11451,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		hookW.stop(t)
 	}
 
-	// 2. refusal-build/<id>/<form> runs on H or P and compares each form P or H does not refuse with
-	// W's stored answer (with B acceptance baseline and B-to-H comparison in complete mode).
 	if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
 		head := h.ensureHeadStack(t)
 		var base *identifierRoleStack
@@ -13259,7 +11517,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
 								}
 
-								// Every entry (including warningBuild absent/ignores) asserts B's answer, W's warning-only acceptance or its control.base refusal, and B's warning line.
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -13415,8 +11672,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		})
 	}
 
-	// Pre-start the upgraded W->H (or W->P) DB on top-level t when any implemented family this run
-	// holds requests it.
 	for _, name := range familyOrder {
 		fam := families[name]
 		if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name, inv) {
@@ -13425,7 +11680,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		}
 	}
 
-	// 3. Registered subtest families (legacy, whole-set, reads, upload-clients, keyed, etc.).
 	for _, name := range familyOrder {
 		fam := families[name]
 		if !slices.Contains(fam.Modes, inputs.Mode) {
@@ -13439,17 +11693,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
 			r4NativeCompareHelperAnswers(t, h)
-			// A family whose units span shards, reads or mixed-build, runs in each shard that holds
-			// one of them, and its own unit counts in the one shard that holds it.
 			if inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name}) {
 				h.Coverage.recordFamily(fam.Name)
 			}
 		})
 	}
 
-	// 4. inventory/every-entry-ran: requires every entry to have a builder with all required
-	// control, compat, answeredBy, ordinary, lf and crlf forms registered, and each of those forms
-	// this run holds executed (identifierEveryEntryRanRule).
 	t.Run("inventory", func(t *testing.T) {
 		t.Run("every-entry-ran", func(t *testing.T) {
 			var unreachableEntries []string
@@ -13513,10 +11762,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	})
 }
 
-// identifierEntryRule is what inventory/every-entry-ran requires of the registry and the inventory
-// in one mode: its static findings and, in inventory order, every unit a run of that mode must
-// run. TestIdentifierRefusalsLive checks the units it holds against its own coverage, and
-// TestIdentifierRefusalsShardUnion checks every unit against the union of the shards' records.
 type identifierEntryRule struct {
 	unreachable           []identifierInventoryEntry
 	missingBuilders       []identifierInventoryEntry
@@ -13611,8 +11856,6 @@ func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, build
 	return rule
 }
 
-// staticFailures are the findings of inventory/every-entry-ran that no run changes, worded as the
-// single-process run reports them.
 func (r *identifierEntryRule) staticFailures() []string {
 	var out []string
 	if n := len(r.missingBuilders); n > 0 {
@@ -13717,8 +11960,6 @@ func assertCompatEffectSnapshot(t *testing.T, label string, before, after identi
 	}
 }
 
-// inventoryFieldWord is the field name a refusal message names: the inventory's leaf after its
-// last element step, so external_links[].url names url and items[].actor.id names actor.id.
 func inventoryFieldWord(field string) string {
 	w := strings.TrimPrefix(field, "?")
 	w = strings.TrimPrefix(w, "form:")
@@ -13730,25 +11971,14 @@ func inventoryFieldWord(field string) string {
 	return w
 }
 
-// identifierHeadRefusalWords is what a lone-CR refusal says after the field it names
-// (newLoneCRFieldError, api/line_feeds.go:44-46).
 const identifierHeadRefusalWords = " holds a lone carriage return; remove the lone carriage return"
 
-// identifierRefusalFieldNames are the inventory fields whose lone-CR refusal names a field other
-// than inventoryFieldWord's: a multipart upload's actor is refused as the body actor it is read as
-// (loneCRActorIDRefusal, api/line_feeds.go:73), and an external link's URL by its dotted path
-// (api/line_feeds.go:121).
 var identifierRefusalFieldNames = map[string]string{
 	"?actor":               "actor.id",
 	"form:actor":           "actor.id",
 	"external_links[].url": "external_links.url",
 }
 
-// identifierHeadRefusal is the whole answer the head gives a request it refuses for a lone CR
-// before any write, on the route Route names. Header holds every header but Content-Length and
-// Date, which identifierHeadRefusalDiffs checks by rule. LinkErr is why no /api/v1 Link is derived
-// for the request, whose Link then fails the check, naming it; BodyErr is why no body is derived,
-// whose body then fails the check, naming it.
 type identifierHeadRefusal struct {
 	Route   string
 	Status  int
@@ -13758,34 +11988,12 @@ type identifierHeadRefusal struct {
 	BodyErr error
 }
 
-// identifierChangedRoute is the one route whose own layer adds "changed":[] as the last member of
-// each refusal that carries no changed (api's addChangedToRefusals, which routeHandler mounts on
-// statusChangeRoute alone).
 var identifierChangedRoute = sync.OnceValues(func() (string, error) {
 	return identifierAPIStringConstant("statusChangeRoute")
 })
 
-// identifierV2PatchStatusChange is the status-change form of PATCH /api/v2/issues/{key}, the
-// inventory's branch for it: its refusals are written by the status change and its keyed layer
-// (writeStatusChangeRefusal, refuseStatusChangeKey), which add "changed":[] as that route's
-// declared refusal shapes say (route_api_v2_issues_{key}+patch.go, statusChangeRefusal).
 var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v2/issues/{key}", "status-change"}
 
-// identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
-// route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
-// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:3510-3542 at B,
-// :3525-3557 at H, which json.Encoder ends with a line feed), with "changed":[] as its last member
-// on the one route whose own layer adds it to each refusal (identifierChangedRoute) and on the
-// status-change form of the v2 issue patch (identifierV2PatchStatusChange), under the headers the
-// route's chain sets on it: the JSON type, the Vary on Accept-Encoding that compression adds
-// before the Vary on Dispatch-Trees (api/server.go:1540,1730), nosniff
-// (api/response_compression.go:23), and the version's: /api/v2's service-desc Link
-// (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1737 at B, :1745 at H) and
-// the Link of the successor routes declares for the route (identifierV1RefusalLink). Where the
-// request's personal token resolved, tokenExpires is that token's expiry, which the limited-token
-// gate names before any layer behind it answers (nameTokenExpiry, api/server.go:2826 at B d00d0711,
-// :2743 at H, outside every layer that refuses a lone CR, :1635 at both), so the refusal carries it
-// as Dispatch-Token-Expires; it is empty for every other request, whose refusal carries none.
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field, tokenExpires string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
 	if !renamed {
@@ -13831,10 +12039,6 @@ func identifierExpectedHeadRefusal(method, pattern, branch, path string, status 
 	return want
 }
 
-// identifierExpectedHeadRefusalOn is identifierExpectedHeadRefusal under the successors the route
-// files of the tree the harness runs declare, for sent as stack is sent it: the expiry the gate
-// names is that of the personal token sent presents there (famKeyedBuiltAuthorization), as
-// stack's own database holds its row (identifierGateTokenExpiry).
 func identifierExpectedHeadRefusalOn(t *testing.T, stack *identifierRoleStack, sent identifierBuiltRequest, method, pattern, branch, path string, status int, code, field string) identifierHeadRefusal {
 	t.Helper()
 	routes, err := identifierTreeV1Routes()
@@ -13844,25 +12048,16 @@ func identifierExpectedHeadRefusalOn(t *testing.T, stack *identifierRoleStack, s
 	return identifierExpectedHeadRefusal(method, pattern, branch, path, status, code, field, stack.gateTokenExpiry(t, famKeyedBuiltAuthorization(stack, sent)), routes)
 }
 
-// identifierV1Route is one /api/v1 route and the successor its declaration names, read as data
-// (successorIs, deletedFor and whenNone, api/routes_versions.go:34-56): Next and NextPattern
-// are the successor's method and version-free pattern, Next empty for a route that names none;
-// Query is the successor's query template, Bindings its path bindings, and None the list a
-// successful answer that resolved no value links, which no refusal reads.
 type identifierV1Route struct {
 	File, Method, Pattern          string
 	Next, NextPattern, Query, None string
 	Bindings                       map[string]string
 }
 
-// identifierV1Routes is each /api/v1 route by "<method> <pattern>".
 type identifierV1Routes map[string]identifierV1Route
 
-// identifierAPIDir is package api in the tree the harness runs.
 const identifierAPIDir = "../../internal/dispatch/api"
 
-// identifierTreeV1Routes is every /api/v1 route the route files and row files of identifierAPIDir
-// declare, with its successor.
 var identifierTreeV1Routes = sync.OnceValues(func() (identifierV1Routes, error) {
 	names, err := filepath.Glob(filepath.Join(identifierAPIDir, "route_api_v[12]*.go"))
 	if err != nil {
@@ -13883,7 +12078,6 @@ var identifierTreeV1Routes = sync.OnceValues(func() (identifierV1Routes, error) 
 	return identifierParseV1Routes(src, identifierAPIStringConstant, func(route string) bool { return fieldRowAwaitingV2[route] })
 })
 
-// identifierAPIStringConstant is the value of package api's string constant name.
 func identifierAPIStringConstant(name string) (string, error) {
 	names, err := filepath.Glob(filepath.Join(identifierAPIDir, "*.go"))
 	if err != nil {
@@ -13925,14 +12119,6 @@ func identifierAPIStringConstant(name string) (string, error) {
 	return "", fmt.Errorf("package api declares no constant %s", name)
 }
 
-// identifierParseV1Routes reads each /api/v1 route, and the successor it names, from src, package
-// api's route files and row files by file name: a route file's declareRoute with its Successor, or
-// for a test hook its own /api/v2/_test path, and a row file's declareRow served at both versions,
-// whose successor is the row itself (testHookRoutes and mountRow, api/routes_versions.go:333-361).
-// A value of a field it reads in a shape it does not know fails, naming the file, as does a route
-// file that names no successor and is no test hook or route awaitsV2 holds: a guessed successor
-// would hold the head to another route's Link. constant resolves a package-level string constant a
-// declaration names.
 func identifierParseV1Routes(src map[string][]byte, constant func(name string) (string, error), awaitsV2 func(route string) bool) (identifierV1Routes, error) {
 	routes := identifierV1Routes{}
 	var errs []error
@@ -13959,7 +12145,6 @@ func identifierParseV1Routes(src map[string][]byte, constant func(name string) (
 	return routes, errors.Join(errs...)
 }
 
-// identifierV1RouteOf is the /api/v1 route file declares, and false for a row /api/v2 alone serves.
 func identifierV1RouteOf(file *ast.File, constant func(string) (string, error), awaitsV2 func(string) bool) (identifierV1Route, bool, error) {
 	var calls []*ast.CallExpr
 	for _, decl := range file.Decls {
@@ -14028,9 +12213,6 @@ func identifierV1RouteOf(file *ast.File, constant func(string) (string, error), 
 	return identifierV1Route{Method: method, Pattern: "/api/v1" + pattern, Next: method, NextPattern: pattern}, true, nil
 }
 
-// identifierRouteDeclOf is the /api/v1 route a route file's routeDecl literal declares. A test
-// hook's successor is its /api/v2/_test path, the hook's path without /api/v1 and its /_test
-// segment under /_test (testHookV2Pattern, api/routes_versions.go:58-62).
 func identifierRouteDeclOf(lit *ast.CompositeLit, constant func(string) (string, error), awaitsV2 func(string) bool) (identifierV1Route, bool, error) {
 	fields, err := identifierLitFields(lit)
 	if err != nil {
@@ -14069,7 +12251,6 @@ func identifierRouteDeclOf(lit *ast.CompositeLit, constant func(string) (string,
 	return route, true, err
 }
 
-// identifierSuccessorOf reads expr, a routeDecl's Successor, into route.
 func identifierSuccessorOf(expr ast.Expr, constant func(string) (string, error), route *identifierV1Route) error {
 	unknown := fmt.Errorf("names the successor %s, a shape this reader does not know", identifierExprText(expr))
 	call, isCall := expr.(*ast.CallExpr)
@@ -14117,7 +12298,6 @@ func identifierSuccessorOf(expr ast.Expr, constant func(string) (string, error),
 	return nil
 }
 
-// identifierLitFields is each field of lit by its name.
 func identifierLitFields(lit *ast.CompositeLit) (map[string]ast.Expr, error) {
 	fields := map[string]ast.Expr{}
 	for _, elt := range lit.Elts {
@@ -14134,7 +12314,6 @@ func identifierLitFields(lit *ast.CompositeLit) (map[string]ast.Expr, error) {
 	return fields, nil
 }
 
-// identifierDeclMethod is the method an http.Method constant names.
 func identifierDeclMethod(expr ast.Expr) (string, error) {
 	if sel, isSel := expr.(*ast.SelectorExpr); isSel && identifierIsIdent(sel.X, "http") {
 		if method, known := strings.CutPrefix(sel.Sel.Name, "Method"); known && method != "" {
@@ -14144,7 +12323,6 @@ func identifierDeclMethod(expr ast.Expr) (string, error) {
 	return "", fmt.Errorf("states the method %s, which is no http.Method constant", identifierExprText(expr))
 }
 
-// identifierDeclString is the string a literal or a package constant states.
 func identifierDeclString(expr ast.Expr, constant func(string) (string, error)) (string, error) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -14169,19 +12347,6 @@ func identifierExprText(expr ast.Expr) string {
 	return types.ExprString(expr)
 }
 
-// identifierV1RefusalLink is the Link of the head's refusal of route on path, or why none is
-// derived. The rule is the spec's, not a copy of the server's: the spec's Design (its
-// api/v1_successor.go item) says that on a refusal, "if filling the successor `Link` would use a
-// path or query value that holds a lone CR, return that route's existing unfilled successor
-// `Link`", checking "each raw value before escaping", and to keep "every unaffected refusal Link"
-// unchanged; the Verification document's R4 producer and replay cases assert a v1 follower
-// refusal's "existing unfilled successor Link" where the session path value holds a lone CR,
-// while "Clean, CRLF and literal-backslash-`r` controls retain B's filled Link". So a route that
-// names no successor links GET /api/v2; a lone CR in a value the fill would use gives the unfilled
-// Link, which names the successor's route in its title as B's does; and otherwise the declared
-// successor is filled from the request's path and query values. The routes
-// identifierRefusedBeforeHandler names take the unfilled Link too; any other fill that needs a
-// value the request does not carry is one the rule does not say, so no Link is derived for it.
 func identifierV1RefusalLink(route identifierV1Route, path string) (string, error) {
 	if route.Next == "" {
 		return wtobLinkV1Index, nil
@@ -14272,12 +12437,6 @@ func identifierV1RefusalLink(route identifierV1Route, path string) (string, erro
 	return link.String(), nil
 }
 
-// identifierRefusedBeforeHandler are the /api/v1 routes, by name, whose lone-CR refusal carries the
-// route's existing unfilled successor Link though no value of the request holds a lone CR: each
-// successor needs a value only the route's handler resolves (the artifact's id from its slug, the
-// block's issue key), and the handler resolves it only after the refusal has answered, so B's own
-// refusal on these routes links the unfilled successor too. Every other route whose successor
-// needs a value the request does not carry still derives no Link.
 var identifierRefusedBeforeHandler = map[string]bool{
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      true,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   true,
@@ -14286,11 +12445,6 @@ var identifierRefusedBeforeHandler = map[string]bool{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":    true,
 }
 
-// identifierBaseLinkBeforeHandler judges B's answer to the form H refused under want, on a route
-// identifierRefusedBeforeHandler names: where B refuses the form too, both refusals answer before
-// the handler resolves the successor's value, so B's Link must be H's, and failure says how it is
-// not. An answer B accepted carries the success Link its handler filled, which no refusal rule
-// reads, so note says what it shows. Both are empty on any other route.
 func identifierBaseLinkBeforeHandler(want identifierHeadRefusal, base httpAnswer) (failure, note string) {
 	if !identifierRefusedBeforeHandler[want.Route] {
 		return "", ""
@@ -14305,8 +12459,6 @@ func identifierBaseLinkBeforeHandler(want identifierHeadRefusal, base httpAnswer
 	return "", ""
 }
 
-// identifierCheckBaseLinkBeforeHandler fails t on identifierBaseLinkBeforeHandler's failure, and
-// logs its note.
 func identifierCheckBaseLinkBeforeHandler(t *testing.T, label string, want identifierHeadRefusal, base httpAnswer) {
 	t.Helper()
 	failure, note := identifierBaseLinkBeforeHandler(want, base)
@@ -14318,11 +12470,6 @@ func identifierCheckBaseLinkBeforeHandler(t *testing.T, label string, want ident
 	}
 }
 
-// identifierHeadRefusalDiffs is each way ans, the head's answer to method within window, is not
-// want: its status; its body, byte for byte, of which a HEAD answer carries none; each header want
-// names, with exactly its values, and no other header; one Content-Length, the length of the body
-// the refusal writes; and one HTTP-date within window (verifyHTTPDate). The answer's body is named
-// by its digest, since a leaked identifier would be in it.
 func identifierHeadRefusalDiffs(want identifierHeadRefusal, method string, ans httpAnswer, window identifierTimeWindow) []string {
 	var diffs []string
 	if ans.status != want.Status {
@@ -14373,7 +12520,6 @@ func identifierHeadRefusalDiffs(want identifierHeadRefusal, method string, ans h
 	return diffs
 }
 
-// assertIdentifierHeadRefusal fails t on each way ans is not want (identifierHeadRefusalDiffs).
 func assertIdentifierHeadRefusal(t *testing.T, label string, want identifierHeadRefusal, method string, ans httpAnswer, window identifierTimeWindow) {
 	t.Helper()
 	for _, diff := range identifierHeadRefusalDiffs(want, method, ans, window) {
@@ -14704,8 +12850,6 @@ func TestIdentifierHeadRefusalNamesThePresentedTokensExpiry(t *testing.T) {
 	}
 }
 
-// identifierFlipChanged is body, one refusal object and its line feed, with "changed":[] taken out
-// where it is the last member and added as the last member where it is absent.
 func identifierFlipChanged(body string) string {
 	if flipped := strings.Replace(body, `,"changed":[]}`, "}", 1); flipped != body {
 		return flipped
@@ -14713,14 +12857,10 @@ func identifierFlipChanged(body string) string {
 	return strings.TrimSuffix(body, "}\n") + `,"changed":[]}` + "\n"
 }
 
-// identifierRouteFileSource is a route file of package api declaring method, an expression, on
-// pattern, an expression, with the routeDecl fields extra states.
 func identifierRouteFileSource(method, pattern, extra string) []byte {
 	return []byte("package api\n\nvar _ = declareRoute(routeDecl{\n\tMethod: " + method + ",\n\tPattern: " + pattern + ",\n" + extra + "\n})\n")
 }
 
-// identifierRowFileSource is a row file of package api whose routeRow states fields after a
-// statement of its own.
 func identifierRowFileSource(fields string) []byte {
 	return []byte("package api\n\nvar _ = declareRow(func(s *server) routeRow {\n\tdescription := \"made up\"\n\treturn routeRow{" + fields + ", Description: description}\n})\n")
 }
@@ -15026,77 +13166,31 @@ func r4ProbeDelta(before, after map[string]int64) map[string]int64 {
 	return out
 }
 
-// The before snapshot lives for one request only. After collection keeps changed rows and
-// call/counter deltas, not the accumulated databases or any probe-reading closure.
 type identifierInventoryEffectCapture struct {
-	before  identifierEffectSnapshot
-	failure *identifierRequestEffectDelta
-	// hold is the hold of the suggestion outcome sweep the capture took, nil where it opened inside
-	// another window's hold; readied is whether it readied its window itself, owed what the sweep had
-	// yet to do then, or owedErr the read that failed (logSuggestionDrain).
-	hold    *identifierSweepHold
-	readied bool
-	owed    identifierOwed
-	owedErr error
-	// readyAt is when the capture took the hold, from which the window's span counts, and bound the
-	// span's bound (identifierWindowSpan).
-	readyAt time.Time
-	bound   time.Duration
-	// readyReports counts the listener_ready reports the listener had logged at the before
-	// snapshot (latestListenerReadyLog).
+	before       identifierEffectSnapshot
+	failure      *identifierRequestEffectDelta
+	hold         *identifierSweepHold
+	readied      bool
+	owed         identifierOwed
+	owedErr      error
+	readyAt      time.Time
+	bound        time.Duration
 	readyReports int
-	// presentedAt counts the requests the harness had sent to the stack's database at the before
-	// snapshot, and linesAt is the output length of each process launched on it then, read together
-	// (identifierAccessMarkOf): where the window's span opens (identifierAccessSpanOf).
-	presentedAt int
-	linesAt     []int
-	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
-	// published before one of its snapshots reaches it after (identifierAgentRelay.reportLate).
-	t identifierAgentRelayCase
-	// logFrom is the length of the stack's Dispatch log at the before snapshot, from which the
-	// window's read hand-backs are read (identifierReadHoldsOf).
-	logFrom int
-	// partitions is what the capture's settle did to give every project its meaning vector
-	// partition before the window (settlePartitions).
-	partitions identifierPartitionSettle
-	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
-	// and kept what it read of the kept backlink counts' work (identifierKeptCountsSettle), which
-	// its send-phases line notes beside capture-settle.
-	waits identifierSettleWaits
-	kept  *identifierKeptCountsSettle
-	// wakes is where the window opened among the listener's sends and wake publishes, from which
-	// the wakes its sends owe are awaited (awaitOwedWakes).
-	wakes identifierWakeMark
-	// termTotals is what identifierReadTermTotals read as the window opened, from which the
-	// closing settle reads the term-statistics refreshes the request owes (stepWork).
-	termTotals map[string]bool
+	presentedAt  int
+	linesAt      []int
+	t            identifierAgentRelayCase
+	logFrom      int
+	partitions   identifierPartitionSettle
+	waits        identifierSettleWaits
+	kept         *identifierKeptCountsSettle
+	wakes        identifierWakeMark
+	termTotals   map[string]bool
 }
 
-// identifierWakeSettle is how long the notification stream and the listener's wake report lines
-// stand still before an after snapshot is read (settleListenerWakes).
 const identifierWakeSettle = 300 * time.Millisecond
 
-// identifierOwedWakeBound bounds a wait for the agent wakes a stretch of a stack's sends owes
-// (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
-// own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
-// 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
-// 6cece6d2, :32-33 at B d00d0711), so the bound covers three attempts with the waits between
-// them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
-// (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
 const identifierOwedWakeBound = 10 * time.Second
 
-// beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
-// failing the case naming each project still without one, and readies a window bounded at bound
-// (identifierWindowReadiness): it settles the stack and takes the hold of the suggestion outcome
-// sweep on its database, which finishInventoryEffectCapture releases, and fails the case before
-// its request where no hold is taken. Its settle waits out what comes due within the window's
-// bound plus identifierReadyLeadMargin (identifierSettleReadyLead). A capture inside a window open
-// on the database (windowOpenOnDatabase) settles alone, with no lead, under that window's hold. It
-// then reads the before snapshot of one request's effects. A request introspects a broker token
-// only where no Dispatch process holds the broker's answer (ciphertoken.AffirmativeCacheTTL), and
-// reads the broker's metadata only where none holds its last read of it, so the snapshot waits
-// until every earlier answer has left each cache (identifierBrokerCacheWait): each stack then asks
-// the broker itself. The snapshot compares tables and reads readTables beside them uncompared.
 func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables, readTables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
 	caseCtx := identifierAgentRelayCaseContext(context.Background(), t)
 	partitions, err := s.settlePartitions(caseCtx)
@@ -15159,11 +13253,6 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	return capture
 }
 
-// openCapture reads, as the capture's window opens, what its close starts from: the wakes its
-// sends may owe (wakeMark), the listener_ready reports logged, the before snapshot of tables and
-// readTables, and the projects holding term statistics (identifierReadTermTotals). The totals are
-// read last, the read nearest the request, so they are what the request's related-item checks
-// find.
 func (s *identifierRoleStack) openCapture(ctx context.Context, capture *identifierInventoryEffectCapture, tables, readTables []string) error {
 	capture.wakes = s.wakeMark()
 	ready := s.listenerReadyReports()
@@ -15176,16 +13265,8 @@ func (s *identifierRoleStack) openCapture(ctx context.Context, capture *identifi
 	return err
 }
 
-// identifierClosingReadBound bounds closingSettle's reads, and its settle where that settle owes no
-// term-statistics refresh, and, apart from them, the close's waits and reads after the settle that
-// run on its context: not the wait for each table's access lines (identifierAccessLineBound).
 const identifierClosingReadBound = 120 * time.Second
 
-// closingSettle settles s's database before c's after snapshot (quiesceResult), waiting also for
-// the work the request owes that only its window shows (stepWork), and adds to closing and kept
-// what it waited for. Its reads are bounded at limit, and so is the settle unless it owes a
-// refresh: a refresh is bounded at identifierTermStatsBound, as on every path, and the settle ends
-// sooner once each owed refresh has committed or failed.
 func (s *identifierRoleStack) closingSettle(caseCtx context.Context, c identifierInventoryEffectCapture, limit time.Duration, closing identifierSettleWaits, kept *identifierKeptCountsSettle) error {
 	ctx, cancel := context.WithTimeout(caseCtx, limit)
 	defer cancel()
@@ -15204,42 +13285,12 @@ func (s *identifierRoleStack) closingSettle(caseCtx context.Context, c identifie
 	return s.quiesceResult(settleCtx, "inventory after request", true, 0, closing, kept, true, work)
 }
 
-// finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
-// wakes have settled, and answers the request's effects and the table guard's findings for the
-// window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
-// holds that is no own effect of a credential the window's requests presented
-// (identifierOwnRequestRowChanges), a token table the case's own set (caseTables) compares judged
-// here for its use alone, a compared people row whose change holds a sign-in refresh named on the
-// delta (identifierSignInRefreshesOf), and each setting of identifierWindowSettings the stack's
-// Dispatch process runs with (dispatchEnv) recorded on it, through which a value derived from one
-// binds. A listener_ready report, which the listener publishes on its own schedule
-// (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the capture a
-// failure where it falls inside the window: the effects are then reported unexamined, never
-// compared with it, and the guard's findings stand. A pass of a sweep no window may start inside
-// (identifierWindowSweeps) that started from the capture's readying to its close fails the case,
-// named (identifierSweepsStartedIn); the held lease keeps every compaction pass out
-// (identifierIdleDuties), and the day's interval every maintenance pass
-// (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
-// began, zero where none was read. It releases the hold the capture took once its gap has ended, or
-// as it gives up before. The after snapshot reads tables and readTables as the before one did.
-// Before the wakes settle, the window waits for each agent wake its sends owe to be published and
-// acknowledged (awaitOwedWakes), for no longer than the span's bound leaves, and fails, named,
-// where one is not; the delta then carries the window's wake publishes and the stored copies of
-// each owed wake (identifierRequestEffectDelta.StoredWakes). The closing settle waits for no copy
-// the listener holds for its session's own consumer: the capture waits for the wakes such copies
-// owe after its closing snapshot, in its gap (heldWakeGap), fails t naming whatever else the gap
-// holds (identifierWakeGapProblems), and carries the gap's wakes on the delta's held-wake log
-// (identifierHeldWakeLog), which the comparisons read beside the window's own calls.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables, readTables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return c.failure, nil, time.Time{}
 	}
 	caseCtx := identifierAgentRelayCaseContext(context.Background(), c.t)
-	// Inside the window a wait for the next listener_ready report could only bring it in. The
-	// closing settle's time, each kind of work it found owed with how long, and what it read of the
-	// kept backlink counts' work, which the window's own request gives them, are logged on a line
-	// prefixed "closing-settle:".
 	closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
 	began := time.Now()
 	if err := s.closingSettle(caseCtx, c, identifierClosingReadBound, closing, kept); err != nil {
@@ -15342,11 +13393,6 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	return delta, guard, closedAt
 }
 
-// heldWakeGap waits, after a capture's closing snapshot after, for the wakes s's listener owes for
-// the copies it holds (awaitHeldWakes), and answers the gap: the stream messages stored since
-// after, the wakes the wait named, the wake keys of the copies the window sent, and, where the wait
-// named a wake or the stream moved, the probes, compared rows and calls the gap moved, read again as
-// after read them. A stack with no notification stream has no gap.
 func (s *identifierRoleStack) heldWakeGap(ctx context.Context, before, after identifierEffectSnapshot, tables, readTables []string) (identifierWakeGap, error) {
 	if s.Probes == nil || s.Probes.NATSJetStream == nil {
 		return identifierWakeGap{}, nil
@@ -15382,7 +13428,6 @@ func (s *identifierRoleStack) heldWakeGap(ctx context.Context, before, after ide
 	return gap, err
 }
 
-// listenerReadyReports counts the listener_ready reports s's listener has logged.
 func (s *identifierRoleStack) listenerReadyReports() int {
 	if !s.runsListener() {
 		return 0
@@ -15391,11 +13436,6 @@ func (s *identifierRoleStack) listenerReadyReports() int {
 	return count
 }
 
-// settleListenerWakes waits for the wakes a request owes: the listener reports an agent's wake off
-// its send route's answer, on a goroutine of its own (cmd/listener/wake.go reportAgentWake and
-// wakeReporter.report), and no Dispatch table records it, so quiesce does not wait for it. The
-// wakes have settled once the notification stream's head and the listener's wake report lines
-// have both stood still for identifierWakeSettle.
 func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
 	if !s.runsListener() || s.Probes == nil || s.Probes.NATSJetStream == nil {
 		return nil
@@ -15435,12 +13475,8 @@ func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
 	return nil
 }
 
-// identifierWakeMark is where a stretch of a stack's work begins among the sends its listener
-// answered and the wake report publishes its NATS proxy relayed.
 type identifierWakeMark struct{ sends, wakes int }
 
-// wakesObserved reports whether the stack runs a listener whose sends and wake publishes the
-// harness's proxies record.
 func (s *identifierRoleStack) wakesObserved() bool {
 	return s.runsListener() && s.Probes != nil && s.Probes.ListenerProxy != nil && s.Probes.ListenerNATS != nil
 }
@@ -15452,14 +13488,6 @@ func (s *identifierRoleStack) wakeMark() identifierWakeMark {
 	return identifierWakeMark{sends: s.Probes.ListenerProxy.SendMark(), wakes: s.Probes.ListenerNATS.WakeMark()}
 }
 
-// awaitOwedWakes waits until each send the stack's listener answered since mark to a target session
-// that owes the target's agent wake (identifierSendOwesWake) has that wake published on the shared
-// wake subject and acknowledged by the stream's reply, as stored or as a duplicate of a copy stored
-// before, and, where want names a session, until a send to want that owes its wake is among them. A
-// send that names no target session, a role's, owes no agent wake. It answers how many wakes each
-// target was owed. The wait wakes on each send the listener answers and each publish and reply the
-// NATS proxy relays, for at most bound; a send answer that reads as neither of the listener's
-// shapes, and a bound that passes first, fail, naming the stack.
 func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifierWakeMark, want string, bound time.Duration) (map[string]int, error) {
 	if !s.wakesObserved() {
 		if want != "" {
@@ -15507,10 +13535,6 @@ func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifie
 	}
 }
 
-// identifierWakesUnacked is how many of the agent wakes owed, by target, no acknowledged publish of
-// wakes answers: one on the shared wake subject of an agent report (identifierAgentWakeKind) of the
-// target's session, which both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W,
-// storeWakeCopies :230-235 at B).
 func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) int {
 	acked := map[string]int{}
 	for _, wake := range wakes {
@@ -15556,11 +13580,6 @@ func TestIdentifierWakesUnackedCountsTheBuildsAgentReport(t *testing.T) {
 	}
 }
 
-// storedAgentWakes is each message the notification stream holds at or below head on the shared
-// wake subject whose Nats-Msg-Id is an agent wake key of one of sessions
-// (legion.wake.agent.<session>.<dedupe key>, agentWakeID at B), read one after another with
-// STREAM.MSG.GET and next_by_subj, as the listener reads a stored copy
-// (bus.Client.NextStoredMessage).
 func (s *identifierRoleStack) storedAgentWakes(ctx context.Context, sessions []string, head uint64) ([]identifierStoredWake, error) {
 	if s.Probes == nil || s.Probes.NATSConn == nil {
 		return nil, fmt.Errorf("%s has no NATS connection to read its stored wakes on", s.Role)
@@ -15610,8 +13629,6 @@ func (s *identifierRoleStack) storedAgentWakes(ctx context.Context, sessions []s
 	return out, nil
 }
 
-// effectEndpoints is, by call log, the host s's own stand-in answers that log's calls on, as
-// Dispatch names it in each call (identifierRequestEffectDelta.Endpoints).
 func (s *identifierRoleStack) effectEndpoints() map[string]string {
 	out := map[string]string{}
 	if s.Probes == nil {
@@ -15702,9 +13719,6 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 	return out
 }
 
-// captureIdentifierMintedTokens is, by token, each mint probes' GitHub front logged an answer to
-// (githubProxyCall.Answered), with the installation its path names, the time the front received it
-// and the expiry the answer carried (identifierMintedToken); nil where probes have no GitHub log.
 func captureIdentifierMintedTokens(probes *identifierExternalProbes) map[string][]identifierMintedToken {
 	if probes == nil || probes.GitHubRequests == nil {
 		return nil
@@ -15722,13 +13736,8 @@ func captureIdentifierMintedTokens(probes *identifierExternalProbes) map[string]
 	return out
 }
 
-// idRefEffectCapture is on while a complete-mode run captures each request's effects, which its
-// refusal-build comparisons of W with B and with H compare: a stand-in keeps a call's whole request
-// only while it is on, so a run that compares no effects keeps no request bodies.
 var idRefEffectCapture atomic.Bool
 
-// identifierEffectRequest is request while effects are captured (idRefEffectCapture), and nil
-// otherwise.
 func identifierEffectRequest(request *identifierCapturedRequest) *identifierCapturedRequest {
 	if idRefEffectCapture.Load() {
 		return request

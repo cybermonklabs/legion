@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run a CI or deep formal model, or validate the catalog with the declared tool rows.
 set -euo pipefail
 
 usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh validate <models> <tool rows>'
@@ -21,7 +20,7 @@ case $mode in
       echo "matrix-leg.sh: models select --depth $depth --model=${id%%/*} gives no single leg $id: $legs" >&2
       exit 2
     fi
-    variables=(MODELS_JAVA=0 "MODELS_TOOLS_DIR=$TEST_TMPDIR/model-tools")
+    variables=(MODELS_JAVA=0)
     if [[ $(jq -r .java <<<"$leg") == true ]]; then
       variables[0]=MODELS_JAVA=1
     fi
@@ -31,7 +30,6 @@ case $mode in
     command=(run "$(jq -r .model <<<"$leg")")
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
-    # The runner's default sees all CPUs on the node, not the test's cgroup quota.
     jobs=$("$models" cpus)
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT

@@ -41,8 +41,6 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	return true, nil
 }
 
-// revokeStagingTx is called with the staging row locked for update. A reason can hold GitHub's
-// text, so it is stored with each lone carriage return a line feed.
 func revokeStagingTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, reason string) error {
 	_, err := tx.Exec(ctx, `update merge_bot_stagings set discarded_at=coalesce(discarded_at,clock_timestamp()),discard_reason=coalesce(discard_reason,$3) where repo=$1 and id=$2`, repo, id, lonecr.LoneCRLineFeeds(reason))
 	return err

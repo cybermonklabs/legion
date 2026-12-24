@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The operator's spawn of a root draws the tree-unit experiments the project declares only for a
-// root the daemon holds an issue record of — a root the workflow recorded, which an operator
-// spawned a session on — in the transaction that creates the tree's lifecycle row, under each
-// experiment's own mode, from the source the deployment hands in and at the instant its clock
-// reads (Options.Now). It reads the source once and records the tree's experiments and no other:
-// over a working source the root holds its one answer, and over a failing one the spawn is
-// refused whole, 500 with no answer written. A root the daemon holds no record of — the ordinary
-// operator case, a tree the operator opens for work Dispatch never filed — is drawn for nothing:
-// its spawn reads no random source and writes no answer, so a source that fails refuses nothing;
-// the tree's lifecycle is opened as any other tree's is, and no issue record is invented.
 func TestTheOperatorsSpawnDrawsATreeOnlyWhenTheDaemonHoldsItsRootsRecord(t *testing.T) {
 	t.Parallel()
 	drawnAt := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)

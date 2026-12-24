@@ -21,18 +21,6 @@ func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 	}
 }
 
-// The issue read answers what it answers with main's count statement at 16d6d3e2. Over the link
-// seed (writeLinkSeed) - every arm of the count filled, the store's tuples among them, and sources
-// only their author sees - the issue's whole answer under refs's statement equals its answer under
-// main's at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), byte for byte: for its author and
-// for another reader, in a plain read and in a read at a past time, each with and without
-// Dispatch-Trees: 1. The issue's own count and each open ask's count are the parts that differ
-// where the statements count differently.
-//
-// The control doubles every nonzero count from the frozen statement: its answer differs from
-// main's in both live forms and equals it in both forms at a past time, since a read at a past
-// time sends no count at all
-// (readIssueParts and queueAskDetails leave the counts out at a cut).
 // If this test fails because it is brittle, delete it.
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
@@ -122,10 +110,6 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 }
 
-// The old-client count must keep the exact answer from immediately before the issue-only
-// changes, including for comment blocks visible to different credentials. Doubled counts are a
-// negative control for each seeded issue, including the no-count form where the issue's open
-// asks still carry counts.
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()

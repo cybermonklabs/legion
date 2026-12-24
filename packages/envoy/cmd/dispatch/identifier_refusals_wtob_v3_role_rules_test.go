@@ -7,17 +7,12 @@ import (
 	"testing"
 )
 
-// wtobV3RoleAttempt is a role attempt as a test writes it: its item, number, mode, state and kept
-// flag, and the session it is pinned to, "" for none.
 type wtobV3RoleAttempt struct {
 	item, delivery, state, session string
 	n                              int64
 	kept                           bool
 }
 
-// wtobV3RoleValue is the write_recipients value of a role item, with routed sessions before it,
-// and its expected value as a fixture fixes it: known, the item of role in state naming session (""
-// for none) with attempts, beside events.
 func wtobV3RoleValue(known bool, routed []string, role, state, session string, attempts []wtobV3RoleAttempt, events []int64) (string, expectedWriteRecipients) {
 	ptr := func(s string) *string {
 		if s == "" {
@@ -58,9 +53,6 @@ func wtobV3RoleValue(known bool, routed []string, role, state, session string, a
 	return fmt.Sprintf(`{"known":%t,"items":[%s],"event_ids":[%s]}`, known, strings.Join(items, ","), strings.Join(ids, ",")), want
 }
 
-// wtobV3RoleCase is the W-to-B case of answer, a write on route whose B answer carries value, its
-// window adding minted to table and appending events, under fixture with want as the answer's
-// fixed recipients.
 func wtobV3RoleCase(route wtobTestRequest, answer, value string, want expectedWriteRecipients, table, minted string, events []r4TableRow, fixture identifierWToBFixture) identifierWToBCase {
 	const body = `{"id":"p-1"`
 	b := wtobTestAnswer(1, 201, body+`,"write_recipients":`+value+"}\n", nil)
@@ -71,12 +63,6 @@ func wtobV3RoleCase(route wtobTestRequest, answer, value string, want expectedWr
 	return c
 }
 
-// wtobV3TestWB1UnresolvedRole holds WB-1's unresolved-role amendment to r4/target-read/
-// holder-bucket-open as R4Predict's draft (a) records it from r4-native-2 at d5bc8e20 (run
-// 20261221T180859Z-d5bc8e20b209-5e07): the case routed its issue to a role, seeded the role's
-// claim for its holder and withheld the listener's session bucket, so B answers the comment with
-// an unknown audience whose one item is that role, unknown, naming the seeded holder. Each near
-// miss fails, and so do the same rules in B-to-H and no rule.
 func wtobV3TestWB1UnresolvedRole(t *testing.T) {
 	const role, holder = "r4-d09-bucket-open-role", "r4-d09-holder-ordinary"
 	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments")
@@ -101,15 +87,6 @@ func wtobV3TestWB1UnresolvedRole(t *testing.T) {
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
-// wtobV3TestWB1PlannedRoleAttempts holds WB-1's planned attempts, extended to role targets, to the
-// cases of R4Predict's drafts (b) to (d), from r4-native-2 at d5bc8e20 (run
-// 20261221T180859Z-d5bc8e20b209-5e07): a message create whose role the stub resolves to the holder
-// it names and whose send the case cuts (moved-role-send, failed with its receipt); a role claimed
-// for a holder no session registration names (slot-d/read: the mention pending, the message
-// failed, the audience unknown, no session pinned); and a role resolving to its claimed holder
-// whose send the listener refuses role_not_kept (pending, no receipt) or maybe_stored (failed,
-// its receipt). Every value is the plan's, the item the one message or comment the request
-// minted; each near miss fails, and so do the same rules in B-to-H and no rule.
 func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 	message := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/messages", "/api/v1/issues/K-1/messages")
 	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments")
@@ -117,8 +94,6 @@ func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 	plan := func(role, holder, state string, kept bool) map[string][]identifierWToBPlannedAttempt {
 		return map[string][]identifierWToBPlannedAttempt{"message": {{Attempt: 1, Delivery: "aside", State: state, Kept: kept, Role: role, Holder: holder}}}
 	}
-	// send is the message create whose B answer names role resolving to session with one attempt a,
-	// its window minting m-1 and appending events, under plans and routes.
 	send := func(known bool, role, session string, a wtobV3RoleAttempt, events []r4TableRow, plans map[string][]identifierWToBPlannedAttempt, routes map[string]identifierWToBRoleRoute) identifierWToBCase {
 		ids := make([]int64, len(events))
 		for i, ev := range events {
@@ -172,8 +147,6 @@ func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 			{"an-attempt-pinned-to-a-session", send(false, role, "", attempt("failed", holder, false), []r4TableRow{created, receipt}, plan(role, "", "failed", false), unrecorded), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 			{"a-kept-attempt", send(false, role, "", attempt("failed", "", true), []r4TableRow{created, receipt}, plan(role, "", "failed", false), unrecorded), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		})
-		// The comment's mention stays pending and appends no receipt, after the session the
-		// comment's route names.
 		value, want := wtobV3RoleValue(false, []string{"r4-e2e1"}, role, "attempted", "", []wtobV3RoleAttempt{{item: "c-1", delivery: "aside", state: "pending", n: 1}}, []int64{9})
 		mention := func(events []r4TableRow) identifierWToBCase {
 			return wtobV3RoleCase(comment, "comment", value, want, "comments", "c-1", events, identifierWToBFixture{
@@ -207,9 +180,6 @@ func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 	})
 
 	t.Run("comment-receipt-outside-the-request", func(t *testing.T) {
-		// A comment mention's receipt is appended by B's relay after the commit, outside the
-		// request, so a comment plan's failed attempt leaves the comment's created event alone
-		// among the write's events, where a message plan's failed attempt keeps its receipt.
 		const role, holder = "r4-d27-comment-role", "r4-d27-comment-holder"
 		mention := func(events ...r4TableRow) identifierWToBCase {
 			ids := make([]int64, len(events))

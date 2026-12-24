@@ -11,26 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Hub multiplexes a process's registered channels on one Listener, so subsystems share one held
-// connection rather than taking one each, and the hub's connection serves as the process's
-// membership for other processes on the database. Callers register Wake to read their work on
-// their own goroutine or Handle to receive notification payloads. Postgres does not replay a
-// notification sent while nothing listened, so every Wake is signalled and every OnConnected
-// callback runs after each successful LISTEN, the first included.
-// A woken loop can run its first pass before LISTEN succeeds and keep using its due-time timers
-// while the connection is down.
-//
-// Every registration - Handle, Wake, OnConnected, OnDisconnected - happens before Run is called.
-// One made after Run has started panics: the channels a Listener names are fixed when it dials,
-// so a channel registered late would never be listened on, and a handler registered late would
-// race the goroutine that reads the registrations without a lock. A misordered start is a
-// programming error, the kind that should fail the first time it runs rather than drop
-// notifications without a word.
-//
-// Every handler and callback runs on Run's goroutine, the one that reads the connection and
-// pings it, and must not block: a handler that waits delays every notification behind it on
-// every channel of the process, and a long enough wait holds off the ping that finds a half-open
-// connection. A handler with slow work queues it for a goroutine of its own.
 type Hub struct {
 	Dial  func(ctx context.Context) (*pgx.Conn, error)
 	Owner string
@@ -49,11 +29,6 @@ type Hub struct {
 	backoff                 func(attempt int) time.Duration
 }
 
-// Handle registers onNotify for channel: the hub LISTENs on channel and calls onNotify with the
-// payload of each notification on it, in arrival order, on Run's goroutine (it must not block).
-// Several handlers may register for one channel; each is called, in registration order. channel
-// is spliced into the LISTEN statement as written (Listener.Channels): a package constant, never
-// a value read from a request. It panics once Run has started.
 func (h *Hub) Handle(channel string, onNotify func(payload string)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -64,12 +39,6 @@ func (h *Hub) Handle(channel string, onNotify func(payload string)) {
 	h.handlers[channel] = append(h.handlers[channel], onNotify)
 }
 
-// Wake registers channel, as Handle does, and returns a channel of its own with a buffer of one.
-// It is signalled, without blocking, after each notification on channel and after each LISTEN
-// that succeeds, so a caller that reads its state again on each wake catches up on what the
-// connection missed while it had none. A signal while one is already buffered is folded into
-// it: a wake says "look again", never how many times. Each call returns a new channel. It panics
-// once Run has started.
 func (h *Hub) Wake(channel string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -82,10 +51,6 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 	return wake
 }
 
-// OnConnected registers callback to run after each LISTEN succeeds on a new connection, the
-// first included: where a caller catches up on the notifications sent while the hub had no
-// connection, which reached nobody. It runs on Run's goroutine and must not block. It panics once
-// Run has started.
 func (h *Hub) OnConnected(callback func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -93,9 +58,6 @@ func (h *Hub) OnConnected(callback func()) {
 	h.connected = append(h.connected, callback)
 }
 
-// OnDisconnected registers callback to run when a connection whose LISTEN succeeded is lost -
-// after the hub has closed it and before it redials - and when Run returns having held one. It
-// runs on Run's goroutine and must not block. It panics once Run has started.
 func (h *Hub) OnDisconnected(callback func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -117,9 +79,6 @@ func (h *Hub) refuseStarted(method string) {
 	}
 }
 
-// Run listens on every registered channel until ctx ends, redialing on any failure as Listener
-// does, and returns once its connection is closed. A hub nobody registered a channel on opens no
-// connection, and Run only waits for ctx. It panics if called twice.
 func (h *Hub) Run(ctx context.Context) {
 	h.mu.Lock()
 	if h.started {

@@ -15,44 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The references read's in statement (refs' linksInQuery) leaves the issue's own nodes out of the
-// nodes that link into them by an anti-join, under each plan-cache mode (explaintest's
-// PlanCacheModes), and that anti-join reads only the own nodes that are no block. Over the large
-// issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedIntoIssue
-// with 40 documents of its own and 500 that link into them), its plan, read by EXPLAIN (ANALYZE,
-// BUFFERS), holds a join node of join type Anti whose condition names the own relation's columns,
-// x.kind and x.id, and no node whose filter holds `ROW(...) <> ALL ((InitPlan n).col1)`: a test of
-// each row against an array of the own nodes. Each such anti-join reads targets under alias x, the
-// own relation, through a scan whose Filter names every block kind (ownBlockKinds), and no Sort
-// and no Hash between that scan and the join, the join's inner side, holds more rows than the
-// issue's own nodes that are no block (ownNonBlockNodes): here the issue and its 41 documents, 42
-// of the 2,042 targets.
-//
-// That test costs rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
-// compares each row with the own nodes in turn, here each of the 500 rows the statement groups its
-// 10,000 links into, one for each source and kind, with the 2,042 rows of targets, and each of the
-// 10,000 link rows themselves before the statement grouped its links. A bound on the read's time
-// alone cannot fail on a fast machine, as the times oneRowPerNode's comment gives show, and the
-// rows the read's plans handle grow no faster with the array than with the anti-join
-// (referencesGrowthBound), since its comparisons are made inside one expression; the plan shows
-// which form the statement takes on any machine. An anti-join over every target sorts or
-// hashes the own blocks too, which no row of the statement matches: the 235 ms Sort of 51,842 rows,
-// 50,040 of them blocks, that linksInQuery's comment gives for a copy at production's size. Here
-// it sorts or hashes 2,042 rows where 42 do, too few to time, so the plan is the proof here too.
-//
-// The statement is the one the server builds and binds (referencesInStatement), explained as the
-// planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both
-// plans are printed in text form.
-//
-// Negative controls: with the array put back in oneRowPerNode,
-// `not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from targets x)))` in the
-// in statement, the plan holds no anti-join, and the Nested Loop that names the source of each
-// grouped row filters by `ROW("*SELECT* 1".from_kind, CASE ... END) <> ALL ((InitPlan n).col1)`
-// under each mode, so the test fails naming that filter. With the in statement's anti-join put
-// back to every target, `not exists (select 1 from targets x where x.kind = f.node_kind and
-// x.id = f.node_id)` as the whole of its test, the scan of targets x under each mode's Hash Anti
-// Join filters by no block kind, and the join's Hash holds all 2,042 targets, so the test fails
-// naming that scan and that Hash under each mode.
 // If this test fails because it is brittle, delete it.
 func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
@@ -139,34 +101,6 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) i
 	return count
 }
 
-// The references read's out statement (refs' linksOutQuery) leaves out a document's or an ask's
-// own mention of a target a block of that same source holds by an anti-join against its
-// block_links CTE, under each plan-cache mode (explaintest's PlanCacheModes), and not by a
-// correlated SubPlan probe of block_refs or ask_block_refs for each mention (heldByABlock). Over
-// the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
-// (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them), whose own
-// documents are given blocks that mention other documents (so the out statement's refs
-// arm reads held mentions of the issue's own documents and its block_links CTE holds them), its
-// plan, read by EXPLAIN (ANALYZE, BUFFERS), holds a join node of join type Anti whose condition
-// names the block_links relation's columns, h.from_kind, h.from_id, h.to_kind and h.to_id, and
-// holds no scan of block_refs (nor of ask_block_refs) inside a SubPlan, nor any scan of
-// block_refs_to_source.
-//
-// With heldByABlock's probe, each refs row of a document or an ask probed block_refs_to_source by
-// (to_kind, to_id, artifact_id::text): on a copy of Dispatch at production's size, for one large
-// issue, 6,049 probes took 2,238 ms cold of the out statement's 3,488 ms, when the statement
-// already read every block link of each own document once. The anti-join joins the refs rows
-// against those block links in memory.
-//
-// The statement is the one the server builds and binds (referencesOutStatement), explained as the
-// planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both
-// plans are printed in text form.
-//
-// Negative control: with heldByABlock(r) put back in the refs arm of linksOutQuery,
-// `(s.kind not in ('artifact', 'ask') or not heldByABlock(r))`, the plan holds no anti-join
-// against block_links h, and the refs arm's filter runs SubPlan scans of block_refs (through
-// block_refs_to_source) and ask_block_refs under each mode, so the test fails naming those SubPlan
-// scans and the missing anti-join.
 // If this test fails because it is brittle, delete it.
 func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()

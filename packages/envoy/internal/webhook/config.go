@@ -14,35 +14,24 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
-// BodyBudgetEnvVar sets the listener's webhook body budget (WebhookConfig.BodyBudget).
 const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 
-// MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
 const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
-// MergeBotAppEnvVar names the merge bot's App (GitHubWebhook.MergeBotAppID).
 const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 
-// CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
-// CICopiesEnvVar turns on the GitHub route's copies of CI deliveries on GitHub's lane
-// (GitHubWebhook.CICopies).
 const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
 
-// BodiesEnvVar turns on GitHub's body on each non-CI envelope the GitHub route publishes
-// (GitHubWebhook.Bodies).
 const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
 
-// WebhookConfig holds parsed configuration for enabled webhook providers.
-// Nil pointer = provider not enabled.
 type WebhookConfig struct {
 	GitHub     *GitHubWebhook
 	Slack      *SlackWebhook
 	BodyBudget int64
 }
 
-// GitHubWebhook holds GitHub-specific webhook configuration.
 type GitHubWebhook struct {
 	Secret            string
 	MentionTrigger    string
@@ -55,14 +44,10 @@ type GitHubWebhook struct {
 	Bodies            bool
 }
 
-// SlackWebhook holds Slack-specific webhook configuration.
 type SlackWebhook struct {
 	Secret string
 }
 
-// Provider is one webhook provider ENVOY_WEBHOOKS can name: its name, the variables a start that
-// names it must set, each to a value that is not blank, and how its configuration is read. A
-// requirement one of two variables meets is its load's own (loadGitHub's verdict App).
 type Provider struct {
 	Name     string
 	Required []string
@@ -74,14 +59,10 @@ var providers = []Provider{
 	{Name: "slack", Required: []string{"ENVOY_SLACK_SIGNING_SECRET"}, load: loadSlack},
 }
 
-// Providers is a copy of every webhook provider ENVOY_WEBHOOKS takes, in the order the table
-// lists them.
 func Providers() []Provider {
 	return slices.Clone(providers)
 }
 
-// LoadWebhookConfig parses ENVOY_WEBHOOKS, validates each named provider's required variables
-// and reads the body budget (parseBodyBudget).
 func LoadWebhookConfig() (*WebhookConfig, error) {
 	budget, err := parseBodyBudget(os.Getenv(BodyBudgetEnvVar))
 	if err != nil {
@@ -196,7 +177,6 @@ func parseBodyBudget(raw string) (int64, error) {
 	return budget, nil
 }
 
-// DescribeBodyBudget is the listener's start line for a body budget of limit bytes.
 func DescribeBodyBudget(limit int64) string {
 	return fmt.Sprintf("listener webhook body budget: %d bytes (%.1f MiB) held at once across every webhook route", limit, float64(limit)/(1<<20))
 }

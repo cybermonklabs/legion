@@ -6,19 +6,6 @@ import (
 
 var repositoryCorrectionKeys = []string{"repoBefore", "repoCorrectedAt", "repoChangePending", "repoChangeReason"}
 
-// What the record holds about a correction of an issue's repository reaches an architect through
-// the state route, which is what every worker's `read_record` reads: the repository the issue
-// left and the moment the daemon applied the correction, and, for a change Dispatch has named
-// that the daemon has not applied, the repository it named and why the daemon has not applied it.
-// Those last two are what let a reader of a record that still names the old repository read why
-// it does, rather than read nothing. An issue no correction and no waiting change has reached
-// carries none of the four keys, which `omitempty` leaves off the wire rather than writing as
-// empty strings a strict reader would refuse.
-//
-// The pull request the issue opened before the correction, still open on the repository it left,
-// is in neither the issue's set nor its merge, so the state serves it in no view: the correction
-// is what the record shows, and the issue's next task names that pull request
-// (dispatch://INFRA-5910/comment/234a0d3e-de71-4456-bafe-c042a6191e4d).
 func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing.T) {
 	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
@@ -75,15 +62,6 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 	}
 }
 
-// A caller whose plugin is older than the four keys is served the issues without them: a plugin
-// before sjawhar/legion#2788 reads the state with a strict schema and refuses the whole body for
-// a key it does not name, which is every `read_record` of every worker in that pod. Such a caller
-// is placed as every caller is: by the contract its header states, which every build from
-// shapedAnswersContract on states, else by the claims of its pod, which count no claim at
-// shapedAnswersContract or above (podContracts). So the band reaches a caller that states a
-// contract below entryNumber(repositoryCorrectionContract), the number this build gives the entry
-// that added the four keys, and a pod whose claims record one below shapedAnswersContract. This
-// daemon's own contract is never below that number: a caller at this contract is served them.
 func TestACallerBelowTheRepositoryCorrectionEntryIsServedNoneOfItsKeys(t *testing.T) {
 	t.Parallel()
 	added := entryNumber(repositoryCorrectionContract)

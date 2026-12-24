@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A phase worker's move carries the entry its claim serves (PhaseEntry), which the workflow holds
-// to the worker's phases row under the fact's lock: 0 for a claim that took no task of an entry,
-// and 2 for the tester that took entry 2's task. It names the task of the step the tester's run is
-// of, the default plan's one task, which the seed writes for a run whose owner gave none
-// (recordtest.SeedAt; the route's taskOfAgent).
 func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -58,13 +53,6 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 	}
 }
 
-// A tester claim keyed to a reviewer's step moves that step back as the reviewer, at its own
-// served entry 2, even after retiring both that task and tester entry 4. The route applies that
-// move in both rows, and the real workflow takes it at reviewer entry 2 and refuses it once that
-// run advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
-// tasks, the reviewer's phases row and its entry's run stand as they stood before the move. The
-// harness's recorder runs after the workflow whatever it answered (intake.ApplyHandlers), so it
-// holds the refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-212"

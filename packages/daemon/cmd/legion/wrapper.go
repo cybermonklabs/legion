@@ -37,7 +37,6 @@ type wrapperChain struct {
 	ran       []string
 }
 
-// String is the chain as the variable holds it: `<reentries>:<path>:<path>…`.
 func (c wrapperChain) String() string {
 	return strconv.Itoa(c.reentries) + ":" + strings.Join(c.ran, ":")
 }

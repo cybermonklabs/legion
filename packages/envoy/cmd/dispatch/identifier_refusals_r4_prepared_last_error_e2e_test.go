@@ -59,15 +59,8 @@ func init() {
 
 const r4PreparedDeployRepo = "acme/deploy"
 
-// r4PreparedDeliveryKeys are the stand-in endpoints a delivery reconcile pass reads, whose answers
-// a case counts. The installation token's mints are left out: each process caches its token and
-// mints again on its own restart timing, which no identifier change moves.
 var r4PreparedDeliveryKeys = []string{"install", "graphql", "deploy_runs", "pr_runs"}
 
-// r4PreparedReconcileOverride is an answer the delivery stand-in gives in place of an endpoint's
-// ordinary one. Block holds the request until its sender gives it up, so a case can stop a process
-// while one of its reads is in flight, or until the case releases it, when it answers Status and
-// Body; a Status of 0 answers nothing.
 type r4PreparedReconcileOverride struct {
 	Status      int
 	Body        []byte
@@ -76,21 +69,15 @@ type r4PreparedReconcileOverride struct {
 }
 
 type r4PreparedReconcileGitHub struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	// overrides answer an endpoint by key in place of its ordinary answer.
+	server    *httptest.Server
+	mu        sync.Mutex
 	overrides map[string]*r4PreparedReconcileOverride
-	// sequences answer the nth request an endpoint gets since the counts were reset, ahead of
-	// overrides; a nil answer is the ordinary one.
 	sequences map[string]func(n int) *r4PreparedReconcileOverride
 	asked     map[string]int
 	served    map[string]int
 	targets   map[string]string
 	blocked   chan struct{}
-	// released ends every blocked request once the case is done: a stopped process's connection
-	// can outlive it, and the server's close waits for every handler to return.
-	released chan struct{}
-	// unblocked closes when the case releases the requests held so far (release).
+	released  chan struct{}
 	unblocked chan struct{}
 	unknowns  []string
 	identifierStandInLaunches
@@ -254,8 +241,6 @@ func (g *r4PreparedReconcileGitHub) targetOf(key string) string {
 	return g.targets[key]
 }
 
-// release lets every request held so far answer its override's Status and Body, and stops
-// holding key's requests.
 func (g *r4PreparedReconcileGitHub) release(key string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -268,8 +253,6 @@ func (g *r4PreparedReconcileGitHub) release(key string) {
 	g.unblocked = make(chan struct{})
 }
 
-// observeServed adds the answers the stand-in gave each delivery endpoint since the counts were
-// reset to obs's counters under prefix.
 func (g *r4PreparedReconcileGitHub) observeServed(obs *r4Observation, prefix string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -290,30 +273,18 @@ func r4PreparedGraphQLErrorBody(message string) []byte {
 	return body
 }
 
-// r4PreparedDeliveryLease is the lease a delivery reconcile pass runs under (delivery's
-// deliveryReconcileLease).
 const r4PreparedDeliveryLease = "delivery-reconcile"
 
-// r4PreparedStartDeliveryStack starts a process whose delivery reconcile reads the stand-in every
-// interval and once at start, on the loop's own schedule: the stack leaves the reconcile's lease
-// free (r4PreparedStackOptions.Background).
 func r4PreparedStartDeliveryStack(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string) *r4PreparedStack {
 	t.Helper()
 	return r4PreparedStartDeliveryStackDriving(t, h, role, gh, label, interval, []string{r4PreparedDeliveryLease})
 }
 
-// r4PreparedStartHeldDeliveryStack is r4PreparedStartDeliveryStack whose stack holds the delivery
-// reconcile's lease (holdIdleDuties), since the loop ticks first at any moment within one interval
-// of its process's start (duty.RunJittered). A case that counts one pass's reads gives an interval
-// no case outlasts, and restarts the process for each pass (r4PreparedRestartReconcile), giving the
-// lease to that pass alone.
 func r4PreparedStartHeldDeliveryStack(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string) *r4PreparedStack {
 	t.Helper()
 	return r4PreparedStartDeliveryStackDriving(t, h, role, gh, label, interval, nil)
 }
 
-// r4PreparedStartDeliveryStackDriving is r4PreparedStartDeliveryStack whose case drives the idle
-// duties background names (r4PreparedStackOptions.Background).
 func r4PreparedStartDeliveryStackDriving(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string, background []string) *r4PreparedStack {
 	t.Helper()
 	gh.mark(identifierReadHarnessClock())
@@ -353,10 +324,6 @@ func r4PreparedReadDeliveryFreshness(t *testing.T, s *r4PreparedStack) (lastReco
 	return lastReconcileAt, lastError
 }
 
-// r4PreparedRestartReconcile restarts the process so its delivery reconcile runs its at-start pass
-// again, and answers that pass's record once the stack holds the reconcile's lease again after it
-// (takeLeaseBack). That pass records its lease period served, and a restarted process's at-start
-// pass skips a served period without reading GitHub, so the served period is forgotten first.
 func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
@@ -365,11 +332,6 @@ func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 	return pass
 }
 
-// r4PreparedRestartReconcileWindowed is r4PreparedRestartReconcile with the pass's R4 window opened
-// once the served period is forgotten, for the case to close once it has waited for the pass
-// (r4PreparedEndReconcileWindow). The pass observes its runs backfills, whose windows and throughs
-// its window's calls and rows print (identifierEffectContext.bindPassCall, bindPassRow), and is
-// read once its process exits (r4PreparedForgetReconcile, or the stack's stop).
 func r4PreparedRestartReconcileWindowed(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (*identifierPassRecord, *identifierR4Window) {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
@@ -377,11 +339,6 @@ func r4PreparedRestartReconcileWindowed(t *testing.T, s *r4PreparedStack, gh *r4
 	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedBackfillPassScopes), window
 }
 
-// r4PreparedEndReconcileWindow closes window, the R4 window of the pass
-// r4PreparedRestartReconcileWindowed launched, once the stack holds the reconcile's lease again
-// after that pass (takeLeaseBack), a pass the process's shutdown cut short included, and logs the
-// process that ran the pass, named pass, and its window (r4PreparedLogCausePass). It answers the
-// window's delta.
 func r4PreparedEndReconcileWindow(t *testing.T, s *r4PreparedStack, window *identifierR4Window, pass string) *identifierRequestEffectDelta {
 	t.Helper()
 	s.takeLeaseBack(t, r4PreparedDeliveryLease)
@@ -390,9 +347,6 @@ func r4PreparedEndReconcileWindow(t *testing.T, s *r4PreparedStack, window *iden
 	return delta
 }
 
-// r4PreparedForgetReconcile stops s's process and forgets the delivery reconcile's served period.
-// The stopped process's passes are read now, before the next process runs a pass on the database
-// and moves the runs backfill rows they left (identifierPassScopes.Backfills).
 func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 	t.Helper()
 	select {
@@ -409,9 +363,6 @@ func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 	s.forgetServedPeriod(t, r4PreparedDeliveryLease)
 }
 
-// r4PreparedLaunchReconcile starts s's process, whose at-start pass the answered record follows,
-// its steps named as scopes names them, and gives that pass the reconcile's lease, which s holds
-// (r4PreparedStartHeldDeliveryStack), its stopped process having exited (r4PreparedForgetReconcile).
 func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, scopes identifierPassScopes) *identifierPassRecord {
 	t.Helper()
 	pass := identifierReconcilePassStart(t, s.identifierRoleStack, scopes, gh)
@@ -421,13 +372,8 @@ func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedR
 	return pass
 }
 
-// r4PreparedPassScopes names a prepared stack's pass steps: the stand-in's installation covers
-// the deploy repository alone, and every prepared workflow path is clean, so each program names it
-// as it is.
 var r4PreparedPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: func(path string) string { return path }}
 
-// r4PreparedBackfillPassScopes is r4PreparedPassScopes with the runs backfills observed
-// (identifierPassScopes.Backfills).
 var r4PreparedBackfillPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: r4PreparedPassScopes.Shown, Backfills: true}
 
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
@@ -509,8 +455,6 @@ func r4PreparedAwaitLastErrorContaining(t *testing.T, s *r4PreparedStack, marker
 	return got
 }
 
-// r4PreparedAwaitFailedPass waits for the pass whose last_error holds marker and for its failed
-// attempt's cause holding marker.
 func r4PreparedAwaitFailedPass(t *testing.T, s *r4PreparedStack, marker string) (lastError, cause string) {
 	t.Helper()
 	lastError = r4PreparedAwaitLastErrorContaining(t, s, marker)
@@ -599,9 +543,6 @@ func r4PreparedAssertFreshnessCopies(t *testing.T, s *r4PreparedStack, wantLastE
 	}
 }
 
-// r4PreparedFreshnessWatch holds what a freshness-only write leaves as it was: the delivery
-// settings' last_reconcile_at, the delivery change log, and the announcement on which the delivery
-// intakes reload the settings (migration 0156).
 type r4PreparedFreshnessWatch struct {
 	stack       *r4PreparedStack
 	listen      *pgx.Conn
@@ -624,8 +565,6 @@ func r4PreparedWatchFreshnessOnly(t *testing.T, s *r4PreparedStack) *r4PreparedF
 	return &r4PreparedFreshnessWatch{stack: s, listen: listen, reconcileAt: reconcileAt, changes: r4PreparedDeliveryChangesCount(t, s)}
 }
 
-// require ends the watch. Postgres hands a listener a channel's notifications in commit order, so
-// the sentinel sent here arrives first exactly when no write before it announced a settings change.
 func (w *r4PreparedFreshnessWatch) require(t *testing.T, label string) {
 	t.Helper()
 	ctx := context.Background()
@@ -666,9 +605,6 @@ var r4PreparedContributorVariants = []r4PreparedContributorVariant{
 	{"literal", `R4P10LTA\rR4P10LTB`, false},
 }
 
-// r4PreparedContributorPass is what one reconcile pass of a contributor variant left: its
-// last_error and first cause, the stand-in URL the variant's endpoint was read at and the body it
-// answered.
 type r4PreparedContributorPass struct {
 	lastError string
 	cause     string
@@ -676,10 +612,6 @@ type r4PreparedContributorPass struct {
 	body      []byte
 }
 
-// r4PreparedRunContributorCase runs each variant as the one pass a restart starts, so each
-// observation holds exactly that pass's reads. Where clientNotes is set the failing read is one the
-// GitHub client notes itself, and the first cause is that note; otherwise it is the loop's note of
-// the step that failed, which last_error begins with.
 func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, label, overrideKey string, status int, makeBody func(tok string) []byte, clientNotes bool) {
 	t.Helper()
 	roles := r4PreparedRolesOf(h)
@@ -730,7 +662,6 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	}
 	hObs, hPasses := collect(roles.Head, variants)
 
-	// The selection rule holds on the baseline; on H only the lone CRs of its texts change.
 	firstNote := func(role string, v r4PreparedContributorVariant, pass r4PreparedContributorPass, prepare func(string) string) {
 		if clientNotes {
 			want := prepare(r4PreparedLegacyCause("GET " + githubapp.ShownBody(pass.target) + ": " + githubapp.StatusText(status, pass.body)))
@@ -763,7 +694,6 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 		}
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left, leftPasses := bObs, bPasses
 	if left == nil {
 		left, leftPasses = wObs, wPasses
@@ -816,11 +746,6 @@ func r4PreparedLastErrorGraphQL(t *testing.T, h *identifierRefusalsHarness) {
 	r4PreparedRunContributorCase(t, h, "graphql200", "graphql", http.StatusOK, r4PreparedGraphQLErrorBody, false)
 }
 
-// r4PreparedCalibrateGraphQL measures where a GraphQL error message lands inside the joined
-// last_error on this stack, from the pass a restart runs: the bytes before it and after it. The
-// window bounds in that text are RFC 3339 seconds, so both lengths hold across passes and a
-// cut-boundary case places its byte at 4,000 from them. It answers that pass's record too, whose
-// last_error the next pass's window finds.
 func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (prefixLen, tailLen int, pass *identifierPassRecord) {
 	t.Helper()
 	const probe = "R4P10CALIBPROBE"
@@ -837,8 +762,6 @@ func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 	return idx, len(lastErr) - idx - len(probe), pass
 }
 
-// r4PreparedLegacyLastError is the reconcile failure text B writes for raw (delivery/reconcile.go,
-// fail): raw itself, or its first 4,000 bytes and the marker naming raw's length.
 func r4PreparedLegacyLastError(raw string) string {
 	if len(raw) <= r4PreparedLastErrorLimit {
 		return raw
@@ -846,11 +769,6 @@ func r4PreparedLegacyLastError(raw string) string {
 	return raw[:r4PreparedLastErrorLimit] + fmt.Sprintf(" ... (truncated from %d bytes)", len(raw))
 }
 
-// r4PreparedPreparedLastError is P10's value for raw, the last_error H stores, computed here apart
-// from H's own code so that a fault in H's preparation differs from it: the legacy text where
-// Postgres stores it; otherwise raw repaired by text.StorableReplacement and, when longer than the
-// budget, cut there to whole characters with the marker naming the repaired length
-// (r4PreparedStoredBounds); and then each lone CR written as LF.
 func r4PreparedPreparedLastError(raw string) string {
 	repaired, kept := r4PreparedStoredBounds(raw)
 	value := raw
@@ -863,24 +781,12 @@ func r4PreparedPreparedLastError(raw string) string {
 	return r4PreparedLineFeeds(value)
 }
 
-// r4PreparedStoredDiagnostic is what one failed reconcile pass's window is held to where H stored
-// a diagnostic B's database refused: whether each side logged its write of last_error refused
-// (r4PreparedCauseRejectedWrite), the pass's raw failure text (r4PreparedReconcileFailures), H's
-// stored last_error after the pass, and the value stored before it, nil where none was.
 type r4PreparedStoredDiagnostic struct {
 	LeftRejected, RightRejected bool
 	Raw, Stored                 string
 	Previous                    any
 }
 
-// r4PreparedNewlyStoredDiagnostic answers nil where H's delivery_settings row in one pass's window
-// (right) is P10's newly storable write, which the spec permits where B's invalid write failed
-// ("Narrow last_error store-safety correction") and has compared explicitly rather than as a write
-// B made: the left side logged its write refused and H did not, the left side's window (left)
-// holds no delivery_settings row, and H's holds its singleton alone, which moved last_error alone,
-// from the value stored before the pass to H's stored last_error, the P10 preparation of the
-// pass's raw text (r4PreparedPreparedLastError). Anything else answers why, and the row stays in
-// the comparison.
 func r4PreparedNewlyStoredDiagnostic(left, right *identifierRequestEffectDelta, d r4PreparedStoredDiagnostic) error {
 	switch {
 	case !d.LeftRejected:
@@ -917,10 +823,6 @@ func r4PreparedNewlyStoredDiagnostic(left, right *identifierRequestEffectDelta, 
 	return nil
 }
 
-// r4PreparedWithoutNewlyStoredDiagnostics is h with H's delivery_settings row taken out of each
-// window, by its answer name in passes, where the left side's window holds none and the row is
-// P10's newly storable write (r4PreparedNewlyStoredDiagnostic), each taken row logged as evidence.
-// Every other one-sided row stays, and fails the comparison.
 func r4PreparedWithoutNewlyStoredDiagnostics(t *testing.T, left, h *r4Observation, passes map[string]r4PreparedStoredDiagnostic) *r4Observation {
 	t.Helper()
 	view := *h
@@ -947,19 +849,12 @@ func r4PreparedWithoutNewlyStoredDiagnostics(t *testing.T, left, h *r4Observatio
 	return &view
 }
 
-// r4PreparedLastErrorSent is what one side's pass of a D19 sub sent, payload i where its
-// calibration pass sent probe i, and the cause and the step errors, in order, that calibration
-// pass recorded.
 type r4PreparedLastErrorSent struct {
 	probes, payloads  []string
 	calibrationCause  string
 	calibrationErrors []string
 }
 
-// cutMarker is the end githubreads.Cause gives the cause of the side's pass, " … (cut from <n>
-// bytes)" with n the storable length of the calibration cause holding the payloads in the probes'
-// places, or "" where Cause keeps that text whole. The cause prints its window bounds in RFC 3339
-// seconds, so they keep their lengths from the calibration pass to the pass.
 func (s r4PreparedLastErrorSent) cutMarker() string {
 	raw := s.calibrationCause
 	for index, probe := range s.probes {
@@ -972,18 +867,6 @@ func (s r4PreparedLastErrorSent) cutMarker() string {
 	return " … (cut from " + strconv.Itoa(n) + " bytes)"
 }
 
-// r4PreparedAnsweredWithOwnInputs is w, for its comparison with o, with each value that carries a
-// payload the two sides sized from their own calibrations to different lengths
-// (r4PreparedLastErrorSub.payloads) answered with o's, once each side's value is bound to its own
-// payloads:
-//   - a sub's cut cause must end with the marker its own payloads make
-//     (r4PreparedLastErrorSent.cutMarker), and w's then ends with o's in the sub's rows, its pass
-//     window's images and the next sub's calibration window's images, which hold the same cause;
-//   - the error-log line that carries a payload must hold it once, in its probe's place
-//     (r4PreparedPayloadLine), and w's then holds o's payload there.
-//
-// bound describes each answered value, and problems names each side whose value is not bound to
-// its own payloads, where w's value stays.
 func r4PreparedAnsweredWithOwnInputs(w, o *r4Observation, subs []string, wSent, oSent map[string]r4PreparedLastErrorSent) (view *r4Observation, bound, problems []string) {
 	answered := *w
 	answered.Tables = maps.Clone(w.Tables)
@@ -1003,9 +886,6 @@ func r4PreparedAnsweredWithOwnInputs(w, o *r4Observation, subs []string, wSent, 
 	return &answered, bound, problems
 }
 
-// r4PreparedAnswerCause answers w's cut cause of sub in answered with o's, where the two sides'
-// own payloads cut it from different lengths and each side's cause ends with its own marker; next
-// names the sub after it, whose calibration window's images before hold the cause.
 func r4PreparedAnswerCause(answered, w, o *r4Observation, sub, next, wMarker, oMarker string) (bound, problems []string) {
 	prefix := sub + "|"
 	if wMarker == oMarker || wMarker == "" || oMarker == "" {
@@ -1049,8 +929,6 @@ func r4PreparedAnswerCause(answered, w, o *r4Observation, sub, next, wMarker, oM
 		sub, w.Role, wMarker, o.Role, oMarker, w.Role, o.Role)}, nil
 }
 
-// r4PreparedAnswerPayloads answers, in answered, each payload of sub that w's pass sent and o's
-// sent otherwise with o's, in the error-log line that carries it on both sides.
 func r4PreparedAnswerPayloads(answered, w, o *r4Observation, sub string, wSent, oSent r4PreparedLastErrorSent) (bound, problems []string) {
 	stream := sub + "|error-log"
 	for index, wPayload := range wSent.payloads {
@@ -1088,10 +966,6 @@ func r4PreparedAnswerPayloads(answered, w, o *r4Observation, sub string, wSent, 
 	return bound, problems
 }
 
-// r4PreparedPayloadLine is the index of the line of obs's stream that carries payload index of
-// sent: the line whose calibration line holds the probe once. Its error must hold the payload
-// once, where the calibration line holds the probe, with every other byte's length kept, as the
-// window bounds' RFC 3339 seconds keep theirs.
 func r4PreparedPayloadLine(obs *r4Observation, stream string, sent r4PreparedLastErrorSent, index int) (int, error) {
 	probe, payload := sent.probes[index], sent.payloads[index]
 	line := -1
@@ -1121,7 +995,6 @@ func r4PreparedPayloadLine(obs *r4Observation, stream string, sent r4PreparedLas
 	return line, nil
 }
 
-// r4PreparedStepErrorLines are the ERROR lines process logged for its failed delivery steps.
 func r4PreparedStepErrorLines(process *dispatchProcess) []string {
 	var lines []string
 	for _, line := range process.logLines("level=ERROR", "dispatch delivery: ") {
@@ -1132,7 +1005,6 @@ func r4PreparedStepErrorLines(process *dispatchProcess) []string {
 	return lines
 }
 
-// r4PreparedObservedCause is the cause obs's pass of the sub at prefix recorded.
 func r4PreparedObservedCause(obs *r4Observation, prefix string) string {
 	for _, row := range obs.Tables[prefix+"github_read_attempts"] {
 		if cause, ok := row.Columns["cause"].(string); ok {
@@ -1142,7 +1014,6 @@ func r4PreparedObservedCause(obs *r4Observation, prefix string) string {
 	return ""
 }
 
-// r4PreparedCutMarkerOf is the cut marker cause ends with, "" for a cause with none.
 func r4PreparedCutMarkerOf(cause string) string {
 	if at := strings.LastIndex(cause, " … (cut from "); at >= 0 {
 		return cause[at:]
@@ -1150,8 +1021,6 @@ func r4PreparedCutMarkerOf(cause string) string {
 	return ""
 }
 
-// r4PreparedRowsWithSuffix is rows with each string, at any depth of a row's columns, that ends
-// with from ending with to instead.
 func r4PreparedRowsWithSuffix(rows []r4TableRow, from, to string) []r4TableRow {
 	out := slices.Clone(rows)
 	for index, row := range out {
@@ -1196,7 +1065,6 @@ func TestR4PreparedLastErrorBindsEachSideToItsOwnInput(t *testing.T) {
 	const deployLine = "list deploy workflow runs: status 422"
 	line := `search merged PRs for acme/deploy: page after "": ` + probe
 	calibration := "search merged pull requests: 1 of 1 installations failed: installation 1 (acme): " + line
-	// Each side's padding makes the cause census 21 recorded: cut from 3,478 bytes on W, 3,476 on B.
 	sent := func(length int) r4PreparedLastErrorSent {
 		const tag = "R4P10SHRK:"
 		return r4PreparedLastErrorSent{probes: []string{probe}, calibrationCause: calibration, calibrationErrors: []string{line, deployLine},
@@ -1267,19 +1135,12 @@ func TestR4PreparedLastErrorBindsEachSideToItsOwnInput(t *testing.T) {
 	}
 }
 
-// r4PreparedLastErrorPart is one stand-in endpoint a D19 pass fails, and the answer body that
-// carries its text.
 type r4PreparedLastErrorPart struct {
 	key    string
 	status int
 	body   func(text string) []byte
 }
 
-// r4PreparedLastErrorSub is one failing pass of a D19 case. The pass before it fails the same
-// parts with a probe each, and payloads answers each part's text from that pass's last_error cal,
-// in which probe i starts at byte at[i]: the window bounds in the text are RFC 3339 seconds, so the
-// bytes around each probe keep their lengths in the next pass. reaches names the branch of P10's
-// rule the composed text must reach, so a fixture that misses it fails as a fixture.
 type r4PreparedLastErrorSub struct {
 	name     string
 	parts    []r4PreparedLastErrorPart
@@ -1304,8 +1165,6 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 	}
 	switch label {
 	case "split-unicode":
-		// at is the joined last_error's byte offset of a three-byte '€'. At 3,999 the legacy cut
-		// splits it, which Postgres refuses; at 3,997 and at 4,000 the cut falls on its boundary.
 		var subs []r4PreparedLastErrorSub
 		for _, sub := range []struct {
 			name, tag string
@@ -1351,12 +1210,10 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 				}},
 			{name: "uncut-nul", parts: []r4PreparedLastErrorPart{graphQL},
 				payloads: func(string, []int) []string { return []string{"R4P10NUL:A\x00B\rC"} }, reaches: uncut},
-			// JSON carries no invalid UTF-8, so the permission check's raw 422 body does.
 			{name: "uncut-invalid-utf8", parts: []r4PreparedLastErrorPart{raw("install", http.StatusUnprocessableEntity)},
 				payloads: func(string, []int) []string { return []string{"R4P10INVUTF8:A\xffB\rC"} }, reaches: uncut},
 		}
 	case "omitted-invalid":
-		// Bytes [0, 4000) stay storable with a lone CR inside; a NUL sits only past byte 4,000.
 		return []r4PreparedLastErrorSub{{name: "omitted-invalid", parts: []r4PreparedLastErrorPart{graphQL},
 			payloads: func(cal string, at []int) []string {
 				head := "R4P10OMIT:LCR\rX"
@@ -1368,8 +1225,6 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 			},
 		}}
 	case "repair-expands":
-		// The raw text stays at 3,990 bytes, under the cut, with ten NUL bytes that each repair to a
-		// three-byte U+FFFD: 4,010 bytes repaired, so only the repaired text needs the cut.
 		return []r4PreparedLastErrorSub{{name: "repair-expands", parts: []r4PreparedLastErrorPart{graphQL},
 			payloads: func(cal string, at []int) []string {
 				const tag, nuls = "R4P10EXP:", 10
@@ -1381,8 +1236,6 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 			},
 		}}
 	case "repair-shrinks":
-		// 4,100 raw bytes, past the cut, whose 400-byte invalid run repairs to one three-byte
-		// U+FFFD: 3,703 bytes repaired, under the cut, and the legacy cut lands in the run.
 		return []r4PreparedLastErrorSub{{name: "repair-shrinks", parts: []r4PreparedLastErrorPart{graphQL, raw("deploy_runs", http.StatusUnprocessableEntity)},
 			payloads: func(cal string, at []int) []string {
 				const tagA = "R4P10SHRK:"
@@ -1396,8 +1249,6 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 			},
 		}}
 	case "valid-legacy-cut":
-		// The CRLF at bytes [3,999, 4,000] crosses the cut, so its retained CR becomes lone; the
-		// interior CRLF stays a pair, so an H that wrote every CR as LF fails the comparison.
 		return []r4PreparedLastErrorSub{{name: "valid-legacy-cut", parts: []r4PreparedLastErrorPart{graphQL},
 			payloads: func(cal string, at []int) []string {
 				head := "R4P10LCUT:KEEP\r\nCRLF"
@@ -1412,12 +1263,6 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 	return nil
 }
 
-// r4PreparedReconcilePass runs the one delivery reconcile pass a fresh process of s runs at start,
-// named name, and waits for its attempt, which the pass records after its every other write
-// (githubreads.Finish is deferred in the pass, delivery/reconcile.go). whileUp reads what the
-// process serves; the process is then stopped, so its output holds every line the pass logged, and
-// it is answered with the attempt's time, the pass's record and the rows of its R4 window, from the
-// forgotten period to the attempt and the pass's end (r4PreparedEndReconcileWindow).
 func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, name string, after time.Time, whileUp func()) (time.Time, *dispatchProcess, *identifierPassRecord, *identifierRequestEffectDelta) {
 	t.Helper()
 	pass, window := r4PreparedRestartReconcileWindowed(t, s, gh)
@@ -1451,13 +1296,9 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 	gh := r4PreparedNewReconcileGitHub(t)
 	expected := map[string]map[string]string{}
 	safety := map[string]bool{}
-	// refused is, by role and sub, whether the pass logged its write of last_error refused; the
-	// head's diagnostics are what each sub's window is held to where it stored one B refused.
 	refused := map[string]map[string]bool{}
 	diagnostics := map[string]r4PreparedStoredDiagnostic{}
 	sent := map[string]map[string]r4PreparedLastErrorSent{}
-	// run holds role's passes to P10's stored text where prepared is set, and otherwise to B's; where
-	// kept is set, each difference from B's is a protection the rehearsal head kept.
 	run := func(role r4PreparedRole, prepared, kept bool) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		expected[role.Name] = map[string]string{}
@@ -1551,8 +1392,6 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			prior = map[string]*identifierPassRecord{"": pass}
 			r4ObserveWindow(obs, prefix+"pass", passEffects)
 			if !prepared && !stores {
-				// The pass's write of last_error is refused, so the stored value and its copies
-				// stay the calibration pass's; its cause, health and log are its own.
 				identifierObservePass(t, obs, prefix+"delivery_settings", calibration)
 				identifierObservePass(t, obs, prefix+"copy|", calibration)
 				prior["delivery_settings"] = calibration
@@ -1631,7 +1470,6 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		bObs = run(*roles.Base, false, false)
 	}
 	hObs := run(roles.Head, !r4ExpectsRaw(h), r4ExpectsRaw(h))
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -1703,8 +1541,6 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 	runRole := func(role r4PreparedRole) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.clearOverrides()
-		// Each pass runs alone in a restarted process, so the pass that wrote the prior last_error
-		// is known (identifierPassRecord).
 		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "sql-fail", "1h")
 		defer stack.stop(t)
 		clean := r4PreparedRestartReconcile(t, stack, gh)
@@ -1767,7 +1603,6 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		bObs = runRole(*roles.Base)
 	}
 	hObs := runRole(roles.Head)
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -1779,10 +1614,6 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 	r4PreparedCompareWitnessedFor(t, h, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
-// r4PreparedNextVerdictFrame reads the live socket's freshness frames up to the first whose
-// last_error holds tag. The hub sends a freshness frame only when its verdict changed
-// (delivery_live_hub_freshness.go judgeLocked), so a frame equal to the one before it is a frame
-// for an unchanged verdict.
 func r4PreparedNextVerdictFrame(t *testing.T, conn *gws.Conn, tag string, previous *string) string {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
@@ -1827,15 +1658,11 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 		conn := r4PreparedOpenDeliveryLive(t, stack)
 		var previous string
 		for index, step := range steps {
-			// The process reconciles every second, so a step's window holds every pass that ran
-			// while its failure reached the store and the live socket.
 			window := beginR4Window(t, stack.Pool, role.Name+" hub verdict step")
 			gh.setOverride("install", &r4PreparedReconcileOverride{Status: http.StatusUnprocessableEntity, Body: []byte(step.tag + "X\rY")})
 			stored := r4PreparedAwaitLastErrorContaining(t, stack, step.tag)
 			frame := r4PreparedNextVerdictFrame(t, conn, step.tag, &previous)
 			if index == 0 {
-				// Two more passes write the same last_error, each announced on delivery_freshness;
-				// the next frame read must be the second step's.
 				asked := gh.askedOf("install")
 				r4PreparedPoll(t, role.Name+" two more failing passes", r4PreparedWait, func() (string, bool) {
 					return fmt.Sprintf("install reads=%d want >= %d", gh.askedOf("install"), asked+2), gh.askedOf("install") >= asked+2
@@ -1864,7 +1691,6 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -1875,16 +1701,11 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 		permitted = append(permitted,
 			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation(step.name+"|delivery_settings", "singleton=true", "last_error")),
 			r4PreparedLineFeedsAt("P10-last-error-frame", r4TableLocation(step.name+"|frame", "freshness", "last_error")))
-		// A step observes no attempt row: the pass's cause is its one error, the text last_error
-		// stores, so its window copies are copies of the stored last_error.
 		copies = append(copies, r4PreparedLastErrorPassCopies(left, hObs, step.name+"|")...)
 	}
 	r4PreparedCompareFor(t, h, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted, TablePermissions: copies})
 }
 
-// r4PreparedReconcileFailures rebuilds a pass's raw failure message from its log: each failed step
-// and the error its ERROR line carries, in the order runOnce joins them, and the message. A failed
-// permission check ends the pass, and its error alone is the message.
 func r4PreparedReconcileFailures(t *testing.T, process *dispatchProcess) ([]r4PreparedStepFailure, string) {
 	t.Helper()
 	var failures []r4PreparedStepFailure
@@ -1918,19 +1739,12 @@ func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix 
 		"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
 		"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 	} {
-		// Each read's route takes no parameter, so its path is its pattern.
 		r4PreparedObserveCall(t, obs, prefix+path, stack, http.MethodGet, path, path)
 	}
 	r4PreparedObserveLiveTimelineNamed(t, obs, stack, prefix+"live timeline")
 	r4PreparedObserveSources(t, obs, stack)
 }
 
-// r4PreparedLastErrorPassCopies is the permissions of each window copy of the cause and the
-// last_error that the pass of each of prefixes stored, as the case observed them
-// (<prefix>github_read_attempts, <prefix>delivery_settings): the pass's own window's row images
-// after it and the next window's images before it. Each takes P09's or P10's rule
-// (r4PreparedPassCopies), so B's copy must be B's stored text with H's times put in, and H's copy
-// H's stored text, which must be B's with its lone CRs written as LF.
 func r4PreparedLastErrorPassCopies(left, head *r4Observation, prefixes ...string) []r4TablePermission {
 	var permissions []r4TablePermission
 	for _, prefix := range prefixes {
@@ -1940,13 +1754,6 @@ func r4PreparedLastErrorPassCopies(left, head *r4Observation, prefixes ...string
 	return permissions
 }
 
-// r4PreparedPermitSafetyCopies holds each store-safety copy of prefix's pass to each side's own
-// reconstruction. Each copy prints the pass's window, so B's arrives with H's window bounds in
-// place of its own (identifierFragmentBinding), and is held to its reconstruction with the same.
-// next names the window that ran after the pass, "" where none did: its pass writes
-// delivery_settings on both sides, so H's row stays in that window's comparison, and its image
-// before the window is a store-safety copy too (r4PreparedWithoutNewlyStoredDiagnostics takes H's
-// row out of the pass's own window alone).
 func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, prefix, next, expectedBase, expectedHead string) {
 	check := func(left, right any) error {
 		head, _ := right.(string)

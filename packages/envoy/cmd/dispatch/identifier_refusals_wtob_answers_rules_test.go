@@ -29,12 +29,8 @@ const (
 	wtobTestScopeChallenge = `Bearer error="insufficient_scope", scope="person"`
 )
 
-// wtobTestSubjectBound is the bus's bound on a subject, 4 KiB less 64 bytes (maxSubjectBytes,
-// internal/bus/nats.go:2738 at B), stated apart from the harness's own copy.
 const wtobTestSubjectBound = 4<<10 - 64
 
-// wtobTestAnswer is one side's answer (0 W, 1 B): Date at the side's server time, and for a body
-// its Content-Type and Content-Length, then headers, where a nil value removes a header.
 func wtobTestAnswer(side, status int, body string, headers map[string][]string) identifierObservedAnswer {
 	at := wtobTestWindows[side].Start.Add(time.Second)
 	h := http.Header{"Date": {at.Format(http.TimeFormat)}}
@@ -157,8 +153,6 @@ func wtobTestLines(lines ...string) []any {
 	return out
 }
 
-// wtobTestFramed frames a as net/http does, chunked with no Content-Length where its body passes
-// the 2,048-byte buffer.
 func wtobTestFramed(a identifierObservedAnswer) identifierObservedAnswer {
 	if len(a.Body) > identifierBufferBeforeChunkingLength {
 		a.Header = a.Header.Clone()
@@ -177,8 +171,6 @@ func wtobTestDecode(t *testing.T, raw string) any {
 	return v
 }
 
-// wtobTestSnapshot is an after snapshot of tables, each row's columns as row_to_json writes them.
-// A table with no rows is one the snapshot read and found empty.
 func wtobTestSnapshot(t *testing.T, tables map[string][]map[string]any) map[string]identifierSnapshotTable {
 	t.Helper()
 	out := make(map[string]identifierSnapshotTable, len(tables))
@@ -216,8 +208,6 @@ func wtobTestClassify(t *testing.T, c *identifierWToBCase, shape identifierWToBS
 	}
 }
 
-// wtobTestCompare compares the two answers under the answer rules alone: path rules and take-outs
-// act on request effects, which their own subtests hold the builders to.
 func wtobTestCompare(w, b identifierObservedAnswer, rules identifierWToBRules, mode identifierComparisonMode) identifierComparisonResult {
 	cfg := identifierComparisonConfig{Mode: mode, IDBinder: newIdentifierIDBinder()}
 	identifierWToBApply(&cfg, identifierWToBRules{Answer: rules.Answer}, nil)
@@ -255,11 +245,6 @@ type wtobTestAnswerCase struct {
 	want  wtobTestOutcome
 }
 
-// wtobTestRunAnswers classifies each case, runs its builder and compares its answers. A passing
-// case also fails in B-to-H and where W stands for B; a failing case fails with the builder's rule
-// chosen, so the rule's own clause is what fails it; a no-rule case is a cell no entry names, so
-// its difference fails, and it keeps at most the take-out of its write's interests reads, which
-// WB-1 judges apart from the value; a refused case is one the builder cannot account for.
 func wtobTestRunAnswers(t *testing.T, cases []wtobTestAnswerCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -310,8 +295,6 @@ func wtobTestRunAnswers(t *testing.T, cases []wtobTestAnswerCase) {
 	}
 }
 
-// wtobTestOnlyInterestReads reports whether each take-out is a write's interests reads: calls of
-// B's listener log, lowering listener_requests by exactly their count, and nothing else.
 func wtobTestOnlyInterestReads(takeOuts []identifierWToBTakeOut) bool {
 	for _, o := range takeOuts {
 		if o.Side != 1 || o.Log != "listener" || len(o.Calls) == 0 || o.Table != "" || len(o.Rows) != 0 || o.WholeTable || o.Stream != "" || len(o.Lines) != 0 {
@@ -324,8 +307,6 @@ func wtobTestOnlyInterestReads(takeOuts []identifierWToBTakeOut) bool {
 	return true
 }
 
-// wtobTestApplyPaths runs, in order, each path rule at at on left and right, as the comparator runs
-// the rules of one path, and reports whether the strict comparison after them sees the two equal.
 func wtobTestApplyPaths(t *testing.T, rules identifierWToBRules, at string, left, right any) (bool, error) {
 	t.Helper()
 	matched := false
@@ -361,7 +342,6 @@ func wtobTestBuild(t *testing.T, c identifierWToBCase, shape identifierWToBShape
 	return rules
 }
 
-// wtobTestTakenCalls is each call index the take-outs of side take out of log.
 func wtobTestTakenCalls(rules identifierWToBRules, side int, log string) ([]int, int64) {
 	var calls []int
 	var requests int64
@@ -512,8 +492,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		subscriber := `{"known":true,"items":[{"kind":"session","id":"ses-sub","state":"subscribed"}],"event_ids":[7]}`
 		routedItem := expectedRecipientItem{Kind: "session", ID: "ses-a", State: "routed"}
 		alice := expectedRecipientItem{Kind: "person", ID: "alice", State: "inbox"}
-		// predict is the fixture of a case whose inputs predict an audience known (or not) of items
-		// beside one event of each of kinds, never read from B's answer or rows.
 		predict := func(known bool, items []expectedRecipientItem, kinds ...string) identifierWToBFixture {
 			p := identifierWToBPrediction{Known: known, Items: items}
 			for _, kind := range kinds {
@@ -700,8 +678,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			})
 		})
 
-		// reads is the rules WB-1 gives a write whose window appended events and made calls, its case
-		// predicting one event of each of their kinds.
 		reads := func(t *testing.T, events []r4TableRow, calls ...map[string]any) identifierWToBRules {
 			b := answer(known, nil)
 			b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": events}, map[string][]map[string]any{"listener": calls})
@@ -754,8 +730,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				d.Probes["listener_requests"] = int64(reads)
 				return d
 			}
-			// W reads no interests, so the listener effects compare equal only where WB-1's take-out
-			// leaves none of B's reads.
 			compare := func(windowAnswers, reads int) identifierComparisonResult {
 				b := answer(known, nil)
 				b.RequestEffects = listener(1, reads)
@@ -930,8 +904,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		arrayEnvelope := func(recipients, extra string) string {
 			return `{"value":[{"repo":"acme/widgets"}],"write_recipients":` + recipients + extra + `}` + "\n"
 		}
-		// A sync answers its stored sources and appends no event, so its case predicts a known audience
-		// of no event.
 		noEvent := identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictNoEvent()}}
 		routedUpdate := wtobPredictEvents(wtobPredictedEventOf("ask.updated"))
 		routedUpdate.Items = []expectedRecipientItem{{Kind: "session", ID: "ses-a", State: "routed"}}
@@ -1084,9 +1056,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		}
 		repeat := keyedFollower.with(func(r *wtobTestRequest) { r.replay = wtobReplayBCreated })
 		wRepeat := wtobTestAnswer(0, 204, "", wtobTestHeaders("Vary", vary, "Idempotency-Replayed", replayed))
-		// A person's removal of a follower routes the follower's copy, recorded or, for a session id
-		// NATS takes no subject for, refused by the publisher; B's private header names it either way,
-		// as the routed-session pattern the list extends to WB-4c's private header.
 		removed := func(session string, destinations ...string) r4TableRow {
 			row := wtobTestEvent(7, "ask.follower_removed", map[string]any{"ask_id": "a-1", "session_id": session}, destinations...)
 			after := row.Columns["after"].(map[string]any)
@@ -1097,8 +1066,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			return withRead(wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", mergedPrefer)), removed(session, destinations...))
 		}
 		session := "ses-a"
-		// predicted is the fixture of a case whose inputs predict one event of kind, routed to session
-		// where it names one.
 		predicted := func(session, kind string) identifierWToBFixture {
 			p := wtobPredictEvents(wtobPredictedEventOf(kind))
 			if session != "" {
@@ -1580,14 +1547,12 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 
 		t.Run("head", func(t *testing.T) {
 			head := states.with(func(r *wtobTestRequest) { r.method = http.MethodHead })
-			// A paired GET records no request of its own, as the harness keeps it.
 			headOf := func(get identifierObservedAnswer, length int) identifierObservedAnswer {
 				h := get
 				h.Body, h.Header, h.PairedGET = nil, get.Header.Clone(), &get
 				h.Header.Set("Content-Length", strconv.Itoa(length))
 				return h
 			}
-			// The router's 404 names the request's method, so W's HEAD body is one byte longer.
 			wHead := headOf(wNoRoute, len(wNoRoute.Body)+1)
 			otherBody := `{"count":2}` + "\n"
 			otherCount := wtobTestAnswer(1, 200, otherBody, wtobTestHeaders("Vary", vary, "Link", []string{`</api/v2/me/asks/waiting-count>; rel="successor-version"`},
@@ -1615,7 +1580,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		a.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {wtobTestEvent(7, "suggestion.accepted", nil, wtobTestSubjectKey)}}, nil)
 		return a
 	}
-	// eventWrite is the fixture of a write whose case predicts writeEvent's one event and no recipient.
 	eventWrite := identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("suggestion.accepted"))}}
 	knownEvent := `{"known":true,"items":[],"event_ids":[7]}`
 	documentRow := func(name string) map[string]any {
@@ -1977,9 +1941,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			wtobV3ExpectNamed(t, "B's 200 to a restore", "WB-14a: B answers the restore 200, which WB-14a does not predict", wtobFxAnswers(compareWToB, restored, wtobWB14aAnswer))
 		})
 		t.Run("refused-restore", func(t *testing.T) {
-			// B's restore since a1356b078d (#9655), as the pairing census's r01-post-3 shard recorded
-			// refusal-build's r01-post-api-v2-artifacts-id-restores-actor-id: 409 RESTORE_NOT_AVAILABLE
-			// naming the document's slug and name, with no row, event or call of its own.
 			refusalBody := func(code, slug, name string) string {
 				return `{"code":"` + code + `","error":"artifact ` + slug + ` (` + name + `) is not restored: this Dispatch does not restore documents yet"}` + "\n"
 			}
@@ -2012,8 +1973,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if err := wtobWB14aAnswer(&otherKey, &identifierWToBRules{}); err == nil || !strings.Contains(err.Error(), "changed request_keys row") {
 				t.Errorf("a key row under another key must fail naming it, got %v", err)
 			}
-			// B's authentication stamps a personal token's use before the handler refuses; the
-			// comparison takes the stamp out where W's router 404 left the token alone.
 			token := func(after map[string]any) identifierWToBCase {
 				before := map[string]any{"id": "t-1", "name": "idref-person", "last_used_at": "2026-12-23T07:09:35.18097+00:00"}
 				c := refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary,
@@ -2029,8 +1988,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if err := wtobWB14aAnswer(&renamed, &identifierWToBRules{}); err == nil || !strings.Contains(err.Error(), "changed agent_tokens row") {
 				t.Errorf("a token row whose other column moved must fail naming it, got %v", err)
 			}
-			// WB-11b's own rule judges the keyed layer's row: it must hold the 409 B sent and be the
-			// only row under the request's key (wtobFxRefusedWrite.requestKey).
 			storedRow := func(login, body string) r4TableRow {
 				row := wtobTestKeyRow("k-r", map[string]any{"status": json.Number("409"), "response": map[string]any{"raw": []byte(body)}})
 				row.Key = "login=" + login + ",idempotency_key=k-r"
@@ -2054,8 +2011,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if err := requestKey(storedRow("alice", sent), storedRow("bob", sent)); err == nil || !strings.Contains(err.Error(), "B stored 2 request_keys rows") {
 				t.Errorf("a second row under the request's key must fail naming it, got %v", err)
 			}
-			// The keyed only form: B stores its 400 ACTOR_KIND under the request's key, with WB-4a's
-			// headers of a v1 refusal, and WB-11b's own rule holds that row to the answer B sent.
 			actorKindBody := `{"code":"ACTOR_KIND","error":"` + wtobActorKindText + `"}` + "\n"
 			onlyKey := func(body string) error {
 				row := wtobTestKeyRow("k-o", map[string]any{"status": json.Number("400"), "response": map[string]any{"raw": []byte(body)},
@@ -2125,10 +2080,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 	})
 }
 
-// wtobTestAcceptReplay is a v1 delivery accept's request, under its key, and W's and B's answers to
-// a repeat of that key, each build answering from the row it stored for the accept: W's object, and
-// B's with write_recipients refreshed from event, the one event its accept appended, both marked
-// replayed and each with the Vary its build writes, in windows that append nothing.
 func wtobTestAcceptReplay(event int64) (wtobTestRequest, identifierObservedAnswer, identifierObservedAnswer) {
 	r := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v1/messages/m-1/deliveries/1/accept", "ar1-ac-accept-v1-1-first")
 	r.cred, r.body = credSharedAgent, `{"actor":{"kind":"session","id":"ac-owner"}}`
@@ -2180,12 +2131,8 @@ func TestIdentifierWToBSameKeyReplayIsABCreatedRepeat(t *testing.T) {
 	}
 }
 
-// wtobTestCommit is a commit id of 40 hexadecimal digits that repeats digit.
 func wtobTestCommit(digit string) string { return strings.Repeat(digit, 40) }
 
-// wtobTestRun is a run's workflow rows as B's window holds them: its node (added, or changed from
-// before where before is set), one value tuple of each written attribute and, for a made node, its
-// part_of tuple into the issue, each the maker's at made, all in one transaction.
 type wtobTestRun struct {
 	kind, id, issue, made string
 	maker                 map[string]any
@@ -2231,7 +2178,6 @@ func (r wtobTestRun) tables() (map[string][]r4TableRow, map[string]map[string]ma
 	return map[string][]r4TableRow{"workflow_nodes": {{Key: nodeKey, Columns: columns}}, "workflow_tuples": tuples}, xmins
 }
 
-// wtobTestRunDelta is B's window holding run's rows.
 func wtobTestRunDelta(run wtobTestRun) *identifierRequestEffectDelta {
 	tables, xmins := run.tables()
 	d := wtobTestDelta(1, tables, nil)
@@ -2271,8 +2217,6 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 	acceptance := wtobTestUnkeyed(http.MethodPut, stepPattern, stepPath).with(func(r *wtobTestRequest) {
 		r.cred, r.body = credPersonalPerson, `{`+facts+`,"actor":{"kind":"session","id":"ses-a"}}`
 	})
-	// recorded is the audience of B's accepted step write: known, no item, and the id of the
-	// step.recorded event the write appends (WB-59), which the case predicts.
 	const recorded = `{"known":true,"items":[],"event_ids":[41]}`
 	record := func(endCommit string) string {
 		return `{"plan_document":null,"id":"` + runID + `","issue":"` + key + `","task":"default","step":4,"kind":"step","role":"acceptance","type":"","agent":"","session":"",` +
@@ -2280,8 +2224,6 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			`"result":"passed","returned_to":null,"report":null,"rating":null,"rating_reason":null,"experiment":null,"variant":null,` +
 			`"start_commit":null,"end_commit":` + endCommit + `,"fix_check":null,"repo":"acme/widgets","pull_request":12,"write_recipients":` + recorded + `}` + "\n"
 	}
-	// planDocument is record with its plan_document, WB-38's member, written as value, or gone
-	// where value is empty.
 	planDocument := func(record, value string) string {
 		if value == "" {
 			return strings.Replace(record, `"plan_document":null,`, "", 1)
@@ -2298,9 +2240,6 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 		return wtobTestRun{kind: "step", id: runID, issue: key, made: made, maker: person, attrs: attrs(),
 			written: []string{"issue", "project", "task", "step", "kind", "role", "generation", "result", "ended_at", "repo", "pull_request"}}
 	}
-	// accepted is the case of a write B accepts: its window holds run's rows and the step.recorded
-	// event the write appends (commitRecordWrite, api/steps.go:271,276-293 at B d00d0711), which the
-	// case predicts.
 	accepted := func(r wtobTestRequest, w identifierObservedAnswer, body string, lines []string, run wtobTestRun) identifierWToBCase {
 		b := wtobTestAnswer(1, http.StatusOK, body, wtobTestHeaders("Vary", lines))
 		w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestRunDelta(run)
@@ -2601,7 +2540,6 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 		})
 		base := `{"id":"` + runID + `","issue":"` + key + `","task":"default","step":1,"kind":"step","role":"plan"`
 		wRecord := base + "}\n"
-		// planned is base with B's plan_document first, null as a write answers it.
 		planned := `{"plan_document":null,` + strings.TrimPrefix(base, "{")
 		nulls := `,"repo":null,"pull_request":null`
 		named := `,"repo":"acme/widgets","pull_request":12`
@@ -2733,8 +2671,6 @@ func TestIdentifierWToBWB1AnswersFrameEachSideByItsOwnBytes(t *testing.T) {
 			}
 		}
 	}
-	// The fixture predicts the routed session whatever its name holds; n more bytes of it put B's
-	// answer at 2,048 bytes, past which net/http chunks it.
 	padded := func(n int) string { return "s\r" + strings.Repeat("s", n) }
 	n := identifierBufferBeforeChunkingLength - len(bBody(padded(0)))
 	if len(bBody(padded(n))) != identifierBufferBeforeChunkingLength {

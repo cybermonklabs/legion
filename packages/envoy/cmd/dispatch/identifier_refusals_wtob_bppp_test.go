@@ -15,24 +15,12 @@ import (
 	"time"
 )
 
-// The entries of the W-to-B list for main's d00d0711341df8d9c0551ca3261a506646c8ac75 (B'''), WB-81,
-// WB-85 and WB-86. Each cite "at B" is a line of that commit.
-
-// ---- WB-81: B records when an edit added a mention and who asked for a mention's Retry ----
-
-// wtobWB81Columns is the column migration 20261222210717 adds to each table, nullable with no
-// default (store/migrations/20261222210717_delivery_intents.up.sql:94,96 at B), which W's tables
-// lack (0039_comment_mentions.up.sql:1-22 at W).
 var wtobWB81Columns = map[string]string{"comment_mentions": "added_at", "comment_deliveries": "requested_by"}
 
-// wtobWB81Retries are the routes of a mention's Retry (createCommentDelivery,
-// api/comment_delivery.go:557-574 at B).
 var wtobWB81Retries = []identifierWToBRouteKey{
 	{http.MethodPost, "/api/v1/comments/{id}/deliveries"}, {http.MethodPost, "/api/v2/comments/{id}/deliveries"},
 }
 
-// wtobWB81Key is the row image names in table: a mention by its comment and target, an attempt also
-// by its number.
 func wtobWB81Key(table string, image map[string]any) string {
 	key := wtobFxText(image["comment_id"]) + "\x00" + wtobFxText(image["target"])
 	if table == "comment_deliveries" {
@@ -41,10 +29,6 @@ func wtobWB81Key(table string, image map[string]any) string {
 	return key
 }
 
-// wtobWB81EditedAt is the added_at B writes on a mention of comment its window added: the edited_at
-// the window's edit wrote on the comment, where the window changed the comment's edited_at
-// (api/comment_actions.go:284-288,298-301 at B), and null where the window's create wrote the
-// comment (api/comment_create.go:779-782 at B) or left its edited_at as it was.
 func wtobWB81EditedAt(d *identifierRequestEffectDelta, comment string) (any, error) {
 	for _, row := range d.Tables["comments"] {
 		after := wtobFxImage(row, "after")
@@ -60,10 +44,6 @@ func wtobWB81EditedAt(d *identifierRequestEffectDelta, comment string) (any, err
 	return nil, fmt.Errorf("B's window added a mention of comment %s and holds no row of that comment, whose create or edit wrote the mention", comment)
 }
 
-// wtobWB81RetryActor is the actor B records for a Retry the shared agent token sent: the session
-// the body's actor names, its id as sent, with that actor's origin; the token proves no session and
-// names no owner or service (bearerSessionActor, api/server.go:2506-2572 at B). The cases send a
-// Retry with that token alone, so another credential's actor is not read.
 func wtobWB81RetryActor(req identifierWToBRequest) (map[string]any, error) {
 	if req.Credential != credSharedAgent {
 		return nil, fmt.Errorf("WB-81 reads the actor of a Retry the shared agent token sent, not of a %q credential's", req.Credential)
@@ -83,9 +63,6 @@ func wtobWB81RetryActor(req identifierWToBRequest) (map[string]any, error) {
 	return actor, nil
 }
 
-// wtobWB81RetryAttempt is the key of the attempt c's Retry opened or took: the attempt of the path's
-// comment B's window added (openCommentDeliveryAttempt, api/comment_delivery.go:293-309 at B), or
-// the one it found pending and took (take, :367-380), of the body's target where it names one.
 func wtobWB81RetryAttempt(c *identifierWToBCase, d *identifierRequestEffectDelta) (string, error) {
 	comment, _ := wtobFxParam(c.Request, "id")
 	var body struct {
@@ -108,9 +85,6 @@ func wtobWB81RetryAttempt(c *identifierWToBCase, d *identifierRequestEffectDelta
 	return keys[0], nil
 }
 
-// wtobWB81Image permits, on image of a table's row, B's column of migration 20261222210717 that W's
-// image lacks, at the value predicted holds for the row (wtobWB81Key). W's image holding it, B's
-// lacking it, or a row predicted names nothing for fails.
 func wtobWB81Image(table, image string, predicted map[string]any) func(left, right any) (any, any, bool, error) {
 	column := wtobWB81Columns[table]
 	return func(left, right any) (any, any, bool, error) {
@@ -139,12 +113,6 @@ func wtobWB81Image(table, image string, predicted map[string]any) func(left, rig
 	}
 }
 
-// wtobWB81Answer permits, in a window's before and after images of comment_mentions and
-// comment_deliveries rows, B's added_at and requested_by, each predicted from the case: a mention
-// found before the window or written by a create holds no added_at, and one the window's edit added
-// holds the edit's edited_at; an attempt holds no requested_by but the one the window's Retry opened
-// or took, which holds the Retry's actor (claimCommentDeliveryAttempt, api/comment_delivery.go:315
-// at B).
 func wtobWB81Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	_, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -195,14 +163,8 @@ func wtobWB81Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB81Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-85: B publishes its GitHub API use on the notification stream ----
-
-// identifierGitHubRatePrefix begins the subject of every github_rate message
-// (contracts.GithubRateTopicPrefix, internal/contracts/github_rate.go:17 at B).
 const identifierGitHubRatePrefix = "notifications.envoy.github_rate."
 
-// identifierGitHubRatePayload is what WB-85 reads of a github_rate message's payload
-// (githubrateevents.Payload, packages/envoy/githubrateevents/githubrateevents.go:129-147 at B).
 type identifierGitHubRatePayload struct {
 	ScopeKind        string    `json:"scope_kind"`
 	ScopeID          string    `json:"scope_id"`
@@ -216,9 +178,6 @@ type identifierGitHubRatePayload struct {
 	Leaving          bool      `json:"leaving"`
 }
 
-// identifierHarnessHost is the host name every stack's Dispatch process runs on, the harness's own,
-// read as B names its process's host (githubrate.ProcessName, packages/envoy/githubrate/process.go:11-17
-// at B): unknown-host where it cannot be read.
 var identifierHarnessHost = sync.OnceValue(func() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -227,10 +186,6 @@ var identifierHarnessHost = sync.OnceValue(func() string {
 	return host
 })
 
-// identifierPodDeployment is the deployment B names for a process on host pod: the name less a
-// ReplicaSet's template hash and its pod suffix, <deployment>-<5 to 10 lowercase letters or
-// digits>-<5 of them>, and any other name whole (PodDeployment,
-// packages/envoy/githubrateevents/githubrateevents.go:69-88 at B).
 func identifierPodDeployment(pod string) string {
 	parts := strings.Split(pod, "-")
 	if len(parts) < 3 {
@@ -246,10 +201,6 @@ func identifierPodDeployment(pod string) string {
 	return strings.Join(parts[:len(parts)-2], "-")
 }
 
-// identifierGitHubRateSubject is the subject of p's scope (contracts.GithubRateSubject,
-// internal/contracts/github_rate.go:33-41 at B): the none scope's on Dispatch, an App's on its id,
-// an installation's on its account. The scope ids are decimal and an account is a GitHub login,
-// letters, digits and hyphens, which the subject's sanitizer leaves as they are.
 func identifierGitHubRateSubject(p identifierGitHubRatePayload) (string, error) {
 	decimal := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 	switch p.ScopeKind {
@@ -273,15 +224,6 @@ func identifierGitHubRateSubject(p identifierGitHubRatePayload) (string, error) 
 	return "", fmt.Errorf("its scope kind %q is none of none, app and installation", p.ScopeKind)
 }
 
-// identifierGitHubRateMessage holds call, a message on subject under identifierGitHubRatePrefix in
-// a window win of a side whose stack launched the Dispatch processes pids, to WB-85: its envelope's
-// source is dispatch; its payload's process is one of those processes on the harness's host, of
-// Dispatch, on that host's deployment; its source_event_id and dedupe_key are both the message id
-// github-rate.dispatch.<deployment>.<process>.<started, Unix ns>.<scope kind>.<scope id>.<seq>
-// its payload makes (MessageID, packages/envoy/githubrateevents/githubrateevents.go:152-155 at B);
-// its subject is its scope's; and its read_at is a whole minute no later than the window's end,
-// or, leaving, a time inside the window, as a stop reads it (stop, :369-372). It answers the
-// message's scope sequence, its process's start and its scope, and its seq.
 func identifierGitHubRateMessage(call map[string]any, subject string, pids []int, win identifierTimeWindow) (string, int64, error) {
 	envelope := identifierPublishEnvelope(call)
 	if envelope == nil {
@@ -333,11 +275,6 @@ func identifierGitHubRateMessage(call map[string]any, subject string, pids []int
 	return p.Process + "." + started + "." + p.ScopeKind + "." + p.ScopeID, p.Seq, nil
 }
 
-// identifierGitHubRateMessages holds each message of d's notifications on a subject under
-// identifierGitHubRatePrefix to WB-85 (identifierGitHubRateMessage), against the Dispatch processes
-// d's stack launched, and each scope sequence of one process to a seq that rises by one from
-// message to message. It answers the indexes of the messages it holds, or none and why each failed.
-// A window that names no process its stack launched fails each such message.
 func identifierGitHubRateMessages(d *identifierRequestEffectDelta) (held []int, problems []string) {
 	type place struct {
 		at  int
@@ -375,10 +312,6 @@ func identifierGitHubRateMessages(d *identifierRequestEffectDelta) (held []int, 
 	return held, nil
 }
 
-// identifierGitHubRateOwnTakeOuts are, in a B-to-H comparison of deltas, each side's github_rate
-// messages taken out of that side alone, each held to WB-85 against the side's own processes, so
-// none pairs across: each build's minutes and stops fall where its own process's do. A side whose
-// messages fail keeps them, and each failure is a difference.
 func identifierGitHubRateOwnTakeOuts(mode identifierComparisonMode, deltas [2]*identifierRequestEffectDelta, res *identifierComparisonResult) []identifierWToBTakeOut {
 	if mode != compareBToH {
 		return nil
@@ -396,8 +329,6 @@ func identifierGitHubRateOwnTakeOuts(mode identifierComparisonMode, deltas [2]*i
 	return out
 }
 
-// wtobWB85Answer takes B's github_rate messages out of B's notifications and its stream head's
-// count, each held to WB-85 (identifierGitHubRateMessages); W publishes none.
 func wtobWB85Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -420,12 +351,6 @@ func wtobWB85Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB85Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-86: B counts its github_rate publications on /metrics ----
-
-// wtobWB86Family is the counter B registers at its start with one series for each result of a
-// github_rate publish, each declared at 0 (newGitHubRatePublications,
-// cmd/dispatch/githubrate_events.go:50-64 at B, called at cmd/dispatch/startup_services.go:250;
-// Counter.Declare, packages/envoy/internal/metrics/metrics.go:111).
 const wtobWB86Family = "envoy_dispatch_github_rate_publications_total"
 
 var (
@@ -433,14 +358,10 @@ var (
 	wtobWB86Families = []wtobFxMetricFamily{{name: wtobWB86Family, labels: map[string]func(string) bool{"result": wtobFxOneOf(wtobWB86Results...)}}}
 )
 
-// wtobWB86Series reports whether series is one of the family's three series as a scrape names it.
 func wtobWB86Series(series string) bool {
 	return slices.ContainsFunc(wtobWB86Results, func(result string) bool { return series == wtobWB86Family+`{result="`+result+`"}` })
 }
 
-// wtobWB86Counts holds a B-to-H pair of one of the family's series, each side's to a whole number of
-// 0 or more on its own side: each process counts its own publications, which its own minutes and
-// stops decide.
 func wtobWB86Counts(left, right string) error {
 	for side, value := range [2]string{left, right} {
 		n, err := strconv.ParseFloat(value, 64)
@@ -453,8 +374,6 @@ func wtobWB86Counts(left, right string) error {
 
 func wtobWB86Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB86Observation takes B's three series out of a metrics scrape where W's holds none of the
-// family, each present once with its one result label and a whole number of 0 or more.
 func wtobWB86Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	shape := wtobFxMetricShape(wtobWB86Families)
 	return wtobFxMetricTakeOut(c, out, "WB-86", "B's counts of its github_rate publications", wtobWB86Families, func(samples map[string]wtobFxMetricSample) error {

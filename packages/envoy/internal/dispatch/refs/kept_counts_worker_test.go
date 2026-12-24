@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptAskWithLoneCR is an ask id as a link row can hold it where the text it was parsed from met
-// no refusal of a control character: its lone carriage return is the byte R4's whole-identifier
-// display rule keeps out of every Dispatch log line, raw or escaped.
 const keptAskWithLoneCR = "an-old-link\rto-an-ask"
 
-// requireKeptAskShown fails t where text, which names the ask keptAskWithLoneCR by want, holds
-// the ask's own bytes, raw or as an escape's spelling, or lacks want with the display rule's words.
 func requireKeptAskShown(t *testing.T, what, text, want string) {
 	t.Helper()
 	if !strings.Contains(text, want+lonecr.LoneCRWords) {
@@ -45,7 +40,6 @@ func requireKeptAskShown(t *testing.T, what, text, want string) {
 // whole-identifier display rule, through the Dispatch process's text handler.
 func TestAUnitThatFailsOnAnAskIDWithALoneCRLogsItsDisplayForm(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault), which the
-	// worker's line for a failed unit writes to.
 	w := newKeptWorld(t)
 	w.write(`alter table backlink_counts add constraint a_count_names_no_lone_cr check (strpos(target_id, E'\r') = 0)`)
 	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-marking-writer', 'ask', $1, 'mentions')`, keptAskWithLoneCR)
@@ -157,7 +151,6 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 				if !slices.Contains(asks, slow) {
 					return
 				}
-				// The unit holds the slow ask's advisory lock, so this returns once its transaction ends.
 				ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
 				defer cancel()
 				if _, err := w.pools[1].Exec(ctx, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, slow); err != nil {
@@ -250,9 +243,6 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	<-waited
 }
 
-// keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the
-// unit holds: far enough past keptCountTransactionBound that a unit under its bounds ends first on
-// a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
 // Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
@@ -323,9 +313,6 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 	})
 }
 
-// keptIndexBuildLockTimeout is the lock_timeout of the test's concurrent index build: past
-// keptCountTransactionBound, so a unit under its bounds ends before the build gives up, and short
-// of keptUnitGuard, so the build gives up while a unit with no bound still holds it.
 const keptIndexBuildLockTimeout = 8 * time.Second
 
 // A concurrent index build, as Dispatch's migrations run one (20261221100612's on user_threads),
@@ -349,10 +336,6 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}
-	// The worker runs on a pool of one connection, so the test watches that one backend queue
-	// behind the holder. It reads the backend's blockers on a connection of its own rather than
-	// the holder's (storetest.WaitForQueuedBehind): the build waits for every transaction that
-	// holds a snapshot, and a read in the holder's transaction can leave it one.
 	single := storetest.SingleConnection(t, w.database)
 	var workerPID int32
 	if err := single.Pool.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&workerPID); err != nil {
@@ -403,14 +386,8 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	w.countOnward(worker, "once refs was free")
 }
 
-// keptKeysUnrelatedTuples is how many graph_tuples rows from blocks that name none of the world's
-// targets the reader-keys test adds, so a read that reads the table rather than the ask's links
-// shows in its row count.
 const keptKeysUnrelatedTuples = 20000
 
-// keptKeysCommentTuples is how many graph_tuples rows from comments the reader-keys test holds when
-// the planner's statistics are taken, each naming an issue of its own, so those statistics read a
-// target as named by few tuples.
 const keptKeysCommentTuples = 1000
 
 // The reader-keys read of one ask reads only the ask's own links from graph_tuples, under a generic
@@ -429,7 +406,6 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', 'kept-comment-' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
 		from generate_series(1, ` + strconv.Itoa(keptKeysCommentTuples) + `) g`)
-	// With autovacuum off on both tables, nothing analyzes them again after these statistics.
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
@@ -470,7 +446,6 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, mode := range []string{"generic", "custom"} {
 		read := 0.0
 		for _, scan := range explaintest.ScanReads(t, plans[mode]) {
-			// A bitmap read is reported for its index scan and its heap scan; the heap scan's is the read.
 			if scan.Relation == "graph_tuples" && scan.Node.Type != "Bitmap Index Scan" {
 				read += scan.RowsRead
 			}
@@ -483,9 +458,6 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	}
 }
 
-// passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
-// says the unit the test holds ran, and answers how long that unit took and its error. A worker
-// that runs out of work first fails t.
 func passUntilHeld(t *testing.T, w *keptWorld, worker *KeptCounts, held func() bool) (time.Duration, error) {
 	t.Helper()
 	for range 10 {
@@ -504,7 +476,6 @@ func passUntilHeld(t *testing.T, w *keptWorld, worker *KeptCounts, held func() b
 	return 0, nil
 }
 
-// requireMarked holds the world's ask to a standing mark: a unit that a bound ended left it.
 func (w *keptWorld) requireMarked(when string) {
 	w.t.Helper()
 	var marked bool
@@ -516,8 +487,6 @@ func (w *keptWorld) requireMarked(when string) {
 	}
 }
 
-// countOnward runs worker's units until it has no work, and then holds every read of the world's
-// asks to the live count, the world's ask's from its stored row.
 func (w *keptWorld) countOnward(worker *KeptCounts, when string) {
 	w.t.Helper()
 	for range 500 {

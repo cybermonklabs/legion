@@ -27,16 +27,6 @@ func claimWithoutLocator(token claim.Token, state supervise.ClaimState, contract
 	return supervise.Claim{Token: token, State: state, PluginContract: contract}
 }
 
-// The state reports the lowest contract among the claims that hold a process, over every pod of
-// the project: that is the number which says which shapes the serving-down must still cover, and
-// the one to read before the floor is raised.
-//
-// The fixture holds claims at several contracts in two pods, one running claim with no locator
-// at all, one that records no contract, and a suspended, a failed and a retired claim at
-// contracts below every running one. None of the last four lowers the number: a claim that holds
-// no process calls nothing, so no shape is owed to it, and a claim that records no contract says
-// nothing about any shape. The route reads the claims of its own snapshot, so this runs from the
-// claim to the body it is served in.
 func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -68,10 +58,6 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 	}
 }
 
-// A project no claim of which holds a process reports no number at all, rather than a zero that
-// reads as a contract: the key is absent, and a reader learns that nothing runs rather than that
-// something runs at contract 0. The claims here record contracts below every number this daemon
-// shapes for, so a report would be loud.
 func TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

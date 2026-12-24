@@ -22,14 +22,8 @@ import (
 
 const shardRecordName = "identifier-refusals-shard-record.json"
 
-// routesHitRE names a routes-hit record in a shard's evidence: routes-hit/<role>/<label>-<n>.txt,
-// which the harness writes for each Dispatch process it stops (identifierRecordRoutesHit), one
-// "<method> <route>" pair a line, "? ?" for an access line whose method or route it could not name.
 var routesHitRE = regexp.MustCompile(`(^|/)routes-hit/([A-Za-z0-9._-]+)/[A-Za-z0-9._-]+\.txt$`)
 
-// evidence is one shard run's evidence as the tool read it: where from (Run, Path, SHA256, the
-// digest of the file, or of the record and routes-hit files a directory holds), the run's record,
-// and by role the routes its processes served.
 type evidence struct {
 	Run        string `json:"run"`
 	Path       string `json:"path"`
@@ -53,8 +47,6 @@ type shardRecord struct {
 	WrapperVerdict string `json:"wrapper_verdict"`
 }
 
-// readEvidence reads a shard's evidence from src, its evidence directory or the artifacts.tar.gz its
-// Job stored, which holds that directory.
 func readEvidence(run, src string) (*evidence, error) {
 	info, err := os.Stat(src)
 	if err != nil {
@@ -160,9 +152,6 @@ func readEvidence(run, src string) (*evidence, error) {
 	return ev, nil
 }
 
-// rootsOf is the routes the shard's previous run served on role, for its old head and tested main:
-// every route under "METHOD /pattern" a routes-hit record of role names, and the reason the shard
-// takes every route instead where the evidence cannot give them.
 func (ev *evidence) rootsOf(role, oldHead, oldMain string) ([]string, string) {
 	switch {
 	case ev.HeadCommit != oldHead || ev.TestedMain != oldMain:

@@ -33,7 +33,6 @@ type statusChangeRecovery struct {
 }
 
 // UnmarshalJSON reads a recovery point for resumedStatusChange, refuseStatusChangeKey and
-// replayRecovered. Each stored issue's blocked_by supplies both response spellings.
 func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
 	type stored statusChangeRecovery
 	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
@@ -170,5 +169,5 @@ func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, poin
 		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
 }

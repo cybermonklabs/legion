@@ -15,12 +15,6 @@ func waitingLineFieldsServed(t *testing.T, body []byte) map[string]map[string]st
 	return served
 }
 
-// The waiting line's own fields reach the wire under the names a program reads them by, and a
-// member carries the fields of its own part alone: the answered root carries `since`
-// and no rank, and the two roots that have never started carry `ownRank` and `rootKey`
-// and no `since`. `holdsSlot` is on every member, written `false` for
-// one that holds no slot: the view carries a pointer so that the value is a value and not an
-// absence (WaitingLineView.HoldsSlot).
 func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
 	t.Parallel()
 	state := waitingLineState()

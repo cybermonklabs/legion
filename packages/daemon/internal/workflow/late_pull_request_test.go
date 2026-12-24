@@ -81,14 +81,6 @@ func lateClosed(head string, at time.Time) intake.Fact {
 	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, UpdatedAt: at}
 }
 
-// GitHub redelivers a failed delivery on request, hours late if need be, and nothing orders a
-// webhook against those that followed it. Every pull request lifecycle event carries the pull
-// request's updated_at, so one older than the newest applied is a late redelivery and changes
-// nothing: it neither moves the head back nor reopens or closes the pull request against a newer
-// close or reopen. The decision belongs to the reviewer round, rather than the pull request,
-// because a push after the review moves the head; lifecycle observations leave it until
-// the round ends. An event at the same clock applies (GitHub's clock is to the second, so two real
-// events can share one), and so does one that carries no clock.
 func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -125,9 +117,6 @@ func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	}
 }
 
-// An event with no clock (from a listener that did not carry updated_at) is applied, but it never
-// lowers the pull request's clock: the stored clock stays the latest one known, so an older
-// timestamped event redelivered afterwards is still late and changes nothing.
 func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -152,12 +141,6 @@ func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
 	}
 }
 
-// GitHub's close and reopen payloads carry the head every synchronize before them left, so a close
-// or reopen that is not late records that head with its clock. A synchronize older than the close,
-// delivered after it, is late and changes nothing, and the pull request still ends at the head
-// GitHub ended at. A close that finds the pull request already closed is not late either: closed,
-// reopened and closed again, with the reopen delivered last, the second close records its head and
-// clock, so the reopen changes nothing.
 func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	t.Parallel()
 	synchronized, finished := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
@@ -185,11 +168,6 @@ func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	}
 }
 
-// A reopen the daemon applies from GitHub's REST answer (daemon's issuePullRequest and
-// intake.OpenedRead, which copy the answer's head unchecked) can name no head, which the webhook's
-// reopened never does (intake's decodePullRequest drops one). Such a reopen moves no head
-// (classify.Reopen): the pull request reopens at the head it was closed at, and a head run it
-// carries replays to that head, so the push the run waits for leaves the head there too.
 func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	synchronized, closed, reopened := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute), lateApplied.Add(3*time.Minute)
@@ -223,13 +201,6 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 	})
 }
 
-// A new generation of the issue deletes its pull request when it is not open (record.Store's
-// ClearGeneration), and keeps the clock of the newest event that pull request applied
-// (cleared_pull_requests). An opened or reopened of that pull request no newer than the clock -
-// late, or replayed from a message the intake gave up on, however late - records nothing: it
-// neither brings the pull request back open at the head it had then nor moves the issue, under
-// the name the pull request was recorded with or the other name of a configured rename. A reopen
-// newer than the clock is a person reopening it since, and records it open, as before.
 func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -269,13 +240,6 @@ func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *te
 }
 
 // If this test fails because it is brittle, delete it.
-// The one-time rename pass writes a configured pair's `to` over its `from` on a cleared pull
-// request's row (cleared_pull_requests), as on the issue's other rows (record.RenameIssueRepository),
-// so once it has run no row names the `from` and the pair can leave `repository_renames`. A late
-// opened of a pull request a new generation cleared under the `from`, delivered under the `to` with
-// the pair no longer configured, then finds the clock under the name it carries and records
-// nothing. Control: with the pass leaving the cleared row on the `from`, the opened records the
-// pull request again, at the head it had.
 func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothingOnceThePassRan(t *testing.T) {
 	t.Parallel()
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"

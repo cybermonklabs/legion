@@ -192,13 +192,6 @@ func shapedHistory(t *testing.T, database *store.Store, address string) []graphs
 	return history
 }
 
-// c-spec-tie. A shaped tuple ties a decision to each spec node it shaped, from the decision's own
-// node: the answered ask's node for a person's decision, and the decision's block node for an
-// agent's. The spec holds five requirements. The answered ask shaped the first and the fourth; the
-// agent's decision d1 shaped the first three. Each reading below is of the store - its tuples, its
-// nodes, its block texts and the events that wrote them - and of the backlink read
-// `GET /api/v1/references?to=`, and every time compared is an event the store holds: a tie state
-// that carries none fails the test, and no time a writer passed, nor the clock, orders two of them.
 func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A stopped task keeps its pull request and ask when a later version removes its implementation
-// step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
-// even though b has the implementer's newer row. A child-held restart tells that same worker the
-// ask was dropped. The new line still cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -140,9 +134,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 	}
 }
 
-// The hold and completion fence must compare the held worker with the same retained ask's
-// previous task-local worker. Matching the sibling's newer row must not make the merge its own;
-// matching a's latest previous row must not tell that agent to wait for its own merge.
 func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -239,8 +230,6 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 	}
 }
 
-// An old ask whose own task row cannot identify a worker must not be delivered to the sibling,
-// the role's unscoped row, or a made-up role token.
 func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

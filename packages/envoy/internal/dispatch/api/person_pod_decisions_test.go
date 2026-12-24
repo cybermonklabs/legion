@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// TestPersonPodCannotMakeItsPersonsDecision: a token the broker minted for a person's pod acts
-// for its person, but a decision on that person's ask is the person's own: an answer, a decline,
-// an approval, a hand-on to another person, and closing another session's approval request
-// without an answer, which only the asking session or the person may do. Each is refused 403
-// PERSON_POD_TOKEN on both routes that make it, and the ask is left as it was, its state and whom
-// it waits on: the person's own token of the same shape makes the same decision after it, 200.
-// The approval rows give the pod's token the approve scope a confirmed box sign-in holds, so the
-// refusal is the pod's mark and not a missing scope. The repeat rows let the person decide first
-// and the pod send the very same body after: PUT /api/v2/asks/{id}/state answers a repeat of the
-// caller's own decision 200 and writes nothing, and the pod acts as its person there, so its
-// repeat is refused before that compare, never answered 200.
 func TestPersonPodCannotMakeItsPersonsDecision(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -93,12 +82,6 @@ func TestPersonPodCannotMakeItsPersonsDecision(t *testing.T) {
 	}
 }
 
-// TestPersonPodKeepsItsSessionsOwnCloses: the close of an ask is refused a person's pod's token
-// only where it is the person's decision, the close of an approval request another session asked
-// for. What the pod's own session asked it may close, as any session may close its own ask, and an
-// ask that is no approval request any caller may close. So the pod retracts or resolves its own
-// approval request, retracts its own question, and resolves another session's question, each 200
-// and each leaving the ask closed.
 func TestPersonPodKeepsItsSessionsOwnCloses(t *testing.T) {
 	t.Parallel()
 	const (

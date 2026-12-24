@@ -9,24 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// bootReleaseVersion is the version of the migration this file tests.
 const bootReleaseVersion = 20261217084909
 
-// 20261217084909 adds daemon_boot.release, null on every boot the table holds, so the first boot
-// after it reads the release before as not known and runs the repair of the open production checks
-// once. RecordBootRelease writes a boot's release, and PreviousBootRelease reads the release of the
-// project's newest boot before a given one: not known where none is recorded or where that boot
-// recorded none, its release where it did, and never another project's boot. Its way back, the
-// last paragraph of the migration's header (migrations.WayBack), drops the column and deletes the
-// migration's version row, so the release before's insert still lands and the roll-forward adds the
-// column again, null on every boot.
 func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, bootReleaseVersion-1)
 	at := time.Date(2026, 12, 16, 16, 50, 0, 0, time.UTC)
-	// The release before's insert names these columns and no other (insertBoot).
 	insert := func(project string) int64 {
 		t.Helper()
 		var id int64

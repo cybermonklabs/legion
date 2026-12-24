@@ -78,9 +78,6 @@ func newRouteTour(t *testing.T) *routeTour {
 	return newRouteTourWith(t, nil)
 }
 
-// newRouteTourWith is newRouteTour on a server whose pool tracer is tracer, which then sees every
-// statement the server sends (testServerOptions.tracer) in place of the tour's own count
-// (routeTour.statements, nil on such a tour); nil keeps that count.
 func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -115,6 +112,7 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
+		podView:                  &fakePodReader{},
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
@@ -129,7 +127,7 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
-	return &routeTour{
+	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
@@ -139,6 +137,10 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		rewriteModel:   stand,
 		statements:     statements,
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
+		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
+	}
+	return tour
 }
 
 type stampedCIStamps struct{}

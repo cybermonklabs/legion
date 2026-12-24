@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// PassReport is one committed admission pass: the pass a fact's Apply or a listing ran.
-// It is also the bound of a pass whose commit's outcome the store
-// could not say, which an owed pass that took the fact lock after it reports (bounded): Ended is
-// then the latest that pass can have committed, and Paid is 0.
 type PassReport struct {
 	Fact  string
 	Owed  bool
@@ -25,35 +21,17 @@ type PassReport struct {
 	Paid  uint64
 }
 
-// OwedPassTimer is the daemon's one timer for the owed pass (internal/daemon's
-// wakeForOwedPasses), as admission tells it what the pass rule owes and which passes ran
-// (UseOwedPassTimer). It is told outside any transaction and never while admission's mutex is
-// held: Owe once a fact, a catch-up release or a tree cleanup's confirmation
-// (TreeCleanupConfirmed) that owes a pass has taken effect, with the owed count after it, and
-// Passed once any pass has committed, or once an owed pass has bounded the end of a pass whose
-// commit's outcome the store could not say (bounded). A fact's commit tells it before the next
-// fact can take the pool's fact gate (intake.OnCommitBeforeNextFact), which holds the gate while
-// it runs, so neither may wait on anything.
 type OwedPassTimer interface {
 	Owe(owed uint64)
 	Passed(report PassReport)
 }
 
-// UseOwedPassTimer registers timer, which admission tells of every owe and every committed pass.
-// It is a setter for the reason UseExperiments is: an admission a test builds with none registered
-// tells nothing.
 func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.owedTimer = timer
 }
 
-// OwedPasses reads the owed count, the count paid, and the last committed pass (the zero report
-// before the first), or the bound of a pass whose commit's outcome the store could not say
-// (bounded): a pass is owed while owed is above paid. No production code reads it, since the
-// daemon's timer is told of each change as it happens (UseOwedPassTimer): the tests of admit, api
-// and daemon read it to settle the passes owed, and daemon's to start a fixture's timer over an
-// admission that already owes.
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

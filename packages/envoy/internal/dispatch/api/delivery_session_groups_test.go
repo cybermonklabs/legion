@@ -163,9 +163,6 @@ func TestCreateSessionGroupRefusesBadInput(t *testing.T) {
 	}
 }
 
-// A member the route does not declare, as a newer build's page may send while a release rolls out,
-// is ignored: the group is created from the members the route declares, and nothing keeps the
-// other one.
 func TestCreateSessionGroupIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -221,8 +218,6 @@ func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
 	expectRefusal(t, "a second Alpha", response, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "Alpha")
 }
 
-// TestAGroupMayTakeATitleItHoldsWhole: a group may carry a session title as its name when it holds
-// every session with that title, the usual case for an agent that restarted under the same title.
 func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -233,8 +228,6 @@ func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
 	}
 }
 
-// TestAGroupNameRefusesATitleOutsideIt: a name another session holds as its title, outside the
-// group, is refused naming that session, on a create, a rename and a removal alike.
 func TestAGroupNameRefusesATitleOutsideIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -291,15 +284,6 @@ func TestPatchRenamesAddsRemoves(t *testing.T) {
 	expectRefusal(t, "removing every session", emptied, http.StatusBadRequest, "SESSION_GROUP_INPUT")
 }
 
-// TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead: a live Delivery view hears of a
-// session group's write only through its change row, so a PATCH that moves what the read answers
-// for the group writes one, and a PATCH that writes none leaves the group as the read answered it.
-// Three edits change nothing and each answers the group with the same updated_at and logs no
-// session_group change: the group's own name sent again, a session it holds sent for addition and
-// one it does not hold sent for removal. The trigger skips an update that differs only in
-// updated_at, so a PATCH that moved updated_at and nothing else would log no change row, and the
-// view would keep the old updated_at, which the read answers, until some later write's delta. A
-// rename moves updated_at and logs exactly one change.
 func TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -376,10 +360,6 @@ func TestDeleteSessionGroup(t *testing.T) {
 	createSessionGroup(t, handler, "Crew again", "s1", "s2")
 }
 
-// A group deleted between the route's read of it and its own delete is the condition a missing
-// group is (decision 11): /api/v2 answers it 404 SESSION_GROUP_NOT_FOUND, as it answers a group
-// nothing holds, and /api/v1 the 404 NOT_FOUND it has always answered. A trigger that keeps every
-// group row from its delete stands in for the delete that lands between the two.
 func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

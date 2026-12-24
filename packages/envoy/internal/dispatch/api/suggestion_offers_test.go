@@ -35,7 +35,6 @@ type offerRow struct {
 	Swept             bool
 }
 
-// String prints the row as the table holds it, so what a case logs is the record itself.
 func (row offerRow) String() string {
 	return fmt.Sprintf("write_suggestions{id=%s created_at=%s source_kind=%s source_issue_key=%s "+
 		"source_artifact_id=%s source_ask_id=%s actor=%s/%s role=%s rank=%d suggested_kind=%s "+
@@ -148,9 +147,6 @@ func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymo
 	return crossAdvice(t, "the ask create", response), decodeBody[model.Ask](t, response).ID
 }
 
-// An ask create on an issue records every answered question of another project it offered: one
-// row of the role other_project per item, ranked in the order the items stand, each naming the
-// ask it offers and the issue that holds it, beside the related rows of the same check.
 func TestSuggestionOffersOfAnAskCreateAreRankedRowsOfTheirOwnRole(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XREC", "XRECO", 2)
@@ -185,8 +181,6 @@ func TestSuggestionOffersOfAnAskCreateAreRankedRowsOfTheirOwnRole(t *testing.T) 
 		askID, fixture.offered, rows[0], rows[1], len(related))
 }
 
-// An ask create on a project document records its offers too: the row carries the document in
-// place of an issue, which is the owner such an ask has.
 func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XDOC", "XDOCO", 1)
@@ -209,9 +203,6 @@ func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 		askID, document, fixture.offered[0], rows[0])
 }
 
-// A new ask block offers the answered question of the other project and records no row of
-// it: the table keys a row of the role by the ask it was offered on, and such a check holds the
-// document block's own id and no ask id (persistSuggestions).
 func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XBLOCK", "XBLOCKO", 1)
@@ -239,10 +230,6 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 		"each of them an ask create's", fixture.offered[0], len(after))
 }
 
-// The outcome sweep advances a row of the new role as it advances every other: it reads no role
-// (RunSuggestionOutcomeSweep). With no later activity the row is marked swept and reads ignored,
-// which is also the column's default, so the swept mark is what says the sweep reached it. The
-// records route then counts the write that offered it.
 func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
@@ -275,8 +262,6 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 		recorded[0], swept[0], stamp(from), stamp(to), body)
 }
 
-// A later write of the same actor that cites the offered ask from the source issue marks the row
-// acted_on, the rule every other role is judged by (suggestionActedOnByCitation).
 func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XCITE", "XCITEO", 1)
@@ -384,9 +369,6 @@ func reportHours() (start time.Time, hour func(int) time.Time) {
 
 func reportStamp(at time.Time) string { return at.Format(time.RFC3339) }
 
-// The records route counts the writes that offered an answered question of another project, not
-// the questions they offered, over the window its other counts read: from inclusive, to
-// exclusive.
 func TestRelatedChecksReportCountsTheOffersInsideItsWindow(t *testing.T) {
 	t.Parallel()
 	fixture := seedOfferReportSources(t, "ROFF", "ROFFB")
@@ -416,8 +398,6 @@ func TestRelatedChecksReportCountsTheOffersInsideItsWindow(t *testing.T) {
 	}
 }
 
-// The project filter reads the project of the row's own source: the issue for a row that names
-// one, the project document for a row that names one instead.
 func TestRelatedChecksReportCountsTheOffersOfOneProject(t *testing.T) {
 	t.Parallel()
 	fixture := seedOfferReportSources(t, "RPROJ", "RPROJB")
@@ -439,8 +419,6 @@ func TestRelatedChecksReportCountsTheOffersOfOneProject(t *testing.T) {
 		"so the filter read the project through each owner in turn", fixture.issue, fixture.document)
 }
 
-// Only an ask create records a row of the role, so the count is zero under every other source
-// kind, though the same window holds three such writes under the kind ask.
 func TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone(t *testing.T) {
 	t.Parallel()
 	fixture := seedOfferReportSources(t, "RKIND", "RKINDB")

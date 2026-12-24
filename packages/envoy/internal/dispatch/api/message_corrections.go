@@ -1,14 +1,3 @@
-// message_corrections.go is PATCH and DELETE /api/v1/messages/{id} and PATCH and DELETE
-// /api/v2/messages/{id}: the author of an issue message replaces its body, or withdraws it, each
-// version's route running the one work (editMessageAs, deleteMessageAs). They are the message
-// twins of editComment (comment_actions.go) and deleteComment (comment_delete.go), with what a
-// message does not have left out: it carries no anchor and so no document margin mark, no
-// suggestion and no fallback copy, and its pending sends are rows of message_deliveries.
-//
-// Each runs in the two phases the message create does (createStoredMessage): a read phase that
-// takes the issue's owner lock and reads and plans everything the write decides on, holding no
-// transaction id, and one batch that sends every write and is committed (store.RunWrite). A
-// message does no document work, so neither joins a document ledger.
 package api
 
 import (

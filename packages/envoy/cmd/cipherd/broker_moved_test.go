@@ -18,48 +18,15 @@ import (
 )
 
 const (
-	// brokerMovedSession is the session name this test moves from broker A to broker B. Its
-	// principal is the pinned fleet's Google account, the same on both brokers, since the
-	// database they share is what holds the name and the enrollments that carry it.
 	brokerMovedSession = "broker-moved-pending"
-	// brokerMovedMessage is the INFO line a broker writes for each pending request it ends because
-	// the request's record is signed for another broker address. It is the broker's own words,
-	// written out rather than read from requests.RequestEndedBrokerMovedMessage: this test reads
-	// the binary's log as an operator does, by its text, so a change of that text is a change this
-	// test sees, and the file runs unchanged against a broker built before that constant existed,
-	// which is how its negative control runs.
 	brokerMovedMessage = "broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it"
-	// movedRecordSkew is how far a record's request object may be issued from the moment its
-	// record was written, when this test verifies the object against the record's own creation
-	// time. The object is signed just before it is sent, so seconds would do; minutes leave room
-	// for the clocks of the test and of the database server to differ.
-	movedRecordSkew = 5 * time.Minute
+	movedRecordSkew    = 5 * time.Minute
 )
 
-// brokerMovedPhrases are what the ended request's decision_detail must say: why nobody decided
-// it. Each is a phrase of requests.BrokerMovedDetail, read with strings.Contains, so the
-// sentence around them may be reworded without this test failing.
 var brokerMovedPhrases = []string{"broker moved", "another broker address"}
 
-// brokerMovedLogKeys are every field the end's line carries: the three every line of the binary
-// has (logging.NewCloudHandler) and the four ids the line names. The line names ids and nothing
-// else, so no secret value, token or request object can reach it.
 var brokerMovedLogKeys = []string{"enrollment", "message", "new_request", "record_id", "request", "severity", "time"}
 
-// TestAPendingRequestFollowsItsSessionToTheNewBroker is the live measurement of the end. Broker A
-// and broker B share one database and one Google issuer and differ in their address alone. The
-// fleet's machine trades its Google identity at A, enrolls the session, and asks for the secret
-// its fleet's person owns: pending, on a record signed for A's address. The machine then trades
-// again at B under a key of its own, enrolls the same session name there, which adopts the pending
-// request onto B's enrollment, and asks again. B must end the old request (cancelled, decided by
-// the broker, its detail saying the broker moved) and answer a new pending request on a record
-// signed for B's address, log the end once with the four ids, and coalesce the session's next ask
-// onto the new request without logging the end again. A, which ended nothing, logs nothing of it.
-//
-// At a broker without the end, the ask on B is coalesced onto the old request or refused
-// REQUEST_PENDING naming it, which is where this test then fails.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -172,8 +139,6 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 	}
 }
 
-// movedAsk is the part of the broker's answer to POST /v1/requests this test reads. podBroker's
-// requestReply carries no request id, and the id is what tells the new request from the old one.
 type movedAsk struct {
 	RequestID string  `json:"request_id"`
 	State     string  `json:"state"`
@@ -182,10 +147,6 @@ type movedAsk struct {
 	Coalesced bool    `json:"coalesced"`
 }
 
-// requirePendingAsk has p ask the broker rig drives for secret and answers the request it was
-// given, failing unless the broker answered 200 with a pending request on a record and no grant.
-// The failure quotes the broker's own answer, so a 409 REQUEST_PENDING reads as one, and proves,
-// the sentence the step makes.
 func requirePendingAsk(rig carryRig, p pod, secret, proves string) movedAsk {
 	rig.t.Helper()
 	pods := rig.pods()
@@ -203,9 +164,6 @@ func requirePendingAsk(rig carryRig, p pod, secret, proves string) movedAsk {
 	return asked
 }
 
-// requestRow is one requests row as the test's own handle reads it: what was decided, by whom,
-// why, which enrollment it hangs off, and its record. A column that is null, as decided_by and
-// decision_detail are while a request is pending, reads as "".
 type requestRow struct {
 	State        string
 	EnrollmentID string
@@ -214,8 +172,6 @@ type requestRow struct {
 	RecordID     string
 }
 
-// readRequestRow reads the request of the id id from the database the two brokers share, which
-// is the one place both brokers' writes to it can be read together.
 func readRequestRow(rig carryRig, id string) requestRow {
 	rig.t.Helper()
 	var row requestRow
@@ -227,10 +183,6 @@ func readRequestRow(rig carryRig, id string) requestRow {
 	return row
 }
 
-// requireSignedFor fails unless the request object inside record recordID's canonical body
-// verifies for audience, which is the broker address it was signed for. The object is verified
-// at the moment the record was written, so its short life is no part of the answer, and in full,
-// signature included, so the audience read is the one the session signed.
 func requireSignedFor(rig carryRig, recordID, audience, proves string) {
 	rig.t.Helper()
 	var body string

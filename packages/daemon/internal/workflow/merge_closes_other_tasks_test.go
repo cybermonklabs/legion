@@ -71,17 +71,6 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// The merge of the pull request of the task that merges queues the close of each other task's open
-// pull request, and Legion closes them itself (closeOtherTaskPullRequests). The close GitHub then
-// reports for each is no close without a merge: the work it holds merged in #42. So neither the
-// close of #45, while #46 is still open, nor the close of #46, the last one, tells the architect
-// anything, and neither queues the read of the task branches that decides a close without a merge.
-// A person's close of #45 before the merge is a close without a merge, and the architect is told as
-// before, in pr-closed-others-open, naming #45 closed and #42 and #46 still open.
-//
-// The fault it catches is the close of a pull request that the merge queued, told to the owner as
-// a close without a merge, and the last one decided as one (its control is the person's close,
-// which a closed handler that told nobody of any close would also leave untold).
 func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
 	t.Parallel()
 

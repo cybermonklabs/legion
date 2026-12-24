@@ -109,11 +109,8 @@ var famLegacyState = &famLegacySeeded{}
 
 var famLegacyStateMu sync.Mutex
 
-// famLegacyFamily is the legacy family's name.
 const famLegacyFamily = "legacy"
 
-// famLegacyReferences is, by harness, the copy of W's seeded database that legacy's B upgrades and
-// reads, taken where ensureUpgradedFromWarning takes it, before H boots on that database.
 var famLegacyReferences sync.Map
 
 func famLegacyKeepReference(h *identifierRefusalsHarness, databaseURL string) {
@@ -127,7 +124,6 @@ func famLegacyReference(h *identifierRefusalsHarness) string {
 }
 
 func init() {
-	// Its deploy write reads its commit from GitHub through the App (POST /api/v1/deploys).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famLegacySeed", App: true, Seed: famLegacySeedOnWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            famLegacyFamily,
@@ -138,11 +134,6 @@ func init() {
 	})
 }
 
-// famLegacyReadImage is every row of the stack's database each legacy read names, whole, by the
-// read's name: each column of each row its query answers, in the query's order, as
-// "<table>[<index>].<column>" with its JSON value, and the migrations the database has applied, so
-// a column the head's migrations add or rewrite is judged by the migration that writes it
-// (r4NotRemovableMigrationEffects).
 func famLegacyReadImage(t *testing.T, stack *identifierRoleStack, st *famLegacySeeded) r4NotRemovableKeyImage {
 	t.Helper()
 	ctx := context.Background()
@@ -368,7 +359,6 @@ func famLegacySeedOnWarning(t *testing.T, w *identifierRoleStack) {
 		resultID:       recOut.Result.ID,
 		resultShot:     resultShot,
 	}
-	// W's rows as W left them, before W stops and H migrates and boots on its database.
 	st.preBootImage = famLegacyReadImage(t, w, st)
 
 	famLegacyStateMu.Lock()
@@ -376,9 +366,6 @@ func famLegacySeedOnWarning(t *testing.T, w *identifierRoleStack) {
 	famLegacyStateMu.Unlock()
 }
 
-// famLegacyRun has H, upgraded on W's seeded database, and in complete mode B, upgraded on its own
-// copy of that database, run the legacy reads, and then judges each build's whole rows of them
-// against W's (famLegacyJudge).
 func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	stack := h.ensureUpgradedFromWarning(t)
 	famLegacyStateMu.Lock()
@@ -415,8 +402,6 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 }
 
-// famLegacyReads has stack, a build upgraded on W's seeded rows, read each legacy row's surfaces,
-// each read held to W's exact bytes.
 func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifierRoleStack, st *famLegacySeeded) {
 	getJSON := func(t *testing.T, path string) httpAnswer {
 		t.Helper()
@@ -429,11 +414,6 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 		return ans
 	}
 
-	// exactRead reads a legacy row by the lone-CR value it stores, whose side tokens are protected
-	// (sendBuiltWitnessed). The enforcement build's answer returns the value at returned, the read's
-	// own members and successor Link, and its headers, the rest of its body and the lines it logged
-	// hold no token of it (identifierLeakScan); B is the unprotected baseline, whose returned
-	// headers must be the head's byte for byte.
 	exactRead := func(t *testing.T, caseID, path string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) httpAnswer {
 		t.Helper()
 		req := identifierBuiltRequest{
@@ -554,9 +534,6 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 				t.Fatalf("artifact name must preserve exact CR distinct from LF spelling")
 			}
 
-			// The access line writes this read's path, the by-name value's LF spelling, as it writes
-			// any path, so the stop scan sets that spelling aside on this one request's line alone,
-			// by a User-Agent that names the case and that no other request of the run sends.
 			lfReq := identifierBuiltRequest{
 				Method:     http.MethodGet,
 				Path:       "/api/v1/issues/" + st.docIssue + "/artifacts/" + fieldRowPathEscape(lfName),
@@ -899,16 +876,6 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 	})
 }
 
-// famLegacyJudge judges the whole rows of the legacy reads: w as W left them, b as B left them after
-// upgrading its own copy of W's database and running the reads (nil where the run has no B, as in
-// production mode), and h as the head left them. A place where b and h differ fails: this tree adds
-// no migration to main's, so B applies every migration the head does. A place where w and h differ
-// passes only where b holds h's value there, a migration the head applied and W had not writes it
-// (r4NotRemovablePlace.writtenBy), and an entry of the W-to-B list names the member
-// (identifierWToBListedMembers): it is reported with the entry and each such migration's file, and
-// fails by name otherwise. An entry with a legacy rule for the place's table (Legacy) judges every
-// such place of that table, and a place it refuses fails naming the entry. No message names a
-// stored value.
 func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4NotRemovableKeyImage, migration func(version int64) (r4NotRemovableMigration, error)) (effects, failures []string) {
 	var applied []r4NotRemovableMigration
 	for _, version := range h.versions {
@@ -1060,9 +1027,6 @@ func TestLegacyJudgeHoldsBsRowsToHs(t *testing.T) {
 	}
 }
 
-// famLegacyCheckDefaultWindow holds a timeline read that named no window to its witness, the one
-// bracket of the request that generated both of its clock samples, and to its producer's exact
-// window derivations.
 func famLegacyCheckDefaultWindow(t *testing.T, body []byte, clocks map[string]identifierClockValue) {
 	t.Helper()
 	root, err := decodeStrictJSON(body)

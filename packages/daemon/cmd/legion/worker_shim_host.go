@@ -648,8 +648,6 @@ type theDaemonsOwn struct {
 	broken  error
 }
 
-// Lock and Unlock take and let go of the repository's store lock, which the daemon holds for
-// every act on one repository's shared clone.
 func (d *theDaemonsOwn) Lock() { d.takeOrBreak(paneuser.LineLock) }
 
 func (d *theDaemonsOwn) Unlock() { d.takeOrBreak(paneuser.LineUnlock) }

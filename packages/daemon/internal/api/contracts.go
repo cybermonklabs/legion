@@ -11,11 +11,6 @@ import (
 	"sync/atomic"
 )
 
-// LastNumberedContract is L, the last contract numbered by hand: the greatest numbered entry of
-// version.go, and the greatest number of
-// `packages/contracts/fixtures/daemon-api/released-contracts.json` (TestReleasedContractsGolden).
-// It never moves. Each number at or below it names the numbered entry version.go gives it, or no
-// entry, for good; each number above it is a new entry's, which every build gives it again.
 const LastNumberedContract = 275
 
 var contractOrder string
@@ -94,8 +89,6 @@ type contractRegistry struct {
 	acceptedByName   []AcceptedField
 }
 
-// NumberedEntry is one entry as this build numbers it: its id, its number and its slug, one line
-// of `legion version --contracts`.
 type NumberedEntry struct {
 	ID     int
 	Number int
@@ -346,33 +339,37 @@ func registry() *contractRegistry {
 	return built
 }
 
-// ContractRegistryError is why this build's registry cannot be built, and nil where it can: a
-// stamp that does not name exactly the entries this build registers, naming each difference, or
-// two entries of one id, naming both. `legion` reads it before it runs any command, and refuses
-// to run a build it is set for.
 func ContractRegistryError() error {
 	buildRegistry()
 	return registryError
 }
 
-// DaemonAPIVersion is the contract this daemon speaks with the Legion plugin, over the surfaces
-// version.go's header names: L plus the number of entries this build registers. The installed
-// plugin declares the number it was built against as `legion.daemonApiVersion` in its packed
-// `package.json`, and the boot gate (`internal/daemon/bootgate.go`) refuses to start unless the
-// two are equal.
 func DaemonAPIVersion() int { return registry().version }
 
 func entryNumber(id int) int {
-	built := registry()
-	if number, ofAnEntry := built.numbers[id]; ofAnEntry {
+	if number, known := ContractNumber(id); known {
 		return number
 	}
-	return built.version + 1
+	return DaemonAPIVersion() + 1
 }
 
-// NumberedEntries is each entry of this build in the build's order, with its number.
+// ContractNumber is the number this build gives the entry whose id is entryID, and false for an
+// id the registry holds no entry for. A task that needs a plugin which speaks an entry's change
+// carries that number as its floor (record.SuperviseRequest.MinPluginContract).
+func ContractNumber(entryID int) (int, bool) {
+	number, found := registry().numbers[entryID]
+	return number, found
+}
+
+// TaskPluginFloor is the plugin contract a phase worker's task needs (workflow.Config.TaskPluginFloor,
+// record.SuperviseRequest.MinPluginContract): the number of the entry that adds the Legion plugin's
+// ask for its agent's task (claimTaskContract, POST /legion/v1/claims/task). The daemon sends no
+// task again because an agent is silent, so a plugin below it would never recover a task its agent
+// missed.
+func TaskPluginFloor() int {
+	return entryNumber(claimTaskContract)
+}
+
 func NumberedEntries() []NumberedEntry { return slices.Clone(registry().entries) }
 
-// ContractOrderStamped says whether this build carries a stamp (contractOrder), which numbers its
-// entries in main's merge order, rather than ranking them by id.
 func ContractOrderStamped() bool { return registry().stamped }

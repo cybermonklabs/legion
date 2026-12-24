@@ -36,8 +36,6 @@ import (
 	"github.com/sjawhar/envoy/cmd/internal/routegraph"
 )
 
-// census is the file's content: B's commit, and by route ("POST /api/v1/issues") each event type its
-// handler reaches with the places that name it.
 type census struct {
 	BaseCommit string                      `json:"base_commit"`
 	Routes     map[string][]routeEventType `json:"routes"`
@@ -111,7 +109,6 @@ func main() {
 	fmt.Fprintf(os.Stderr, "routes %d, event types %d, base %s\n", len(c.Routes), len(eventTypes), c.BaseCommit)
 }
 
-// reached is each function a walk from roots enters, roots first.
 func reached(prog *ssa.Program, roots []*ssa.Function, handlers map[*ssa.Function]bool, moduleTypes []types.Type) []*ssa.Function {
 	seen := map[*ssa.Function]bool{}
 	var order []*ssa.Function
@@ -133,8 +130,6 @@ func reached(prog *ssa.Program, roots []*ssa.Function, handlers map[*ssa.Functio
 	return order
 }
 
-// namedEventTypes is each event type fn's own syntax names, a string literal or a constant, with
-// the places it stands; a closure's syntax is its own function's, so the walk reads it once.
 func namedEventTypes(fn *ssa.Function, infos map[*types.Package]*types.Info, eventTypes map[string]bool, rel func(token.Pos) string) map[string][]string {
 	syntax := fn.Syntax()
 	if syntax == nil || fn.Pkg == nil {
@@ -176,7 +171,6 @@ func namedEventTypes(fn *ssa.Function, infos map[*types.Package]*types.Info, eve
 	return found
 }
 
-// dispatchEventTypes is the strings of contracts.DispatchEventTypes, read from its declaration.
 func dispatchEventTypes(loaded *routegraph.Program) map[string]bool {
 	types := map[string]bool{}
 	for _, pkg := range loaded.Packages {

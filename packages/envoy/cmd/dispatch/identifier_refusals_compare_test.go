@@ -51,13 +51,10 @@ import (
 type identifierComparisonMode string
 
 const (
-	compareWToB identifierComparisonMode = "w-to-b"
-	compareBToH identifierComparisonMode = "b-to-h"
-	compareWToH identifierComparisonMode = "w-to-h"
-	// compareSameStack compares two answers one stack gave, such as a request and its variant.
-	compareSameStack identifierComparisonMode = "same-stack"
-	// compareBOnHDatabase compares B's answer on a database only B migrated with B's answer on the
-	// database it serves beside H, which H migrated (mixed-build): the same build on two schemas.
+	compareWToB         identifierComparisonMode = "w-to-b"
+	compareBToH         identifierComparisonMode = "b-to-h"
+	compareWToH         identifierComparisonMode = "w-to-h"
+	compareSameStack    identifierComparisonMode = "same-stack"
 	compareBOnHDatabase identifierComparisonMode = "b-on-h-database"
 )
 
@@ -82,30 +79,16 @@ func (w identifierTimeWindow) containsHTTPDate(t time.Time) bool {
 	return !t.UTC().Before(startSec) && !t.UTC().After(endSec)
 }
 
-// identifierIDBinder enforces a strict 1-to-1 correspondence between generated
-// IDs created in left and right databases.
 type identifierIDBinder struct {
 	leftToRight map[string]string
 	rightToLeft map[string]string
 	leftSource  map[string]string
 	rightSource map[string]string
-	// keys holds, by kind (a table and its integer key column, "post_body_history.id"), each pair
-	// of that key that row pairing bound (identifierBindRowIdentity). Each table draws such numbers
-	// from a sequence of its own, so one number can name a row of one table on the left and a row
-	// of another table on the right, which the value maps above, one pair per value, cannot hold
-	// at once.
-	keys map[string]*identifierKeyPairs
-	// rows holds, by table, each left row key a rule paired with a right row by the two rows'
-	// contents rather than by their keys (identifierEffectContext.pairPartialChanges), which key
-	// resolution takes before a right row of the left key's own value (resolveR4RightRowKey).
-	rows map[string]map[string]string
-	// holders names, by kind, each member besides the kind's own column that holds an id of that
-	// kind (memberHoldsIDKind): identifierIDKindHolders where nil, as every comparison leaves it. A
-	// test sets a list without one holder to show which rows that holder alone pairs.
-	holders map[string][]string
+	keys        map[string]*identifierKeyPairs
+	rows        map[string]map[string]string
+	holders     map[string][]string
 }
 
-// identifierKeyPairs is one kind's integer key pairs, one to one.
 type identifierKeyPairs struct {
 	leftToRight map[string]string
 	rightToLeft map[string]string
@@ -121,8 +104,6 @@ func newIdentifierIDBinder() *identifierIDBinder {
 	}
 }
 
-// keyFree reports whether left may pair with right as kind's key: no pair of that kind, among the
-// key pairs or among the values a source of that kind bound, holds either number with another.
 func (b *identifierIDBinder) keyFree(kind, left, right string) bool {
 	if r, ok := b.leftToRight[left]; ok && r != right && identifierIDKind(b.leftSource[left]) == kind {
 		return false
@@ -139,8 +120,6 @@ func (b *identifierIDBinder) keyFree(kind, left, right string) bool {
 	return lHeld && rHeld && r == right && l == left || !lHeld && !rHeld
 }
 
-// bindKey records left to right among kind's key pairs, which must be free for it (keyFree), and
-// reports whether the pair is new.
 func (b *identifierIDBinder) bindKey(kind, left, right string) bool {
 	pairs := b.keys[kind]
 	if pairs == nil {
@@ -154,9 +133,6 @@ func (b *identifierIDBinder) bindKey(kind, left, right string) bool {
 	return true
 }
 
-// keyPairFor is the right value of a key pair whose left value is left, an integer under member of
-// a row of table, where member holds an id of the pair's kind (memberHoldsIDKind): the kind's own
-// key column, or a column that references that table's id. It answers the kind too.
 func (b *identifierIDBinder) keyPairFor(table, member, left string) (string, string, bool) {
 	if b == nil || len(b.keys) == 0 || !identifierDecimalInteger(left) {
 		return "", "", false
@@ -169,8 +145,6 @@ func (b *identifierIDBinder) keyPairFor(table, member, left string) (string, str
 	return "", "", false
 }
 
-// keyRightFor reports whether right, an integer under member of a row of table, is the right value
-// of a key pair of a kind member holds (keyPairFor).
 func (b *identifierIDBinder) keyRightFor(table, member, right string) bool {
 	if b == nil || !identifierDecimalInteger(right) {
 		return false
@@ -183,7 +157,6 @@ func (b *identifierIDBinder) keyRightFor(table, member, right string) bool {
 	return false
 }
 
-// keyMatch reports whether kind's key pairs hold left to right.
 func (b *identifierIDBinder) keyMatch(kind, left, right string) bool {
 	if b == nil || b.keys[kind] == nil {
 		return false
@@ -192,8 +165,6 @@ func (b *identifierIDBinder) keyMatch(kind, left, right string) bool {
 	return held && r == right
 }
 
-// pairRow records that the left row of table keyed leftKey pairs with the right row keyed
-// rightKey, whatever right row its own key names (rows).
 func (b *identifierIDBinder) pairRow(table, leftKey, rightKey string) {
 	if b.rows == nil {
 		b.rows = map[string]map[string]string{}
@@ -242,16 +213,10 @@ type identifierTimestampBinding struct {
 	RightExpected   time.Time
 	ImmutableReplay bool
 	Preexisting     bool
-	// Mapped names a value of the closed map of generated clock values
-	// (identifierMappedClockPaths). It binds only through each side's own witness of the
-	// operation that generated it, never through a window, a source column or an exact comparison.
-	Mapped       *identifierMappedClock
-	LeftWitness  *identifierClockWitness
-	RightWitness *identifierClockWitness
-	// Derived binds a value derived by an exact rule from witnessed clock samples
-	// or from bytes of the same capture (identifier_refusals_clock_derived_test.go), in place of
-	// every other binding of its path; permit is the R4 rule of the same path, nil where none.
-	Derived func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult)
+	Mapped          *identifierMappedClock
+	LeftWitness     *identifierClockWitness
+	RightWitness    *identifierClockWitness
+	Derived         func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult)
 }
 
 type identifierBindingRecord struct {
@@ -274,40 +239,18 @@ type identifierObservedAnswer struct {
 	Storage                map[string]string
 	Effects                map[string]int64
 	RequestEffects         *identifierRequestEffectDelta
-	// BuiltCommit is the commit the harness built the answering stack's binary from
-	// (identifierRoleInput.DispatchCommit), which BuildCommit, the stack's /healthz commit, must be.
-	BuiltCommit string
-	// Clocks is each mapped clock value of the answer, by JSON path, with this side's witness of
-	// the operation that generated it.
-	Clocks map[string]identifierClockValue
-	// Exchange is the HTTP exchange the answer came back on, where its observer recorded it, so its
-	// framing can be derived from its own bytes (identifierExchangedGETFraming).
-	Exchange *identifierWitnessedExchange
-	// Sent is the request this side sent for the answer, which the request_digest its keyed write
-	// stored is recomputed from (identifierRequestDigest); nil where the harness kept none.
-	Sent *identifierSentRequest
-	// FactsPasses is, for each Dispatch process serving this answer's database, its /healthz
-	// commit, the commit the harness built it from and the Legion facts consumer's passes its own
-	// log records inside the answer's request-effect window, by which the window's
-	// issue_facts_computed.computed_build binds (identifierFactsPassBuild); nil where the producer
-	// read none, and computed_build then binds to its own stack's build.
-	FactsPasses []identifierFactsProcess
+	BuiltCommit            string
+	Clocks                 map[string]identifierClockValue
+	Exchange               *identifierWitnessedExchange
+	Sent                   *identifierSentRequest
+	FactsPasses            []identifierFactsProcess
 }
 
-// identifierFactsProcess is one process of identifierObservedAnswer.FactsPasses.
 type identifierFactsProcess struct {
 	Commit, Built string
 	Passes        int
 }
 
-// identifierFactsPassBuild is the legion-facts passes the window's passing process records, and
-// nil, where build, a computed_build a window wrote, is the /healthz commit of the one process of
-// processes, the processes serving the window's database, whose own log records one or more Legion
-// facts passes inside the window, no other process records any, and that process's /healthz
-// commit is the commit the harness built it from: a pass records its own process's build
-// (markComputedWhole, legionfacts/consumer.go:1245 at B d00d0711 and H, Deps.Build =
-// processBuild(), cmd/dispatch/startup_late_background.go:48), and of the processes serving one
-// database whichever takes the consumer's lease runs it.
 func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (int, error) {
 	var ran []identifierFactsProcess
 	for _, p := range processes {
@@ -333,12 +276,6 @@ func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (in
 	return 0, fmt.Errorf("%v matches no serving process's /healthz commit", build)
 }
 
-// identifierSentRequest is a request as its side sent it: the method, the route pattern the server
-// mounts it on (an api route's Pattern, with no method), the escaped path without its query, the
-// raw query, the Content-Type header, the body bytes, the Idempotency-Key, whether it carries
-// exactly the recipients preference (wbRecipientPreference), the credential it presented, the tie
-// the verification of the broker token it presented writes (identifierBrokerTies), zero where it
-// presented none, and the personal token its Authorization presented.
 type identifierSentRequest struct {
 	Method, Pattern, Path, RawQuery, ContentType string
 	Body                                         []byte
@@ -349,83 +286,37 @@ type identifierSentRequest struct {
 	Token                                        identifierSentToken
 }
 
-// identifierSentToken is the personal token a request's Authorization presented, as the database of
-// the stack it was sent to holds its row (identifierGateTokenExpiry): Expires is the expiry the
-// limited-token gate names on each answer to the request, empty where the gate resolves no
-// personal token, and Unread is why that row could not be read.
 type identifierSentToken struct{ Expires, Unread string }
 
 type identifierEffectSnapshot struct {
-	Tables          map[string]string                    `json:"tables"`
-	Counts          map[string]int                       `json:"counts"`
-	Probes          map[string]int64                     `json:"probes"`
-	Rows            map[string]identifierSnapshotTable   `json:"-"`
-	StreamName      string                               `json:"-"`
-	StreamSubjectAt func(uint64) (string, error)         `json:"-"`
-	GitHubCalls     []identifierSnapshotGitHubCall       `json:"-"`
-	Calls           map[string][]map[string]any          `json:"-"`
-	StreamMessageAt func(uint64) (map[string]any, error) `json:"-"`
-	// At is when the snapshot began to be read: a before snapshot's At precedes each write the
-	// request makes, and an after snapshot's follows each.
-	At time.Time `json:"-"`
-	// Unlisted is the fingerprint of every table of schema public outside the snapshot's compared
-	// set (Tables), by name, which identifierTableGuard holds unchanged; nil where no database was
-	// read.
-	Unlisted map[string]identifierTableFingerprint `json:"-"`
-	// ReadRows is, by table, the rows of each table the snapshot read outside its compared set for
-	// the W-to-B list's builders (identifierBuiltRequest.ReadTables), read as Rows are: nothing
-	// compares them, and Unlisted holds each such table's fingerprint; nil where it read none.
-	ReadRows map[string]identifierSnapshotTable `json:"-"`
-	// Partitions is, by project key, the meaning vector partition each project of the database maps
-	// to and whether the catalog holds it attached, read after Unlisted (readProjectPartitions), by
-	// which the table guard admits the partition of a window's own new project
-	// (identifierProjectWindowPartition); nil where the database has no table meaning_vectors.
-	Partitions map[string]identifierProjectPartition `json:"-"`
-	// PartitionBounds is, by name, each partition of a partitioned table of schema public, with the
-	// table at the root of its tree and its bound (readIdentifierPartitionBounds): the schema the
-	// guards compare by name, while every row of a partition reads under its root's name
-	// (identifierGuardedTable); nil where the snapshot read no catalog.
-	PartitionBounds map[string]identifierPartitionSchema `json:"-"`
-	// RenderStamps is, by the snapshot key of an artifact_versions row (identifierSnapshotRowKey),
-	// the text of the xmin of the head doc_updates row the row's doc_update_row names, read beside
-	// the row (docs.RenderStampValues), so doc_update_row is held to its own side's head row.
-	RenderStamps map[string]string `json:"-"`
-	// TokenLifetimeEnds is, by the snapshot key of an agent_tokens or agent_read_tokens row, the
-	// database's own created_at + interval '90 days' of the row, the expires_at a mint that names
-	// none gives it, as JSON renders a timestamptz, read beside the row (identifierTokenLifetimeEnd);
-	// nil on a database whose token tables have no expires_at.
-	TokenLifetimeEnds map[string]string `json:"-"`
-	// XactStart and XactEnd are the database's pg_current_snapshot() as the snapshot began and as it
-	// ended to be read: a transaction id or snapshot a request's window wrote lies after its before
-	// snapshot's XactEnd and no later than its after snapshot's XactStart (identifierXactWindow).
-	XactStart, XactEnd string `json:"-"`
-	// FillToken is search_text_versions_fill.token, the keyword fill's cursor row's token, read
-	// beside the search_text_versions_spec rows the snapshot reads, "" where it reads none.
-	FillToken string `json:"-"`
-	// OwnerSeqs is, by owner as identifierEventOwner names it, the last_seq of each owner an events
-	// row the snapshot reads names, where the snapshot reads no rows of the owner's table, read by the
-	// owner's key after the rows (identifierReadOwnerSeqs).
-	OwnerSeqs map[string]int64 `json:"-"`
-	// DecisionBlocks is, by "<artifact_id>/<block_id>" of each decision_keeps row the snapshot reads,
-	// its document's ref_key and issue_key and whether document_blocks holds that block, read after
-	// the rows (identifierReadDecisionBlocks).
-	DecisionBlocks map[string]identifierDecisionBlock `json:"-"`
-	// DocRows is the rows a document compaction writes, read after Unlisted
-	// (readIdentifierDocRows), by which the table guard names a compaction that wrote between two
-	// snapshots (identifierCompactionLandings); nil where none were read.
-	DocRows *identifierDocRows `json:"-"`
-	// Minted is, by token, each mint the stack's GitHub front logged an answer to, read with Calls
-	// (captureIdentifierMintedTokens), which each call carrying an installation token is held to on
-	// its own side (identifierOrderConcurrent); nil where the snapshot read no calls.
-	Minted map[string][]identifierMintedToken `json:"-"`
+	Tables             map[string]string                     `json:"tables"`
+	Counts             map[string]int                        `json:"counts"`
+	Probes             map[string]int64                      `json:"probes"`
+	Rows               map[string]identifierSnapshotTable    `json:"-"`
+	StreamName         string                                `json:"-"`
+	StreamSubjectAt    func(uint64) (string, error)          `json:"-"`
+	GitHubCalls        []identifierSnapshotGitHubCall        `json:"-"`
+	Calls              map[string][]map[string]any           `json:"-"`
+	StreamMessageAt    func(uint64) (map[string]any, error)  `json:"-"`
+	At                 time.Time                             `json:"-"`
+	Unlisted           map[string]identifierTableFingerprint `json:"-"`
+	ReadRows           map[string]identifierSnapshotTable    `json:"-"`
+	Partitions         map[string]identifierProjectPartition `json:"-"`
+	PartitionBounds    map[string]identifierPartitionSchema  `json:"-"`
+	RenderStamps       map[string]string                     `json:"-"`
+	TokenLifetimeEnds  map[string]string                     `json:"-"`
+	XactStart, XactEnd string                                `json:"-"`
+	FillToken          string                                `json:"-"`
+	OwnerSeqs          map[string]int64                      `json:"-"`
+	DecisionBlocks     map[string]identifierDecisionBlock    `json:"-"`
+	DocRows            *identifierDocRows                    `json:"-"`
+	Minted             map[string][]identifierMintedToken    `json:"-"`
 }
 
 type identifierSnapshotTable struct {
 	PrimaryKey []string
 	Rows       map[string]map[string]json.RawMessage
-	// XMin is, by row key, the text of the row's xmin as the snapshot read it: the transaction that
-	// last wrote the row.
-	XMin map[string]string
+	XMin       map[string]string
 }
 
 type identifierSnapshotGitHubCall struct {
@@ -465,9 +356,6 @@ func identifierSnapshotProbeDiffs(before, after identifierEffectSnapshot, allowe
 	return diffs
 }
 
-// identifierSnapshotTableDiffs names each compared table that changed between before and after,
-// but those allowed names, and then each finding of the table guard (identifierTableGuard), which
-// allowed does not lift.
 func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowed map[string]bool) []string {
 	tables := map[string]bool{}
 	for table := range before.Tables {
@@ -559,9 +447,6 @@ func identifierSnapshotRowKey(primaryKey []string, row map[string]json.RawMessag
 	return string(encoded), err
 }
 
-// identifierKeylessRowKey is the key of a row of a table with no primary key: the SHA-256 of the
-// row's decoded columns, the image a request-effect delta keeps, so a comparison recomputes it from
-// that side's own row (identifierEffectContext.keylessKeys).
 func identifierKeylessRowKey(row map[string]any) (string, error) {
 	encoded, err := json.Marshal(row)
 	if err != nil {
@@ -570,8 +455,6 @@ func identifierKeylessRowKey(row map[string]any) (string, error) {
 	return sha256HexString(string(encoded)), nil
 }
 
-// identifierKeylessKey reports whether key is the key of a row of a table with no primary key:
-// sixty-four hex digits, where a keyed row's key names its columns.
 func identifierKeylessKey(key string) bool {
 	return len(key) == 64 && strings.Trim(key, "0123456789abcdef") == ""
 }
@@ -591,16 +474,12 @@ func identifierSnapshotValue(raw json.RawMessage) string {
 			}
 		}
 	}
-	// Identifiers can contain either protected side token even after trimming; hash text as
-	// well as large/structured values so diagnostic failures cannot disclose those tokens.
 	sum := sha256.Sum256(raw)
 	return fmt.Sprintf("sha256=%x bytes=%d", sum, len(raw))
 }
 
 type identifierCompatHeaderCheck func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) (handled bool)
 
-// identifierCompatibilityRule is one rule of an entry of the W-to-B compatibility list
-// (identifierWToBList): each hook it sets permits only the difference its entry names.
 type identifierCompatibilityRule struct {
 	ID                     string
 	Version                string
@@ -612,16 +491,6 @@ type identifierCompatibilityRule struct {
 	UnwrapBody             func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (newLeft, newRight any, done bool, err error)
 }
 
-// identifierWToBListedMember is a member of a stored row that an entry of the W-to-B compatibility
-// list names (identifierWToBListedMembers): the entry's id, the row's table, and the member's path
-// in each image of the row, its column and then each member below it, joined by dots. In a W-to-B
-// or W-to-H comparison row pairing sets such a member aside (rowSignature), so a row B writes as W
-// does but for it pairs with W's and binds its id; each such member that differs is still a
-// difference, which only its entry may judge. A member that is one of the row's key columns pairs
-// rows whose keys differ in it alone (identifierListedKeyRow). Legacy, where set, is the entry's
-// rule for each place of a row of its table that W wrote before a migration of B rewrote it
-// (famLegacyJudge), given the place and both rows by place; where unset, the entry naming the
-// member is all the legacy judgment asks.
 type identifierWToBListedMember struct {
 	Entry, Table, Member string
 	Legacy               func(at string, w, h map[string]string) error
@@ -651,87 +520,43 @@ type expectedRecipientAttempt struct {
 	Attempt   int64
 }
 
-// identifierR4Permission authorizes an exact R4 transformation at a JSON path.
 type identifierR4Permission struct {
 	RuleID string
 	Path   string
 	Check  func(left, right any) error
-	// Member, on a permission at a stored answer's bytes, is the JSON path in the answer of the one
-	// string the permission lets differ: Check gets B's and H's strings there, and the bytes around
-	// it compare as any stored answer's do (compareR4StoredMember).
 	Member string
 }
 
 type identifierComparisonConfig struct {
-	Mode              identifierComparisonMode
-	IDBinder          *identifierIDBinder
-	IDPaths           map[string]string
-	TimestampPaths    map[string]identifierTimestampBinding
-	ImmutablePaths    map[string]bool
-	CompatRules       []identifierCompatibilityRule
-	R4Permissions     []identifierR4Permission
-	DeriveETag        func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
-	IgnoreStorageKeys map[string]bool
-	Effects           identifierEffectConfig
-	// CompatPaths, CompatTakeOuts and CompatErrors are the rest of the W-to-B compatibility list's
-	// output for the case beside its answer rules (CompatRules): the path rules, the take-outs of
-	// its request effects, and the builders' errors, each a difference. WToB, where set in a W-to-B
-	// or W-to-H comparison, is the case the comparison asks the list for, with its answers read
-	// from the comparison (identifierWToBRulesFor); applying the list clears it. LoneCRValues is the
-	// case's identifier values that hold a lone CR: in a W-to-H comparison no list rule lets a
-	// difference through whose value holds one (identifierLoneCRScoped).
-	CompatPaths    []identifierWToBPathRule
-	CompatTakeOuts []identifierWToBTakeOut
-	CompatErrors   []string
-	WToB           *identifierWToBCase
-	LoneCRValues   []string
-	scopedCompat   []scopedCompatRule
-	effect         *identifierEffectContext
-	// r4TablePerms is, by table, the R4 table permissions of the R4 comparison an answer belongs to,
-	// which its request-effect rows take as that comparison's own tables take them.
-	r4TablePerms map[string]map[string]identifierR4Permission
-	// r4EffectCopies is the R4 comparison's effect-call permissions of this answer, which its
-	// request effects' calls take (identifierEffectContext.r4Copies).
-	r4EffectCopies []identifierR4EffectCopy
-	// storedMember is, while a stored answer's bytes are compared under a permission of one of its
-	// members (compareR4StoredMember), the member's name and B's and H's strings there, which the
-	// permission verified.
-	storedMember [3]string
-	// ownAttempts is each write_recipients attempt member the two answers give differently that
-	// each side's own delivery row explains (identifierOwnDeliveryConfig), which a stored copy of
-	// the answer takes as the answer does (identifierEffectContext.ownAttempt, ownAttemptToken).
-	ownAttempts []identifierOwnAttemptValue
-	// EffectPasses is the reconcile pass each side witnessed inside this answer's window, left
-	// first (identifierDerivedConfig), through which every pass time the window's calls and its
-	// rows' images after it print binds as the observed rows bind theirs
-	// (identifierEffectContext.bindPassRow, bindPassCall). EffectPriorPasses is, on each side, the
-	// earlier pass whose writes the rows' images before the window hold, by table, under "" for
-	// every table it does not name; those images' times bind through it.
-	EffectPasses      [2]*identifierReconcilePass
-	EffectPriorPasses [2]map[string]*identifierReconcilePass
-	// RateLimitWaits is, left first, the wait each side's GitHub stand-in named in Retry-After for
-	// every rate limit this answer's window records, which each limit's end binds through on its
-	// side (identifierEffectContext.bindRateLimitUntil); a zero wait binds no end.
-	RateLimitWaits [2]time.Duration
-	// PartialCompletions is each partial pull request row the reconcile pass this answer's window
-	// holds completes at once (identifierPartialRow): each row's GitHub calls compare in their
-	// order, the rows' groups of calls as a set by the repository and number each names
-	// (identifierGroupPartialCompletions), and the delivery_changes rows the completions write by
-	// their content, each pair's seq bound one to one (identifierEffectContext.pairPartialChanges).
+	Mode               identifierComparisonMode
+	IDBinder           *identifierIDBinder
+	IDPaths            map[string]string
+	TimestampPaths     map[string]identifierTimestampBinding
+	ImmutablePaths     map[string]bool
+	CompatRules        []identifierCompatibilityRule
+	R4Permissions      []identifierR4Permission
+	DeriveETag         func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
+	IgnoreStorageKeys  map[string]bool
+	Effects            identifierEffectConfig
+	CompatPaths        []identifierWToBPathRule
+	CompatTakeOuts     []identifierWToBTakeOut
+	CompatErrors       []string
+	WToB               *identifierWToBCase
+	LoneCRValues       []string
+	scopedCompat       []scopedCompatRule
+	effect             *identifierEffectContext
+	r4TablePerms       map[string]map[string]identifierR4Permission
+	r4EffectCopies     []identifierR4EffectCopy
+	storedMember       [3]string
+	ownAttempts        []identifierOwnAttemptValue
+	EffectPasses       [2]*identifierReconcilePass
+	EffectPriorPasses  [2]map[string]*identifierReconcilePass
+	RateLimitWaits     [2]time.Duration
 	PartialCompletions []identifierPartialRow
-	// LevelSuggestions is, left first, the ids each side's case names as the items that the
-	// related-item check of a write in this answer's window ranks level, of which the check offers
-	// the least (identifierEffectContext.bindLevelSuggestion).
-	LevelSuggestions [2][]string
-	// Control marks a comparator control: a corrupted copy the comparison must find different,
-	// which the inventory records apart from the comparisons it counts (recordComparison).
-	Control bool
+	LevelSuggestions   [2][]string
+	Control            bool
 }
 
-// identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
-// request-effect comparison takes it: Stored reads each side's stored value the call's value
-// copies, through the comparison's binder, and Check verifies the case's rule from B's value to
-// H's.
 type identifierR4EffectCopy struct {
 	RuleID string
 	At     r4Location
@@ -739,41 +564,12 @@ type identifierR4EffectCopy struct {
 	Check  func(left, right any) error
 }
 
-// identifierEffectConfig is how a comparison binds the request effects its answers carry
-// (compareIdentifierRequestEffects): the calls whose order the producer does not fix, and the keys
-// each signed credential is verified by.
 type identifierEffectConfig struct {
 	ConcurrentCalls []identifierConcurrentCalls
-	// TokenKeys verifies a JSON Web Token a call carries, by its issuer and key id
-	// (identifierTokenKeyName).
-	TokenKeys map[string]*rsa.PublicKey
-	// S3Secret is the secret access key each stack signs its blob calls with.
-	S3Secret string
+	TokenKeys       map[string]*rsa.PublicKey
+	S3Secret        string
 }
 
-// identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
-// is not part of what it does: each side's run of them is compared as a set. Source cites the code
-// that makes them. Query, where set, is a query member each named call carries. Apart names calls
-// one goroutine makes in order while another makes, in order, the calls of the kinds Beside names,
-// or with BesideRest every call whose escaped path is none of the named calls' paths: the two
-// sequences are compared each in its order, their interleaving is not part of what the producer
-// does, and a call of the log neither names is one the cited code does not make. Sequence, where
-// set, names the Apart goroutine's calls in place of Method and PathPrefix, each by its identity in
-// the one order the cited code sends them: the goroutine's run takes each later one after those
-// before it, once, and after a call of each Shared identity. Shared names calls both goroutines
-// send alike, which no front tells apart: they are taken out of both sequences and compared as a
-// group of their own, by count and content in their order. Pass names the other goroutine's calls
-// on the named paths, which go in its sequence. Mint, where set, is the call that mints the token
-// the log's other calls carry, which either goroutine can send, at most once each
-// (identifierPairMints). Grant, where set, is the read of an installation's grant a mint sends
-// first where its client holds no live grant, which a refused mint of either goroutine makes the
-// other's next mint send: a call of it leaves the log only where its side's own calls explain it
-// (identifierGrantReadOwn), and every other is of neither goroutine. Launched applies the spec only
-// to the calls of a window that launched exactly one process
-// (identifierRequestEffectDelta.Launched); elsewhere the log's calls keep their one order.
-// SameKinds applies the spec only where the two sides' logs hold the same calls by kind and count
-// (identifierSameCallKinds); elsewhere both logs keep their one order, so a call one side lacks is
-// named where it falls rather than the other calls being ordered around the gap.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
@@ -792,19 +588,14 @@ type identifierConcurrentCalls struct {
 	Source     string
 }
 
-// identifierCallKind is a kind of call by its method and the prefix of its escaped path.
 type identifierCallKind struct {
 	Method, PathPrefix string
 }
 
-// identifierCallIdentity is a call by its method, its escaped path, in which a * segment stands for
-// any one segment, and its whole raw query; WQuery, where set, is the raw query W's build sends in
-// Query's place.
 type identifierCallIdentity struct {
 	Method, Path, Query, WQuery string
 }
 
-// at is the identity as role's build sends the call.
 func (c identifierCallIdentity) at(role string) identifierCallIdentity {
 	if role == "W" && c.WQuery != "" {
 		c.Query = c.WQuery
@@ -812,7 +603,6 @@ func (c identifierCallIdentity) at(role string) identifierCallIdentity {
 	return c
 }
 
-// onPath reports whether call's escaped path is the identity's.
 func (c identifierCallIdentity) onPath(call map[string]any) bool {
 	path, _ := call["escaped_path"].(string)
 	want, got := strings.Split(c.Path, "/"), strings.Split(path, "/")
@@ -827,7 +617,6 @@ func (c identifierCallIdentity) onPath(call map[string]any) bool {
 	return true
 }
 
-// matches reports whether call is of the identity: its method, escaped path and raw query.
 func (c identifierCallIdentity) matches(call map[string]any) bool {
 	query, _ := identifierEffectBytes(call["raw_query"])
 	return c.Path != "" && call["method"] == c.Method && c.onPath(call) && string(query) == c.Query
@@ -840,7 +629,6 @@ func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
 		c.Mint == o.Mint && c.Grant == o.Grant && c.Launched == o.Launched && c.SameKinds == o.SameKinds && c.Source == o.Source
 }
 
-// at is the spec with each of its identities as role's build sends it (identifierCallIdentity.at).
 func (c identifierConcurrentCalls) at(role string) identifierConcurrentCalls {
 	for _, identities := range []*[]identifierCallIdentity{&c.Sequence, &c.Shared, &c.Pass} {
 		*identities = slices.Clone(*identities)
@@ -852,32 +640,25 @@ func (c identifierConcurrentCalls) at(role string) identifierConcurrentCalls {
 	return c
 }
 
-// identifierRankIn is the index in identities of the first identity call is of, -1 where it is of
-// none.
 func identifierRankIn(identities []identifierCallIdentity, call map[string]any) int {
 	return slices.IndexFunc(identities, func(identity identifierCallIdentity) bool { return identity.matches(call) })
 }
 
 type identifierComparisonResult struct {
-	Equal           bool                      `json:"equal"`
-	Mode            identifierComparisonMode  `json:"mode"`
-	CompatList      string                    `json:"compat_list,omitempty"`
-	Bindings        []identifierBindingRecord `json:"bindings"`
-	Differences     []string                  `json:"differences"`
-	facts           []identifierDifferenceFact
-	uncomparedAreas []string
-	unexaminedAreas []identifierEffectCaptureFailure
-	// unexaminedDiffered counts the leading unexaminedAreas already made differences
-	// (identifierUnexaminedDifferences).
+	Equal              bool                      `json:"equal"`
+	Mode               identifierComparisonMode  `json:"mode"`
+	CompatList         string                    `json:"compat_list,omitempty"`
+	Bindings           []identifierBindingRecord `json:"bindings"`
+	Differences        []string                  `json:"differences"`
+	facts              []identifierDifferenceFact
+	uncomparedAreas    []string
+	unexaminedAreas    []identifierEffectCaptureFailure
 	unexaminedDiffered int
 	privateEffects     [2]*identifierRequestEffectDelta
 	privateAnswers     identifierAnswerSides
-	// refused marks a comparison its configuration stopped before it compared anything (refuse).
-	refused bool
+	refused            bool
 }
 
-// refuse ends res before it compares anything, for msg, its one difference: every base area is
-// then among its uncompared areas, so its record claims no area it never compared.
 func (res *identifierComparisonResult) refuse(msg string) {
 	res.Differences = append(res.Differences, msg)
 	res.refused, res.Equal = true, false
@@ -889,16 +670,11 @@ func (res *identifierComparisonResult) refuse(msg string) {
 	slices.Sort(res.uncomparedAreas)
 }
 
-// identifierAnswerSides is what a comparison compared, kept for the private answer store
-// (identifierPrivateAnswerStore): each side's role and its answers by name.
 type identifierAnswerSides struct {
 	Roles   [2]string
 	Answers [2]map[string]identifierObservedAnswer
 }
 
-// identifierModeRoles is the two sides each comparison mode compares, left first: two builds, one
-// stack's baseline answer and its variant, or B on its own database and B on the one it shares
-// with H.
 var identifierModeRoles = map[identifierComparisonMode][2]string{
 	compareWToB:         {"W", "B"},
 	compareBToH:         {"B", "H"},
@@ -918,11 +694,6 @@ func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifi
 	return res
 }
 
-// identifierUnexaminedDifferences makes each effect capture of res that failed, recorded as an
-// unexamined area, a difference of its own: an effect nobody examined is no evidence that the two
-// sides agree. A dimension the harness never collects (identifierNotCollected) is no failure, so it
-// stays an uncompared area alone. Each failure becomes a difference once, so the inventory can
-// record the failures it knows of before the caller adds the rest.
 func identifierUnexaminedDifferences(res *identifierComparisonResult) {
 	for _, f := range res.unexaminedAreas[res.unexaminedDiffered:] {
 		if f.Stage == identifierNotCollected {
@@ -949,8 +720,6 @@ func identifierUnexaminedDifferences(res *identifierComparisonResult) {
 	res.unexaminedDiffered = len(res.unexaminedAreas)
 }
 
-// compareIdentifierAnswersUnrecorded is the comparison itself; a nested comparison (a paired GET,
-// an R4 observation's answer) is recorded by the comparison that holds it.
 func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 	defer identifierMarkCompare()()
 	res := identifierComparisonResult{
@@ -965,8 +734,6 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		res.CompatList = wToBCompatibilityListVersion
 	}
 
-	// Neither B-to-H, nor one stack against itself, nor B against itself may accept W-to-B
-	// compatibility-list exclusions.
 	if (cfg.Mode == compareBToH || cfg.Mode == compareSameStack || cfg.Mode == compareBOnHDatabase) && identifierHoldsWToBRules(cfg.CompatRules, cfg.CompatPaths, cfg.CompatTakeOuts, cfg.CompatErrors, cfg.WToB != nil) {
 		res.refuse(fmt.Sprintf("%s comparison forbids w-to-b compatibility rules", cfg.Mode))
 		return res
@@ -1005,7 +772,6 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	bodyDifferences, bodyBindings := len(res.Differences), len(res.Bindings)
 	compareBodies(left, right, cfg, &res)
 	bodyEqual := len(res.Differences) == bodyDifferences
-	// A framing difference is only the bodies' own where those bodies compare equal.
 	framing.get = getsGoverned && bodyEqual
 	framing.written = !getsGoverned && bodyEqual && identifierWB1ExplainedBody(res.Bindings[bodyBindings:])
 	if framing.written {
@@ -1021,8 +787,6 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	return res
 }
 
-// A nil snapshot means the caller did not observe that area. An explicitly supplied empty map
-// observes an empty set, so it can be compared without claiming unobserved effects are absent.
 func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []string {
 	var areas []string
 	if !identifierAnswerHoldsHTTP(left) && !identifierAnswerHoldsHTTP(right) {
@@ -1046,20 +810,12 @@ func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []str
 	return areas
 }
 
-// identifierHTTPAreas are the areas only an HTTP answer holds.
 var identifierHTTPAreas = []string{"status", "headers", "body"}
 
-// identifierAnswerHoldsHTTP reports whether a holds an HTTP answer. net/http's server refuses a
-// status below 100 (checkWriteHeaderCode), so every answer a stack sent has one, and status 0 marks
-// an answer the harness made to carry a request window alone (r4ObserveWindow).
 func identifierAnswerHoldsHTTP(a identifierObservedAnswer) bool {
 	return a.Status != 0
 }
 
-// identifierR4UncomparedAreas is each area the two observations do not both observe. Status,
-// headers and body are compared only where an answer both sides hold is an HTTP answer on either
-// side. An answer's request effects, observed on both sides, compare its rows, probes and calls,
-// and so cover its storage and effects, as identifierAnswerUncomparedAreas counts them.
 func identifierR4UncomparedAreas(left, right r4Observation) []string {
 	missing := map[string]bool{}
 	if left.Tables == nil || right.Tables == nil {
@@ -1122,35 +878,23 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 	})
 }
 
-// identifierTokenExpiresHeader names a personal token's expires_at on each answer to a request it
-// made (tokenExpiresHeader and nameTokenExpiry, api/agent_tokens.go:647 and :655-659 at B d00d0711
-// and H; W names none).
 const identifierTokenExpiresHeader = "Dispatch-Token-Expires"
 
-// identifierTokenExpiry is a fixture token whose row holds an expiry: its name, and the role of
-// the stack that minted it.
 type identifierTokenExpiry struct{ Role, Name string }
 
-// identifierTokenExpiryRegistry holds, by the instant to the microsecond, a timestamptz's
-// resolution, each fixture token whose own row expires then.
 type identifierTokenExpiryRegistry struct {
 	mu        sync.Mutex
 	byInstant map[int64][]identifierTokenExpiry
 }
 
-// identifierTokenExpiries is each fixture token's expiry as its row on the stack that minted it
-// holds it, which each stack notes as it mints (identifierRoleStack.noteTokenExpiry). A build whose
-// token tables hold no expires_at, W, notes none.
 var identifierTokenExpiries = &identifierTokenExpiryRegistry{byInstant: map[int64][]identifierTokenExpiry{}}
 
-// note records that the row of the fixture token name, minted on role's stack, expires at at.
 func (r *identifierTokenExpiryRegistry) note(at time.Time, role, name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.byInstant[at.UnixMicro()] = append(r.byInstant[at.UnixMicro()], identifierTokenExpiry{Role: role, Name: name})
 }
 
-// token is the one fixture token whose row expires at value, an RFC 3339 time.
 func (r *identifierTokenExpiryRegistry) token(value string) (identifierTokenExpiry, error) {
 	at, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
@@ -1171,10 +915,6 @@ func (r *identifierTokenExpiryRegistry) token(value string) (identifierTokenExpi
 	}
 }
 
-// identifierTokenExpiryBinding is the source of a binding of two Dispatch-Token-Expires values,
-// one each, where each is the expiry of the fixture token of one name as its own row holds it
-// (identifierTokenExpiries): each side's process names the expiry of the token its request carried,
-// minted on its own stack, and the two stacks mint the same fixture tokens.
 func identifierTokenExpiryBinding(registry *identifierTokenExpiryRegistry, lVals, rVals []string) (string, error) {
 	if len(lVals) != 1 || len(rVals) != 1 {
 		return "", fmt.Errorf("holds %d and %d values, want one on each side", len(lVals), len(rVals))
@@ -1283,7 +1023,6 @@ func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
 			}
 			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: delta}
 		}
-		// A database whose zone keeps one offset reckons the 90 days as 90 times 24 hours.
 		const lifetime = 90 * 24 * time.Hour
 		lEnd, rEnd := lWin.Start.Add(time.Second+lifetime), rWin.Start.Add(time.Second+lifetime)
 		compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
@@ -1310,16 +1049,8 @@ func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
 	})
 }
 
-// identifierStandInPathSource is the binder source of a GitHub stand-in's own path.
 const identifierStandInPathSource = "github stand-in own path"
 
-// identifierBindStandInPaths binds the own paths of the GitHub stand-ins two stacks gave Dispatch
-// (identifierExternalProbes.GitHubURL): githubtest.Serve draws one random segment for each
-// stand-in (packages/envoy/internal/githubtest/githubtest.go:46-69 at B d00d0711, :47-71 at H)
-// and adds it to the URL Dispatch calls, so text Dispatch stores or answers that names the
-// stand-in's URL carries it, and binds through the pair as an embedded value (identifierEmbeddedBoundIDs).
-// Two URLs with no path, an R4 front's, bind nothing. A URL that does not parse, a path of more than
-// one segment, an own path on one side alone and a pair the binder refuses each fail by name.
 func identifierBindStandInPaths(lURL, rURL string, binder *identifierIDBinder) error {
 	own := func(raw string) (string, error) {
 		u, err := url.Parse(raw)
@@ -1410,17 +1141,11 @@ func TestIdentifierStandInOwnPathsBindAsRunValues(t *testing.T) {
 	}
 }
 
-// identifierOwnPathFinding is a text of an R4 observation, named by where, that holds own, a
-// GitHub stand-in's own path, or that could not be read (err).
 type identifierOwnPathFinding struct {
 	where, own string
 	err        error
 }
 
-// identifierR4OwnPathFindings names each text of obs that holds one of owns, the own paths of the
-// GitHub stand-ins the process has served (githubtest.OwnPaths): each answer whole with its body,
-// its paired GET's body and the body of the request it answered, each table's rows and each log
-// stream's lines. A text that does not encode is a finding of its own.
 func identifierR4OwnPathFindings(obs r4Observation, owns []string) []identifierOwnPathFinding {
 	texts := map[string][]byte{}
 	var out []identifierOwnPathFinding
@@ -1458,12 +1183,6 @@ func identifierR4OwnPathFindings(obs r4Observation, owns []string) []identifierO
 	return out
 }
 
-// identifierR4OwnPathDifferences adds to res a difference for each text of either observation
-// that holds a GitHub stand-in's own path (identifierR4OwnPathFindings). An R4 stack's Dispatch
-// reaches its stand-in only through a front: a prepared stack through its case's one front
-// (r4CaseGitHubFrontOf), a native stack through a front of its own (r4StartGitHubFront), and
-// the front adds the own path only on its hop to the stand-in (r4ServeGitHubFront). So no R4 text
-// names one and the R4 comparison binds none; a text that does fails by name.
 func identifierR4OwnPathDifferences(left, right r4Observation, roles [2]string, owns []string, res *identifierComparisonResult) {
 	for i, obs := range [2]r4Observation{left, right} {
 		for _, found := range identifierR4OwnPathFindings(obs, owns) {
@@ -1644,8 +1363,6 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			continue
 		case "Content-Length":
 			if framing.get || framing.written || framing.head[0] != nil && framing.head[1] != nil {
-				// Each side's Content-Length is bound to what its own bytes, or for a HEAD one of its
-				// own candidates, give it.
 				continue
 			}
 			if lPresent != rPresent {
@@ -1675,9 +1392,6 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			continue
 		case "Content-Encoding":
-			// A GET's encoding, and that of an answer whose body difference WB-1 explains, is derived
-			// from its own bytes, and a HEAD's whose candidates fall on both sides of the compression
-			// threshold is bound with its length.
 			if framing.get || framing.written || framing.head[0] != nil && framing.head[1] != nil && (framing.head[0].encodingVaries() || framing.head[1].encodingVaries()) {
 				continue
 			}
@@ -1748,7 +1462,6 @@ func identifierHeaderFact(path, detail string, lVals []string, lPresent bool, rV
 	}
 }
 
-// identifierOneSidedFact describes a wire check that reads one side alone.
 func identifierOneSidedFact(side, kind, location, detail string, v any) identifierDifferenceFact {
 	fact := identifierDifferenceFact{Kind: kind, Location: location, Detail: side + " " + detail}
 	if side == "left" {
@@ -1798,15 +1511,6 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 	return records, len(records) > 0
 }
 
-// A HEAD has no representation bytes to compare. Its paired GET supplies those bytes; only a
-// declared as_of the HEAD generated for itself may frame it apart from its paired GET
-// (identifierHeadCandidateFramings).
-//
-// Go's net/http (*chunkWriter).writeHeader (net/http/server.go) sets an automatic Content-Length
-// only when w.handlerDone.Load() and bodyAllowedForStatus(w.status) (which (*response).bodyAllowed
-// delegates to), i.e., when the full write fits inside response.w's 2048-byte
-// bufferBeforeChunkingSize; larger responses flush first, omitting Content-Length on HEAD and
-// switching GET to Transfer-Encoding: chunked.
 func observedTransferEncoding(obs identifierObservedAnswer) string {
 	if len(obs.TransferEncoding) > 0 {
 		return strings.Join(obs.TransferEncoding, ",")
@@ -1936,8 +1640,6 @@ func isNoRouteGETBody(body []byte) bool {
 	}
 	code, _ := obj["code"].(string)
 	errMsg, _ := obj["error"].(string)
-	// routes/router.go writeNoRoute emits "no route for " + req.Method + " " + req.URL.Path
-	// with NOT_FOUND (v1) or NO_ROUTE (v2), so HEAD is exactly 1 byte longer than GET.
 	return (code == "NOT_FOUND" || code == "NO_ROUTE") && strings.HasPrefix(errMsg, "no route for GET ")
 }
 
@@ -1948,10 +1650,6 @@ func identifierHeadLengths(head, get identifierObservedAnswer) ([]int, string) {
 	return []int{len(get.Body)}, "exact-paired-get-bytes"
 }
 
-// identifierHeadLengthSource is the source of a HEAD Content-Length difference between two sides
-// whose paired GETs compared equal. Between W and B, or W and H, the list's WB-23 permits it, and
-// only there, since the GETs compared equal under the case's entries; between B and H no entry
-// applies, and the lengths follow from bytes that compared equal under the bindings alone.
 func identifierHeadLengthSource(mode identifierComparisonMode) string {
 	if mode == compareWToB || mode == compareWToH {
 		return "WB-23"
@@ -1959,20 +1657,12 @@ func identifierHeadLengthSource(mode identifierComparisonMode) string {
 	return "paired-get-comparison-and-exact-get-bytes"
 }
 
-// The rules net/http and compressAnswers frame a witnessed answer by, the same at W, B and this
-// head: compressAnswers gzips an answer of at least compressibleMinimum bytes for a caller that
-// accepts gzip, with a pooled gzip.BestSpeed writer, and drops any Content-Length it had
-// (api/response_compression.go); and Go 1.27.3's net/http sends a Content-Length only for an
-// answer whose bytes all fit its 2,048-byte buffer before the handler returns, and chunks a GET's
-// longer answer (net/http/server.go's bufferBeforeChunkingSize and chunkWriter.writeHeader).
 const (
 	identifierFramingServerGo            = "go1.27.3"
 	identifierCompressibleMinimum        = 1024
 	identifierBufferBeforeChunkingLength = 2048
 )
 
-// identifierHeadFraming is how a HEAD frames its answer: its Content-Encoding and its
-// Content-Length, each "" where the server sends none.
 type identifierHeadFraming struct {
 	Encoding string
 	Length   string
@@ -1996,7 +1686,6 @@ func identifierFramingHeadersOf(header http.Header) (identifierHeadFraming, erro
 	return framing, nil
 }
 
-// identifierHeadFramings is the set of framings a HEAD's candidate answers give it.
 type identifierHeadFramings map[identifierHeadFraming]bool
 
 func (framings identifierHeadFramings) encodingVaries() bool {
@@ -2010,12 +1699,6 @@ func (framings identifierHeadFramings) encodingVaries() bool {
 	return false
 }
 
-// identifierHeadCandidateFramings is every framing a declared HEAD's own as_of sample can give it,
-// or nil where its paired GET carries no such sample and the HEAD stays exact. Each instant inside
-// the HEAD's own witness, written by the route's encoder, gives one candidate answer: the paired
-// GET's uncompressed answer with that value as its as_of. A candidate is gzipped where the HEAD's
-// caller accepts gzip (api.AcceptsEncoding) and it is at least compressibleMinimum bytes, and its
-// Content-Length is the length of the bytes the server is given, where they fit net/http's buffer.
 func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg identifierComparisonConfig) (identifierHeadFramings, string, error) {
 	if len(head.HeadVolatileTimestamps) == 0 {
 		return nil, "", nil
@@ -2098,7 +1781,6 @@ func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg ide
 		framings[framing] = true
 	}
 	if !gzipCaller || len(prefix)+slices.Max(widths)+len(suffix) < identifierCompressibleMinimum {
-		// No candidate is compressed, so a candidate's framing depends on its length alone.
 		for _, width := range widths {
 			frame(len(prefix)+width+len(suffix), "")
 		}
@@ -2106,7 +1788,6 @@ func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg ide
 		if runtime.Version() != served {
 			return nil, "", fmt.Errorf("the harness runs %s, so it cannot reproduce the gzip stream of a %s build byte for byte", runtime.Version(), served)
 		}
-		// compressAnswers' writer: gzip.NewWriterLevel at gzip.BestSpeed, reset for each answer.
 		var stream bytes.Buffer
 		writer, err := gzip.NewWriterLevel(&stream, gzip.BestSpeed)
 		if err != nil {
@@ -2146,38 +1827,18 @@ func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg ide
 		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), widths, gzipCaller, served, listed), nil
 }
 
-// identifierDerivedFraming is what the comparison derived of each side's framing on its own, so
-// compareHeaders compares none of those headers across sides: each side's HEAD candidates, whether
-// both sides are GETs whose framing follows their own bytes, and whether both sides' framing
-// follows their own written bytes because WB-1 explained their bodies' difference.
 type identifierDerivedFraming struct {
 	head    [2]identifierHeadFramings
 	get     bool
 	written bool
 }
 
-// identifierGETFraming is how an answer was framed: its Content-Encoding, its Content-Length and
-// its transfer coding, each "" where the server sent none.
 type identifierGETFraming struct {
 	Encoding         string
 	Length           string
 	TransferEncoding string
 }
 
-// identifierFramedRoutes are the GET routes whose answer's framing is derived from its own bytes,
-// each with the handler line that writes its answer at this head. Every one, refusals included
-// (writeError and writeHandlerError, api/server.go:3524-3542 at B and :3539-3557 at H, and
-// api/handler_errors.go:89-121), writes its whole answer once, through WriteJSON's json.Encoder
-// (api/server.go:3498-3508 at B, :3513-3523 at H), and sets no Content-Length of its own. No layer
-// routeHandler puts between it and net/http (api/server.go:1521-1567, and the routeLayers it
-// calls, :1578-1748) flushes or sets one on a GET whose query names no as_of: typedWriter
-// passes each write on (api/response_compression.go:173-181) and compressingWriter compresses it
-// and drops any Content-Length (:109-125); taggingWriter holds a tagged read's JSON whole and
-// writes it once, before the handler net/http called returns (api/conditional_reads.go:142-153,
-// 333-363); the access-log recorder (accesslog/accesslog.go:375-387 at B, :377-389 at H) and
-// /api/v1's successorWriter (api/v1_successor.go:255-258 at B, :258-261 at H) pass each write on.
-// pastAnswer, which a query naming as_of brings in, holds and rewrites the answer
-// (api/as_of_answer.go:165-233), so such a query reaches no framed route.
 var identifierFramedRoutes = map[string]string{
 	"/api/v2/settings/delivery":           "api/settings_delivery.go:23,29 getDeliverySettings",
 	"/api/v1/references":                  "api/references.go:62 getReferences",
@@ -2197,9 +1858,6 @@ var identifierFramedRoutes = map[string]string{
 	"/api/v2/agents/states":               "api/agents.go:232 listAgentStates",
 }
 
-// identifierFramedRoute is the pattern of the framed route (identifierFramedRoutes) a request
-// reaches, or "" where it reaches none: another method, an unlisted path, or a query that names
-// as_of. It returns the route's pattern, never the request's own path or query.
 func identifierFramedRoute(method, target string) string {
 	if method != http.MethodGet {
 		return ""
@@ -2233,14 +1891,6 @@ func identifierFramedRoute(method, target string) string {
 	return ""
 }
 
-// identifierExchangedGETFraming is the framing compressAnswers and net/http give a GET answer of a
-// framed route, derived from that answer's own bytes and the exchange recorded for it, on the
-// answer or on the witness of one of its mapped clock values: Content-Encoding gzip where the
-// caller accepts gzip and the uncompressed answer is at least compressibleMinimum bytes, and a
-// Content-Length of the bytes sent where they fit net/http's buffer, chunked with none above it.
-// governed is false for every other answer, which keeps exact framing: one with no recorded
-// exchange (a live frame's witness records none), of no framed route, or of a status that carries
-// no body.
 func identifierExchangedGETFraming(obs identifierObservedAnswer) (want identifierGETFraming, exchange *identifierWitnessedExchange, governed bool, err error) {
 	if !strings.EqualFold(obs.Method, http.MethodGet) {
 		return want, nil, false, nil
@@ -2276,8 +1926,6 @@ func identifierExchangedGETFraming(obs identifierObservedAnswer) (want identifie
 	return want, exchange, true, nil
 }
 
-// identifierAnswerExchange is the exchange recorded for obs, on the answer or on the witness of one
-// of its mapped clock values, nil where none was.
 func identifierAnswerExchange(obs identifierObservedAnswer) *identifierWitnessedExchange {
 	exchange := obs.Exchange
 	for _, path := range sortedMapKeys(obs.Clocks, nil) {
@@ -2291,21 +1939,12 @@ func identifierAnswerExchange(obs identifierObservedAnswer) *identifierWitnessed
 	return exchange
 }
 
-// identifierWB1ExplainedBody reports whether a WB-1 rule bound the write_recipients member among
-// bindings, which compareBodies recorded: WB-1's positive value contract explained the difference
-// of the two bodies.
 func identifierWB1ExplainedBody(bindings []identifierBindingRecord) bool {
 	return slices.ContainsFunc(bindings, func(b identifierBindingRecord) bool {
 		return b.Path == "$.write_recipients" && b.Kind == "compat" && b.Source == "WB-1"
 	})
 }
 
-// identifierWrittenFraming is the framing WB-23's framing rule gives an answer from its own written
-// bytes: Content-Encoding gzip where its request accepted gzip and it is at least
-// compressibleMinimum bytes, a Content-Length of its bytes where they fit net/http's buffer, and
-// chunked with none above it. Only an exchange records whether the request accepted gzip, since
-// the harness's clients add no Accept-Encoding of their own (DisableCompression). A body WB-1
-// explained decoded as JSON, so its bytes are the uncompressed ones.
 func identifierWrittenFraming(obs identifierObservedAnswer) (identifierGETFraming, error) {
 	var want identifierGETFraming
 	if exchange := identifierAnswerExchange(obs); exchange != nil {
@@ -2324,12 +1963,6 @@ func identifierWrittenFraming(obs identifierObservedAnswer) (identifierGETFramin
 	return want, nil
 }
 
-// verifyWrittenFramings checks each side's framing, of an answer whose body difference a WB-1 rule
-// explained, against the one its own written bytes give it (identifierWrittenFraming). WB-1's
-// Content-Length clause (A002) holds each build's Content-Length present or absent, with its value,
-// as WB-23's framing rule gives it from that build's own answer, so W's object and B's, longer by
-// its write_recipients member, may frame apart: one with its Content-Length, the other past
-// net/http's 2,048-byte buffer and chunked.
 func verifyWrittenFramings(left, right identifierObservedAnswer, res *identifierComparisonResult) {
 	for _, side := range []struct {
 		name string
@@ -2357,8 +1990,6 @@ func verifyWrittenFramings(left, right identifierObservedAnswer, res *identifier
 	}
 }
 
-// verifyExchangedGETFramings checks each side's framing against the one its own bytes give it
-// (identifierExchangedGETFraming), and reports whether both sides are such GETs.
 func verifyExchangedGETFramings(left, right identifierObservedAnswer, res *identifierComparisonResult) bool {
 	governed := 0
 	for _, side := range []struct {
@@ -2389,7 +2020,6 @@ func verifyExchangedGETFramings(left, right identifierObservedAnswer, res *ident
 		}
 		source := fmt.Sprintf("%s GET %s (%s) wire-bytes=%d accept-encoding=%q framing=%q/%q/%q server=%s", side.name, exchange.Route,
 			identifierFramedRoutes[exchange.Route], len(side.obs.Body), exchange.AcceptEncoding, want.Encoding, want.Length, want.TransferEncoding, exchange.GoVersion)
-		// Named so a run's audit shows how close live answers come to the buffer's edge.
 		if distance := len(side.obs.Body) - identifierBufferBeforeChunkingLength; distance >= -30 && distance <= 30 {
 			source += " within-30-bytes-of-2048"
 		}
@@ -2398,11 +2028,6 @@ func verifyExchangedGETFramings(left, right identifierObservedAnswer, res *ident
 	return governed == 2
 }
 
-// identifierWindowWidths is the byte length of every encoding encoder gives an instant at
-// precision inside [start, end]. The producers' encoders drop trailing zeros, and the point with
-// the last of them, so an instant's width is set by the position of its last nonzero fractional
-// digit: for each position it is enough to find the first instant in the window whose last
-// nonzero digit is there.
 func identifierWindowWidths(start, end time.Time, precision time.Duration, encoder identifierClockEncoder) ([]int, error) {
 	var widths []int
 	for step := time.Second; step > 0 && step >= precision; step /= 10 {
@@ -2465,16 +2090,11 @@ func identifierJSONPathValue(value any, path string) (any, bool) {
 	return value, true
 }
 
-// computeBodyETag matches internal/dispatch/api/conditional_reads.go:218-219 (taggingWriter.finish).
 func computeBodyETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// computeListETag matches internal/dispatch/api/list_answers.go:264-268 at W, :171-175 at B and H
-// (server.listETag):
-// prefixBytes is the caller's exact pre-suffix hash input (e.g. commentListETag, issueCommentsV2ETag,
-// artifactCommentsV2ETag, eventFeedETag, eventFeedV2ETag, referencesETag, or writePastListAnswer).
 func computeListETag(prefixBytes []byte, trees bool, parserVersion int, buildCommit string) string {
 	h := sha256.New()
 	_, _ = h.Write(prefixBytes)
@@ -2482,10 +2102,6 @@ func computeListETag(prefixBytes []byte, trees bool, parserVersion int, buildCom
 	return `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 }
 
-// deriveExpectedETags is the ETag each side's answer must carry. A case's DeriveETag computes each
-// side's tag from that side's own bytes, so it applies whether or not the bodies compare equal: a
-// body difference stays reported at the body's own paths. The tag of a body's own bytes is the
-// body's only where the bodies compare equal.
 func deriveExpectedETags(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool) (wantLeft, wantRight, source string) {
 	if cfg.DeriveETag != nil {
 		return cfg.DeriveETag(left, right)
@@ -2588,8 +2204,6 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 			break
 		}
 	}
-	// A rule that fails is a difference and applies nothing: every rule after it still runs, and the
-	// bodies compare as they were before it.
 	if len(left.Body) == 0 && len(right.Body) == 0 {
 		for _, rule := range cfg.CompatRules {
 			if rule.UnwrapBody == nil {
@@ -2615,7 +2229,6 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 		})
 	}
 
-	// An empty 204 body is no JSON text, so a rule that unwraps bodies gets nil for it.
 	decode := func(a identifierObservedAnswer) (any, error) {
 		if len(a.Body) == 0 && a.Status == http.StatusNoContent && hasUnwrap {
 			return nil, nil
@@ -2671,9 +2284,6 @@ func decodeStrictJSON(raw []byte) (any, error) {
 }
 
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
-	// A path rule sees the value as its side holds it, before any binding below reads it: a
-	// Derived binding of a nested JSON text would otherwise judge the text whole and the rule never
-	// run.
 	left, right, done := identifierApplyPathRules(path, left, right, cfg, res)
 	if done {
 		return
@@ -2681,10 +2291,6 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 	compareJSONValuesAfterPathRules(path, left, right, lObs, rObs, cfg, r4ByPath, res)
 }
 
-// identifierApplyPathRules runs each path rule of cfg whose pattern matches path on left and right,
-// in the list's order, each on the one before's output, and reports whether a rule judged the rest
-// of the pair (done). A rule that fails is a difference and leaves the values as they were, so the
-// rules after it, and the comparison after them, still see every other difference.
 func identifierApplyPathRules(path string, left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool) {
 	for i := range cfg.scopedCompat {
 		sc := &cfg.scopedCompat[i]
@@ -2707,10 +2313,7 @@ func identifierApplyPathRules(path string, left, right any, cfg identifierCompar
 	return left, right, false
 }
 
-// compareJSONValuesAfterPathRules is compareJSONValues once the path rules at path ran.
 func compareJSONValuesAfterPathRules(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
-	// A stored answer that is a JSON text takes the nested-JSON binding (nestedJSON) unless a
-	// permission names one of its members, whose comparison binds the rest of it the same way.
 	if perm, ok := r4ByPath[path]; ok && perm.Member != "" {
 		compareR4StoredMember(path, left, right, lObs, rObs, cfg, perm, res)
 		return
@@ -2786,8 +2389,6 @@ func compareJSONValuesAfterPathRules(path string, left, right any, lObs, rObs id
 			res.differ(fmt.Sprintf("%s type mismatch: left=array right=%T", path, right), identifierJSONFact("json-type", path, "type mismatch", left, right))
 			return
 		}
-		// The elements past the shorter array are the length's difference; those both hold still
-		// compare by place.
 		if len(lv) != len(rv) {
 			res.differ(fmt.Sprintf("%s array length mismatch: left=%d right=%d", path, len(lv), len(rv)), identifierJSONFact("json-array-length", path, "array length mismatch", left, right))
 		}
@@ -2811,14 +2412,10 @@ type scopedCompatRule struct {
 	Used *bool
 }
 
-// identifierHoldsWToBRules reports whether a configuration carries any part of the W-to-B list:
-// answer rules, path rules, take-outs, builder errors, or a case to ask the list for (asks).
 func identifierHoldsWToBRules(rules []identifierCompatibilityRule, paths []identifierWToBPathRule, takeOuts []identifierWToBTakeOut, errs []string, asks bool) bool {
 	return len(rules) > 0 || len(paths) > 0 || len(takeOuts) > 0 || len(errs) > 0 || asks
 }
 
-// identifierCompatVersionDiffs names each rule, answer or path, that carries another version than
-// the list's.
 func identifierCompatVersionDiffs(rules []identifierCompatibilityRule, paths []identifierWToBPathRule, res *identifierComparisonResult) {
 	for _, rule := range rules {
 		if rule.Version != wToBCompatibilityListVersion {
@@ -2832,8 +2429,6 @@ func identifierCompatVersionDiffs(rules []identifierCompatibilityRule, paths []i
 	}
 }
 
-// identifierScopedPathRules is paths as the comparison applies them, each with the flag its
-// application sets.
 func identifierScopedPathRules(paths []identifierWToBPathRule) ([]scopedCompatRule, []bool) {
 	used := make([]bool, len(paths))
 	scoped := make([]scopedCompatRule, len(paths))
@@ -2843,10 +2438,6 @@ func identifierScopedPathRules(paths []identifierWToBPathRule) ([]scopedCompatRu
 	return scoped, used
 }
 
-// identifierUnusedPathRules names each path rule whose pattern matched no location the comparison
-// compared: a builder chooses a path rule only where its case holds the location, so an unused one
-// is a clause that did not hold. A nil used is a nested comparison's, whose rules the comparison
-// holding it reports.
 func identifierUnusedPathRules(paths []identifierWToBPathRule, used []bool, res *identifierComparisonResult) {
 	if used == nil {
 		return
@@ -2858,16 +2449,10 @@ func identifierUnusedPathRules(paths []identifierWToBPathRule, used []bool, res 
 	}
 }
 
-// identifierLoneCRScoped reports whether the list's scope rule bounds cfg's comparison: a W-to-H
-// comparison (W-to-P runs as one) of a case whose request carries identifier values holding a lone
-// CR. There no list rule lets through a difference whose value holds one of them; in W-to-B an
-// entry permits B's recorded value, lone CR included.
 func identifierLoneCRScoped(cfg identifierComparisonConfig) bool {
 	return cfg.Mode == compareWToH && len(cfg.LoneCRValues) > 0
 }
 
-// identifierLoneCRHeld reports whether the scope rule bounds cfg's comparison and one of values
-// holds one of the case's lone-CR identifier values.
 func identifierLoneCRHeld(cfg identifierComparisonConfig, values ...any) bool {
 	if !identifierLoneCRScoped(cfg) {
 		return false
@@ -2880,9 +2465,6 @@ func identifierLoneCRHeld(cfg identifierComparisonConfig, values ...any) bool {
 	return false
 }
 
-// identifierLoneCRCount counts the places v holds one of values, in a string, in bytes or in a
-// member name: as written, as a JSON string escapes it (stored bytes, nested JSON texts), and as
-// a URL query or path escapes it (call paths and queries).
 func identifierLoneCRCount(values []string, v any) int {
 	var forms []string
 	for _, value := range values {
@@ -2930,11 +2512,6 @@ func identifierLoneCRCount(values []string, v any) int {
 	return n
 }
 
-// identifierScopedUnwrap runs rule's UnwrapBody on left and right. Where the scope rule bounds the
-// comparison and the unwrap would let a lone-CR identifier value through, by judging the rest of a
-// pair of values that holds one (done) or by removing or changing one, the rule does not apply:
-// the values stay as they were and their difference stays, while every other rule still applies.
-// A rule that fails applies nothing, so it leaves no binding either.
 func identifierScopedUnwrap(rule identifierCompatibilityRule, left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 	if !identifierLoneCRScoped(cfg) {
 		bound := len(res.Bindings)
@@ -3206,8 +2783,6 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 		})
 		return
 	}
-	// A table's own integer key, and a column that names that table's id, takes the pair row
-	// pairing bound for its kind, which the value pairs may not hold (identifierIDBinder.keys).
 	if binder.keyMatch(identifierIDKind(declaredSource), ls, rs) {
 		res.Bindings = append(res.Bindings, identifierBindingRecord{
 			Path: path, Kind: "id-bijection", Source: declaredSource,
@@ -3225,10 +2800,6 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 
 var identifierUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 
-// identifierEmbeddedBoundIDs reports whether right is left with each generated id or key it
-// embeds put for its counterpart, as a ref (dispatch://KEY/ask/<id>), an href or a stream message
-// id (dispatch-<event id>) carries them: every token that differs is a pair the binder holds from
-// a source, and at least one does. It answers the sources of the pairs it used.
 func identifierEmbeddedBoundIDs(left, right string, binder *identifierIDBinder) ([]string, bool) {
 	if binder == nil || left == right {
 		return nil, false
@@ -3251,11 +2822,6 @@ func identifierEmbeddedBoundIDs(left, right string, binder *identifierIDBinder) 
 	return slices.Compact(sources), true
 }
 
-// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores,
-// percent escapes of a byte that is none of those, and single other bytes, so an id is found whole
-// inside a key such as dispatch-657 or A12-1, and inside a path segment that escapes a ref's
-// slashes (dispatch:%2F%2Flens%2F<id>): such an escape bounds a word as the byte it stands for
-// does, while an escape of a word byte (%41) leaves the id after it inside a word.
 func identifierEmbeddedTokens(s string) []string {
 	var tokens []string
 	isWord := func(c byte) bool {
@@ -3364,7 +2930,6 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 	})
 }
 
-// identifierClock is the clock a generated value's producer samples.
 type identifierClock string
 
 const (
@@ -3372,21 +2937,13 @@ const (
 	identifierClockDatabase identifierClock = "database"
 )
 
-// The two sources a witness reading may come from. The harness starts each Dispatch build as its
-// own child on the same kernel, and Go's time.Now reads CLOCK_REALTIME, which no Linux time
-// namespace offsets (time_namespaces(7)), so the harness's time.Now reads the clock the process
-// reads. A database-clock value is read against clock_timestamp() of the same instance.
 const (
 	identifierHarnessClockSource  = "harness time.Now"
 	identifierDatabaseClockSource = "select clock_timestamp()"
 )
 
-// identifierDefaultDeliveryWindow is api/delivery.go's defaultDeliveryWindow.
 const identifierDefaultDeliveryWindow = 7 * 24 * time.Hour
 
-// identifierMappedClock is one value of the closed map (identifierMappedClockPaths): its producer,
-// the clock that producer samples, the precision and encoder of its value, and what the producer
-// adds to its sample before it emits it.
 type identifierMappedClock struct {
 	Clock     identifierClock        `json:"clock"`
 	Producer  string                 `json:"producer"`
@@ -3395,14 +2952,10 @@ type identifierMappedClock struct {
 	Offset    time.Duration          `json:"offset_ns"`
 }
 
-// identifierClockEncoder is how a producer writes its clock value into its answer.
 type identifierClockEncoder string
 
 const (
-	// identifierEncoderJSONTime is encoding/json's time.Time encoding (RFC3339Nano) of a value the
-	// producer holds in UTC: delivery's time.Now().UTC() and the as_of the store scans in UTC.
-	identifierEncoderJSONTime identifierClockEncoder = "encoding/json time.Time in UTC"
-	// identifierEncoderTimestampValue is api/asks.go's timestampValue.
+	identifierEncoderJSONTime       identifierClockEncoder = "encoding/json time.Time in UTC"
 	identifierEncoderTimestampValue identifierClockEncoder = "api/asks.go timestampValue"
 )
 
@@ -3420,16 +2973,11 @@ func (e identifierClockEncoder) encode(at time.Time) (string, error) {
 	return "", fmt.Errorf("unknown clock encoder %q", e)
 }
 
-// identifierClockValue is one side's mapped clock value with that side's witness, nil where the
-// side captured none.
 type identifierClockValue struct {
 	identifierMappedClock
 	Witness *identifierClockWitness `json:"witness"`
 }
 
-// identifierClockReading is one reading of a witness's clock. A harness reading keeps, beside its
-// wall reading, the monotonic reading the same time.Now carried, as time since a fixed start; a
-// database reading keeps clock_timestamp()'s own text and the instance the same statement ran on.
 type identifierClockReading struct {
 	Source   string                      `json:"source"`
 	Wall     time.Time                   `json:"wall"`
@@ -3438,9 +2986,6 @@ type identifierClockReading struct {
 	Instance *identifierDatabaseInstance `json:"instance,omitempty"`
 }
 
-// identifierClockWitness is independent evidence of when one operation generated its clock
-// values: the producer's clock read just before the request was written and just after the whole
-// answer was read, with the alignment record of the Dispatch process that answered.
 type identifierClockWitness struct {
 	Clock       identifierClock              `json:"clock"`
 	Provenance  string                       `json:"provenance"`
@@ -3452,11 +2997,6 @@ type identifierClockWitness struct {
 	Alignment   *identifierProcessAlignment  `json:"-"`
 }
 
-// identifierWitnessedExchange is an HTTP exchange as far as its answer's framing reads it: the
-// framed route the request reached (identifierFramedRoute), "" for any other; the request's
-// Accept-Encoding as the server reads it (the first value, "" where it sent none); the transfer
-// coding net/http's client reports apart from the answer's headers; and the Go release that built
-// the answering process, from its alignment record. It holds no identifier value.
 type identifierWitnessedExchange struct {
 	Route            string   `json:"route"`
 	AcceptEncoding   string   `json:"accept_encoding"`
@@ -3464,9 +3004,6 @@ type identifierWitnessedExchange struct {
 	GoVersion        string   `json:"go_version"`
 }
 
-// identifierProcessAlignment is the record that aligns the harness's clock to one Dispatch
-// process's, names the database the process was given and the Go release that built it, whose
-// net/http frames its answers. It holds no identifier value.
 type identifierProcessAlignment struct {
 	Role                  string                     `json:"role"`
 	BuildCommit           string                     `json:"build_commit"`
@@ -3482,8 +3019,6 @@ type identifierProcessAlignment struct {
 	DatabaseInstance      identifierDatabaseInstance `json:"database_instance"`
 }
 
-// identifierHealthzBracket is one GET /healthz to the process between two harness readings, with
-// the Date net/http wrote on the answer from the process's own time.Now, in whole seconds.
 type identifierHealthzBracket struct {
 	Before        identifierClockReading `json:"before"`
 	After         identifierClockReading `json:"after"`
@@ -3492,14 +3027,12 @@ type identifierHealthzBracket struct {
 	Date          string                 `json:"date"`
 }
 
-// identifierDSNTarget is where a DSN connects. Its host is kept only as a digest.
 type identifierDSNTarget struct {
 	HostSHA256 string `json:"host_sha256"`
 	Port       uint16 `json:"port"`
 	Database   string `json:"database"`
 }
 
-// identifierDatabaseInstance is the PostgreSQL instance and database a connection reached.
 type identifierDatabaseInstance struct {
 	SystemIdentifier string `json:"system_identifier"`
 	ServerAddr       string `json:"server_addr"`
@@ -3508,14 +3041,8 @@ type identifierDatabaseInstance struct {
 	Database         string `json:"database"`
 }
 
-// identifierMappedClockPaths is the closed map of the clock values a request generates that no
-// stored column holds: the process-clock samples of the HTTP delivery reads and
-// database-clock as_of of three reads, by their producers at this head, and the as_of the HEAD
-// form of those three reads generates and sends none of. Any other route, branch or path is not
-// in it, however its value looks.
 func identifierMappedClockPaths(method, target string) map[string]identifierMappedClock {
 	if method == http.MethodHead {
-		// The same mounted handler serves the HEAD, so it reads an as_of of its own.
 		paths := map[string]identifierMappedClock{}
 		for path, clock := range identifierMappedClockPaths(http.MethodGet, target) {
 			if clock.Clock == identifierClockDatabase {
@@ -3540,8 +3067,6 @@ func identifierMappedClockPaths(method, target string) map[string]identifierMapp
 		return identifierMappedClock{Clock: identifierClockDatabase, Producer: producer, Precision: time.Microsecond, Encoder: encoder}
 	}
 	paths := map[string]identifierMappedClock{}
-	// An explicit to, and a from derived from one, stay exact: parseDeliveryWindow emits its own
-	// clock sample only for an absent to.
 	window := func(objects ...string) {
 		if query.Has("to") {
 			return
@@ -3563,7 +3088,6 @@ func identifierMappedClockPaths(method, target string) map[string]identifierMapp
 	case "/api/v1/delivery/pipeline", "/api/v2/delivery/pipeline":
 		paths["$.computed_at"] = process("api/delivery_pipeline.go (*server).getDeliveryPipeline: time.Now().UTC() after its population read", 0)
 	case "/api/v1/me/replies", "/api/v2/me/threads", "/api/v2/asks":
-		// A supplied as_of is refused, and a refusal carries no as_of of its own.
 		if query.Has("as_of") {
 			return nil
 		}
@@ -3579,8 +3103,6 @@ func identifierMappedClockPaths(method, target string) map[string]identifierMapp
 	return paths
 }
 
-// identifierWitnessedClocks is each of mapped's paths with witness, the one bracket of the
-// operation that generated them all.
 func identifierWitnessedClocks(mapped map[string]identifierMappedClock, witness *identifierClockWitness) map[string]identifierClockValue {
 	if len(mapped) == 0 {
 		return nil
@@ -3592,9 +3114,6 @@ func identifierWitnessedClocks(mapped map[string]identifierMappedClock, witness 
 	return clocks
 }
 
-// identifierWitnessedClockConfig is cfg with a witnessed binding at each path either answer names
-// as a mapped clock value, in place of any other binding of that path. A HEAD sends none of the
-// values it generates; identifierHeadLengths binds them through its Content-Length.
 func identifierWitnessedClockConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) identifierComparisonConfig {
 	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) ||
 		len(left.Clocks) == 0 && len(right.Clocks) == 0 {
@@ -3621,8 +3140,6 @@ func identifierWitnessedClockConfig(left, right identifierObservedAnswer, cfg id
 	return cfg
 }
 
-// compareWitnessedClock binds a mapped clock value on each side through that side's own witness;
-// the two values may differ only where both are witnessed.
 func compareWitnessedClock(path, left, right string, bind identifierTimestampBinding, res *identifierComparisonResult) {
 	fail := func(detail string) {
 		res.differ(path+" "+detail, identifierGeneratedFact("witnessed-clock", path, detail, left, right))
@@ -3649,9 +3166,6 @@ func compareWitnessedClock(path, left, right string, bind identifierTimestampBin
 	}
 }
 
-// identifierClockValueError says why raw, one side's mapped clock value, does not bind through w:
-// it must be in its producer's native encoding, and the sample it was generated from must lie in
-// the witness.
 func identifierClockValueError(raw string, mapped identifierMappedClock, w *identifierClockWitness) error {
 	if w == nil {
 		return fmt.Errorf("mapped clock value has no witness")
@@ -3682,8 +3196,6 @@ func identifierClockValueError(raw string, mapped identifierMappedClock, w *iden
 	sample, start, end := at.Add(-mapped.Offset), w.Before.Wall, w.After.Wall
 	interval := "[" + start.Format(time.RFC3339Nano) + ", " + end.Format(time.RFC3339Nano) + "]"
 	if sample.Before(start) {
-		// A value cut to fewer digits than its producer writes lands before the instant it was cut
-		// from, by less than one step of its last digit.
 		if unit := identifierEncodedUnit(raw); unit > mapped.Precision && sample.Add(unit).After(start) {
 			return fmt.Errorf("mapped clock value %s lost precision: written to %s, it falls before its witness %s", raw, unit, interval)
 		}
@@ -3695,8 +3207,6 @@ func identifierClockValueError(raw string, mapped identifierMappedClock, w *iden
 	return nil
 }
 
-// identifierEncodedUnit is the step of the last fractional digit of raw, an RFC3339 time in UTC,
-// or a second where it has none.
 func identifierEncodedUnit(raw string) time.Duration {
 	unit := time.Second
 	if dot := strings.IndexByte(raw, '.'); dot >= 0 {
@@ -3707,7 +3217,6 @@ func identifierEncodedUnit(raw string) time.Duration {
 	return unit
 }
 
-// check says why w witnesses no value its producer read from clock.
 func (w *identifierClockWitness) check(clock identifierClock) error {
 	if w.Clock != clock {
 		return fmt.Errorf("its witness reads the %s clock, not the producer's %s clock", w.Clock, clock)
@@ -3754,9 +3263,6 @@ func (w *identifierClockWitness) check(clock identifierClock) error {
 	return nil
 }
 
-// summary is the witness as a binding audit keeps it: its interval and provenance, both widths and
-// their difference for the harness clock, and for the database clock_timestamp()'s own texts and
-// the instance read beside them.
 func (w *identifierClockWitness) summary() string {
 	wall := w.After.Wall.Sub(w.Before.Wall)
 	text := fmt.Sprintf("%s pid=%d %s [%s, %s] wall_width=%s", w.Clock, w.DispatchPID, w.Provenance,
@@ -3768,9 +3274,6 @@ func (w *identifierClockWitness) summary() string {
 	return text + fmt.Sprintf(" mono_width=%s wall_minus_mono=%s", mono, wall-mono)
 }
 
-// processClockError says why the record aligns no harness reading to its process's clock: the
-// process must be the harness's own child on a named kernel, and each of three /healthz answers
-// must carry a Date inside the harness's bracket of that call, both truncated to seconds.
 func (a *identifierProcessAlignment) processClockError() error {
 	if a.HarnessPID <= 0 || a.DispatchPID <= 0 {
 		return fmt.Errorf("it names no process")
@@ -3804,8 +3307,6 @@ func (a *identifierProcessAlignment) processClockError() error {
 	return nil
 }
 
-// identifierHarnessBracketError says why two harness readings bound no interval. The wall and the
-// monotonic clock are read apart, so their widths differ a little; only their order is held.
 func identifierHarnessBracketError(before, after identifierClockReading) error {
 	for _, reading := range []identifierClockReading{before, after} {
 		if err := identifierReadingSourceError(reading, identifierHarnessClockSource); err != nil {
@@ -3831,10 +3332,6 @@ func identifierReadingSourceError(reading identifierClockReading, want string) e
 	return fmt.Errorf("reading %q is not %s", reading.Source, want)
 }
 
-// identifierDefaultWindowError checks a delivery answer to a read that named neither from nor to
-// against its producer's exact derivations within that one operation, which witness no clock:
-// every window object is the same, from is to less defaultDeliveryWindow, and the later
-// computation sample is no earlier than to.
 func identifierDefaultWindowError(root any, windows []string, computedAt string) error {
 	first, ok := identifierJSONPathValue(root, windows[0])
 	if !ok {
@@ -4135,8 +3632,6 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			witness.Exchange = &identifierWitnessedExchange{AcceptEncoding: acceptEncoding}
 			return witness
 		}
-		// Each HEAD ran just before its paired GET, so its own window is earlier than the GET's and
-		// holds no whole second, tenth or hundredth: its as_of could only have been 24 to 27 bytes.
 		leftHeadFrom, rightHeadFrom := leftDB.Add(-10*time.Millisecond), rightDB.Add(-10*time.Millisecond)
 		leftHeadWitness := func() *identifierClockWitness {
 			return headWitness(leftPID, leftHeadFrom, leftHeadFrom.Add(5*time.Millisecond), "")
@@ -4250,7 +3745,6 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			return identifierHeadFraming{Encoding: "gzip", Length: strconv.Itoa(stream.Len())}
 		}
 		t.Run("content-length-absent-where-a-candidate-passes-2048-bytes", func(t *testing.T) {
-			// Widths 24 and 25 fit net/http's buffer and are sent with a Content-Length; 26 and 27 are not.
 			pad := identifierBufferBeforeChunkingLength - candidateLength(25, 0)
 			left, right := paddedGETs(pad)
 			absentRight := head(right, identifierHeadFraming{}, rightHeadWitness)
@@ -4285,7 +3779,6 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			failsBecause(t, compare(head(left, compressed(stamp(leftAt), pad), refuses), gzipRight), "is no candidate answer's framing")
 		})
 		t.Run("compression-threshold-between-candidates-frees-only-the-encoding-it-splits", func(t *testing.T) {
-			// A 24-byte as_of leaves the candidate at 1,023 bytes, sent as it is; 25 to 27 bytes are compressed.
 			pad := identifierCompressibleMinimum - candidateLength(25, 0)
 			left, right := paddedGETs(pad)
 			leftWitness := headWitness(leftPID, leftHeadFrom, leftHeadFrom.Add(5*time.Millisecond), "gzip")
@@ -4332,8 +3825,6 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				t.Fatalf("want a failure because of %q, got equal=%t: %v", reason, result.Equal, result.Differences)
 			}
 		}
-		// A 26-byte as_of on the left and a 27-byte one on the right put the two answers on either
-		// side of net/http's 2,048-byte buffer.
 		shortRaw, longRaw := stamp(leftDB.Add(2*time.Millisecond+4*time.Microsecond)), stamp(rightDB.Add(time.Millisecond))
 		pad := identifierBufferBeforeChunkingLength - len(padded(shortRaw, 0))
 		leftBody, rightBody := padded(shortRaw, pad), padded(longRaw, pad)
@@ -4413,8 +3904,6 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				}
 				return obs
 			}
-			// One side keeps a short last_error and the other the long corrected value a permission
-			// allows, so only the second passes net/http's buffer.
 			short, long := body(strings.Repeat("b", 700)), body(strings.Repeat("h", 4500))
 			permitted := identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{{
 				RuleID: "control-corrected-last-error", Path: "$.last_error", Check: func(left, right any) error { return nil },
@@ -4581,8 +4070,6 @@ type identifierLeakScanConfig struct {
 	StructuredExceptions []identifierStructuredException
 }
 
-// identifierLeakFinding records a leak using only case/field IDs, layer names,
-// counts and SHA-256 digests so evidence never prints protected values.
 type identifierLeakFinding struct {
 	CaseID        string `json:"case_id"`
 	FieldID       string `json:"field_id"`
@@ -4607,9 +4094,6 @@ func scanIdentifierLeaks(body []byte, header http.Header, logLines []string, cfg
 	return findings
 }
 
-// identifierScannedTokens is every side token pair a layered leak scan (scanIdentifierLeaks) has
-// looked for in this process, which the shared send path's check reads
-// (identifierSharedRig.loneCRSendFindings).
 type identifierScannedTokens struct {
 	mu   sync.Mutex
 	seen map[identifierSideTokenPair]bool
@@ -4639,12 +4123,6 @@ func (s *identifierScannedTokens) all() []identifierSideTokenPair {
 	return slices.Clone(s.list)
 }
 
-// identifierLoneCRPlaces is each place of an answer and of its request's log lines that holds a lone
-// CR, a CR no LF follows, at a layer identifierLoneCRLayer decodes: each key and string of a JSON body
-// by its path, but those exceptions name, which the request may be answered with, or a body that is
-// no JSON whole; each header value; each line. A JSON body's keys and strings are decoded text
-// already. A CRLF or an LF is no finding at any layer, and a place names no value. sent are the
-// values the request sent that hold a literal backslash-r, whose count bounds the layer's exemption.
 func identifierLoneCRPlaces(body []byte, header http.Header, lines []string, exceptions []identifierStructuredException, sent []string) []string {
 	backslashR := 0
 	for _, value := range sent {
@@ -4695,18 +4173,6 @@ func identifierLoneCRPlaces(body []byte, header http.Header, lines []string, exc
 	return places
 }
 
-// identifierLoneCRLayer is the first layer of text that holds a lone CR the exemption does not cover,
-// or "" where none does. It decodes text as scanLayeredString does, to as many layers: percent-decoded,
-// path-unescaped, a JSON or Go quoted string unquoted, whole or each one embedded, and text that is no
-// quoted string read whole as the inside of a JSON string ("json-wrap").
-//
-// The first unquoting of text not decoded already, such as slog's quoting of a line's attribute,
-// decodes a literal backslash-r to two characters and a CR escape to the byte, so it tells them
-// apart: a CR it yields is a finding, as is one that percent-decoding or path-unescaping yields.
-// Every other unquoting reads the two characters a decoding left, or that text holds outside any
-// quoted string, so it cannot tell a literal backslash-r from an escape. Only a CR that such an
-// unquoting yields from a backslash-r is exempt, and only as many in one layer as backslashR, the
-// backslash-r sequences the request itself sent.
 func identifierLoneCRLayer(text string, decoded bool, backslashR int) string {
 	type layer struct {
 		name, text    string
@@ -4749,7 +4215,6 @@ func identifierLoneCRLayer(text string, decoded bool, backslashR int) string {
 	return ""
 }
 
-// identifierLoneCRBytes is how many lone CRs s holds.
 func identifierLoneCRBytes(s string) int {
 	n := 0
 	for i := range len(s) {
@@ -4760,8 +4225,6 @@ func identifierLoneCRBytes(s string) int {
 	return n
 }
 
-// identifierMaskBackslashR is s with each backslash-r escape, a backslash-r no backslash escapes,
-// written \u0001, so that an unquoting of it yields from those sequences no CR.
 func identifierMaskBackslashR(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -4779,8 +4242,6 @@ func identifierMaskBackslashR(s string) string {
 	return b.String()
 }
 
-// unquoteJSONQuoted is s with each JSON string in it, s whole or one embedded, decoded in place, and
-// whether one was.
 func unquoteJSONQuoted(s string) (string, bool) {
 	var b strings.Builder
 	changed := false
@@ -4806,9 +4267,6 @@ func unquoteJSONQuoted(s string) (string, bool) {
 	return b.String(), changed
 }
 
-// unquoteJSONWrapped is s read whole as the inside of a JSON string, each double quote in it a
-// character, so an escape outside any quoted string is decoded too; false where s holds no backslash
-// or does not decode.
 func unquoteJSONWrapped(s string) (string, bool) {
 	if !strings.Contains(s, `\`) {
 		return "", false
@@ -4820,9 +4278,6 @@ func unquoteJSONWrapped(s string) (string, bool) {
 	return out, true
 }
 
-// identifierTargetHoldsLoneCR reports whether a request target holds a lone CR where Dispatch reads
-// one: raw once percent-decoded, or in a query value that is JSON holding one, as an actor query
-// parameter is.
 func identifierTargetHoldsLoneCR(target string) bool {
 	decoded := target
 	if d, ok := percentDecodeAll(target); ok {
@@ -4841,9 +4296,6 @@ func identifierTargetHoldsLoneCR(target string) bool {
 	return false
 }
 
-// identifierBodyHoldsLoneCR reports whether a request body of contentType holds a lone CR where
-// Dispatch reads one: raw anywhere in it, in a string or member name of a JSON body, or in one of a
-// multipart body's parts that is no file and is JSON holding one, as an actor form field is.
 func identifierBodyHoldsLoneCR(contentType, body string) bool {
 	if r4StringHoldsLoneCR(body) {
 		return true
@@ -4866,8 +4318,6 @@ func identifierBodyHoldsLoneCR(contentType, body string) bool {
 	return (contentType == "" || strings.Contains(contentType, "json")) && identifierJSONHoldsLoneCR(body)
 }
 
-// identifierJSONHoldsLoneCR reports whether text is JSON that holds a lone CR in a string or a
-// member name once decoded.
 func identifierJSONHoldsLoneCR(text string) bool {
 	root, err := decodeStrictJSON([]byte(text))
 	if err != nil {
@@ -4975,7 +4425,6 @@ func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
 				continue
 			}
 			t.Logf("%s on a %s: %s", c.name, s.name, strings.Join(got, ", "))
-			// A body member is decoded text already, which no first unquoting reads.
 			if s.name != "body member" && len(places(s, literal)) == 0 {
 				t.Errorf("%s on a %s of a request that sent a backslash-r: reported no lone CR, though a first unquoting yields it", c.name, s.name)
 			}
@@ -5075,8 +4524,6 @@ func scanRefusalBody(body []byte, cfg identifierLeakScanConfig) []identifierLeak
 	var walk func(path string, node any)
 	walk = func(path string, node any) {
 		if ex, ok := exceptions[path]; ok {
-			// Verify the exempt member matches the caller's read snapshot by digest;
-			// a mismatch is reported instead of silently exempted.
 			encoded, _ := json.Marshal(node)
 			var candidateSHA string
 			if s, isStr := node.(string); isStr {
@@ -5119,8 +4566,6 @@ func scanRefusalBody(body []byte, cfg identifierLeakScanConfig) []identifierLeak
 	}
 	walk("$", val)
 
-	// When no structured exceptions exist, also scan the raw wire bytes directly so
-	// double-escaped JSON spellings outside parsed strings cannot hide.
 	if len(exceptions) == 0 {
 		rawFindings := scanLayeredString(string(body), "refusal-body-raw", "$", cfg)
 		findings = appendUniqueLeakFindings(findings, rawFindings)
@@ -5165,8 +4610,6 @@ func scanDispatchLogLines(lines []string, cfg identifierLeakScanConfig) []identi
 	return findings
 }
 
-// scanLayeredString repeatedly decodes raw bytes, percent-encoding, JSON string
-// escapes and Go/slog quoting, matching either side token at every layer.
 func scanLayeredString(input, surface, location string, cfg identifierLeakScanConfig) []identifierLeakFinding {
 	type layerItem struct {
 		name string
@@ -5278,7 +4721,6 @@ func unquoteJSONStringOrEmbedded(s string) (string, bool) {
 	if !strings.Contains(s, `\`) {
 		return "", false
 	}
-	// Replace JSON string escapes inside an already-decoded string (e.g. a JSON body or %q quote).
 	var out string
 	if err := json.Unmarshal([]byte(`"`+strings.ReplaceAll(s, `"`, `\"`)+`"`), &out); err == nil && out != s {
 		return out, true
@@ -5427,7 +4869,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("corrupted recipient value must fail comparison")
 		}
 
-		// An array of another length still compares element by element as far as both reach.
 		longerBody := `{"key":"KAAA-1","write_recipients":{"known":true,"items":[{"kind":"session","id":"sess-corrupted","state":"subscribed"},{"kind":"session","id":"sess-beta","state":"subscribed"}],"event_ids":[101]}}` + "\n"
 		res = compareIdentifierAnswers(makeObs(leftBody, leftTime, nil), makeObs(longerBody, rightTime, nil), identifierComparisonConfig{Mode: compareBToH})
 		at := func(location string) bool {
@@ -5663,25 +5104,21 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("HEAD ETag derived from paired GETs must be audited as derived-etag")
 		}
 
-		// Unexplained paired GET body difference must fail HEAD comparison.
 		if res := compareIdentifierAnswers(leftHead, rightHead, identifierComparisonConfig{Mode: compareBToH}); res.Equal {
 			t.Fatal("HEAD length difference without clean paired GET comparison must fail")
 		}
 
-		// HEAD Content-Length != len(GET body) must fail.
 		badLen := makeHead(rightTime, rightGET, strconv.Itoa(len(rightBody)+1))
 		if res := compareIdentifierAnswers(leftHead, badLen, cfg); res.Equal {
 			t.Fatal("HEAD Content-Length not matching paired GET body length must fail")
 		}
 
-		// HEAD status != paired GET status must fail.
 		badStatus := rightHead
 		badStatus.Status = http.StatusAccepted
 		if res := compareIdentifierAnswers(leftHead, badStatus, cfg); res.Equal {
 			t.Fatal("HEAD status differing from paired GET status must fail")
 		}
 
-		// HEAD carrying non-empty body must still fail even with clean paired GETs.
 		nonEmpty := rightHead
 		nonEmpty.Body = []byte("x")
 		if res := compareIdentifierAnswers(leftHead, nonEmpty, cfg); res.Equal {
@@ -5716,14 +5153,12 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 		cfg := identifierComparisonConfig{Mode: compareBToH}
 
-		// 1. Both HEAD and paired GET carry Content-Length.
 		bothPresentL := makeSide(leftTime, smallBody, true, true, nil)
 		bothPresentR := makeSide(rightTime, smallBody, true, true, nil)
 		if res := compareIdentifierAnswers(bothPresentL, bothPresentR, cfg); !res.Equal {
 			t.Fatalf("HEAD and paired GET both carrying Content-Length must pass: %v", res.Differences)
 		}
 
-		// 2. Both HEAD and paired GET omit Content-Length (chunked large response).
 		bothAbsentL := makeSide(leftTime, largeBody, false, false, []string{"chunked"})
 		bothAbsentR := makeSide(rightTime, largeBody, false, false, []string{"chunked"})
 		absentRes := compareIdentifierAnswers(bothAbsentL, bothAbsentR, cfg)
@@ -5740,7 +5175,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatalf("both-absent HEAD must record head-content-length-absent with GET length and Transfer-Encoding, got bindings=%+v", absentRes.Bindings)
 		}
 
-		// 3. HEAD omits Content-Length while paired GET carries it.
 		headAbsentGetPresent := makeSide(rightTime, smallBody, false, true, nil)
 		if res := compareIdentifierAnswers(bothPresentL, headAbsentGetPresent, cfg); res.Equal {
 			t.Fatal("HEAD omitting Content-Length while paired GET carries it must fail")
@@ -5749,7 +5183,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("both sides having HEAD absent while paired GET carries Content-Length must fail")
 		}
 
-		// 4. HEAD carries Content-Length while paired GET omits it.
 		headPresentGetAbsent := makeSide(rightTime, largeBody, true, false, []string{"chunked"})
 		if res := compareIdentifierAnswers(bothAbsentL, headPresentGetAbsent, cfg); res.Equal {
 			t.Fatal("HEAD carrying Content-Length while paired GET omits it must fail")
@@ -5758,7 +5191,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("both sides having HEAD present while paired GET omits Content-Length must fail")
 		}
 
-		// B-to-H compares presence: one side present vs the other absent must fail.
 		if res := compareIdentifierAnswers(
 			makeSide(leftTime, largeBody, true, true, nil),
 			makeSide(rightTime, largeBody, false, false, []string{"chunked"}),
@@ -5864,14 +5296,12 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("derived ETag must be audited")
 		}
 
-		// Arbitrary well-formed ETag must fail.
 		badRight := makeObs(rightBody, rightTime, nil)
 		badRight.Header.Set("ETag", `"deadbeef"`)
 		if res := compareIdentifierAnswers(left, badRight, cfg); res.Equal {
 			t.Fatal("arbitrary well-formed ETag not matching exact recomputation must fail")
 		}
 
-		// Exact listETag recomputation across different BuildCommits (GET or HEAD) passes only when matching.
 		leftList := makeObs(leftBody, leftTime, nil)
 		rightList := makeObs(rightBody, rightTime, nil)
 		leftList.BuildCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -5891,8 +5321,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("listETag recomputed with wrong build commit must fail")
 		}
 
-		// A case's DeriveETag derives each side's tag from that side's own bytes, so it binds the
-		// header where the bodies differ too, and the body difference stays reported at its own path.
 		ownCfg := cfg
 		ownCfg.DeriveETag = func(l, r identifierObservedAnswer) (string, string, string) {
 			return computeBodyETag(l.Body), computeBodyETag(r.Body), "sha256 of each side's own body"
@@ -5955,7 +5383,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			Tokens: []identifierSideTokenPair{tok},
 		}
 
-		// Control 1: %q-quoted lone-CR slot raw in JSON refusal body.
 		quotedSlot := strconv.Quote(tok.Left + "\r" + tok.Right)
 		refusalBody, err := json.Marshal(map[string]string{
 			"code":  "FOLLOWER_INPUT",
@@ -5968,20 +5395,16 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("scanner must catch a Go-quoted lone-CR slot inside JSON refusal body")
 		}
 
-		// Control 2: %q-quoted lone-CR slot raw in a slog log attribute.
 		logLine := fmt.Sprintf(`time=2026-12-13T17:20:02.000Z level=WARN msg="dispatch: refusal" detail=%s`, strconv.Quote("bad "+quotedSlot))
 		if findings := scanDispatchLogLines([]string{logLine}, cfg); len(findings) == 0 {
 			t.Fatal("scanner must catch a Go-quoted lone-CR slot inside a log attribute")
 		}
 
-		// Control 3: fully percent-encoded successor Link header (every byte of both side tokens encoded).
 		encodedLink := "</api/v2/asks/1/followers/" + percentEncodeEveryByte(tok.Left+"\r"+tok.Right) + `>; rel="successor-version"`
 		if findings := scanRefusalHeaders(http.Header{"Link": {encodedLink}}, cfg); len(findings) == 0 {
 			t.Fatal("scanner must catch a fully percent-encoded successor Link header")
 		}
 
-		// Control 4: named structured-member exception is exempt ONLY at its exact JSON path
-		// when matching caller's read digest.
 		legacyVal := tok.Left + "\r" + tok.Right
 		exceptBody, err := json.Marshal(map[string]any{
 			"code":  "ISSUE_CLAIMED",
@@ -6014,7 +5437,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("structured exception with mismatched caller-read digest must fail")
 		}
 
-		// Evidence summary prints no protected side token.
 		summary := formatLeakFindingsSummary(scanRefusalHeaders(http.Header{"Link": {encodedLink}}, cfg))
 		if strings.Contains(summary, tok.Left) || strings.Contains(summary, tok.Right) {
 			t.Fatalf("leak summary must never print side tokens: %s", summary)
@@ -6437,8 +5859,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			return slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool { return f.Location == location })
 		}
 
-		// A key held twice names no one row, so its rows pair with none, and every other row of its
-		// table still compares.
 		b, h = mkBase()
 		b.Tables["events"] = append(b.Tables["events"], b.Tables["events"][0], r4TableRow{Key: "id=2", Columns: map[string]any{"state": "sent"}})
 		h.Tables["events"] = append(h.Tables["events"], r4TableRow{Key: "id=2", Columns: map[string]any{"state": "failed"}})
@@ -6453,7 +5873,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatal("extra log attribute must fail")
 		}
 
-		// A stream of another length still compares line by line as far as both reach.
 		b, h = mkBase()
 		h.Logs["dispatch"] = []r4LogEntry{
 			{Attrs: map[string]any{"level": "WARN", "route": "/claim", "extra": "1"}, Window: window},
@@ -7148,8 +6567,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			wObs := answer(leftTime, mustBody(map[string]any{"id": wID, "created_at": wCreated, "state": "open"}), nil)
 			bObs := answer(rightTime, mustBody(map[string]any{"id": bID, "created_at": bCreated, "state": "open", "needs": []any{}}), nil)
 			idPaths := map[string]string{"$.id": "issues.id"}
-			// The case's binder, run on W and B, holds B's source value on the right; W's comes from
-			// the source check.
 			tsPaths := map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", RightExpected: rightTime, Preexisting: true}}
 			record := func(t *testing.T, rows map[string]bool) []map[string]any {
 				t.Helper()
@@ -7236,7 +6653,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					t.Fatalf("area metadata must not change the answer verdict: %v", res.Differences)
 				}
 			}
-			// A complete comparison of the same case compares every area its answer comparisons left out.
 			if res := compareR4WToB(full, full, r4ComparisonConfig{}); !res.Equal {
 				t.Fatal(res.Differences)
 			}
@@ -7303,7 +6719,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			stored := answer(leftTime, `{"state":"open"}`+"\n", nil)
 			stored.Storage = map[string]string{"issues": "same-digest"}
 			stored.Effects = map[string]int64{"listener_sends": 0}
-			// An observation leaves nil each part it did not observe.
 			logsOnly := r4Observation{Window: window, Logs: map[string][]r4LogEntry{}}
 			answersOnly := r4Observation{Window: window, Answers: map[string]identifierObservedAnswer{"write": stored}}
 			nothing := r4Observation{Window: window}
@@ -7324,8 +6739,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				name, label string
 				compare     func(t *testing.T, c *identifierInventoryCase)
 			}
-			// run makes each case's comparisons under a test of its own, in order, and reads back the
-			// case records by case, the comparison records, the summary and the directory.
 			run := func(t *testing.T, cases ...inventoryCase) (map[string]map[string]any, []map[string]any, identifierInventorySummary, string) {
 				t.Helper()
 				dir := t.TempDir()
@@ -8161,8 +7574,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			fake := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/private-answers-control/head"}
 			inv.bind(fake, "request")
 			store.bind(fake)
-			// Each body holds a lone CR, a byte that is not UTF-8 and a trailing LF, and each answer
-			// repeats a header name with two values.
 			head := func(side, build string) identifierObservedAnswer {
 				header := func() http.Header {
 					return http.Header{"Content-Type": {"application/json"}, "Vary": {"Accept-Encoding", "Prefer"}}
@@ -8178,8 +7589,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 			}
 			w, b, h := head("w", strings.Repeat("a", 40)), head("b", strings.Repeat("b", 40)), head("h", strings.Repeat("c", 40))
-			// An R4 answer's listener call carries a payload with a lone CR and a byte that is not
-			// UTF-8, which the store keeps beside the answer.
 			callBody := func(side string) []byte { return []byte("{\"payload\":\"a\rb " + side + "\"}\xff\n") }
 			withCalls := func(a identifierObservedAnswer, side string) identifierObservedAnswer {
 				a.RequestEffects = &identifierRequestEffectDelta{
@@ -8195,8 +7604,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			compareIdentifierAnswers(w, h, identifierComparisonConfig{Mode: compareWToH})
 			compareR4WToB(r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"read": wRead}},
 				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"read": bRead}}, r4ComparisonConfig{})
-			// A second B-to-H comparison's answers carry request effects whose rows hold a lone CR;
-			// the store keeps each side's rows, H's among them, as they came.
 			withRows := func(a identifierObservedAnswer, side string) identifierObservedAnswer {
 				a.RequestEffects = &identifierRequestEffectDelta{
 					Tables: map[string][]r4TableRow{"comments": {{Key: "id=c-" + side, Columns: map[string]any{
@@ -8891,8 +8298,6 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 		answer(rWin, 40, notification(41, wake, wakeKey), notification(42, created, "dispatch-3"), notification(43, secret, "dispatch-5")),
 		identifierComparisonConfig{Mode: compareBToH})
 	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &bh)
-	// Both sides publish the same notification of no source's form, so the two calls pair and only
-	// the stream-source facts name it.
 	paired := compareIdentifierAnswersUnrecorded(
 		answer(lWin, 10, notification(11, wake, wakeKey)),
 		answer(rWin, 40, notification(41, wake, wakeKey)),
@@ -8928,8 +8333,6 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 		}
 		recs = append(recs, rec)
 	}
-	// named reports, naming what departs, whether rec names on side the notification of subject and
-	// event at stream sequence seq.
 	named := func(rec identifierDifferenceRecord, side string, subject, event string, seq json.Number) error {
 		n := rec.Right.NATS
 		if side == "left" {
@@ -9004,8 +8407,6 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	if err := bhNamed(withoutBH); err == nil || !strings.Contains(err.Error(), "no B-to-H unpaired notification record") {
 		t.Errorf("a copy that drops the B-to-H record must fail naming it, got %v", err)
 	}
-	// pairedNamed reads the B-to-H record of the notification of no source's form both sides
-	// published, which pairs and so has no unpaired-call record.
 	pairedNamed := func(records []identifierDifferenceRecord) error {
 		for _, rec := range records {
 			if rec.Mode != compareBToH || rec.Comparison != 2 {
@@ -9088,13 +8489,9 @@ type r4Location struct {
 	LogStream  string
 	LogIndex   int
 	Attribute  string
-	// CallLog and CallIndex name an effect-call location's call: the answer's call log and the
-	// left side's index in it. Path is then the member of that call holding a JSON text (a
-	// notification's data.json.payload, a listener call's payload.json.payload), and Member the JSON
-	// path inside that text of the value the permission names.
-	CallLog   string
-	CallIndex int
-	Member    string
+	CallLog    string
+	CallIndex  int
+	Member     string
 }
 
 func r4JSONLocation(answer, path string) r4Location {
@@ -9113,8 +8510,6 @@ func r4LogLocation(stream string, index int, attribute string) r4Location {
 	return r4Location{Kind: r4LocLogAttribute, LogStream: stream, LogIndex: index, Attribute: attribute}
 }
 
-// r4EffectCallLocation is the value at member, a JSON path such as "$.payload.error", inside the
-// JSON text at path of the index'th call of answer's call log (index on the left side).
 func r4EffectCallLocation(answer, log string, index int, path, member string) r4Location {
 	return r4Location{Kind: r4LocEffectCall, Answer: answer, CallLog: log, CallIndex: index, Path: path, Member: member}
 }
@@ -9128,7 +8523,6 @@ func (l r4Location) canonicalPath() string {
 	case r4LocTableColumn:
 		path := fmt.Sprintf("table:%s[%s].%s", l.Table, l.PrimaryKey, l.Column)
 		if l.Answer != "" {
-			// A table location that names an answer is a row of that answer's window alone.
 			return "answer:" + l.Answer + ":" + path
 		}
 		return path
@@ -9141,8 +8535,6 @@ func (l r4Location) canonicalPath() string {
 	}
 }
 
-// identifierEffectCallPath is the path a request-effect comparison names a member of a call at:
-// effect:<log>-calls[<index>].<member>.
 func identifierEffectCallPath(log string, index int, member string) string {
 	return fmt.Sprintf("effect:%s-calls[%d].%s", log, index, member)
 }
@@ -9176,26 +8568,14 @@ type r4Observation struct {
 	Window  identifierTimeWindow
 }
 
-// r4TablePermission is identifierR4Permission at a table-column location (a nested JSONB member
-// such as response.error included), for a stored value that carries several approved component
-// transforms at once: Check receives B and H, both present, and errors unless H is the value the
-// rule computes from B. A location takes one permission, fixed (Permitted) or custom.
 type r4TablePermission struct {
 	RuleID      string
 	Location    r4Location
 	Check       func(left, right any) error
 	AllowAbsent bool
-	// Member, at a stored answer's bytes, names the one string of the answer the permission lets
-	// differ, which Check then receives on both sides (identifierR4Permission.Member).
-	Member string
+	Member      string
 }
 
-// r4EffectCopyPermission lets the value at an effect-call location (r4EffectCallLocation) differ
-// from B to H only as a copy of the stored text at Copies, a table-column location another R4
-// permission of the comparison covers: on each side the call's value must equal that side's stored
-// value, and Check, given B's and H's values, errors unless H's is the value the case's own rule
-// (its kind and slot, or its projection) makes of B's, so the call's value differs exactly as the
-// stored text does (r4EffectCopiesOf).
 type r4EffectCopyPermission struct {
 	RuleID   string
 	Location r4Location
@@ -9212,42 +8592,26 @@ type r4ComparisonConfig struct {
 	LogIDAttrs        map[string]string
 	LogTimestampAttrs map[string]identifierTimestampBinding
 	LogRunScopedAttrs map[string]func(left, right string) error
-	// CompatRules, CompatPaths, CompatTakeOuts, CompatErrors, WToB and LoneCRValues are the W-to-B
-	// list's output for the observation as identifierComparisonConfig holds an answer's: answer
-	// rules every answer takes, path rules and take-outs of the observation's own tables, logs and
-	// probes, builder errors, the case the comparison asks the list for, and the identifier values
-	// holding a lone CR that every answer's case carries.
-	CompatRules      []identifierCompatibilityRule
-	CompatPaths      []identifierWToBPathRule
-	CompatTakeOuts   []identifierWToBTakeOut
-	CompatErrors     []string
-	WToB             *identifierWToBObservationCase
-	LoneCRValues     []string
-	Permitted        []r4PermittedTransform
-	TablePermissions []r4TablePermission
-	EffectCopies     []r4EffectCopyPermission
-	// LogLeftLineFeeds names log attributes by path (log:<stream>[<index>].<attr>) whose left value
-	// every later check of the attribute reads with each lone CR written as LF.
-	LogLeftLineFeeds map[string]bool
-	// DrawFaults are the wake draws r4BindDraws could not bind, each a difference.
-	DrawFaults []r4DrawFault
-	// TableRaces, where set, answers the two observations with each table row a race of their
-	// producers explains taken out, before their tables compare, and records in res each row it
-	// takes and each race it cannot judge.
-	TableRaces func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation)
-	effect     *identifierEffectContext
-	// Control marks a comparator control, as identifierComparisonConfig.Control does.
-	Control bool
+	CompatRules       []identifierCompatibilityRule
+	CompatPaths       []identifierWToBPathRule
+	CompatTakeOuts    []identifierWToBTakeOut
+	CompatErrors      []string
+	WToB              *identifierWToBObservationCase
+	LoneCRValues      []string
+	Permitted         []r4PermittedTransform
+	TablePermissions  []r4TablePermission
+	EffectCopies      []r4EffectCopyPermission
+	LogLeftLineFeeds  map[string]bool
+	DrawFaults        []r4DrawFault
+	TableRaces        func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation)
+	effect            *identifierEffectContext
+	Control           bool
 }
 
-// r4DrawFault is a wake draw that would not bind to the other side's draw of the same report
-// (r4BindDraws): the answer whose window holds it, the envelope member, both values and the
-// binder's reason, such as the left draw already bound to another report's.
 type r4DrawFault struct {
 	Answer, Member, Left, Right, Reason string
 }
 
-// r4Control is cfg as a comparator control's (r4ComparisonConfig.Control).
 func r4Control(cfg r4ComparisonConfig) r4ComparisonConfig {
 	cfg.Control = true
 	return cfg
@@ -9326,9 +8690,6 @@ func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparis
 	}
 }
 
-// logR4GrantReads logs each grant read a comparison took out of a mint race
-// (identifierGrantReadKind), by its side's log and place there, so the run's log names every call
-// a comparison left out.
 func logR4GrantReads(t *testing.T, caseID, comparison string, res identifierComparisonResult) {
 	t.Helper()
 	for _, binding := range res.Bindings {
@@ -9408,11 +8769,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	used := make([]bool, len(cfg.Permitted))
 	answerPerms := map[string][]identifierR4Permission{}
 	tablePerms := map[string]map[string]identifierR4Permission{}
-	// windowPerms is, by answer, the table permissions that hold for that answer's window rows
-	// alone (a table location that names the answer); compareR4Answers adds them to that answer's.
 	windowPerms := map[string]map[string]map[string]identifierR4Permission{}
-	// tablePermsOf is the map a table location's permission goes in, by table and then by the path
-	// of the row column the comparison reads.
 	tablePermsOf := func(loc r4Location) map[string]identifierR4Permission {
 		byTable := tablePerms
 		if loc.Answer != "" {
@@ -9487,7 +8844,6 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		customRegistered[idx] = true
 		i, p := idx, perm
 		column := r4TableLocation(p.Location.Table, p.Location.PrimaryKey, p.Location.Column).canonicalPath()
-		// Null and presence framing match verifyR4Transform, so Check sees only values present on both sides.
 		tablePermsOf(p.Location)[column] = identifierR4Permission{
 			RuleID: p.RuleID,
 			Path:   column,
@@ -9507,8 +8863,6 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 			},
 		}
 	}
-	// An effect-call permission holds only beside the permission that covers the stored text its
-	// value copies, which either list may hold.
 	copyUsed := make([]bool, len(cfg.EffectCopies))
 	copyRegistered := make([]bool, len(cfg.EffectCopies))
 	effectCopies := map[string][]identifierR4EffectCopy{}
@@ -9585,11 +8939,6 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	return res
 }
 
-// compareR4Answers compares each answer of an R4 comparison under the comparison's own answer
-// permissions, and the rows its request effects changed under the comparison's own table
-// permissions, as compareR4Tables takes them for the comparison's tables, with the table
-// permissions that hold for that answer's window rows alone (windowPerms) beside them, and its
-// calls under the effect-call permissions of that answer (effectCopies).
 func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, tablePerms map[string]map[string]identifierR4Permission, windowPerms map[string]map[string]map[string]identifierR4Permission, effectCopies map[string][]identifierR4EffectCopy, res *identifierComparisonResult) {
 	names := sortedMapKeys(left.Answers, right.Answers)
 	for _, name := range names {
@@ -9634,8 +8983,6 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		}
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 		res.liftUnexamined(ansRes, "answer:"+name+":")
-		// The observation's areas do not say which answer compared each, so an answer its
-		// configuration refused leaves every area an answer holds uncompared.
 		if ansRes.refused {
 			for _, area := range []string{"status", "headers", "body", "storage", "effects"} {
 				if !slices.Contains(res.uncomparedAreas, area) {
@@ -9647,8 +8994,6 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 	}
 }
 
-// r4StoredRows is obs's rows of at's table, a table-column location: the rows of the window of the
-// answer at names, or the observation's own rows where it names none.
 func r4StoredRows(obs r4Observation, at r4Location) map[string]r4TableRow {
 	rows := obs.Tables[at.Table]
 	if at.Answer != "" {
@@ -9661,9 +9006,6 @@ func r4StoredRows(obs r4Observation, at r4Location) map[string]r4TableRow {
 	return byKey
 }
 
-// r4StoredCopies is each side's stored value at copies, a table-column location: the column, a
-// JSON path below the row such as after.payload.error, of the row of copies' key (r4StoredRows).
-// The right row is the one the left row pairs with through binder, as the comparison pairs it.
 func r4StoredCopies(left, right r4Observation, copies r4Location, binder *identifierIDBinder) (any, any, error) {
 	lByKey, rByKey := r4StoredRows(left, copies), r4StoredRows(right, copies)
 	lRow, ok := lByKey[copies.PrimaryKey]
@@ -9679,25 +9021,14 @@ func r4StoredCopies(left, right r4Observation, copies r4Location, binder *identi
 	return lv, rv, nil
 }
 
-// r4EffectCopyTexts is, by call log, the member of a call that holds the JSON text a notification
-// or a listener call carries: a notification's envelope payload and a listener call's body payload.
 var r4EffectCopyTexts = map[string]string{"nats": "data.json.payload", "listener": "payload.json.payload"}
 
-// r4EffectCopySource is a stored text a case permits H to change, and the rule it changes by: the
-// table-column location of the left side's copy (Stored), which another permission of the case
-// covers, the rule's id, and Transform, the value the rule makes of a B value.
 type r4EffectCopySource struct {
 	RuleID    string
 	Stored    r4Location
 	Transform func(bVal string) (string, error)
 }
 
-// r4EffectCopiesOf is the effect-call permissions (r4EffectCopyPermission) of the calls of answer
-// that carry one of sources' stored texts: each call of a log of r4EffectCopyTexts on the left side
-// whose JSON text holds, at one of members, the left side's stored value, permitted once as a copy
-// of the first source that names it, under that source's rule. On the right side as many calls of
-// each log must hold there the value the source's rule makes of that stored value, or it fails; the
-// comparison then holds each paired call to its own side's stored value.
 func r4EffectCopiesOf(left, right r4Observation, answer string, sources []r4EffectCopySource, members ...string) ([]r4EffectCopyPermission, error) {
 	carriers := func(obs r4Observation, member, text string) map[string][]int {
 		out := map[string][]int{}
@@ -9761,7 +9092,6 @@ func r4EffectCopiesOf(left, right r4Observation, answer string, sources []r4Effe
 	return permits, nil
 }
 
-// r4RuleCheck is the check that H's value, given B's and H's, is the value transform makes of B's.
 func r4RuleCheck(transform func(bVal string) (string, error)) func(left, right any) error {
 	return func(left, right any) error {
 		bVal, bOK := left.(string)
@@ -9800,8 +9130,6 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 		for _, key := range rDups {
 			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate right primary key %q", table, key))
 		}
-		// A key two rows of one side hold names no one row, so no row of it pairs on either side;
-		// every other row of the table still compares.
 		for _, key := range slices.Concat(lDups, rDups) {
 			delete(lByKey, key)
 			delete(rByKey, key)
@@ -9895,9 +9223,6 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 	}
 }
 
-// identifierStoredTokenExpiryPaths is times with storedTokenExpiry at the Dispatch-Token-Expires
-// that a request_keys row of each side, at root, stored with its answer's headers (keyedAnswer.Header,
-// api/request_keys.go:1362-1367 at B d00d0711), where both rows hold it and times binds no other.
 func identifierStoredTokenExpiryPaths(root string, l, r map[string]any, times map[string]identifierTimestampBinding) map[string]identifierTimestampBinding {
 	lHeaders, _ := l["headers"].(map[string]any)
 	rHeaders, _ := r["headers"].(map[string]any)
@@ -9977,8 +9302,6 @@ func indexR4TableRows(rows []r4TableRow) (map[string]r4TableRow, string) {
 	return byKey, ""
 }
 
-// identifierRowsByUniqueKey is rows by key, without each key two or more of them hold, and those
-// keys in the order rows first repeat them.
 func identifierRowsByUniqueKey(rows []r4TableRow) (map[string]r4TableRow, []string) {
 	byKey := make(map[string]r4TableRow, len(rows))
 	var dups []string
@@ -9995,11 +9318,6 @@ func identifierRowsByUniqueKey(rows []r4TableRow) (map[string]r4TableRow, []stri
 	return byKey, dups
 }
 
-// identifierListedKeyRow is the one right row of rByKey no other left row took whose key differs
-// from leftKey only in key columns a listed member of table names (identifierWToBListedMembers),
-// and that member's entry: such a column holds a version that names how B renders the row, not
-// which row it is, so the entry's path rule judges its value. A key whose other parts no right row
-// shares, or two that share them, pairs with none.
 func identifierListedKeyRow(table, leftKey string, rByKey map[string]r4TableRow, taken map[string]bool) (string, string, bool) {
 	aside := map[string]string{}
 	for _, listed := range identifierWToBListedMembers {
@@ -10038,11 +9356,6 @@ func identifierListedKeyRow(table, leftKey string, rByKey map[string]r4TableRow,
 	return found, entry, found != ""
 }
 
-// resolveR4RightRowKey is the key of the right row the left row keyed leftKey pairs with: the row
-// the binder pairs it with (resolveR4BoundRightRowKey), else the right row of the left key's own
-// value. A pair the binder holds is evidence of which row is which, and an equal key is not: two
-// stacks draw their serial keys apart, so one side's graph_tuples seq 1209 can be another row than
-// the other side's seq 1209.
 func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
 	if key, ok := resolveR4BoundRightRowKey(table, leftKey, rightByKey, binder); ok {
 		return key, true
@@ -10053,10 +9366,6 @@ func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRo
 	return "", false
 }
 
-// resolveR4BoundRightRowKey is the key of the right row the binder pairs the left row keyed leftKey
-// with: the row pair row pairing recorded, the key a pair binds whole, or the key with each part the
-// binder pairs written as its partner (r4BoundRowKey). It answers false where none of them names a
-// right row.
 func resolveR4BoundRightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
 	if binder == nil {
 		return "", false
@@ -10079,9 +9388,6 @@ func resolveR4BoundRightRowKey(table, leftKey string, rightByKey map[string]r4Ta
 	return "", false
 }
 
-// identifierGeneratedKey reports whether every part of key is a decimal integer under a column whose
-// numbers its database draws for its own rows (identifierGeneratedNumberMember): graph_tuples' seq,
-// events' id. Such a key names the same row on two stacks only where a binding says so.
 func identifierGeneratedKey(key string) bool {
 	if len(identifierRowKeyColumns(key)) == 0 {
 		return false
@@ -10095,17 +9401,8 @@ func identifierGeneratedKey(key string) bool {
 	return true
 }
 
-// r4KeyRewrite is one column=value part of a row key that r4BoundRowKey writes as the right side's
-// value, with the source of the pair it writes it by.
 type r4KeyRewrite struct{ column, left, right, source string }
 
-// r4BoundRowKey is leftKey, a row key of table, with each column=value part whose value the binder
-// pairs written as the right side's value, and each part it wrote. An integer is written so only
-// under a column that holds an id of its pair's kind (identifierIDBinder.memberHoldsIDKind), as
-// rowSignature writes one: a small integer of one kind is often the value of an unrelated key
-// column too, as an events.id pair 1/2 meets message_deliveries.attempt 1. Such a column takes
-// first the pair that row pairing bound for its kind (identifierIDBinder.keys), which the value
-// pairs may not hold.
 func r4BoundRowKey(table, leftKey string, binder *identifierIDBinder) (string, []r4KeyRewrite) {
 	parts := strings.Split(leftKey, ",")
 	var rewrites []r4KeyRewrite
@@ -10133,13 +9430,6 @@ func r4BoundRowKey(table, leftKey string, binder *identifierIDBinder) (string, [
 	return strings.Join(parts, ","), rewrites
 }
 
-// r4BindWindowEvents binds, in binder, each events row a window of left wrote to the row right's
-// window of the same answer (r4ObserveWindow) wrote of the same type for the same item: the message
-// or comment a receipt names (payload.message_id, payload.comment_id) or the item a creation event
-// carries (payload.id), the left's id of it as binder pairs it with the right's. Two sides that
-// number their events apart, as two role stacks do, then pair those rows by key, and each value that
-// names one of them, whatever else of the two rows differs. Rows of one type and item pair in id
-// order where both windows hold as many of them, and none where they do not.
 func r4BindWindowEvents(binder *identifierIDBinder, left, right r4Observation) {
 	events := func(d *identifierRequestEffectDelta, item func(string) string) map[string][]int64 {
 		out := map[string][]int64{}
@@ -10192,10 +9482,6 @@ func r4BindWindowEvents(binder *identifierIDBinder, left, right r4Observation) {
 	}
 }
 
-// r4BoundSource is source, a name a window's delta gives a copied time by
-// (identifierRequestEffectDelta.SourceTimes, "table.column[name=value,...]"), with each value binder
-// pairs written as its partner: the right side's name of the same source, where a row is named by an
-// id each side drew on its own.
 func r4BoundSource(binder *identifierIDBinder, source string) string {
 	head, rest, opened := strings.Cut(source, "[")
 	body, closed := strings.CutSuffix(rest, "]")
@@ -10228,21 +9514,10 @@ func expandR4TablePaths[T any](table, rowRoot string, src map[string]T) map[stri
 	return out
 }
 
-// identifierScheduledPassStream suffixes the stream in which an observation keeps a stream's lines
-// of the scheduled architecture pass, apart from the stream's other lines: the pass logs them
-// wherever its tick falls in its process's stream (syncAll, architecture/ticker.go:94-134 at B
-// d00d0711 and H; W logs neither), so they pair by what they name (compareScheduledPasses) and never
-// by their place among the others.
 const identifierScheduledPassStream = "|scheduled-pass"
 
-// identifierScheduledPassMessages are the scheduled pass's two lines: one for each enabled source,
-// and one as the pass finishes, each naming the pass by its pass_at.
 var identifierScheduledPassMessages = []string{"dispatch architecture: scheduled source", "dispatch architecture: scheduled pass finished"}
 
-// identifierSplitScheduledPasses is entries without the scheduled pass's lines, and those lines,
-// each with the life of the process whose output held it as its window: from the time of the
-// output's first line that names one to read, when the output was read. Where no line of output
-// names a time, the lines keep no life and their comparison fails by name.
 func identifierSplitScheduledPasses(entries []r4LogEntry, output string, read time.Time) (rest, passes []r4LogEntry) {
 	var life identifierTimeWindow
 	for line := range strings.Lines(output) {
@@ -10266,13 +9541,6 @@ func identifierSplitScheduledPasses(entries []r4LogEntry, output string, read ti
 	return rest, passes
 }
 
-// compareScheduledPasses compares two sides' scheduled pass lines of one stream
-// (identifierScheduledPassStream): each side's lines of one message, project and repo pair in the
-// order its process logged them, a pass_at each side's process generated binds one to one across
-// every pair, so each pass of one side pairs with one pass of the other, and lies in its own
-// process's life, as each line's time does, and every other attribute compares exactly. A line one
-// side has and the other has not, a pass_at outside its process's life and a pass_at bound to
-// another pass each fail by name.
 func compareScheduledPasses(stream string, left, right []r4LogEntry, binder *identifierIDBinder, res *identifierComparisonResult) {
 	type identity struct{ msg, project, repo string }
 	group := func(entries []r4LogEntry) map[identity][]r4LogEntry {
@@ -10374,7 +9642,6 @@ func TestScheduledArchitecturePassesPairByWhatTheyName(t *testing.T) {
 	split := func(output string, read time.Time) (rest, passes []r4LogEntry) {
 		return identifierSplitScheduledPasses(parseR4LogEntries(strings.Split(output, "\n"), identifierTimeWindow{}), output, read)
 	}
-	// The stream's other lines compare by place, as before; only the pass stream is compared here.
 	observe := func(output string, read time.Time) r4Observation {
 		_, passes := split(output, read)
 		return r4Observation{Logs: map[string][]r4LogEntry{"architecture-log" + identifierScheduledPassStream: passes}}
@@ -10433,11 +9700,6 @@ func TestScheduledArchitecturePassesPairByWhatTheyName(t *testing.T) {
 	}
 }
 
-// identifierAccessRequestStartedAt is the attribute in which an access line names the wall-clock
-// time its request entered the server's root handler, which B and H write where Dispatch's test
-// hooks are on and W never writes (RecordRequestStart and fieldRequestStartedAt,
-// accesslog/accesslog.go:503,1300,1436-1438 at B d00d0711; e97e81d06b, #11900). A run generates it
-// inside its request's window.
 const identifierAccessRequestStartedAt = "request_started_at"
 
 func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms map[string]map[int]map[string]int, used []bool, scoped []scopedCompatRule, res *identifierComparisonResult) {
@@ -10457,8 +9719,6 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 			compareScheduledPasses(stream, lEntries, rEntries, cfg.IDBinder, res)
 			continue
 		}
-		// The lines past the shorter stream are the count's difference; those both hold still
-		// compare by place.
 		if len(lEntries) != len(rEntries) {
 			res.differ(fmt.Sprintf("log:%s line count mismatch: left=%d right=%d", stream, len(lEntries), len(rEntries)), identifierDifferenceFact{
 				Kind: "log", Location: "log:" + stream, Detail: "log line count mismatch",
@@ -10511,8 +9771,6 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 					})
 					continue
 				}
-				// A path rule sees the attribute as its side logged it, before any check below reads it,
-				// and takes out only the difference it names: the check still judges the rest.
 				lVal, rVal, done := identifierApplyPathRules(path, lVal, rVal, attrCfg, res)
 				if done {
 					continue
@@ -10800,11 +10058,6 @@ func r4RawQuotedHasLoneCR(seg string) bool {
 	return false
 }
 
-// compareR4StoredMember compares a stored answer, its bytes or a JSON text a string holds, under an
-// R4 permission of one of its members (identifierR4Permission.Member): Check verifies H's string at
-// the member from B's, B's answer holds that string nowhere else, and the rest of the answer
-// compares token by token under the comparison's verified id and time substitutions, with that one
-// pair of strings taken as one more (compareIdentifierRawJSON).
 func compareR4StoredMember(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, perm identifierR4Permission, res *identifierComparisonResult) {
 	failed := func(err error) {
 		res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
@@ -10844,8 +10097,6 @@ func compareR4StoredMember(path string, left, right any, lObs, rObs identifierOb
 		failed(fmt.Errorf("B's stored answer holds the string at %q %d times", perm.Member, held))
 		return
 	}
-	// A member that fails its permission is a difference of its own, and the rest of the answer still
-	// compares, the member's pair of strings set aside where they differ, keeping no binding.
 	verified := perm.Check(ls, rs)
 	kept := res
 	if verified != nil {
@@ -10866,8 +10117,6 @@ func compareR4StoredMember(path string, left, right any, lObs, rObs identifierOb
 	}
 }
 
-// identifierStringValues counts the string values, not member names, of a decoded JSON value
-// equal to s.
 func identifierStringValues(v any, s string) int {
 	switch tv := v.(type) {
 	case string:
@@ -10911,12 +10160,6 @@ const (
 	wbCanonicalWriteHeader = "Dispatch-Canonical-Write-Value"
 )
 
-// identifierDifferenceInventoryEnv names a directory where every comparison records the areas it
-// compared and the bindings it applied, every W-to-B comparison records each unexplained
-// difference, and every case records whether it was compared: the collect run, whose records are
-// the evidence for amending the W-to-B compatibility list. In that run the refusal-build
-// comparisons of W with B and with H record their differences in place of failing on them; every
-// other comparison result, assertion and verdict is unchanged.
 const identifierDifferenceInventoryEnv = "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY"
 
 const (
@@ -10932,27 +10175,16 @@ const (
 	idRefInventoryClassGenerated = "generated"
 	idRefInventoryClassFixture   = "fixture-bound"
 
-	idRefInventoryNoWToBReason = "no-w-to-b-comparison-in-case"
-	idRefInventoryNoAreaReason = "w-to-b-comparisons-compared-no-area"
-	// idRefInventoryFailedBeforeComparisonReason is the reason of a case that failed having made no
-	// comparison of any mode, over any reason it named for making none: such a reason says what the
-	// case would not have compared, not why it ended.
+	idRefInventoryNoWToBReason                 = "no-w-to-b-comparison-in-case"
+	idRefInventoryNoAreaReason                 = "w-to-b-comparisons-compared-no-area"
 	idRefInventoryFailedBeforeComparisonReason = "failed-before-comparison"
 
 	idRefMixedBuildCompared = "compared"
 	idRefMixedBuildRowsKept = 50
 )
 
-// identifierInventoryBaseAreas are the areas a comparison compares unless it names them among its
-// uncompared areas (identifierAnswerUncomparedAreas, identifierR4UncomparedAreas). Any other name
-// it lists there, a field of a request-effect call log or private-effects, is no part of one of
-// them and no comparison names it as compared, so a case lists it wherever a comparison did.
 var identifierInventoryBaseAreas = []string{"body", "effects", "headers", "logs", "probes", "status", "storage", "tables"}
 
-// identifierNotRequiredAreas are, by comparator, the base areas its comparisons are not held to: a
-// comparison compares logs only where it names log lines, as an R4 observation's covered producers'
-// are, and an answer comparison reads general Dispatch log lines only for leak scans and warning
-// counts, so its logs are no gap.
 var identifierNotRequiredAreas = map[string][]string{"answers": {"logs"}}
 
 func identifierComparedAreas(uncompared, notRequired []string) []string {
@@ -10965,9 +10197,6 @@ func identifierComparedAreas(uncompared, notRequired []string) []string {
 	return out
 }
 
-// identifierDifferenceFact is the structured form of one entry of
-// identifierComparisonResult.Differences, kept beside the message so the inventory records what
-// differs without printing the message, whose values may be protected.
 type identifierDifferenceFact struct {
 	index    int
 	Kind     string
@@ -10977,8 +10206,6 @@ type identifierDifferenceFact struct {
 	Right    identifierFactSide
 }
 
-// identifierFactSide is one side of a difference. Observed is false where the check reads only
-// the other side (a one-sided wire invariant) or reports no value.
 type identifierFactSide struct {
 	Observed  bool
 	Present   bool
@@ -11009,8 +10236,6 @@ func (res *identifierComparisonResult) differ(msg string, fact identifierDiffere
 	res.facts = append(res.facts, fact)
 }
 
-// absorb appends a nested comparison's differences under msgPrefix, keeping their facts with
-// locPrefix on each location.
 func (res *identifierComparisonResult) absorb(inner identifierComparisonResult, msgPrefix, locPrefix string) {
 	base := len(res.Differences)
 	for _, d := range inner.Differences {
@@ -11023,9 +10248,6 @@ func (res *identifierComparisonResult) absorb(inner identifierComparisonResult, 
 	}
 }
 
-// liftUnexamined keeps a nested comparison's unexamined areas in res, each area named under the
-// nested comparison's place (at), since only a recorded comparison makes them differences
-// (identifierUnexaminedDifferences), and a nested one equal apart from them is not absorbed.
 func (res *identifierComparisonResult) liftUnexamined(inner identifierComparisonResult, at string) {
 	for _, f := range inner.unexaminedAreas {
 		f.Area = at + f.Area
@@ -11033,8 +10255,6 @@ func (res *identifierComparisonResult) liftUnexamined(inner identifierComparison
 	}
 }
 
-// identifierInventoryT is the part of *testing.T the inventory reads; the comparator self-test
-// supplies a fake so a case can end before comparison without failing the test.
 type identifierInventoryT interface {
 	Name() string
 	Failed() bool
@@ -11043,36 +10263,25 @@ type identifierInventoryT interface {
 }
 
 type identifierInventoryCase struct {
-	inv    *identifierDifferenceInventory
-	id     string
-	t      identifierInventoryT
-	phase  string
-	reason string
-	detail string
-	labels []string
-	// label is the label identifierInventoryLabel last gave the case, which each later comparison
-	// of the case that names no compatibility-list case of its own carries.
-	label string
-	wToB  identifierInventoryTally
-	// modes holds the case's comparisons of each other mode, apart from its W-to-B ones.
-	modes map[identifierComparisonMode]*identifierInventoryTally
-	// controls counts the case's comparator controls by mode, which no tally holds.
+	inv        *identifierDifferenceInventory
+	id         string
+	t          identifierInventoryT
+	phase      string
+	reason     string
+	detail     string
+	labels     []string
+	label      string
+	wToB       identifierInventoryTally
+	modes      map[identifierComparisonMode]*identifierInventoryTally
 	controls   map[identifierComparisonMode]int
 	hasChild   bool
 	finished   bool
 	goroutines []uint64
-	// mixedBuild is the case's mixed-build outcome (identifierInventoryMixedBuild), nil for a case of
-	// another family.
 	mixedBuild *identifierMixedBuildRecord
 
-	// childFailed is set once a case under this one ends failed. A test fails when a subtest does,
-	// so where one did, the subtest case's record carries the failure.
 	childFailed bool
 }
 
-// identifierInventoryTally is one mode's comparisons of a case. compared holds each base area one
-// of them compared and uncompared each area one of them left out; in W-to-B, differences also
-// counts the table guard's findings, which are the case's unexplained differences too.
 type identifierInventoryTally struct {
 	comparisons int
 	differences int
@@ -11094,8 +10303,6 @@ func (t *identifierInventoryTally) add(compared, uncompared []string) {
 	}
 }
 
-// areas is each base area a comparison of t compared, and each area a comparison of t left out
-// that no comparison of t compared, both sorted.
 func (t *identifierInventoryTally) areas() (compared, uncompared []string) {
 	compared = slices.Sorted(slices.Values(t.compared))
 	for _, area := range t.uncompared {
@@ -11108,23 +10315,18 @@ func (t *identifierInventoryTally) areas() (compared, uncompared []string) {
 }
 
 type identifierInventorySide struct {
-	Role     string          `json:"role"`
-	Observed bool            `json:"observed"`
-	Present  bool            `json:"present"`
-	Type     string          `json:"type,omitempty"`
-	Class    string          `json:"class,omitempty"`
-	Literal  json.RawMessage `json:"literal,omitempty"`
-	Length   int             `json:"length,omitempty"`
-	SHA256   string          `json:"sha256,omitempty"`
-	Keys     []string        `json:"keys,omitempty"`
-	// NATS names the notification of a difference whose side value is one whole NATS call
-	// (idRefInventoryNATSCallRe), so a notification one side alone published is read by what it
-	// was and not by its digest alone.
-	NATS *identifierInventoryNATS `json:"nats,omitempty"`
+	Role     string                   `json:"role"`
+	Observed bool                     `json:"observed"`
+	Present  bool                     `json:"present"`
+	Type     string                   `json:"type,omitempty"`
+	Class    string                   `json:"class,omitempty"`
+	Literal  json.RawMessage          `json:"literal,omitempty"`
+	Length   int                      `json:"length,omitempty"`
+	SHA256   string                   `json:"sha256,omitempty"`
+	Keys     []string                 `json:"keys,omitempty"`
+	NATS     *identifierInventoryNATS `json:"nats,omitempty"`
 }
 
-// identifierInventoryNATS is a notification as a difference record names it: its subject and
-// stream, its stream sequence, its Nats-Msg-Id header and its envelope's event_id and dedupe_key.
 type identifierInventoryNATS struct {
 	Subject   identifierInventoryName `json:"subject"`
 	Stream    identifierInventoryName `json:"stream"`
@@ -11134,9 +10336,6 @@ type identifierInventoryNATS struct {
 	DedupeKey identifierInventoryName `json:"dedupe_key"`
 }
 
-// identifierInventoryName is one name of a recorded notification: the name itself, or, where it
-// holds a protected value or a carriage return or is of no NATS name's characters
-// (idRefInventoryNATSNameRe), its length and SHA-256 prefix alone; empty where the call has none.
 type identifierInventoryName struct {
 	Value  string `json:"value,omitempty"`
 	Length int    `json:"length,omitempty"`
@@ -11158,9 +10357,7 @@ type identifierDifferenceRecord struct {
 	Left          identifierInventorySide  `json:"left"`
 	Right         identifierInventorySide  `json:"right"`
 	MessageSHA256 string                   `json:"message_sha256"`
-	// Message is a compat-rule record's text (messageTextLocked), so a rule that failed is read by
-	// what it said and never by its digest alone.
-	Message string `json:"message,omitempty"`
+	Message       string                   `json:"message,omitempty"`
 }
 
 type identifierInventoryCaseRecord struct {
@@ -11183,10 +10380,6 @@ type identifierInventoryCaseRecord struct {
 	MixedBuild      *identifierMixedBuildRecord                                 `json:"mixed_build,omitempty"`
 }
 
-// identifierInventoryModeRecord is a case's comparisons of one mode other than W-to-B, which the
-// case record holds apart from its W-to-B fields. Differences are counted alone: only a B-to-H
-// notification difference (identifierInventoryNATS) is recorded in differences.jsonl, and the
-// inventory changes no verdict of theirs.
 type identifierInventoryModeRecord struct {
 	Comparisons     int                              `json:"comparisons"`
 	Differences     int                              `json:"differences"`
@@ -11195,15 +10388,6 @@ type identifierInventoryModeRecord struct {
 	UnexaminedAreas []identifierEffectCaptureFailure `json:"unexamined_areas,omitempty"`
 }
 
-// identifierMixedBuildRecord is a mixed-build case's record for its inventory entry (Entry): its two
-// B answers compared under b-on-h-database (Outcome compared), and the rows the prior-state check
-// held differing between the two databases B answers on before B's requests
-// (famMiscPriorStateDiffs): an h-writes row left out of the comparison of rows, any other one failing
-// the case. Class is the case's strongest class and RowsByClass counts its differing rows by their
-// own; RowsByHold counts them by the strongest read that held each (famMiscHoldOf). Rows names the
-// first idRefMixedBuildRowsKept of them, findings first, each by its table and the SHA-256 of its
-// key, which can hold a protected identifier, with why the check held it. Unread names each side
-// whose prior rows its capture did not read. Selection is which rows the check held, and why.
 type identifierMixedBuildRecord struct {
 	Entry       string                         `json:"entry"`
 	Outcome     string                         `json:"outcome"`
@@ -11215,10 +10399,6 @@ type identifierMixedBuildRecord struct {
 	Selection   *identifierMixedBuildSelection `json:"selection,omitempty"`
 }
 
-// identifierMixedBuildRow is one row of one side's prior state: its table, the SHA-256 of its key,
-// the side that holds it (B-own or B-shared), its class where it pairs with none of the other's
-// with the writer that class names and its xmin, and why the prior-state check held it
-// (famMiscSelection).
 type identifierMixedBuildRow struct {
 	Table     string   `json:"table"`
 	KeySHA256 string   `json:"key_sha256"`
@@ -11229,18 +10409,12 @@ type identifierMixedBuildRow struct {
 	Reasons   []string `json:"reasons,omitempty"`
 }
 
-// identifierMixedBuildSelection is the rows of the two prior states a mixed-build case's check held
-// (famMiscSelectPriorRows): the commit of B its read census was taken at, the route's read sites,
-// and each side's selection.
 type identifierMixedBuildSelection struct {
 	CensusBase string                              `json:"census_base_commit"`
 	Sites      []identifierMixedBuildSite          `json:"sites"`
 	Sides      []identifierMixedBuildSideSelection `json:"sides"`
 }
 
-// identifierMixedBuildSite is one read site of the route (famMiscReadSite): its table, its file:line
-// in B's tree, its rule, the key and prefix columns of a keyed one, the constants a keyed or matched
-// one sets columns to, and the values a conflict one inserts.
 type identifierMixedBuildSite struct {
 	Table    string                                  `json:"table"`
 	Pos      string                                  `json:"pos"`
@@ -11251,19 +10425,12 @@ type identifierMixedBuildSite struct {
 	Inserted map[string]identifierMixedBuildInserted `json:"inserted,omitempty"`
 }
 
-// identifierMixedBuildInserted is what a conflict site's INSERT puts into one column: a bound value
-// (a parameter or another table's column, held to the request's values), constants, or a value of
-// any other kind, which no row can be held to.
 type identifierMixedBuildInserted struct {
 	Bound   bool     `json:"bound,omitempty"`
 	Const   []string `json:"const,omitempty"`
 	Unknown bool     `json:"unknown,omitempty"`
 }
 
-// identifierMixedBuildSideSelection is one side's selection: the rounds its keyed reads took to a
-// fixpoint and the values they held then, by table the rows a whole-table read alone held, every
-// other held row with why, and the viewer B's code computes from its read of VisibleProjectsSQL
-// (famMiscViewer), with how many of the projects it sees the comparison kept.
 type identifierMixedBuildSideSelection struct {
 	Side           string                      `json:"side"`
 	FixpointRounds int                         `json:"fixpoint_rounds"`
@@ -11273,9 +10440,6 @@ type identifierMixedBuildSideSelection struct {
 	Viewer         *identifierMixedBuildViewer `json:"viewer,omitempty"`
 }
 
-// identifierMixedBuildViewer is one side's viewer as a case's record carries it: whether a
-// restricted member, whether any project is private, whether its list is held, how many projects it
-// sees and how many of those the comparison kept (famMiscViewerSeesDiffs).
 type identifierMixedBuildViewer struct {
 	Restricted bool `json:"restricted"`
 	AnyPrivate bool `json:"any_private"`
@@ -11284,20 +10448,11 @@ type identifierMixedBuildViewer struct {
 	SeesKept   int  `json:"sees_kept"`
 }
 
-// identifierMixedBuildSummary counts the run's mixed-build cases, each compared
-// (identifierMixedBuildRecord), and each inventory entry's by its ID.
 type identifierMixedBuildSummary struct {
 	CasesCompared int            `json:"cases_compared"`
 	Entries       map[string]int `json:"entries"`
 }
 
-// identifierComparisonRecord is one comparison. Comparison counts the case's comparisons of the
-// mode, so a W-to-B record's case and comparison are those of its differences.jsonl records; a
-// comparator control (Control) counts among the case's controls of the mode instead. Label is the
-// compatibility-list case the comparison asked for, or else the label its case was last given
-// (identifierInventoryLabel), and empty where it has neither. NotRequiredAreas are the base areas
-// its comparator is not held to (identifierNotRequiredAreas), which are neither compared nor
-// uncompared, and Bindings each binding it applied, with no value (bindingsLocked).
 type identifierComparisonRecord struct {
 	Record           string                       `json:"record"`
 	CaseID           string                       `json:"case_id"`
@@ -11341,10 +10496,6 @@ type identifierInventoryGroup struct {
 	caseSet    map[string]bool
 }
 
-// identifierCompatRuleFailure is one text a compatibility-list rule failed with over the run: the
-// rule, the message's digest and its text as a record prints it (messageTextLocked), how many
-// records and cases hold it, the first 50 of those cases, and its cases by family
-// (identifierInventoryFamily).
 type identifierCompatRuleFailure struct {
 	Rule          string         `json:"rule"`
 	MessageSHA256 string         `json:"message_sha256"`
@@ -11381,9 +10532,6 @@ type identifierInventorySummary struct {
 	MixedBuild                  identifierMixedBuildSummary                                `json:"mixed_build"`
 }
 
-// identifierInventoryModeCounts is the summary's counts of one mode other than W-to-B: each counts
-// that mode's comparisons, or the cases that made one, as the W-to-B count of the same name counts
-// W-to-B ones.
 type identifierInventoryModeCounts struct {
 	Comparisons                 int            `json:"comparisons"`
 	Differences                 int            `json:"differences"`
@@ -11395,10 +10543,6 @@ type identifierInventoryModeCounts struct {
 	ComparisonsWithoutLabel     int            `json:"comparisons_without_label"`
 }
 
-// identifierDifferenceInventory writes differences.jsonl, comparisons.jsonl and cases.jsonl as
-// comparisons and cases end, so a run that stops early keeps every record written before the stop,
-// and summary.json at the end. No record holds a compared value except an exact literal, or a
-// NATS name allowed by identifierInventoryNATS (identifierInventorySide).
 type identifierDifferenceInventory struct {
 	dir                         string
 	mu                          sync.Mutex
@@ -11429,9 +10573,6 @@ type identifierDifferenceInventory struct {
 	mixedBuild                  identifierMixedBuildSummary
 }
 
-// idRefInventoryState binds goroutines to cases: the comparator takes no *testing.T and families
-// outside the core call it directly, so the case a comparison belongs to is the case whose test
-// last touched a core helper on that goroutine (each test runs on a goroutine of its own).
 var idRefInventoryState struct {
 	once     sync.Once
 	global   *identifierDifferenceInventory
@@ -11441,19 +10582,17 @@ var idRefInventoryState struct {
 }
 
 var (
-	idRefInventoryUpperCodeRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	idRefInventoryLowerWordRe  = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
-	idRefInventoryEventNameRe  = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z][a-z_]*){1,4}$`)
-	idRefInventoryDigitsRe     = regexp.MustCompile(`^[0-9]{1,12}$`)
-	idRefInventoryHeaderListRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*(, ?[A-Za-z][A-Za-z0-9-]*)*$`)
-	idRefInventoryMediaTypeRe  = regexp.MustCompile(`^[a-z]+/[a-z0-9.+-]+(; ?charset=[A-Za-z0-9-]+)?$`)
-	idRefInventoryUUIDRe       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	idRefInventoryHexRe        = regexp.MustCompile(`^[0-9a-f]{16,}$`)
-	idRefInventoryETagRe       = regexp.MustCompile(`^(W/)?"[^"]*"$`)
-	idRefInventorySegmentRe    = regexp.MustCompile(`^[A-Za-z0-9_$:/*@+|-]{1,128}$`)
-	idRefInventoryKeyRe        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
-	// idRefInventoryBindingWordRe is a word of a binding's text that is a plain name: it starts with
-	// no digit or slash, so no count, time or request path passes as one.
+	idRefInventoryUpperCodeRe   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	idRefInventoryLowerWordRe   = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+	idRefInventoryEventNameRe   = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z][a-z_]*){1,4}$`)
+	idRefInventoryDigitsRe      = regexp.MustCompile(`^[0-9]{1,12}$`)
+	idRefInventoryHeaderListRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*(, ?[A-Za-z][A-Za-z0-9-]*)*$`)
+	idRefInventoryMediaTypeRe   = regexp.MustCompile(`^[a-z]+/[a-z0-9.+-]+(; ?charset=[A-Za-z0-9-]+)?$`)
+	idRefInventoryUUIDRe        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	idRefInventoryHexRe         = regexp.MustCompile(`^[0-9a-f]{16,}$`)
+	idRefInventoryETagRe        = regexp.MustCompile(`^(W/)?"[^"]*"$`)
+	idRefInventorySegmentRe     = regexp.MustCompile(`^[A-Za-z0-9_$:/*@+|-]{1,128}$`)
+	idRefInventoryKeyRe         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
 	idRefInventoryBindingWordRe = regexp.MustCompile(`^[A-Za-z$.][A-Za-z0-9_.:/*@+|'$-]{0,127}$`)
 )
 
@@ -11510,14 +10649,12 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 		unattributed:                map[uint64]*identifierInventoryCase{},
 		mixedBuild:                  identifierMixedBuildSummary{Entries: map[string]int{}},
 	}
-	// The summary names each mode other than W-to-B, so a mode no comparison ran in reads as zero.
 	for _, mode := range []identifierComparisonMode{compareBToH, compareWToH, compareSameStack, compareBOnHDatabase} {
 		inv.modeLocked(mode)
 	}
 	return inv, nil
 }
 
-// modeLocked is the counts of mode, a mode other than W-to-B.
 func (inv *identifierDifferenceInventory) modeLocked(mode identifierComparisonMode) *identifierInventoryModeCounts {
 	counts := inv.modes[mode]
 	if counts == nil {
@@ -11564,10 +10701,6 @@ func identifierInventoryCurrentCase() *identifierInventoryCase {
 	return nil
 }
 
-// identifierInventoryStart opens the private answer store named by
-// IDENTIFIER_REFUSALS_PRIVATE_ANSWERS and the inventory named by
-// IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY for the live test, and writes the inventory's summary
-// after every subtest and cleanup has ended.
 func identifierInventoryStart(t *testing.T, run map[string]string) {
 	t.Helper()
 	answers, err := identifierPrivateAnswersGlobal()
@@ -11608,9 +10741,6 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 	inv.bind(t, "harness")
 }
 
-// identifierInventoryPhase binds t's case to this goroutine and names the step it is in, so a
-// case that ends before any W-to-B comparison names its start, migration, sign-in or harness step,
-// and marks both for the mem line (identifierMarkCase).
 func identifierInventoryPhase(t identifierInventoryT, phase string) {
 	identifierPrivateAnswersBind(t)
 	identifierMarkCase(t.Name(), phase)
@@ -11619,18 +10749,10 @@ func identifierInventoryPhase(t identifierInventoryT, phase string) {
 	}
 }
 
-// identifierCaseMark is the case a run is in and the step it is at, as the mem line names them
-// (identifierMemLine): the case and step identifierInventoryPhase last named on any goroutine, and
-// compare while a comparison runs (identifierMarkCompare). The inventory binds each goroutine to its
-// case, which only that goroutine can read, and a tick is written from a goroutine no case runs on,
-// so the mark is one value for the process.
 type identifierCaseMark struct{ caseID, phase string }
 
 var idRefCaseMark atomic.Pointer[identifierCaseMark]
 
-// identifierMarkCase marks name's test as the case and phase as its step, or keeps the marked step
-// where phase is empty. A name above the marked case keeps that case, as the inventory keeps it for
-// a helper handed the parent test while a case runs.
 func identifierMarkCase(name, phase string) {
 	for {
 		cur := idRefCaseMark.Load()
@@ -11647,8 +10769,6 @@ func identifierMarkCase(name, phase string) {
 	}
 }
 
-// identifierMarkCompare marks compare as the marked case's step until the func it returns puts the
-// earlier mark back, which that func does only where no other mark came between.
 func identifierMarkCompare() func() {
 	for {
 		cur := idRefCaseMark.Load()
@@ -11662,9 +10782,6 @@ func identifierMarkCompare() func() {
 	}
 }
 
-// identifierMemCase marks t's case (identifierMarkCase) and, once t and every cleanup t registers
-// later have ended, writes its case-end mem line and marks its parent test, so a tick between two
-// cases names neither.
 func identifierMemCase(t identifierInventoryT) {
 	name := t.Name()
 	identifierMarkCase(name, "")
@@ -11678,10 +10795,6 @@ func identifierMemCase(t identifierInventoryT) {
 	})
 }
 
-// identifierMemTicker writes a tick mem line every 30 s until t and every cleanup t registers later
-// have ended, so a case that never ends still names itself and the memory it holds: the remote test
-// launcher summarizes its own samples only after the test command exits, and an OOM kill discards
-// them.
 func identifierMemTicker(t identifierInventoryT) {
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -11707,14 +10820,10 @@ func identifierMemTicker(t identifierInventoryT) {
 	})
 }
 
-// identifierWriteMem writes one mem line to the process's standard output rather than a test's log:
-// a tick is written from a goroutine that belongs to no case.
 func identifierWriteMem(at, caseID, phase string) {
 	_, _ = os.Stdout.WriteString(identifierMemLine(at, caseID, phase, identifierMemLive) + "\n")
 }
 
-// identifierMemSources is what each value of a mem line is read from; a value whose read fails is
-// written as unread.
 type identifierMemSources struct {
 	goMetric   func(name string) (uint64, error)
 	goroutines func() int
@@ -11724,12 +10833,6 @@ type identifierMemSources struct {
 	pgdata     func() (uint64, error)
 }
 
-// identifierMemLive reads the test process's runtime, its own VmRSS and its descendants', which are
-// the Dispatch, listener and API-host processes it starts, its cgroup's memory as the remote test
-// launcher's sampler reads it (the deployment repository's legion/remote-test/legion-remote-test.sh),
-// which under gVisor is the whole sandbox's, PostgreSQL's and NATS's included, and the size of
-// PostgreSQL's memory-backed data directory, which that launcher mounts read-only at /pgdata.
-// PostgreSQL runs in another container, outside this process's /proc.
 var identifierMemLive = identifierMemSources{
 	goMetric:   identifierGoMetric,
 	goroutines: runtime.NumGoroutine,
@@ -11739,11 +10842,6 @@ var identifierMemLive = identifierMemSources{
 	pgdata:     func() (uint64, error) { return identifierTreeBytes("/pgdata") },
 }
 
-// identifierMemLine is one mem line: mem: at=<case-end|tick> case=<case> phase=<phase>
-// go_heap=<B> go_goal=<B> go_total=<B> go_limit=<B> goroutines=<n> rss=<B> children=<n>
-// children_rss=<B> sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read
-// fails. go_limit is the soft memory limit in effect, unset where the runtime has none, which it
-// reports as math.MaxInt64.
 func identifierMemLine(at, caseID, phase string, src identifierMemSources) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "mem: at=%s case=%s phase=%s", at, caseID, phase)
@@ -11783,7 +10881,6 @@ func identifierMemLine(at, caseID, phase string, src identifierMemSources) strin
 	return b.String()
 }
 
-// identifierGoMetric is the runtime/metrics count of name.
 func identifierGoMetric(name string) (uint64, error) {
 	sample := []metrics.Sample{{Name: name}}
 	metrics.Read(sample)
@@ -11793,7 +10890,6 @@ func identifierGoMetric(name string) (uint64, error) {
 	return sample[0].Value.Uint64(), nil
 }
 
-// identifierProcRSS is the VmRSS a /proc/<pid>/status file names, in bytes.
 func identifierProcRSS(path string) (uint64, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -11811,9 +10907,6 @@ func identifierProcRSS(path string) (uint64, error) {
 	return 0, fmt.Errorf("%s names no VmRSS", path)
 }
 
-// identifierProcChildren is how many processes of proc, a /proc, descend from root by the parent
-// each one's stat names, and the sum of their VmRSS. A process whose status names no VmRSS, one that
-// ended while the walk read it or a zombie, is not counted.
 func identifierProcChildren(proc string, root int) (int, uint64, error) {
 	entries, err := os.ReadDir(proc)
 	if err != nil {
@@ -11829,7 +10922,6 @@ func identifierProcChildren(proc string, root int) (int, uint64, error) {
 		if err != nil {
 			continue
 		}
-		// The parent follows the command name, which is in parentheses and may hold either.
 		end := bytes.LastIndexByte(stat, ')')
 		if end < 0 {
 			continue
@@ -11856,9 +10948,6 @@ func identifierProcChildren(proc string, root int) (int, uint64, error) {
 	return count, total, nil
 }
 
-// identifierCgroupMemory is the memory of the cgroup under root, a /sys/fs/cgroup, as the remote
-// test launcher's sampler reads it: on cgroup v2 memory.current less memory.stat's inactive_file,
-// the working set as Kubernetes counts it, and on cgroup v1 memory/memory.usage_in_bytes.
 func identifierCgroupMemory(root string) (uint64, error) {
 	current, err := identifierFileUint(filepath.Join(root, "memory.current"))
 	if err != nil {
@@ -11889,24 +10978,13 @@ func identifierFileUint(path string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
 }
 
-// The files that name the memory limit of the test process's cgroup: cgroup v2's, and cgroup v1's,
-// which is read only where v2's is absent.
 const (
 	identifierCgroupV2MemoryMax   = "/sys/fs/cgroup/memory.max"
 	identifierCgroupV1MemoryLimit = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
 )
 
-// identifierNoCgroupMemoryLimit is the least limit a cgroup file can name that is read as none:
-// cgroup v1 writes no limit as the largest page-aligned int64, and no container's limit comes near
-// it. Below it, four fifths of a limit fits an int64, as debug.SetMemoryLimit takes it.
 const identifierNoCgroupMemoryLimit = 1 << 62
 
-// identifierSoftMemoryLimit is the soft memory limit the live run sets on itself, four fifths of
-// the limit its cgroup names, rounded down to a whole byte, with that limit and the file read it
-// from: memory.max, or cgroup v1's memory.limit_in_bytes where memory.max is absent. The other
-// fifth is left to the processes the run starts, which share the cgroup. Both limits are 0 where
-// the file names none: max, or a value of identifierNoCgroupMemoryLimit or more. read is
-// os.ReadFile in a live run.
 func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, container uint64, path string, err error) {
 	path = identifierCgroupV2MemoryMax
 	raw, err := read(path)
@@ -11933,10 +11011,6 @@ func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, co
 	return container * 4 / 5, container, path, nil
 }
 
-// identifierSetSoftMemoryLimit sets the soft memory limit identifierSoftMemoryLimit gives on this
-// process until t ends, so the collector runs before the heap passes it rather than only once the
-// heap is twice what it holds, and logs it with the cgroup's limit, or logs why it set none.
-// debug.SetMemoryLimit sets no environment variable, so no process the run starts takes the limit.
 func identifierSetSoftMemoryLimit(t *testing.T) {
 	t.Helper()
 	soft, container, path, err := identifierSoftMemoryLimit(os.ReadFile)
@@ -11952,9 +11026,6 @@ func identifierSetSoftMemoryLimit(t *testing.T) {
 	}
 }
 
-// identifierTreeBytes is the apparent size of every file and directory under root, root included,
-// as du -sb sums it. An entry that goes while the walk reads it, as PostgreSQL removes its files,
-// is left out.
 func identifierTreeBytes(root string) (uint64, error) {
 	var total uint64
 	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
@@ -11977,13 +11048,10 @@ func identifierTreeBytes(root string) (uint64, error) {
 	return total, err
 }
 
-// identifierInventoryNoWToB records that t's case makes no W-to-B comparison by design.
 func identifierInventoryNoWToB(t identifierInventoryT, why string) {
 	identifierInventoryNotComparedReason(t, idRefInventoryNoWToBReason, why)
 }
 
-// identifierInventoryNotComparedReason names why t's case is listed as not compared if it ends
-// without a W-to-B comparison.
 func identifierInventoryNotComparedReason(t identifierInventoryT, reason, detail string) {
 	identifierPrivateAnswersBind(t)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
@@ -11991,7 +11059,6 @@ func identifierInventoryNotComparedReason(t identifierInventoryT, reason, detail
 	}
 }
 
-// identifierInventoryMixedBuild records rec, the record of t's mixed-build case.
 func identifierInventoryMixedBuild(t identifierInventoryT, rec identifierMixedBuildRecord) {
 	identifierPrivateAnswersBind(t)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
@@ -12005,20 +11072,11 @@ func (inv *identifierDifferenceInventory) markMixedBuild(c *identifierInventoryC
 	c.mixedBuild = &rec
 }
 
-// identifierInventoryEnabled reports whether IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY is set: the
-// collect run, whose comparisons with W's stored answer (refusal-build, reads, reply-controls,
-// keyed/legacy-refusal-replay and keyed/w-created-replays) record their W-to-B differences and
-// count their W-to-H differences in place of failing on them (identifierWarningComparisonFailure),
-// and whose refusal-build forms with no W answer are recorded not compared
-// (identifierMissingWarningAnswer).
 func identifierInventoryEnabled() bool {
 	inv, _ := identifierInventoryGlobal()
 	return inv != nil
 }
 
-// identifierInventoryLabel adds a family's own case ID to t's case record and makes it the label of
-// each later comparison of the case that names no compatibility-list case of its own, so a family
-// names its case before comparing it.
 func identifierInventoryLabel(t identifierInventoryT, label string) {
 	identifierPrivateAnswersBind(t)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
@@ -12026,14 +11084,12 @@ func identifierInventoryLabel(t identifierInventoryT, label string) {
 	}
 }
 
-// identifierInventoryNotCompared records a case that never ran at this head.
 func identifierInventoryNotCompared(caseID, reason, detail string) {
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
 		inv.notComparedCase(caseID, reason, detail)
 	}
 }
 
-// identifierInventoryProtect classes every compared string holding one of values as fixture-bound.
 func identifierInventoryProtect(values ...string) {
 	inv, _ := identifierInventoryGlobal()
 	if c := identifierInventoryCurrentCase(); c != nil {
@@ -12044,11 +11100,6 @@ func identifierInventoryProtect(values ...string) {
 	}
 }
 
-// identifierInventoryObserve records a finished comparison: its answers in the private answer store
-// for every mode (identifierRetainAnswers), and in the inventory, for each mode identifierModeRoles
-// names, its areas and bindings under label, the compatibility-list case it asked for, and for
-// W-to-B alone its differences; a comparator control (control) is recorded apart. A comparison on
-// an unbound goroutine is kept under an unattributed case, never dropped.
 func identifierInventoryObserve(comparator, label string, control bool, res *identifierComparisonResult) {
 	identifierRetainAnswers(comparator, res)
 	if _, known := identifierModeRoles[res.Mode]; !known {
@@ -12068,17 +11119,8 @@ func identifierInventoryObserve(comparator, label string, control bool, res *ide
 	c.inv.recordComparison(c, comparator, label, control, res)
 }
 
-// identifierPrivateAnswersEnv names the directory the comparator keeps every comparison's answers
-// in, byte for byte (identifierPrivateAnswerStore). It is a store of its own: the difference
-// inventory's records keep digests alone, and its switch turns on collection, which the proof does
-// not run under.
 const identifierPrivateAnswersEnv = "IDENTIFIER_REFUSALS_PRIVATE_ANSWERS"
 
-// identifierPrivateAnswerStore writes one private-answers-<sha256(case id)[:16]>-<mode>-<n>.json
-// file, mode 0600, for every comparison of every mode, where n counts the case's comparisons of
-// that mode. A W-to-B file's (case_id, comparison) is the pair its differences.jsonl records and
-// its private-request-effects file carry, since the inventory counts the case's W-to-B comparisons
-// alike and attributes them to the same case.
 type identifierPrivateAnswerStore struct {
 	dir    string
 	mu     sync.Mutex
@@ -12090,9 +11132,6 @@ type identifierPrivateAnswersBinding struct {
 	caseID string
 }
 
-// idRefPrivateAnswersState binds goroutines to the case their comparisons belong to, as
-// idRefInventoryState does for the inventory, so the store attributes comparisons with the
-// inventory off.
 var idRefPrivateAnswersState struct {
 	once     sync.Once
 	global   *identifierPrivateAnswerStore
@@ -12101,8 +11140,6 @@ var idRefPrivateAnswersState struct {
 	bound    atomic.Int32
 }
 
-// identifierPrivateAnswersFile is one comparison's answers as compared: each side's role and,
-// by answer name ("answer" for an answer comparison, each R4 answer's own name), its answers.
 type identifierPrivateAnswersFile struct {
 	CaseID     string                   `json:"case_id"`
 	Mode       identifierComparisonMode `json:"mode"`
@@ -12117,12 +11154,6 @@ type identifierRetainedSide struct {
 	Answers map[string]identifierRetainedAnswer `json:"answers"`
 }
 
-// identifierRetainedAnswer is an answer as its side observed it: every header with each name's
-// values in order, and the body as bytes, which JSON writes in base64 so a lone CR, a line feed and
-// a byte that is not UTF-8 are kept as they came. Calls is the answer's request effects' call logs
-// as captured, whose byte members JSON writes in base64 alike, and Tables the rows those effects
-// hold, each as its request found it and left it. The difference inventory keeps W's and B's rows
-// of a W-to-B comparison alone (private-request-effects), so Tables is the only record of H's.
 type identifierRetainedAnswer struct {
 	Method           string                      `json:"method"`
 	Status           int                         `json:"status"`
@@ -12135,9 +11166,7 @@ type identifierRetainedAnswer struct {
 	PairedGET        *identifierRetainedAnswer   `json:"paired_get,omitempty"`
 	Calls            map[string][]map[string]any `json:"calls,omitempty"`
 	Tables           map[string][]r4TableRow     `json:"tables,omitempty"`
-	// EffectsError is the error text of the answer's failed effects capture, which every report
-	// names only by its digest (identifierFailedEffects).
-	EffectsError string `json:"effects_error,omitempty"`
+	EffectsError     string                      `json:"effects_error,omitempty"`
 }
 
 func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer {
@@ -12181,9 +11210,6 @@ func identifierPrivateAnswersBind(t identifierInventoryT) {
 	}
 }
 
-// bind makes t's test the case this goroutine's comparisons are kept under, by the inventory's rule
-// (identifierDifferenceInventory.bind): a helper handed the parent test while a case runs leaves
-// the case bound.
 func (s *identifierPrivateAnswerStore) bind(t identifierInventoryT) {
 	g := identifierInventoryGoroutineID()
 	name := t.Name()
@@ -12198,10 +11224,6 @@ func (s *identifierPrivateAnswerStore) bind(t identifierInventoryT) {
 	t.Cleanup(func() { idRefPrivateAnswersState.bindings.CompareAndDelete(g, b) })
 }
 
-// identifierRetainAnswers keeps res's answers in the store bound to this goroutine, or else the one
-// IDENTIFIER_REFUSALS_PRIVATE_ANSWERS names, under the case the inventory attributes the
-// comparison to where it holds one. A comparison whose answers the store could not keep differs:
-// the proof would lack its record.
 func identifierRetainAnswers(comparator string, res *identifierComparisonResult) {
 	store, _ := identifierPrivateAnswersGlobal()
 	if store == nil && idRefPrivateAnswersState.bound.Load() == 0 {
@@ -12261,10 +11283,6 @@ func (s *identifierPrivateAnswerStore) retain(caseID, comparator string, res *id
 	return f.Close()
 }
 
-// retainStderr keeps raw, the whole stderr of one process of the stack label names, every byte as
-// the process wrote it, in a private-stderr-<label>-<n>.log file, mode 0600, where n counts that
-// label's processes and the label keeps only letters, digits, '.', '_' and '-'. It answers the
-// file's path.
 func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -12286,8 +11304,6 @@ func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) (string, 
 	return path, nil
 }
 
-// identifierFileLabel is label as a file name of the evidence keeps it: its letters, digits, '.',
-// '_' and '-', and '_' in place of each other rune.
 func identifierFileLabel(label string) string {
 	return strings.Map(func(r rune) rune {
 		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
@@ -12312,8 +11328,6 @@ func (inv *identifierDifferenceInventory) bind(t identifierInventoryT, phase str
 	name := t.Name()
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	// A helper may receive the top-level test for a long-lived stack while it runs inside a
-	// case; the case keeps the goroutine and takes the phase.
 	if cur, ok := idRefInventoryState.bindings.Load(g); ok {
 		if c := cur.(*identifierInventoryCase); c.inv == inv && !c.finished && strings.HasPrefix(c.id, name+"/") {
 			if phase != "" {
@@ -12397,12 +11411,6 @@ func (inv *identifierDifferenceInventory) writeLineLocked(f *os.File, v any) {
 	}
 }
 
-// recordComparison takes res into c's tally of its mode and writes its comparison record; a W-to-B
-// comparison also keeps its private request effects and records each of its differences. A B-to-H
-// comparison records each NATS call that pairs with no call of the other side or is of no source's
-// form, without adding to any W-to-B count or group. A
-// comparator control is written with "control" set and numbered among the case's controls of its
-// mode: it is no comparison of the mode, so it adds to no tally, count or difference.
 func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator, label string, control bool, res *identifierComparisonResult) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
@@ -12530,8 +11538,6 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 	}
 }
 
-// compatFailureLocked lists rec, a compat-rule record of msg, under its rule and message digest,
-// with its text and case.
 func (inv *identifierDifferenceInventory) compatFailureLocked(rec identifierDifferenceRecord, msg string) {
 	f := inv.compatFailures[rec.MessageSHA256]
 	if f == nil {
@@ -12546,10 +11552,6 @@ func (inv *identifierDifferenceInventory) compatFailureLocked(rec identifierDiff
 	f.caseSet[rec.CaseID] = true
 }
 
-// messageTextLocked is msg as a record prints it: its text, with each word that holds a lone CR,
-// raw or escaped, or a protected value (holdsProtectedLocked) in place of a digest of that word, as
-// a location's segments are (locationLocked). A word ends at a space, a quote, a comma, a
-// semicolon or a bracket; a CR does not end one, so the two sides of a lone-CR value stay one word.
 func (inv *identifierDifferenceInventory) messageTextLocked(msg string) string {
 	var out strings.Builder
 	word := func(w string) {
@@ -12571,9 +11573,6 @@ func (inv *identifierDifferenceInventory) messageTextLocked(msg string) string {
 	return out.String()
 }
 
-// comparisonRecordLocked is res's comparison record under label, with its areas and bindings and no
-// number: each base area its comparator is held to (identifierNotRequiredAreas) is compared or
-// uncompared, and every other area res left out is uncompared.
 func (inv *identifierDifferenceInventory) comparisonRecordLocked(c *identifierInventoryCase, comparator, label string, res *identifierComparisonResult) identifierComparisonRecord {
 	notRequired := append([]string{}, identifierNotRequiredAreas[comparator]...)
 	uncompared := []string{}
@@ -12590,8 +11589,6 @@ func (inv *identifierDifferenceInventory) comparisonRecordLocked(c *identifierIn
 	}
 }
 
-// bindingsLocked is each distinct binding of bindings, with its kind, source and path as
-// bindingTextLocked writes them.
 func (inv *identifierDifferenceInventory) bindingsLocked(bindings []identifierBindingRecord) []identifierInventoryBinding {
 	out := make([]identifierInventoryBinding, 0, len(bindings))
 	seen := make(map[identifierInventoryBinding]bool, len(bindings))
@@ -12605,11 +11602,6 @@ func (inv *identifierDifferenceInventory) bindingsLocked(bindings []identifierBi
 	return out
 }
 
-// bindingTextLocked is a binding's kind, source or path with every value taken out, as a location
-// is (locationLocked): a source can name the row keys or the call it binds. Each bracket's content
-// but an index, and each word that is no plain name or holds a protected value, becomes a digest,
-// and a text holding a byte that is not printable ASCII becomes one digest, so a CR splits no value
-// into words.
 func (inv *identifierDifferenceInventory) bindingTextLocked(text string) string {
 	for i := range len(text) {
 		if text[i] < ' ' || text[i] > '~' {
@@ -12705,11 +11697,6 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 	}
 }
 
-// record is c's case record: compared where one of its W-to-B comparisons compared an area, and
-// otherwise not compared, for a reason. A test whose subtests are cases is not listed (false)
-// unless it made a comparison itself, recorded a mixed-build outcome, or failed with no case under
-// it failed: mixed-build's group seeds run under the name of the entry's own case
-// (famMiscMixedGroupPair), and the entry fails on its own.
 func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInventoryCaseRecord, bool) {
 	compared, uncompared := c.wToB.areas()
 	rec := identifierInventoryCaseRecord{
@@ -12758,8 +11745,6 @@ func (c *identifierInventoryCase) notComparedReason(failed, skipped bool) (strin
 	return idRefInventoryNoWToBReason, ""
 }
 
-// identifierInventoryFamily is the family of the case named id: the live test's subtest it runs
-// under, such as mixed-build or r4, without the #NN go test adds to a repeated name.
 func identifierInventoryFamily(id string) string {
 	parts := strings.SplitN(id, "/", 3)
 	if len(parts) < 2 {
@@ -12769,8 +11754,6 @@ func identifierInventoryFamily(id string) string {
 	return family
 }
 
-// familiesNotComplete names each family with a case that failed before comparison, with how many,
-// or none: no count of such a family is complete, since each of those cases compared nothing.
 func (s identifierInventorySummary) familiesNotComplete() string {
 	if len(s.FailedByFamily) == 0 {
 		return "none"
@@ -12782,10 +11765,6 @@ func (s identifierInventorySummary) familiesNotComplete() string {
 	return strings.Join(parts, " ")
 }
 
-// compatRuleLines is the listing of the run's compatibility-list rule failures, one line for each
-// text a rule failed with: the rule, the message digest, its records and cases, its cases by family
-// and the text itself, so no failure is read by its digest alone. The wrapper prints the same lines
-// from summary.json.
 func (s identifierInventorySummary) compatRuleLines() []string {
 	lines := []string{fmt.Sprintf("compat-rule failures: %d texts", len(s.CompatRuleFailures))}
 	for _, f := range s.CompatRuleFailures {
@@ -12805,8 +11784,6 @@ func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail
 	inv.writeCaseLocked(identifierInventoryCaseRecord{Record: "case", CaseID: caseID, Status: "not-compared", Reason: reason, Detail: detail})
 }
 
-// writeCaseLocked writes rec and counts it; each mode's area counts are over the cases that made a
-// comparison of that mode.
 func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventoryCaseRecord) {
 	if rec.Status == "compared" {
 		inv.compared++
@@ -12956,10 +11933,6 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 	return sum, nil
 }
 
-// identifierFallbackFact records a difference no check describes structurally (configuration
-// and compatibility-rule failures): its location when the message starts with one. A
-// compatibility-rule failure's record also carries the message's text (recordComparison), and any
-// other only its digest.
 func identifierFallbackFact(msg string) identifierDifferenceFact {
 	rest, prefix := msg, ""
 	for {
@@ -12987,12 +11960,8 @@ func identifierFallbackFact(msg string) identifierDifferenceFact {
 	return identifierDifferenceFact{Kind: "unclassified", Location: loc, Detail: "difference without a structured check (message digest only)"}
 }
 
-// idRefInventoryCompatRuleKind is the kind of a record of a compatibility-list rule that did not
-// hold, which carries its message's text beside its digest (recordComparison).
 const idRefInventoryCompatRuleKind = "compat-rule"
 
-// idRefInventoryCompatRuleRe finds the compatibility-list entry a rule failure names: "compat rule
-// WB-4 ..." from the comparator, "(WB-4)" from a header check.
 var idRefInventoryCompatRuleRe = regexp.MustCompile(`(?:compat rule |\()(WB-[0-9]+[a-z]?)\b`)
 
 func identifierInventoryIsLocation(token string) bool {
@@ -13042,8 +12011,6 @@ func identifierInventoryArea(loc string) string {
 	return "unknown"
 }
 
-// locationLocked keeps a location's schema words and replaces every row key, and every segment
-// that is not a plain schema word, by a digest; group also folds array indexes and digests.
 func (inv *identifierDifferenceInventory) locationLocked(loc string) (string, string) {
 	var exact, group strings.Builder
 	for i := 0; i < len(loc); {
@@ -13114,8 +12081,6 @@ func identifierInventoryMaxClass(a, b string) string {
 	return a
 }
 
-// stringClassLocked prints a string only when it is a code, an enum word, an event name, a
-// count, or (in a header) a token list or media type, and is no fixture value.
 func (inv *identifierDifferenceInventory) stringClassLocked(s string, generated, header bool) string {
 	if strings.ContainsRune(s, '\r') || inv.holdsProtectedLocked(s) {
 		return idRefInventoryClassFixture
@@ -13273,19 +12238,10 @@ func (inv *identifierDifferenceInventory) sideLocked(role string, s identifierFa
 }
 
 var (
-	// idRefInventoryNATSCallRe is the location of a difference whose side value is one whole NATS
-	// call: one that pairs with no call of the other side (nats-calls-left[i], nats-calls-right[i])
-	// and one of no source's form (assignPublishes).
 	idRefInventoryNATSCallRe = regexp.MustCompile(`effect:nats-calls(-left|-right)?\[[0-9]+\]$`)
-	// idRefInventoryNATSNameRe is a name a notification's record may write as itself: the
-	// characters of NATS subjects, stream names and the msg ids, event ids and dedupe keys the
-	// outbox, the listener and the announcer give, and no free text.
 	idRefInventoryNATSNameRe = regexp.MustCompile(`^[A-Za-z0-9_.:*>$@+-]{1,256}$`)
 )
 
-// natsLocked names the notification call is (identifierInventoryNATS). A name holding a protected
-// value or a carriage return, or of other characters than idRefInventoryNATSNameRe's, keeps only
-// its length and SHA-256 prefix, as any other record's value of that kind does.
 func (inv *identifierDifferenceInventory) natsLocked(call map[string]any) *identifierInventoryNATS {
 	name := func(v any) identifierInventoryName {
 		if list, ok := v.([]any); ok && len(list) == 1 {
@@ -13312,20 +12268,8 @@ func (inv *identifierDifferenceInventory) natsLocked(call map[string]any) *ident
 	return out
 }
 
-// identifierWToBSourceCheck reports whether value (a generated ID string, or a time.Time) is held
-// by source on side "W", or on the right side by its role, "B" or "H", in the form the declaration
-// names source (identifierWToBSourceQuery), each side read from its own database.
 type identifierWToBSourceCheck func(side, source string, value any) bool
 
-// identifierRefusalBuildWToB is what a refusal-build comparison of W's stored answer binds by: the
-// case's own binder run on W's stack and the right side's, W on the left (Binder, IDPaths,
-// TimestampPaths), the case the W-to-B compatibility list's entries are chosen for (WToB, which
-// the comparison asks the registry with, identifierWToBRulesFor), and the source check, which
-// binds a declared value the binder left unbound only where each side holds its own value in the
-// declared source. Mode is compareWToB, the default, or compareWToH: H incorporates B's main, so
-// the list's entries for the case explain W-to-H differences too, within the list's scope rule,
-// beside the builder's own W-to-H rules (CompatRules) and the case's R4 permissions, and nothing
-// else may differ between W and H.
 type identifierRefusalBuildWToB struct {
 	Mode           identifierComparisonMode
 	Binder         *identifierIDBinder
@@ -13339,11 +12283,6 @@ type identifierRefusalBuildWToB struct {
 	Effects        identifierEffectConfig
 }
 
-// identifierRefusalBuildWToBConfig is the comparison of a refusal-build case's W answer with its B
-// or H answer, which the case asserts outside collect mode (identifierWarningComparisonFailure). An
-// ID path declared without a binding binds W's value to the right side's only where each side holds
-// its value in the path's source, and a declared timestamp takes a side's value as expected only
-// where that side holds it, so an unverified value stays a difference.
 func identifierRefusalBuildWToBConfig(wObs, rightObs identifierObservedAnswer, in identifierRefusalBuildWToB) identifierComparisonConfig {
 	mode := cmp.Or(in.Mode, compareWToB)
 	roles := identifierModeRoles[mode]
@@ -13386,7 +12325,6 @@ func identifierRefusalBuildWToBConfig(wObs, rightObs identifierObservedAnswer, i
 			if _, bound := binder.match(ws, rs); bound || !stored(roles[0], source, ws) || !stored(roles[1], source, rs) {
 				continue
 			}
-			// A pair the binder refuses as non-bijective stays unbound, so it is a difference.
 			_ = binder.BindPair(ws, rs, string(mode)+" "+source)
 		}
 	}
@@ -13418,11 +12356,6 @@ func identifierRefusalBuildWToBConfig(wObs, rightObs identifierObservedAnswer, i
 	return cfg
 }
 
-// identifierWarningComparisonFailure is the verdict on a refusal-build comparison of W's stored
-// answer with B's or H's (res): what the case fails with, naming each difference, or "" where the
-// answers compare equal or the run collects (collect, the difference inventory on), which records
-// the comparison in place of asserting it, since a collect run gathers the differences the
-// compatibility list does not yet name.
 func identifierWarningComparisonFailure(res identifierComparisonResult, collect bool) string {
 	if res.Equal || collect {
 		return ""
@@ -13432,11 +12365,6 @@ func identifierWarningComparisonFailure(res identifierComparisonResult, collect 
 		roles[0], roles[1], res.CompatList, strings.Join(res.Differences, "\n  "))
 }
 
-// identifierWToBSourceQuery is the expression that reads value from source, a declaration's
-// source in each form the case binders write, and the table it reads: table.column, a member of a
-// JSON column as table.column.member, and the reference or link an ask or a comment is read by as
-// asks.id:ref, asks.id:href and comments.id:href. It answers false for a source no expression
-// reads, such as a "carries" label, whose ids bind one by one (identifierEmbeddedBoundIDs).
 func identifierWToBSourceQuery(source string) (table, expr string, ok bool) {
 	switch source {
 	case "asks.id:ref":
@@ -13482,7 +12410,6 @@ func identifierDecodedBody(obs identifierObservedAnswer) any {
 	return v
 }
 
-// identifierStoredRequestKey is the row key of the one request_keys row a request stored.
 func identifierStoredRequestKey(d *identifierRequestEffectDelta) (string, bool) {
 	if d == nil {
 		return "", false
@@ -13499,8 +12426,6 @@ func identifierStoredRequestKey(d *identifierRequestEffectDelta) (string, bool) 
 	return keys[0], true
 }
 
-// identifierStoredResponseKept reports whether the request_keys row d stored under key keeps an
-// answer.
 func identifierStoredResponseKept(d *identifierRequestEffectDelta, key string) bool {
 	for _, row := range d.Tables["request_keys"] {
 		if row.Key == key {
@@ -13511,8 +12436,6 @@ func identifierStoredResponseKept(d *identifierRequestEffectDelta, key string) b
 	return false
 }
 
-// identifierCutFinalMember is raw, a JSON object, without its final member, which must be name:
-// the bytes before the member's comma and those after its value, exactly as they are.
 func identifierCutFinalMember(raw []byte, name string) ([]byte, error) {
 	marker := []byte(`,"` + name + `":`)
 	at := bytes.LastIndex(raw, marker)
@@ -13531,7 +12454,6 @@ func identifierCutFinalMember(raw []byte, name string) ([]byte, error) {
 	return append(slices.Clone(raw[:at]), raw[end:]...), nil
 }
 
-// identifierJSONAt reads the value at a comparator path ("$", ".member", "[index]").
 func identifierJSONAt(root any, path string) (any, bool) {
 	rest, ok := strings.CutPrefix(path, "$")
 	if !ok {
@@ -13578,137 +12500,44 @@ type identifierEffectCaptureFailure struct {
 	Side        string `json:"side,omitempty"`
 	Stage       string `json:"stage"`
 	ErrorSHA256 string `json:"error_sha256"`
-	// right is whether Side is the comparison's right side, since an R4 observation can name its
-	// sides by roles of its own.
-	right bool
+	right       bool
 }
 
-// identifierNotCollected is the stage of a dimension the harness never collects, such as the
-// calls of a stand-in a stack runs without: no capture of it failed.
 const identifierNotCollected = "not-collected"
 
 type identifierRequestEffectDelta struct {
-	Tables  map[string][]r4TableRow
-	Probes  map[string]int64
-	Calls   map[string][]map[string]any
-	Failure *identifierEffectCaptureFailure
-	// FailureError is the failed capture's error text, which Failure and every report name only by
-	// its digest, since the text can hold an identifier; only the private evidence store writes a
-	// delta (recordComparison), so the cause of a failure is read there.
-	FailureError string
-	// Window runs from the before snapshot to the after snapshot: every value the request had its
-	// stack write or send falls inside it, on that stack's clock.
-	Window identifierTimeWindow
-	// GapEnd is when the capture's wait after its closing snapshot for the wakes its listener's held
-	// copies owe ended (heldWakeGap), zero where the capture had no such gap: each time a call of the
-	// gap's held-wake log carries falls between the window's start and it.
-	GapEnd time.Time
-	// StreamHead is the notification stream's last sequence at the before snapshot.
-	StreamHead int64
-	// StoredWakes is each wake report the notification stream held at the window's close under the
-	// agent wake key of a target a send of the window owed its wake (identifierSendOwesWake), and
-	// WakePublishes each wake report publish the stack's listener sent in the window, with the
-	// stream's reply to it. No comparison reads either: WB-15 binds W's wake report of a delivery's
-	// Retry to the copy B's stream stored before the window (wtobWB15DeliveryRetry).
-	StoredWakes   []identifierStoredWake  `json:",omitempty"`
-	WakePublishes []identifierWakePublish `json:",omitempty"`
-	// Endpoints is, by call log, the host this stack's own stand-in answers that log's calls on.
-	Endpoints map[string]string
-	// BuildCommit and BuiltCommit are the /healthz commit of the stack an R4 window read the delta
-	// on and the commit the harness built that stack's binary from, which the window's answer
-	// carries as a role stack's answer does (identifierObservedAnswer.BuildCommit, BuiltCommit).
-	BuildCommit, BuiltCommit string `json:"-"`
-	// RenderStamps is, by artifact_versions row key and image ("before", "after"), the xmin text of
-	// the head doc_updates row the image's doc_update_row names, as the snapshot that read the
-	// image read it (identifierEffectSnapshot.RenderStamps).
-	RenderStamps map[string]map[string]string
-	// TokenLifetimeEnds is, by token row key, the database's own created_at + interval '90 days' of
-	// the row's after image, as the snapshot that read the image read it
-	// (identifierEffectSnapshot.TokenLifetimeEnds).
-	TokenLifetimeEnds map[string]string
-	// MigratedAt is the span, from its launch to its first healthy answer, of the first process of a
-	// build other than W's that a stack launched on the window's database (identifierMigrationSpan),
-	// zero where none is recorded: each column a migration of that build added took its default into
-	// every row the database held before it.
-	MigratedAt identifierTimeWindow
-	// XMins is, by table, row key and image ("before", "after"), the text of the xmin of the row
-	// each image is, as the snapshot that read the image read it (identifierSnapshotTable.XMin): the
-	// transaction that last wrote the row, by which an entry tells a row a write's own transaction
-	// wrote. A deleted row has no after image, so the transaction that deleted it is not here.
-	XMins map[string]map[string]map[string]string
-	// AfterRows is, of each table of identifierWToBAfterTables the after snapshot read, compared or
-	// read only (identifierEffectSnapshot.ReadRows), its rows as the snapshot read them, unchanged
-	// rows included: the W-to-B list's builders bind members of rows a write read but did not change
-	// to them (identifierWToBCase.LeftAfter). A table the snapshot did not read, as one the side's
-	// database does not have, is absent.
-	AfterRows map[string]identifierSnapshotTable
-	// Transactions is the database's transaction snapshots at the window's two ends, which each
-	// transaction id or snapshot a row holds is held to (identifierXactWindow).
-	Transactions identifierXactWindow
-	// FillTokens is, by image ("before", "after"), the token of the keyword fill's cursor row
-	// (search_text_versions_fill.token) as the snapshot that read the image read it
-	// (identifierEffectSnapshot.FillToken), which each search_text_versions_spec row is held to.
-	FillTokens map[string]string
-	// ReadHolds and PriorReadHolds are, by project, each hand-back of a state message holding the
-	// project's owed read that the stack's own Dispatch log names inside the window and before it
-	// (identifierReadHoldsOf), which each legion_event_cursors read holder is held to
-	// (bindReadHold).
+	Tables                    map[string][]r4TableRow
+	Probes                    map[string]int64
+	Calls                     map[string][]map[string]any
+	Failure                   *identifierEffectCaptureFailure
+	FailureError              string
+	Window                    identifierTimeWindow
+	GapEnd                    time.Time
+	StreamHead                int64
+	StoredWakes               []identifierStoredWake  `json:",omitempty"`
+	WakePublishes             []identifierWakePublish `json:",omitempty"`
+	Endpoints                 map[string]string
+	BuildCommit, BuiltCommit  string `json:"-"`
+	RenderStamps              map[string]map[string]string
+	TokenLifetimeEnds         map[string]string
+	MigratedAt                identifierTimeWindow
+	XMins                     map[string]map[string]map[string]string
+	AfterRows                 map[string]identifierSnapshotTable
+	Transactions              identifierXactWindow
+	FillTokens                map[string]string
 	ReadHolds, PriorReadHolds map[string][]identifierReadHold
-	// SignInRefreshes is the email of each people row whose change on this side holds a sign-in
-	// refresh that passed this side's check (identifierSignInRefreshesOf), whose refresh columns the
-	// comparison leaves out (leaveOutSignInRefreshes).
-	SignInRefreshes []string
-	// SourceTimes is, by source column and row as both sides name the row
-	// ("issues.created_at[key=K-1]"), each time an R4 window's last snapshot read that a writer
-	// copies into a row the window wrote (r4WindowSourceTimes): a case binds the two sides' times of
-	// one source as found before the window (r4BindWindows).
-	SourceTimes map[string]time.Time
-	// OwnerSeqs is, by the owner an events row the window wrote names (identifierEventOwner), the
-	// owner's last_seq as the window's after snapshot holds it or read beside it
-	// (identifierEffectSnapshot.OwnerSeqs), which the row's owed_seq is held to (judgeOwedSeqs).
-	OwnerSeqs map[string]int64
-	// DecisionBlocks is each decision_keeps row's document and block as the snapshots read them
-	// (identifierEffectSnapshot.DecisionBlocks): the closing snapshot's, which holds the row a keep
-	// writes, over the opening one's, which holds a row the window deleted. The table guard holds
-	// artifacts and document_blocks unchanged across a window that does not compare them, so each read
-	// is the document as the request found it; a window that changed either is named instead
-	// (identifierDecisionKeepProblems). A judge of a window's own rows reads a block node's address
-	// from it (identifierOwnDecisionBlocks).
-	DecisionBlocks map[string]identifierDecisionBlock `json:"-"`
-	// DeliveryChangesSeqBefore is the highest delivery_changes.seq the snapshot before the window
-	// held, which each change row a window judged on its own logs must pass
-	// (identifierDeliveryChangesOwn).
-	DeliveryChangesSeqBefore int64 `json:",omitempty"`
-	// Launched is how many Dispatch processes the stack launched inside an R4 window, each named by
-	// its own registration line (identifierWindowProcesses), whose start the window's calls may
-	// hold (identifierStartReadingApart).
-	Launched int `json:",omitempty"`
-	// Minted is, by token, each mint the stack's GitHub front had logged an answer to by the
-	// window's last reading of its calls (identifierEffectSnapshot.Minted), which each call carrying
-	// an installation token is held to on its own side (identifierOrderConcurrent).
-	Minted map[string][]identifierMintedToken `json:",omitempty"`
-	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
-	// its request makes at once, for a comparison whose own configuration names neither: an R4
-	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
-	// only where both sides' deltas carry the same (identifierDeltaEffectConfig).
-	EffectConfig *identifierEffectConfig `json:"-"`
-	// Settings is, by name, each setting of identifierWindowSettings that the stack's Dispatch
-	// process ran with, where the case recorded them (r4PreparedWindowSettings, and every request
-	// capture's finishInventoryEffectCapture): a value a row or a call derives from one binds through
-	// its own side's, and only where both sides carry them.
-	Settings map[string]string `json:"-"`
-	// Tokens is each personal token row of agent_tokens and agent_read_tokens the snapshot before
-	// the window held, from which B derives the credential of a request presenting the token
-	// (personalTokenActor and lookUpPersonalToken, api/agent_tokens.go:550-638 at B d00d0711), and Projects is, by issue key
-	// and by ask id, the project of the issue's row, or of the ask's issue's row, there: an events
-	// row's actor and project are held to the act B records for the request and the project of what
-	// it named (identifierActedEvent).
-	Tokens   []identifierWindowToken `json:"-"`
-	Projects map[string]string       `json:"-"`
-	// DispatchPIDs is the pid of each Dispatch process the stack launched, a relaunch's replaced
-	// ones among them, by the window's close: a github_rate message names the process that sent it
-	// by host and pid, and WB-85 holds that process to the side's own (identifierGitHubRateMessages).
-	DispatchPIDs []int `json:",omitempty"`
+	SignInRefreshes           []string
+	SourceTimes               map[string]time.Time
+	OwnerSeqs                 map[string]int64
+	DecisionBlocks            map[string]identifierDecisionBlock `json:"-"`
+	DeliveryChangesSeqBefore  int64                              `json:",omitempty"`
+	Launched                  int                                `json:",omitempty"`
+	Minted                    map[string][]identifierMintedToken `json:",omitempty"`
+	EffectConfig              *identifierEffectConfig            `json:"-"`
+	Settings                  map[string]string                  `json:"-"`
+	Tokens                    []identifierWindowToken            `json:"-"`
+	Projects                  map[string]string                  `json:"-"`
+	DispatchPIDs              []int                              `json:",omitempty"`
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -13721,12 +12550,6 @@ func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
 	return d != nil && d.Failure == nil && d.Tables != nil && d.Probes != nil && d.Calls != nil
 }
 
-// Only changed rows survive collection into Tables, and of the rest the personal tokens and the
-// issues' and asks' projects (identifierWindowTokensOf, identifierWindowProjectsOf). Table digests
-// never establish cross-build equality. Of the after snapshot's rows, compared or read only
-// (identifierEffectSnapshot.ReadRows), only those of the tables identifierWToBAfterTables names
-// stay, whole, in AfterRows for the W-to-B list's builders; nothing compares them, and a read-only
-// table reaches no other field.
 func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
 	d := &identifierRequestEffectDelta{
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
@@ -13920,8 +12743,6 @@ func TestIdentifierReadTablesReachTheBuildersUncompared(t *testing.T) {
 	items := identifierSnapshotTable{PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{
 		`{"id":"s-1"}`: {"id": json.RawMessage(`"s-1"`)},
 	}}
-	// side is one build's answer whose capture compared the tables of compared and read those of
-	// read, each unchanged across the window.
 	side := func(compared, read map[string]identifierSnapshotTable) identifierObservedAnswer {
 		snapshot := func(at time.Time) identifierEffectSnapshot {
 			return identifierEffectSnapshot{At: at, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Rows: compared, ReadRows: read}
@@ -13971,16 +12792,12 @@ func TestIdentifierReadTablesReachTheBuildersUncompared(t *testing.T) {
 	}
 }
 
-// identifierWindowToken is a personal token row as a snapshot read it: its id, owner, name, hash
-// (token_hash as Postgres writes a bytea, \x and hex), scopes and expires_at, "" where the build's
-// schema has no such column, and whether it is a read-only token's, of agent_read_tokens.
 type identifierWindowToken struct {
 	ID, Owner, Name, Hash, ExpiresAt string
 	Scopes                           []string
 	ReadOnly                         bool
 }
 
-// identifierWindowTokensOf is each personal token row snapshot holds (identifierWindowToken).
 func identifierWindowTokensOf(snapshot identifierEffectSnapshot) []identifierWindowToken {
 	var tokens []identifierWindowToken
 	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
@@ -13996,8 +12813,6 @@ func identifierWindowTokensOf(snapshot identifierEffectSnapshot) []identifierWin
 	return tokens
 }
 
-// identifierWindowProjectsOf is, by issue key and by ask id, the project snapshot's issues row of
-// the issue, or of the ask's issue, names.
 func identifierWindowProjectsOf(snapshot identifierEffectSnapshot) map[string]string {
 	text := func(row map[string]json.RawMessage, column string) string {
 		var value string
@@ -14018,8 +12833,6 @@ func identifierWindowProjectsOf(snapshot identifierEffectSnapshot) map[string]st
 	return projects
 }
 
-// identifierEffectPlace is where an effect value was read: a call the request made its stack send,
-// or a column of a row as the request found it (before) or left it (after).
 type identifierEffectPlace int
 
 const (
@@ -14028,52 +12841,24 @@ const (
 	identifierEffectAfter
 )
 
-// identifierEffectEpochMillis names the members of a notification envelope and of a wake report
-// that hold a time as milliseconds since the epoch, sampled by their producer as it sends:
-// contracts.Envelope's issued_at (contracts.NowMillis) and wakeReport's at
-// (cmd/listener/wake.go).
 var identifierEffectEpochMillis = map[string]bool{"issued_at": true, "at": true}
 
-// identifierEffectContext binds each value of one comparison's request effects to its own side's
-// source, never to the other side's: a pair the case's bindings hold, the row the request stored
-// it in (pairRows), the side's capture window, notification stream head and stand-in endpoints,
-// the issuer key or secret that signed a credential, and what the side's own answer carries: its
-// operation window, its build and the request it sent.
 type identifierEffectContext struct {
 	cfg              identifierComparisonConfig
 	binder           *identifierIDBinder
 	left, right      *identifierRequestEffectDelta
 	lAnswer, rAnswer identifierObservedAnswer
-	// lCalls and rCalls are each side's call logs as compared: a call a list take-out removed is in
-	// none, and a notification one took out stays, marked (marked).
-	lCalls, rCalls map[string][]map[string]any
-	// marked is, for each side (left first) and by index in its notifications, the entry whose
-	// take-out took the notification out: it pairs with no call, and its stream place counts apart
-	// from its source's own (assignPublishes), so the stream range keeps every sequence.
-	marked [2]map[int]string
-	// probes is each side's counters as compared: the delta's, less what list take-outs took. The
-	// delta's own stay whole, since the stream range reads its head counter (publishOrders).
-	probes [2]map[string]int64
-	// priors is, for each side (left first) and by table and row key, the image before the window of
-	// a row whose comparison does not hold it (identifierCounterChange).
-	priors [2]map[string]map[string]any
-	// call is the pair of calls being compared, which an effect-call permission names; copied is,
-	// while a JSON text of that pair is compared, each (member, B value, H value) the permissions of
-	// the pair verified (r4Copies).
-	call   identifierEffectCallPair
-	copied [][3]string
-	// sources is each side's notifications' sources, left first (assignPublishes), and publishes their
-	// positions (publishOrders), read the first time the stream positions of a pair of notifications
-	// differ.
-	sources   [2][]string
-	publishes *[2]map[int64]identifierPublishPosition
-	// announced is, by the path of a pair of server.started notifications, the envelope of its own
-	// announcement row each side's window published (bindAnnouncement).
-	announced map[string]*identifierAnnouncementPair
+	lCalls, rCalls   map[string][]map[string]any
+	marked           [2]map[int]string
+	probes           [2]map[string]int64
+	priors           [2]map[string]map[string]any
+	call             identifierEffectCallPair
+	copied           [][3]string
+	sources          [2][]string
+	publishes        *[2]map[int64]identifierPublishPosition
+	announced        map[string]*identifierAnnouncementPair
 }
 
-// identifierEffectCallPair is one pair of compared calls: the log, the left call's index, and the
-// two calls.
 type identifierEffectCallPair struct {
 	log   string
 	index int
@@ -14088,8 +12873,6 @@ func (c *identifierEffectContext) windows() (identifierTimeWindow, identifierTim
 	return l, r, !l.Start.IsZero() && !l.End.IsZero() && !r.Start.IsZero() && !r.End.IsZero()
 }
 
-// identifierGapEnd is where the times a capture's held-wake log carries may run to: its gap's end
-// where it had one, else its window's.
 func identifierGapEnd(win identifierTimeWindow, gapEnd time.Time) time.Time {
 	if gapEnd.After(win.End) {
 		return gapEnd
@@ -14097,8 +12880,6 @@ func identifierGapEnd(win identifierTimeWindow, gapEnd time.Time) time.Time {
 	return win.End
 }
 
-// before is the image before the window of the row key of table on one side: the row's own, or
-// where its comparison does not hold it, the image priors keeps.
 func (c *identifierEffectContext) before(left bool, table, key string, image map[string]any) map[string]any {
 	if image != nil {
 		return image
@@ -14110,12 +12891,6 @@ func (c *identifierEffectContext) before(left bool, table, key string, image map
 	return c.priors[side][table+"\x00"+key]
 }
 
-// bind declares how the differing value at path binds: in ids where a pair the binder holds or a
-// string carrying only such pairs explains it, and in times where a time, epoch milliseconds, a
-// signed credential, a nested JSON text or the answer's own judgement of a stored attempt member
-// (ownAttempt) does. member is the JSON member the value sits under, label the table column it is
-// stored in, and lPrev and rPrev the column as the request found it on each side, for a value read
-// after the request. A value nothing binds is left for the comparison to compare exactly.
 func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, rPrev any, place identifierEffectPlace, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if binding, ok := c.ownAttempt(path, l, r); ok {
 		times[path] = binding
@@ -14206,10 +12981,6 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 	}
 }
 
-// ownAttempt binds a member of a stored write answer, the response a request_keys row keeps, where
-// the answer comparison bound the same values at the same place by each side's own delivery row
-// (identifierOwnDeliveryConfig): a keyed write stores the answer it wrote, so its copy holds the
-// state the answer read.
 func (c *identifierEffectContext) ownAttempt(path string, l, r any) (identifierTimestampBinding, bool) {
 	for _, own := range c.cfg.ownAttempts {
 		if strings.HasSuffix(path, ".response.json."+own.At) && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right {
@@ -14219,18 +12990,12 @@ func (c *identifierEffectContext) ownAttempt(path string, l, r any) (identifierT
 	return identifierTimestampBinding{}, false
 }
 
-// ownAttemptToken reports whether two differing tokens of a stored answer's bytes, under member,
-// are values the answer comparison bound by each side's own delivery row (ownAttempt).
 func (c *identifierEffectContext) ownAttemptToken(member string, l, r any) bool {
 	return slices.ContainsFunc(c.cfg.ownAttempts, func(own identifierOwnAttemptValue) bool {
 		return own.Member == member && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right
 	})
 }
 
-// timeBinding binds two RFC 3339 times: to the answer's own binding of that time where the answer
-// comparison bound exactly these two; as each side's stored value where the request found the
-// row holding it, before the request or unchanged by it; and otherwise to each side's capture
-// window, as a value its own request wrote or sent. A side with no capture window binds no time.
 func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev any, place identifierEffectPlace) (identifierTimestampBinding, bool) {
 	ls, lok := l.(string)
 	rs, rok := r.(string)
@@ -14262,12 +13027,8 @@ func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev a
 	return identifierTimestampBinding{SourceColumn: source}, true
 }
 
-// identifierRowDays names, by table, a date column the writer fills with the UTC date of a time
-// column of the same row: store.RecordDefineUse writes word_questions.day as
-// (written_at at time zone 'UTC')::date (internal/dispatch/store/word_questions.go:68).
 var identifierRowDays = map[string]struct{ day, at string }{"word_questions": {"day", "written_at"}}
 
-// identifierRowDayOwn reports whether image's day column is the UTC date of its own time column.
 func identifierRowDayOwn(image map[string]any, day, at string) bool {
 	d, _ := image[day].(string)
 	ts, _ := image[at].(string)
@@ -14275,9 +13036,6 @@ func identifierRowDayOwn(image map[string]any, day, at string) bool {
 	return err == nil && d == t.UTC().Format(time.DateOnly)
 }
 
-// identifierOwnRowDay binds each side's day column, equal on both sides or not, only where it is
-// the UTC date of the same image's own time column (identifierRowDays); the time binds by the clock
-// rule at its own path.
 func identifierOwnRowDay(lImage, rImage map[string]any, day, at string) func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		if identifierRowDayOwn(lImage, day, at) && identifierRowDayOwn(rImage, day, at) {
@@ -14288,39 +13046,23 @@ func identifierOwnRowDay(lImage, rImage map[string]any, day, at string) func(pat
 	}
 }
 
-// identifierRenderStampOwn reports whether image's doc_update_row is stamp, the xmin of the head
-// doc_updates row its side's snapshot read beside the image (docs.RenderStampValues): the column
-// is that row's writing transaction, a value of each side's own database, not a serial.
 func identifierRenderStampOwn(image map[string]any, stamp string) bool {
 	v, _ := image["doc_update_row"].(string)
 	return stamp != "" && v == stamp
 }
 
-// identifierFillTokenOwn reports whether image's fill_token is token, the keyword fill's cursor
-// row's token as the snapshot that read the image read it: a mark carries the token of the cursor
-// row the fill pass wrote it under (store/migrations/20261202072449_search_text_versions_spec.up.sql:
-// 40-41, textversions/specvectors.go), each side's own, so every mark of one cursor shares it.
 func identifierFillTokenOwn(image map[string]any, token string) bool {
 	v, _ := image["fill_token"].(string)
 	return token != "" && v == token
 }
 
-// identifierHeldLine is legion intake's heldLine, logged each time a state message goes back to
-// the stream holding its project's owed whole read, naming the message's stream sequence as
-// streamSeq and which of the hold's hand-backs it is as handBack (internal/dispatch/legion/
-// intake.go:169, :609-610 at W, :140, :615-616 at B and H). The intake records the same two values as
-// legion_event_cursors.read_holder and read_holds in the transaction before it (legion/cursor.go
-// owe).
 const identifierHeldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
 
-// identifierReadHold is one hand-back identifierHeldLine names.
 type identifierReadHold struct {
 	StreamSeq int64
 	HandBack  int
 }
 
-// identifierReadHoldsOf reads, by project, each hand-back a Dispatch process's log names
-// (identifierHeldLine).
 func identifierReadHoldsOf(output string) map[string][]identifierReadHold {
 	holds := map[string][]identifierReadHold{}
 	for line := range strings.Lines(output) {
@@ -14341,12 +13083,6 @@ func identifierReadHoldsOf(output string) map[string][]identifierReadHold {
 	return holds
 }
 
-// bindReadHold binds legion_event_cursors.read_holder and read_holds of a paired row to each side's
-// own intake, never across sides: the holder is a stream sequence of the side's own notification
-// stream. In each image a row holds a read on both sides or on neither. On each side no holder
-// holds 0; a holder and count before the window must be a hand-back the side's own Dispatch log
-// names for the row's project before the window (PriorReadHolds); after it, the row's holder and
-// count before the window, or a hand-back that log names inside the window (ReadHolds).
 func (c *identifierEffectContext) bindReadHold(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	if table != "legion_event_cursors" {
 		return
@@ -14391,15 +13127,6 @@ func (c *identifierEffectContext) bindReadHold(root, table string, lBefore, rBef
 	}
 }
 
-// identifierEffectDurations names the columns that hold a time the server measured between two
-// samples of its own clock inside the request, the same at W, B and H: api duplicateGate's read_ms,
-// the milliseconds from the near-copy gate's start to its read's end, truncated
-// (internal/dispatch/api/duplicates.go:420-426 at W, :200-205 at B and H, suggestions.go milliseconds), stored by
-// writeNearCopyCheck (near_copy_checks.go:125); and a related check's keyword_ms, meaning_ms and
-// total_ms (store/migrations/0139_related_checks.up.sql:75-77), its stages' and its own time on
-// s.clock() (api/suggestions.go:229, :395-410 and :421-427 at B and H, :604-622 and :641-647 at W),
-// which relatedCheckOf takes before the handler writes its answer (api/issue_create.go). A null
-// stage time, a stage the check did not run, compares exactly.
 var identifierEffectDurations = map[string]bool{
 	"near_copy_checks.read_ms":  true,
 	"related_checks.keyword_ms": true,
@@ -14407,11 +13134,6 @@ var identifierEffectDurations = map[string]bool{
 	"related_checks.total_ms":   true,
 }
 
-// identifierDurationInside reports whether v is a whole number of milliseconds from 0 to the length
-// of win, the answer's operation window: the harness's two readings of the clock the Dispatch
-// process reads, just before it writes the request and just after it reads the whole answer
-// (sendBuiltWitnessed), widened by identifierWindowMargin. The server's two samples fall between
-// them, so their distance is no longer than win.
 func identifierDurationInside(v any, win identifierTimeWindow) bool {
 	n, ok := v.(json.Number)
 	if !ok || win.Start.IsZero() || win.End.IsZero() {
@@ -14421,24 +13143,6 @@ func identifierDurationInside(v any, win identifierTimeWindow) bool {
 	return err == nil && ms >= 0 && ms <= win.End.Sub(win.Start).Milliseconds()
 }
 
-// identifierCounterColumns names, by table, the columns a writer increments from the value it finds
-// rather than sets: a request's write moves them by an amount, and their value before it is each
-// side's own history (B stores forms H refuses). The writers are the same lines at W 6cece6d2, B
-// ccd91893 and H unless noted:
-//   - search_coverage_counts.items: foldDeltas adds the folded deltas (embedqueue/counts.go:121 at
-//     W, B and H);
-//   - search_term_totals.items: the queue pass adds the items it counts (api/related_terms.go:152);
-//   - search_term_stats.ndoc: the queue pass writes the stored ndoc plus the change
-//     (api/related_terms.go:136);
-//   - projects.next_number: an issue create adds one (api/issue_create.go:535 at W, :566 at B,
-//     :569 at H);
-//   - comment_watermarks.seq: comment_watermark_bump adds one
-//     (store/migrations/20261106020619_comment_watermarks.up.sql:48, :52);
-//   - user_threads.version: a reply adds one
-//     (store/migrations/20261105093501_user_threads_record_dismissed.up.sql:70 at W, :78 at B and H);
-//   - embeddings.attempt_count and confirmed_failures: a retry adds one to the row's attempts and
-//     to its confirmed failures (embedqueue/queue.go:887, :853-855 at W, :918, :884-886 at B and H)
-//     and writes both (:869 at W, :900 at B and H).
 var identifierCounterColumns = map[string][]string{
 	"search_coverage_counts": {"items"},
 	"search_term_totals":     {"items"},
@@ -14449,14 +13153,6 @@ var identifierCounterColumns = map[string][]string{
 	"embeddings":             {"attempt_count", "confirmed_failures"},
 }
 
-// identifierCounterChange is row, a row of a table with counter columns (cols) that a window
-// wrote, as the comparison reads it: a row the window added or changed is written, and holds its
-// image after the window with each counter as its change in the window, an added row counting from
-// zero; a deleted row holds its image before the window with each counter as its change to zero.
-// Every other column keeps its value. The image before the window is each side's own history, so
-// it is not compared; prior is that image, which the bindings still read to tell a value the
-// request found from one it wrote (identifierEffectContext.priors). A counter that is not a whole
-// number stays as it is, compared by value.
 func identifierCounterChange(row r4TableRow, cols []string) (changed r4TableRow, prior map[string]any) {
 	before, _ := row.Columns["before"].(map[string]any)
 	after, _ := row.Columns["after"].(map[string]any)
@@ -14489,13 +13185,6 @@ func identifierCounterChange(row r4TableRow, cols []string) (changed r4TableRow,
 	return r4TableRow{Key: row.Key, Columns: columns}, before
 }
 
-// identifierXidColumns names, by table and column, the columns that hold a value of the database's
-// own transaction counter, the same at W, B and H: question_document_revisions.xid,
-// question_owner_revisions.xid, question_project_revisions.xid and question_version_revisions.xid
-// (store/migrations/20261203165018_question_map_revisions.up.sql:154, :162, :171, :179,
-// pg_current_xact_id()), search_term_queue.xid (20261101182508_search_term_queue.up.sql:46), and
-// search_term_totals.snapshot, the pg_current_snapshot() the queue pass took
-// (api/related_terms.go:106, :155, :163, :177).
 var identifierXidColumns = map[string]identifierXactKind{
 	"question_document_revisions.xid": identifierXactID,
 	"question_owner_revisions.xid":    identifierXactID,
@@ -14505,8 +13194,6 @@ var identifierXidColumns = map[string]identifierXactKind{
 	"search_term_totals.snapshot":     identifierXactSnapshotKind,
 }
 
-// identifierXactKind is the kind of transaction value a column holds: one transaction id (xid8, or
-// an xid of the current epoch), or a pg_snapshot.
 type identifierXactKind int
 
 const (
@@ -14514,8 +13201,6 @@ const (
 	identifierXactSnapshotKind
 )
 
-// identifierXactSnapshot is a pg_snapshot: xmin:xmax:xip, the oldest transaction still running,
-// the first not yet started, and those between them still running.
 type identifierXactSnapshot struct {
 	xmin, xmax uint64
 	xip        []uint64
@@ -14545,10 +13230,6 @@ func identifierParseXactSnapshot(s string) (identifierXactSnapshot, bool) {
 	return snap, true
 }
 
-// identifierXactWindow is one side's transaction snapshots around a request: Before as its before
-// snapshot ended, After as its after snapshot began. A transaction the window ran started after
-// Before (at or past its xmax) and committed before After (below its xmax, and not running in it);
-// a transaction the request found committed before Before.
 type identifierXactWindow struct {
 	Before, After string
 }
@@ -14559,8 +13240,6 @@ func (w identifierXactWindow) bounds() (before, after identifierXactSnapshot, ok
 	return before, after, bok && aok && before.xmax <= after.xmax
 }
 
-// xidOwn reports whether x is a transaction id of this side's database at its place: one its
-// window ran, or with found one committed before the window.
 func (w identifierXactWindow) xidOwn(x uint64, found bool) bool {
 	before, after, ok := w.bounds()
 	if !ok {
@@ -14572,8 +13251,6 @@ func (w identifierXactWindow) xidOwn(x uint64, found bool) bool {
 	return x >= before.xmax && x < after.xmax && !slices.Contains(after.xip, x)
 }
 
-// xid32Own is xidOwn for an xid, the low 32 bits of a transaction id, read in the epoch both ends
-// of the window share; a window that crosses an epoch holds none.
 func (w identifierXactWindow) xid32Own(x uint64, found bool) bool {
 	before, after, ok := w.bounds()
 	if !ok || x > 0xffffffff || before.xmax>>32 != after.xmax>>32 {
@@ -14582,9 +13259,6 @@ func (w identifierXactWindow) xid32Own(x uint64, found bool) bool {
 	return w.xidOwn(before.xmax>>32<<32|x, found)
 }
 
-// snapshotOwn reports whether s is a snapshot this side's database took at its place: within the
-// window, at or after Before and no later than After in both its xmin and its xmax, which never
-// move back; with found, no later than Before.
 func (w identifierXactWindow) snapshotOwn(s identifierXactSnapshot, found bool) bool {
 	before, after, ok := w.bounds()
 	if !ok {
@@ -14596,8 +13270,6 @@ func (w identifierXactWindow) snapshotOwn(s identifierXactSnapshot, found bool) 
 	return before.xmin <= s.xmin && s.xmin <= after.xmin && before.xmax <= s.xmax && s.xmax <= after.xmax
 }
 
-// identifierXactOwn reports whether v, a value of kind, is its side's own transaction value (w) at
-// its place: found where the request found it, else written in the window.
 func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, found bool) bool {
 	s, ok := jsonScalarString(v)
 	if !ok {
@@ -14611,30 +13283,14 @@ func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, f
 	return err == nil && w.xidOwn(x, found)
 }
 
-// identifierEffectBuildColumns names the columns that hold the build of the process that wrote the
-// row: writeNearCopyCheck stores the server's Deps.BuildCommit (near_copy_checks.go:125), and the
-// Legion facts consumer stores its Deps.Build as issue_facts_computed.computed_build
-// (internal/dispatch/legionfacts/consumer.go:870 at W, :1245 at B and H), which the server gives as
-// processBuild, the commit the build stamped into the binary (cmd/dispatch/build.go:37 at W, B and
-// H; startup_late_background.go:34 at W, :48 at B and H). A boot of B” 298a7f84 or the head after
-// it records each release pass it completed as release_pass_receipts.build, its release build
-// (RecordPassReceipt, readiness/readiness.go:46-52; resolveReleaseBuild,
-// cmd/dispatch/release_build.go:17-35 at d00d0711), the commit stamped into the binary. Each is the
-// commit /healthz reports, which must be the commit the harness built for the stack (BuildCommit,
-// BuiltCommit); a value is never compared across sides.
 var identifierEffectBuildColumns = map[string]bool{
 	"near_copy_checks.build_commit":       true,
 	"issue_facts_computed.computed_build": true,
 	"release_pass_receipts.build":         true,
 }
 
-// identifierWToBBuildColumns names the columns a W-to-B comparison holds to each side's build as
-// it holds identifierEffectBuildColumns: the announcer inserts a server_build_announcements row
-// only for the commit its own process serves (startup.Announcer, internal/dispatch/startup/
-// started.go:206 at W 6cece6d2, :383 at B d00d0711), so each side's row names its own build.
 var identifierWToBBuildColumns = map[string]bool{"server_build_announcements.commit": true}
 
-// epochMillis binds two epoch-millisecond times each inside its own side's capture window.
 func (c *identifierEffectContext) epochMillis(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	lWin, rWin, ok := c.windows()
 	inside := func(v any, win identifierTimeWindow) bool {
@@ -14653,7 +13309,6 @@ func (c *identifierEffectContext) epochMillis(path string, left, right any, _ fu
 	res.differ(fmt.Sprintf("%s epoch milliseconds outside the capture window", path), identifierGeneratedFact("timestamp", path, "epoch milliseconds outside the capture window", left, right))
 }
 
-// signedToken binds two JSON Web Tokens by identifierSignedTokens.
 func (c *identifierEffectContext) signedToken(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	ls, _ := left.(string)
 	rs, _ := right.(string)
@@ -14665,10 +13320,6 @@ func (c *identifierEffectContext) signedToken(path string, left, right any, _ fu
 	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "signed-credential", Source: "issuer key and capture window"})
 }
 
-// nestedJSON compares two JSON texts a string carries token by token, binding each differing token
-// as an effect value, or as the copy an effect-call permission of the pair verified (r4Copies). A
-// text at a location an R4 permission names is held to that permission alone, as compareJSONValues
-// holds every other value a permission names.
 func (c *identifierEffectContext) nestedJSON(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
 	if permit != nil {
 		if err := permit(left, right); err != nil {
@@ -14697,12 +13348,6 @@ func (c *identifierEffectContext) nestedJSON(path string, left, right any, permi
 	})
 }
 
-// r4Copies is each (member, B value, H value) an effect-call permission of the compared pair
-// (c.call) lets the JSON texts ls and rs differ by, where they are the texts at the permission's
-// path of the two calls, as a call's member or inside its raw bytes: the value at the permission's
-// member on each side, which must equal that side's stored value the permission copies, and must
-// change from B to H as the permission's kind and slot do. A permission that fails is a difference,
-// and lets the texts differ by nothing.
 func (c *identifierEffectContext) r4Copies(ls, rs string, res *identifierComparisonResult) [][3]string {
 	var out [][3]string
 	for _, cp := range c.cfg.r4EffectCopies {
@@ -14753,14 +13398,8 @@ func identifierNestedJSON(s string) bool {
 	return (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(s))
 }
 
-// identifierYjsColumns are the columns that hold a document as Yjs update bytes (V1 encoding, ygo
-// VersionedPersistence: store/migrations/0001_init.up.sql), whose client ids each Dispatch
-// process draws at random.
 var identifierYjsColumns = map[string]bool{"doc_updates.update": true, "doc_snapshots.state": true, "doc_checkpoints.state": true}
 
-// yjsUpdate binds two stored Yjs updates that are one edit up to their client ids
-// (identifierYjsUpdatesBind), each string either side holds as a time, such as a suggestion
-// comment's createdAt, binding by the clock rule as a time a nested JSON text holds does.
 func (c *identifierEffectContext) yjsUpdate(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	ls, _ := left.(string)
 	rs, _ := right.(string)
@@ -14795,8 +13434,6 @@ func (c *identifierEffectContext) yjsUpdate(path string, left, right any, _ func
 	res.differ(fmt.Sprintf("%s Yjs update differs: %v", path, err), identifierGeneratedFact("yjs-update", path, "Yjs update differs outside its client ids", left, right))
 }
 
-// identifierByteaHex reads Postgres's hex text of a bytea value (row_to_json writes `\x` and two hex
-// digits a byte).
 func identifierByteaHex(s string) ([]byte, bool) {
 	rest, ok := strings.CutPrefix(s, `\x`)
 	if !ok {
@@ -14806,16 +13443,12 @@ func identifierByteaHex(s string) ([]byte, bool) {
 	return b, err == nil
 }
 
-// identifierYjsToken is one value of a Yjs update, in the order the update holds it: a client id
-// (kind 'c'), a string ('s'), or any other number or bytes ('n'), which compare exactly.
 type identifierYjsToken struct {
 	kind   byte
 	value  string
 	client uint64
 }
 
-// identifierYjsSection is the structs of one client a Yjs update holds, or the ranges of one
-// client its delete set holds: the client and the tokens that follow it.
 type identifierYjsSection struct {
 	client uint64
 	tokens []identifierYjsToken
@@ -14846,7 +13479,6 @@ func (r *identifierYjsReader) byte() byte {
 	return r.b[r.at-1]
 }
 
-// uint reads lib0's variable-length unsigned integer, which holds at most 53 bits.
 func (r *identifierYjsReader) uint() uint64 {
 	var v uint64
 	for shift := uint(0); r.err == nil; shift += 7 {
@@ -14863,7 +13495,6 @@ func (r *identifierYjsReader) uint() uint64 {
 	return 0
 }
 
-// count reads a count of entries, each at least one byte long.
 func (r *identifierYjsReader) count() uint64 {
 	n := r.uint()
 	if n > uint64(len(r.b)-r.at) {
@@ -14873,7 +13504,6 @@ func (r *identifierYjsReader) count() uint64 {
 	return n
 }
 
-// int reads lib0's variable-length signed integer: a sign bit and six bits in its first byte.
 func (r *identifierYjsReader) int() string {
 	b := r.byte()
 	negative, v := b&0x40 != 0, uint64(b&0x3f)
@@ -14926,9 +13556,6 @@ func (s *identifierYjsSection) id(r *identifierYjsReader) {
 	s.number(r.uint())
 }
 
-// identifierParseYjsUpdate reads a Yjs update in the V1 encoding (Yjs's writeStructs and
-// writeDeleteSet; ygo crdt/update.go decodeItem, decodeContent and readDeleteSet), keeping each
-// value it holds and marking which ones are client ids.
 func identifierParseYjsUpdate(b []byte) (identifierYjsUpdate, error) {
 	r := &identifierYjsReader{b: b}
 	var u identifierYjsUpdate
@@ -15028,7 +13655,6 @@ func identifierParseYjsStruct(r *identifierYjsReader, s *identifierYjsSection) {
 	}
 }
 
-// identifierParseYjsAny reads one lib0 Any value.
 func identifierParseYjsAny(r *identifierYjsReader, s *identifierYjsSection, depth int) {
 	if depth > 64 {
 		r.fail("Any nested past 64 levels")
@@ -15066,10 +13692,6 @@ func identifierParseYjsAny(r *identifierYjsReader, s *identifierYjsSection, dept
 	}
 }
 
-// canonical is u's tokens with each client id written as the order in which u first names it,
-// once u's sections are sorted by what they hold apart from client ids: an update lists its
-// clients by descending id, so two updates of one edit made by clients of other ids list them in
-// other orders. clients is each client id u names, in that order.
 func (u identifierYjsUpdate) canonical() (clients []uint64, tokens []identifierYjsToken) {
 	masked := func(s identifierYjsSection) string {
 		var b strings.Builder
@@ -15120,12 +13742,6 @@ func (u identifierYjsUpdate) canonical() (clients []uint64, tokens []identifierY
 	return clients, tokens
 }
 
-// identifierYjsUpdatesBind reports whether two Yjs updates are one edit up to their client ids,
-// which each Dispatch process draws at random: each client id of l pairs with one of r, one to one
-// and as binder already pairs it, every string is equal, a pair binder holds, a pair of block ids
-// (identifierYjsBlockIDAt) or a pair bindString binds (nil binds none), and every other value is
-// equal. It adds each client pair and each block id pair to binder, one to one with every pair it
-// already holds.
 func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindString func(i int, l, r string) bool) error {
 	lu, err := identifierParseYjsUpdate(l)
 	if err != nil {
@@ -15187,31 +13803,17 @@ func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindStrin
 	return nil
 }
 
-// identifierBlockIDPattern is a block id as pmdoc mints it, a version 4 UUID in its canonical text
-// (pmdoc/block_ids.go:83, the same at W, B and H).
 var identifierBlockIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// identifierYjsBlockIDAt reports whether the string token i of a canonical Yjs update is the value
-// of an element's blockId attribute: an attribute item names its key as its parentSub, then holds
-// one lib0 Any string (tag 119). pmdoc writes each element's attributes sorted by name
-// (pmdoc/attrs.go:993, :1030 at W, B and H; pmdoc/update.go:324 at W, :362 and :98-102 at B and
-// H), so a heading's or a paragraph's blockId is its first: in a spec's first update, the root
-// element's blockId is token 15.
 func identifierYjsBlockIDAt(tokens []identifierYjsToken, i int) bool {
 	return i >= 3 && tokens[i-3].kind == 's' && tokens[i-3].value == "blockId" &&
 		tokens[i-2].kind == 'n' && tokens[i-2].value == "1" && tokens[i-1].kind == 'n' && tokens[i-1].value == "119"
 }
 
-// identifierYjsClient is how the binder holds a Yjs client id, apart from every number of another
-// source.
 func identifierYjsClient(client uint64) string {
 	return "yjs-client:" + strconv.FormatUint(client, 10)
 }
 
-// bindRow declares the bindings of one paired row, keyed lKey and rKey on each side: each column as
-// the request found it, and each as it left it, against the same side's column before the request,
-// and in each image the columns the side's own row, database or request determine
-// (bindRowDerived).
 func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	lBefore, _ := l["before"].(map[string]any)
 	rBefore, _ := r["before"].(map[string]any)
@@ -15251,19 +13853,8 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
 }
 
-// identifierBackedOffTables are the tables whose record writes a failed attempt's next_attempt_at
-// as the database's now() plus retry.Delay of the attempt it counts (identifierOutboxBackoff): the
-// events outbox's, and the fallback pass's of a comment's fallback copy, which writes
-// next_attempt_at = now() + o.retry_after (outbox/mentions.go fallbackRecordWrites, :1896 at W
-// 6cece6d2, :1899 at B d00d0711, :1900 at H) with retry_after retry.Delay(record.held.attempts+1) for a
-// failed copy (recordFallbackCopies, :1957 at W, :1960 at B, :1961 at H).
 var identifierBackedOffTables = map[string]bool{"events": true, "comment_fallback_copies": true}
 
-// bindBackoff binds the next_attempt_at of a row the window backed off on each side
-// (identifierBackedOffTables), one whose attempt_count the window raised, to its own row and its
-// build's back-off: the record writes it as the database's now() plus the back-off of the attempt
-// it counts (identifierOutboxBackoff), so the write time the clock rule holds inside the side's own
-// window, plus that back-off's bounds, must hold it (identifierBackoffOwn).
 func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	attempts := func(image map[string]any) int {
 		text, _ := jsonScalarString(image["attempt_count"])
@@ -15285,14 +13876,6 @@ func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior
 	}}
 }
 
-// bindLevelSuggestion binds the suggested_id of a write_suggestions row the window added on each
-// side, where the comparison names each side's items that the related-item check ranks level
-// (identifierComparisonConfig.LevelSuggestions), only where each side's value is the least id of
-// its own side's items. The check numbers its rows of one kind by own desc, r desc, updated_at
-// desc and then id (api/search.go:637 at B d00d0711 and H, :1017 at W 6cece6d2), and the
-// updated_at of an issue's comment is its issue's (api/search.go:132 at B and H, :241 at W), so of
-// the comments of one issue that match alike it offers the one whose id sorts first. Each side
-// drew its own ids, so the two sides offer the comments of different places as often as not.
 func (c *identifierEffectContext) bindLevelSuggestion(root, table string, lBefore, rBefore map[string]any, times map[string]identifierTimestampBinding) {
 	lLevel, rLevel := c.cfg.LevelSuggestions[0], c.cfg.LevelSuggestions[1]
 	if table != "write_suggestions" || lBefore != nil || rBefore != nil || len(lLevel) == 0 || len(rLevel) == 0 {
@@ -15309,13 +13892,6 @@ func (c *identifierEffectContext) bindLevelSuggestion(root, table string, lBefor
 	}}
 }
 
-// identifierOutboxBackoff is the bounds of the wait the events outbox puts after an event's
-// attempt'th failed publish, jitter included: retry.Delay(attempt), which the record adds to the
-// database's clock, next_attempt_at = now() + make_interval(secs => o.delay) (outbox/publisher.go
-// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :935 and :1166 at B d00d0711, :936 and
-// :1167 at H). Delay is Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling, one second doubled per
-// attempt up to five minutes with no jitter (retry/retry.go:20, :24 and :34-35 at all three), so
-// both bounds are that one wait.
 func identifierOutboxBackoff(attempt int) (lo, hi time.Duration) {
 	wait := time.Second
 	for n := 1; n < attempt && wait < 5*time.Minute; n++ {
@@ -15325,8 +13901,6 @@ func identifierOutboxBackoff(attempt int) (lo, hi time.Duration) {
 	return wait, wait
 }
 
-// identifierBackoffOwn is nil where image's next_attempt_at is a write time inside win plus a wait
-// inside identifierOutboxBackoff of image's own attempt_count.
 func identifierBackoffOwn(image map[string]any, win identifierTimeWindow) error {
 	text, _ := jsonScalarString(image["next_attempt_at"])
 	next, err := time.Parse(time.RFC3339Nano, text)
@@ -15345,22 +13919,14 @@ func identifierBackoffOwn(image map[string]any, win identifierTimeWindow) error 
 	return nil
 }
 
-// The names of the settings of a stack's Dispatch process a value its window holds derives from
-// (identifierWindowSettings).
 const (
 	identifierRouteRosterTTLSetting      = "DISPATCH_TEST_ROUTE_ROSTER_TTL"
 	identifierCIReconcileIntervalSetting = "DISPATCH_TEST_CI_RECONCILE_INTERVAL"
 	identifierEditNoticeQuietSetting     = "DISPATCH_TEST_EDIT_NOTICE_QUIET"
 )
 
-// identifierWindowSettings are the settings a window carries where its case records them
-// (identifierRequestEffectDelta.Settings): the TTL of a stored listener answer (bindRosterExpiry),
-// the CI reconcile's period (bindRunsListing) and a document edit notice's quiet
-// (bindEditNoticeDue).
 var identifierWindowSettings = []string{identifierRouteRosterTTLSetting, identifierCIReconcileIntervalSetting, identifierEditNoticeQuietSetting}
 
-// identifierSettingDuration is the duration settings give name, a Go duration as the boot
-// configuration reads it, or def, the build's own, where they name none.
 func identifierSettingDuration(settings map[string]string, name string, def time.Duration) (time.Duration, error) {
 	text, ok := settings[name]
 	if !ok {
@@ -15369,23 +13935,11 @@ func identifierSettingDuration(settings map[string]string, name string, def time
 	return time.ParseDuration(text)
 }
 
-// The stored listener answer's two TTLs (api/issue_route_status.go routeRosterTTL and
-// routeRosterSilenceTTL, :139-140 at W 6cece6d2, :48-49 at B d00d0711, :49-50 at H): an answered fetch's,
-// which DISPATCH_TEST_ROUTE_ROSTER_TTL replaces, and a silence's, which no setting changes.
 const (
 	identifierRouteRosterTTL        = 5 * time.Second
 	identifierRouteRosterSilenceTTL = 5 * time.Second
 )
 
-// bindRosterExpiry binds the expires_at of route_roster's one row, where the window wrote it on each
-// side, to its own row and its side's settings (identifierRosterExpiryOwn): storeRouteRosterQuery
-// writes an answered fetch's expiry as its sent_at plus the answered TTL, and a silence's as the
-// database's now() plus the silence TTL (api/issue_route_status.go:392-393, with the TTLs at :420,
-// at W 6cece6d2; :201-202 and :223 at B d00d0711; :202-203 and :224 at H). The answered TTL is
-// DISPATCH_TEST_ROUTE_ROSTER_TTL where the side's settings name it, which each build reads
-// (cmd/dispatch/boot_config_testing.go:27 at W, :29 at B and H), hands on (startup_services.go:398 at W,
-// :336 at B and H) and takes as the stored answer's TTL (internal/dispatch/api/server.go:1037 at W, :1358 at B and H,
-// cmp.Or(deps.RouteRosterTTL, routeRosterTTL)), else routeRosterTTL.
 func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	written := func(prior, after map[string]any) bool {
 		return after["expires_at"] != nil && (prior == nil || !jsonEqualExact(prior["expires_at"], after["expires_at"]))
@@ -15404,12 +13958,6 @@ func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, r
 	}}
 }
 
-// bindTokenExpiry binds the expires_at of a token row the window added on both sides, each to the
-// expiry its database gives a mint that names none, created_at + interval '90 days' in the
-// database's own arithmetic, which the snapshot that read the row read beside it
-// (identifierTokenLifetimeEnd, TokenLifetimeEnds): the harness's mints name no expiry, and the clock
-// rule's window cannot hold a time 90 days on. A row the window found keeps its expires_at as it
-// found it, which the clock rule binds.
 func (c *identifierEffectContext) bindTokenExpiry(root, table, lKey, rKey string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	if !slices.Contains(identifierTokenTables, table) || lPrior != nil || rPrior != nil || lAfter["expires_at"] == nil || rAfter["expires_at"] == nil {
 		return
@@ -15426,8 +13974,6 @@ func (c *identifierEffectContext) bindTokenExpiry(root, table, lKey, rKey string
 	}}
 }
 
-// identifierTokenExpiryOwn is nil where expires, a token row's expires_at, is end, the instant its
-// snapshot read as the row's created_at + interval '90 days' (read false where it read none).
 func identifierTokenExpiryOwn(expires any, end string, read bool) error {
 	if !read {
 		return errors.New("the snapshot read no default expiry beside the row")
@@ -15446,9 +13992,6 @@ func identifierTokenExpiryOwn(expires any, end string, read bool) error {
 	return nil
 }
 
-// identifierRosterExpiryOwn is nil where image's expires_at is its own write time plus the TTL
-// settings give (bindRosterExpiry): an answered row's sent_at, inside win, plus the answered TTL
-// exactly; a silence's write time, which the row does not keep, inside win, plus the silence TTL.
 func identifierRosterExpiryOwn(image map[string]any, settings map[string]string, win identifierTimeWindow) error {
 	if win.Start.IsZero() || win.End.IsZero() {
 		return fmt.Errorf("no capture window")
@@ -15482,20 +14025,8 @@ func identifierRosterExpiryOwn(image map[string]any, settings map[string]string,
 	return nil
 }
 
-// identifierEditNoticeQuiet is the document service's own quiet, which a process whose settings
-// name no DISPATCH_TEST_EDIT_NOTICE_QUIET takes (internal/dispatch/docs/edit_notices.go:20 at W
-// 6cece6d2, :22 at B d00d0711 and H, defaultEditNoticeQuiet, applied at docs/service.go:1118-1121
-// at W, :572-575 at B and H).
 const identifierEditNoticeQuiet = 30 * time.Second
 
-// bindEditNoticeDue binds the due_at of a document's edit notice, where the window wrote one on
-// each side, to its own write time and its side's quiet (identifierEditNoticeDueOwn):
-// openEditNotice and holdEditNotice write it as clock_timestamp() plus the quiet
-// (internal/dispatch/docs/edit_notices.go:33 and :49 at W 6cece6d2, :26 and :42 at B d00d0711 and
-// H), which is DISPATCH_TEST_EDIT_NOTICE_QUIET where the side's settings name it, which each build
-// reads (cmd/dispatch/boot_config_testing.go:31 at W, :35 at B and H) and hands on
-// (startup_services.go:250 at W, :281 at B and H), else identifierEditNoticeQuiet. A null due_at,
-// a held notice's, and one the window left as it found it compare as any column does.
 func (c *identifierEffectContext) bindEditNoticeDue(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	written := func(prior, after map[string]any) bool {
 		return after["due_at"] != nil && (prior == nil || !jsonEqualExact(prior["due_at"], after["due_at"]))
@@ -15514,8 +14045,6 @@ func (c *identifierEffectContext) bindEditNoticeDue(root, table string, lPrior, 
 	}}
 }
 
-// identifierEditNoticeDueOwn is nil where image's due_at less the quiet settings give
-// (bindEditNoticeDue), its write time, lies inside win.
 func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string, win identifierTimeWindow) error {
 	if win.Start.IsZero() || win.End.IsZero() {
 		return fmt.Errorf("no capture window")
@@ -15535,19 +14064,6 @@ func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string
 	return nil
 }
 
-// bindRateLimitUntil binds the until of a GitHub rate limit the window recorded on each side to
-// that row's own updated_at plus the wait its side's GitHub stand-in named
-// (identifierComparisonConfig.RateLimitWaits): ratelimit.Store.Record writes until as the
-// database's now() plus the wait and updated_at as that same now(), in one statement, keeping a
-// later until already recorded (githubapp/ratelimit/ratelimit.go:116-118 at W 6cece6d2,
-// :283-290 at B d00d0711 and H), so an until the window moved is that now() plus the wait; the
-// wait is Retry-After's whole seconds (at W rateLimitWait's serverwait.Read,
-// githubapp/deliveries.go:397 and internal/serverwait/serverwait.go:55; at B and H
-// githubrate.ClassifyLimit's LimitWait, githubrate/limits.go:141-152, from
-// githubapp/deliveries.go:230). The clock rule holds updated_at inside its side's window. An until
-// the window left as it found it compares as any column does. Where both sides' rows carry the
-// columns c5102ba74b adds (B” 298a7f84 and the head after it), it binds each side's shared_until
-// (identifierRateLimitSharedOwn) and revision (identifierRateLimitRevisionOwn) to its own write.
 func (c *identifierEffectContext) bindRateLimitUntil(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	waits := c.cfg.RateLimitWaits
 	written := func(prior, after map[string]any) bool {
@@ -15594,11 +14110,6 @@ func (c *identifierEffectContext) bindRateLimitUntil(root, table string, lPrior,
 	}
 }
 
-// identifierRateLimitSharedOwn is nil where image after holds the shared end its side's write of a
-// limit gives it (github_rate_limits.shared_until, c5102ba74b): null on a row the write inserted,
-// else the later of the end the row shared before, or its end where it shared none, and the
-// write's own end, its updated_at plus wait (githubapp/ratelimit/ratelimit.go:283-287,375-376 at
-// d00d0711). It is a time of each side's own run, never compared across.
 func identifierRateLimitSharedOwn(prior, after map[string]any, wait time.Duration) error {
 	if prior == nil {
 		if after["shared_until"] != nil {
@@ -15630,9 +14141,6 @@ func identifierRateLimitSharedOwn(prior, after map[string]any, wait time.Duratio
 	return nil
 }
 
-// identifierRateLimitRevisionOwn is nil where image after holds a revision above the one before:
-// the github_rate_limits_write trigger draws one from its own database's sequence on every write
-// (store/migrations/20261222194400_github_rate_limits_shared_until.up.sql:34-49 at d00d0711).
 func identifierRateLimitRevisionOwn(prior, after map[string]any) error {
 	revision, err := json.Number(fmt.Sprint(after["revision"])).Int64()
 	if err != nil || revision <= 0 {
@@ -15647,8 +14155,6 @@ func identifierRateLimitRevisionOwn(prior, after map[string]any) error {
 	return nil
 }
 
-// identifierRateLimitUntilOwn is nil where image's until is its updated_at plus wait
-// (bindRateLimitUntil).
 func identifierRateLimitUntilOwn(image map[string]any, wait time.Duration) error {
 	untilText, _ := image["until"].(string)
 	updatedText, _ := image["updated_at"].(string)
@@ -15663,16 +14169,8 @@ func identifierRateLimitUntilOwn(image map[string]any, wait time.Duration) error
 	return nil
 }
 
-// identifierTokenTables keep the personal tokens a request can present, each row one owner's token
-// of one name: agent_tokens, and agent_read_tokens for a read-only token.
 var identifierTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 
-// bindTokenUse binds the last_used_at of a paired token row to each side's own uses: as the request
-// found it, null or a time; and as it left it, either unchanged or moved into its own side's capture
-// window. Dispatch stamps a use only where the token's earlier last use is null or more than a
-// minute old (api/agent_tokens.go agentTokenUse), so each side's own earlier value decides whether
-// its use had to move it (identifierTokenUseOwed), the capture holds each side to that
-// (identifierOwnRequestRowChanges), and the two sides need not agree.
 func (c *identifierEffectContext) bindTokenUse(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	if !slices.Contains(identifierTokenTables, table) {
 		return
@@ -15710,12 +14208,6 @@ func (c *identifierEffectContext) bindTokenUse(root, table string, lBefore, rBef
 	}}
 }
 
-// bindFixtureTokens binds each token row both sides' requests changed but did not add, by the
-// identity the fixture tokens bind by (identifierBindFixtureTokens): one owner's one token of one
-// name, in one table, on each side. A bound pair binds its prefix and token_hash with its id, the
-// minted token's own values as actRowBindMintedTokenRow binds them, since each side's fixtures
-// minted their own. An R4 window reaches the comparison with no stack to read the tokens from
-// (bindFixtureTokenRows), so each side's own delta is the source.
 func (c *identifierEffectContext) bindFixtureTokens() {
 	rows := func(d *identifierRequestEffectDelta) (map[string]map[string][]identifierFixtureTokenRow, map[identifierFixtureTokenRow]map[string]any) {
 		byOwner := map[string]map[string][]identifierFixtureTokenRow{}
@@ -15763,10 +14255,6 @@ func (c *identifierEffectContext) bindFixtureTokens() {
 	}
 }
 
-// countersByChange writes each counter column of the rows the window wrote as its change in the
-// window (identifierCounterChange, identifierCounterColumns), on copies of both deltas, so the two
-// sides compare by what their requests added and not by what each side held before them, and keeps
-// each row's image before the window in priors.
 func (c *identifierEffectContext) countersByChange(res *identifierComparisonResult) {
 	left, right := *c.left, *c.right
 	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
@@ -15794,9 +14282,6 @@ func (c *identifierEffectContext) countersByChange(res *identifierComparisonResu
 	c.left, c.right = &left, &right
 }
 
-// keylessKeys fails each row of a table with no primary key whose key is not the digest of its own
-// image (identifierKeylessRowKey), recomputed here from that side's row: such a row is paired only
-// by its columns (identifierBindKeylessRows), so its key must be its own.
 func (c *identifierEffectContext) keylessKeys(res *identifierComparisonResult) {
 	for _, side := range []struct {
 		name string
@@ -15819,11 +14304,6 @@ func (c *identifierEffectContext) keylessKeys(res *identifierComparisonResult) {
 	}
 }
 
-// bindTransactionValues binds each column of a paired row that holds a value of its side's own
-// transaction counter (identifierXidColumns), in each image both sides hold: a value the request
-// found, in the image before it or unchanged after it, committed before the side's window, and
-// any other one a transaction the side's window ran (identifierXactWindow). It binds
-// search_coverage_issues.inputs by its parts (coverageInputs).
 func (c *identifierEffectContext) bindTransactionValues(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	for _, image := range []struct {
 		name               string
@@ -15854,13 +14334,6 @@ func (c *identifierEffectContext) bindTransactionValues(root, table string, lBef
 	}
 }
 
-// identifierCoverageInputs is search_coverage_issues.inputs in its parts, the same at W, B and H:
-// search_coverage_issue_inputs (store/migrations/20261124011834_search_coverage_counts.up.sql:
-// 195-199 at W, :200-204 at B and H) writes the issue's created_at as seconds since the epoch,
-// extract(epoch from created_at), a time on the database's clock, then its embeddings row's id and
-// xmin, then issueSource (embedqueue/coverage.go:191 at W, :190 at B and H, the migration's :257
-// at W, :262 at B and H): the spec version's id and xmin, the embedding's content hash and the
-// title, which may hold a colon. Each id and xmin is '-' where there is no row.
 type identifierCoverageInputs struct {
 	createdAt, embeddingID, embeddingXmin, specID, specXmin, contentHash, title string
 }
@@ -15877,8 +14350,6 @@ func identifierParseCoverageInputs(v any) (identifierCoverageInputs, bool) {
 	return identifierCoverageInputs{parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]}, true
 }
 
-// identifierEpochSeconds reads extract(epoch from a timestamptz)::text: whole seconds and up to
-// six decimals.
 func identifierEpochSeconds(s string) (time.Time, bool) {
 	whole, frac, _ := strings.Cut(s, ".")
 	sec, err := strconv.ParseInt(whole, 10, 64)
@@ -15889,12 +14360,6 @@ func identifierEpochSeconds(s string) (time.Time, bool) {
 	return time.Unix(sec, nanos), true
 }
 
-// coverageInputs binds two search_coverage_issues.inputs values part by part: created_at by the
-// clock rule, inside its side's capture window where the window changed it and no later than the
-// window's start where the request found it; each xmin by its side's transaction window
-// (identifierXactWindow) the same way; the ids equal or a pair the binder holds; the hash and the
-// title equal. before marks a before image, whose every part the request found; lPrev and rPrev
-// are each side's before image, whose parts an after image may still hold.
 func (c *identifierEffectContext) coverageInputs(before bool, lPrev, rPrev map[string]any) func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		lWin, rWin, windowed := c.windows()
@@ -15934,10 +14399,6 @@ func (c *identifierEffectContext) coverageInputs(before bool, lPrev, rPrev map[s
 	}
 }
 
-// identifierTokenUseOnly reports whether row, a token row of a request's window, changed its
-// last_used_at alone: the stamp a token's use writes (api/agent_tokens.go agentTokenUse), which the
-// own-request rule holds (identifierJudgeOwnRows) and the comparison sets aside where the other side
-// has no counterpart (dropOneSidedTokenUses).
 func identifierTokenUseOnly(row r4TableRow) bool {
 	before, _ := row.Columns["before"].(map[string]any)
 	after, _ := row.Columns["after"].(map[string]any)
@@ -15950,15 +14411,6 @@ func identifierTokenUseOnly(row r4TableRow) bool {
 	return row.Columns["operation"] == "changed" && slices.Equal(moved, []string{"last_used_at"})
 }
 
-// dropOneSidedTokenUses takes out of the comparison each token row whose only change is its
-// last_used_at and whose counterpart the other side's request did not change. Dispatch stamps a use
-// only where the token's earlier last use is null or more than a minute old (api/agent_tokens.go
-// agentTokenUse), so each side's own earlier value decides whether its use must move it, must not or
-// may (identifierTokenUseOwed): a move on one side alone is no difference, and the capture holds
-// each side's move to its own rule (identifierOwnRequestRowChanges). A table left with no row
-// leaves the comparison too, as a window's end leaves out a table with no changed row, so the other
-// side's window holding no such table is no difference. The deltas themselves stay whole; the
-// comparison reads copies.
 func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierComparisonResult) {
 	left, right := *c.left, *c.right
 	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
@@ -15994,22 +14446,6 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 	c.left, c.right = &left, &right
 }
 
-// leaveOutSignInRefreshes takes refresh_token and confirmed_at (identifierSignInRefreshColumns) out
-// of the comparison of each people row whose change on its side holds a sign-in refresh that passed
-// that side's check (identifierRequestEffectDelta.SignInRefreshes), and out of the other side's row
-// of the same person where that row leaves the two unchanged, so a refresh on one side is no
-// difference. A cookie request refreshes its person's confirmation once that side's own
-// confirmed_at is an hour old on that side's own database clock: identity.Membership.Confirm
-// returns at membership.go:81 while fresh holds (:157-158, ConfirmedAge, the now() - confirmed_at
-// that store/people.go:184 at W and store/peoplestore/people.go:224 at B and H read, under
-// MembershipMaxAge, one hour, :21), and refreshes otherwise (:92-127), membership.go's lines the
-// same at W 6cece6d2, B d00d0711 and H. Each side's confirmed_at is set by its own stack's sign-in
-// (store/people.go SignIn :105-110 and SignInSubject :132-157 at W; peoplestore/people.go signIn
-// :182 and :189 at B and H) and its own refreshes (:206-207 and :219-220 at W; :246-247 and :259-260
-// at B and H), so the two sides refresh at times of their own, and the two
-// columns hold values of each side's own. Every other column of such a row stays compared, and a
-// row whose change is then nothing leaves the comparison with a binding recorded. The deltas
-// themselves stay whole; the comparison reads copies.
 func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierComparisonResult) {
 	lRefreshed, rRefreshed := map[string]bool{}, map[string]bool{}
 	for _, email := range c.left.SignInRefreshes {
@@ -16076,16 +14512,10 @@ func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierCompari
 	c.left, c.right = &left, &right
 }
 
-// identifierEventOwners are the columns of an events row that name its owner, each with the table
-// and key column of the owner's row. An event's append sets the last_seq of the one owner it names
-// to the event's own seq in the insert's own statement (events/broker.go:256, :260 and :262 at W
-// 6cece6d2, :281, :285 and :287 at B d00d0711 and H); an event that names none advances nothing.
 var identifierEventOwners = []struct{ column, table, key string }{
 	{"issue_key", "issues", "key"}, {"artifact_id", "artifacts", "id"}, {"project_key", "projects", "key"},
 }
 
-// identifierEventOwner is the owner an events row image names, as "<column>=<value>", with the
-// table and key column of the owner's row and the key's value; false where the image names none.
 func identifierEventOwner(image map[string]any) (owner, table, key, value string, ok bool) {
 	for _, o := range identifierEventOwners {
 		if v := image[o.column]; v != nil {
@@ -16104,10 +14534,6 @@ func identifierWholeNumber(v any) (int64, error) {
 	return n.Int64()
 }
 
-// identifierOwnerSeqs is identifierRequestEffectDelta.OwnerSeqs: for the owner each events row of
-// rows names in its after image, that owner's last_seq as snap read it, beside its rows
-// (identifierEffectSnapshot.OwnerSeqs) or as a row of the owner's table. An owner snap holds no
-// last_seq of, or one that is not a whole number, is left out.
 func identifierOwnerSeqs(rows []r4TableRow, snap identifierEffectSnapshot) map[string]int64 {
 	out := map[string]int64{}
 	for _, row := range rows {
@@ -16138,17 +14564,6 @@ func identifierOwnerSeqs(rows []r4TableRow, snap identifierEffectSnapshot) map[s
 	return out
 }
 
-// judgeOwedSeqs holds each events.owed_seq a window wrote to its own side, then leaves it out of
-// the cross-side comparison. The outbox's batch record writes the owner's last_seq that the batch
-// read, only while the event is unpublished and under the outbox's hold (outbox/publisher.go:1064
-// at W 6cece6d2, :1172 at B d00d0711, :1173 at H), so the value follows when the batch ran. On each
-// side such a value must be null, or lie between the owner's last_seq the event's own append wrote,
-// which is the event's seq (identifierEventOwners), and the owner's last_seq after the window
-// (identifierRequestEffectDelta.OwnerSeqs); a value outside them is a difference, and so is a value
-// whose owner's last_seq its side's capture does not hold. A row that passes leaves the comparison
-// for this column alone, and leaves it whole, with a binding recorded, where its change is then
-// nothing. An event that names no owner has no bounds and is compared whole. The deltas themselves
-// stay whole; the comparison reads copies.
 func (c *identifierEffectContext) judgeOwedSeqs(res *identifierComparisonResult) {
 	withoutOwedSeq := func(image map[string]any) map[string]any {
 		if image == nil {
@@ -16227,13 +14642,6 @@ func (c *identifierEffectContext) judgeOwedSeqs(res *identifierComparisonResult)
 	c.left, c.right = &left, &right
 }
 
-// pairOwnProofs pairs the one dpop_proofs row each side's request inserted, where the two name one
-// htu once every pair the binder already holds is put for its counterpart, as the raw comparison
-// reads a string carrying bound ids (identifierEmbeddedBoundIDs): an htu holds the request's path,
-// which can carry a generated id of each side's own, and an htu that differs anywhere outside a
-// bound pair names another request. Each row is the proof its own request presented, whose jti the
-// client drew at random, so the pair of jtis, with the pair of htus where they differ, is the row's
-// identity. The capture holds each row to its own proof (identifierOwnRequestRowChanges).
 func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult) {
 	inserted := func(rows []r4TableRow) (map[string]any, string, bool) {
 		var after map[string]any
@@ -16281,14 +14689,6 @@ func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult)
 	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:dpop_proofs[%s]", lKey), Kind: "row-identity", Source: "dpop_proofs.jti of each side's own proof, paired by htu through the bound pairs"})
 }
 
-// bindRowDerived declares, for one image of a paired row, each column whose value its own row, its
-// side's database or its side's own request determines, held to its own side's value whether or
-// not the two sides' values differ: a day to its own time's UTC date (identifierRowDays), a render
-// stamp to its side's head doc_updates row, a measured duration to its own operation window
-// (identifierEffectDurations), a build to its side's build (identifierEffectBuildColumns, and in a
-// W-to-B comparison identifierWToBBuildColumns), a kept backlink count's storage to its side's own
-// storage identity (keptCountStorage), and a keyed write's stored request_digest and ETag to the
-// request its side sent and the answer it stored.
 func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	present := func(col string) bool { return l[col] != nil || r[col] != nil }
 	c.bindRunTimes(at, table, l, r, times)
@@ -16372,8 +14772,6 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 	if table != "request_keys" || image != "after" {
 		return
 	}
-	// Two equal stored values bind only as each side's own too: a B row holding the digest or tag of
-	// W's request is byte-equal to W's row.
 	if present("request_digest") {
 		times[at+".request_digest"] = identifierTimestampBinding{Derived: c.requestDigest}
 	}
@@ -16385,24 +14783,13 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 		case c.cfg.DeriveETag != nil && both && http.CanonicalHeaderKey(name) == "Etag":
 			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: c.storedETag(lHeaders, rHeaders, l["response"], r["response"])}
 		case both && http.CanonicalHeaderKey(name) == identifierTokenExpiresHeader:
-			// The keyed layer stores the answer's headers, a clone of the writer's
-			// (keyedAnswer.Header, api/request_keys.go:1362-1367 at B d00d0711), so they hold the
-			// expiry the token gate named on either writer.
 			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: storedTokenExpiry}
 		}
 	}
 }
 
-// identifierModelCallTables keep a model-aided write's calls, each with its summed pacer wait and
-// model time in whole milliseconds, calls[*].queued_ms and .elapsed_ms (caad4bbb6d, #10285).
 var identifierModelCallTables = map[string]bool{"definitions": true, "ask_rewrites": true}
 
-// bindRunTimes binds the times of a model-aided write that each side measured on its own clock,
-// where both sides' images hold them (B” 298a7f84 and the head after it), each to its own side
-// and never across: each call's queued_ms and elapsed_ms, a whole number of milliseconds no longer
-// than its side's capture window, which holds the case's calls (reviewerCall and callsOf,
-// api/ask_rewrite.go:403-432 at d00d0711); and an ask rewrite's heartbeat_at
-// (identifierHeartbeatOwn).
 func (c *identifierEffectContext) bindRunTimes(at, table string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lWin, rWin, ok := c.windows()
 	if !ok {
@@ -16442,10 +14829,6 @@ func (c *identifierEffectContext) bindRunTimes(at, table string, l, r map[string
 	}
 }
 
-// identifierHeartbeatOwn is nil where image's heartbeat_at is its own run's: the run stamps it at its
-// start, beside started_at, and every 5 s while it runs (api/ask_rewrite.go:150-155,257-263 at
-// d00d0711), so it is at or after started_at, at or before finished_at where the run finished, and
-// no later than its side's window's end.
 func identifierHeartbeatOwn(image map[string]any, win identifierTimeWindow) error {
 	parse := func(v any) (time.Time, error) {
 		s, _ := v.(string)
@@ -16470,8 +14853,6 @@ func identifierHeartbeatOwn(image map[string]any, win identifierTimeWindow) erro
 	return nil
 }
 
-// storedTokenExpiry binds the Dispatch-Token-Expires a request_keys row stored as the answer's,
-// as the answer's own binds (identifierTokenExpiryBinding).
 func storedTokenExpiry(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	l, lok := left.(string)
 	r, rok := right.(string)
@@ -16490,10 +14871,6 @@ func storedTokenExpiry(path string, left, right any, _ func(left, right any) err
 	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: source})
 }
 
-// keptCountStorage binds a kept backlink count's storage, the storage identity of its side's own
-// database (store.StorageIdentity over oids, file nodes and xmins; refs/kept_counts.go
-// keptCountStorage at B), one to one: each side's value pairs with one value of the other side's
-// for the whole comparison, as the binder holds an id.
 func (c *identifierEffectContext) keptCountStorage(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	l, lok := left.(string)
 	r, rok := right.(string)
@@ -16504,9 +14881,6 @@ func (c *identifierEffectContext) keptCountStorage(path string, left, right any,
 	res.differ(path+" is not one storage identity of each side, paired one to one", identifierGeneratedFact("storage-identity", path, "storage is not one identity of each side, paired one to one", left, right))
 }
 
-// requestDigest binds two stored request_digest values, each to the digest of the request its own
-// side sent (identifierRequestDigest), where the two sent requests are one request up to the pairs
-// the binder holds (identifierSentRequestsBind), so a digest binds only through bound inputs.
 func (c *identifierEffectContext) requestDigest(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	err := fmt.Errorf("no sent request kept for both sides")
 	if l, r := c.lAnswer.Sent, c.rAnswer.Sent; l != nil && r != nil {
@@ -16532,9 +14906,6 @@ func (c *identifierEffectContext) requestDigest(path string, left, right any, _ 
 	res.differ(fmt.Sprintf("%s request_digest: %v", path, err), identifierGeneratedFact("derived-digest", path, "request_digest is not its own sent request's", left, right))
 }
 
-// storedETag binds two ETags a keyed write stored, each to the tag the case's DeriveETag computes
-// from the answer its own side stored beside it, as the answer comparison binds the ETag it sent
-// (deriveExpectedETags).
 func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, lResponse, rResponse any) func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	stored := func(headers map[string]any, response any) identifierObservedAnswer {
 		h := http.Header{}
@@ -16559,14 +14930,6 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 	}
 }
 
-// bindCall declares the bindings of a pair of calls of one call log, at the left call's path: each
-// value as sent; the call's own host and blob-store signature against the side's stand-in endpoint
-// and signing secret; a notification's stream position against its place in its source's order
-// (publishOrders); its Content-Length against its own body; a blob call's SDK invocation id
-// (sdkInvocation); a listing of a workflow's runs' created range (bindRunsListing); and a
-// notification's envelope draws (bindEnvelopeDraws), a keyed wake report's ids (bindKeyedWake) and
-// a server.started notification's announcement row (bindAnnouncement), bound before the values
-// that carry them are.
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
@@ -16589,8 +14952,6 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 	}
 	lHeaders, _ := l["headers"].(map[string]any)
 	rHeaders, _ := r["headers"].(map[string]any)
-	// Held whether or not the two values differ: two equal lengths of bodies of other lengths are not
-	// both their own.
 	if lHeaders["Content-Length"] != nil && rHeaders["Content-Length"] != nil {
 		times[at+".headers.Content-Length[0]"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 			if identifierCallLengthOwn(l, left) && identifierCallLengthOwn(r, right) {
@@ -16645,36 +15006,13 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 	}
 }
 
-// identifierPublishPosition is where a notification stands in its side's window: its source
-// (identifierPublishSource) and its place among that side's notifications of that source, counted
-// from one in stream order; a wake report's place is counted among its own report's copies alone.
 type identifierPublishPosition struct {
 	source string
 	place  int
 }
 
-// identifierAnnouncementSubject is the subject of the server fleet's build announcement
-// (startup.Subject, internal/dispatch/startup/started.go:39 at W 6cece6d2, :42 at B d00d0711 and
-// H).
 const identifierAnnouncementSubject = "notifications.dispatch.server.started"
 
-// identifierPublishSource is the source of a notification on a window's stream in a window of
-// build's (identifierModeRoles), named by the form that build's code gives its envelope's event_id:
-// dispatch-<events.id> is the outbox's (outbox/publisher.go envelope, :1903 at W 6cece6d2, :2191 at
-// B d00d0711, :2192 at H); on a wake subject (bus.IsLegionWakeSubject), the wake reporter's is, at
-// W, sixteen bytes in lowercase hex under the dedupe key legion.wake.<that event id>
-// (cmd/listener/wake.go:225-226 and :269-271 at W), and at any other build the first 32 hex
-// characters of the SHA-256 of the envelope's own dedupe key (keyedEventID,
-// cmd/listener/role_keep.go:1350 at B and H, which publishWakeReport and storeKeyedWake name each
-// report by, cmd/listener/wake.go:261 and :343 at B and H); sixteen bytes in lowercase hex
-// (identifierEnvelopeDraw) is otherwise the listener's, which its send and publish routes draw
-// (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, :37 at B and H, from
-// cmd/listener/api.go:1068 and :1773 at W, :594 and :1114 at B, :595 and :1115 at H) and its
-// GitHub webhook route draws (internal/webhook/github.go:203 at W, :245 at B and H); and, on the
-// announcement subject alone, dispatch-server-started-<commit>-<seq> the announcer's (started.go
-// Envelope, :337 at W, :520 at B and H), only where its window published the row of
-// server_build_announcements it names (announced, identifierAnnouncementsPublished). Any other form
-// is no source's: "".
 func identifierPublishSource(call map[string]any, announced map[string]identifierWindowAnnouncement, build string) string {
 	envelope := identifierPublishEnvelope(call)
 	event, _ := envelope["event_id"].(string)
@@ -16700,25 +15038,17 @@ func identifierPublishSource(call map[string]any, announced map[string]identifie
 	return ""
 }
 
-// identifierKeyedEventID is the event id B's and H's listener names a keyed wake report by,
-// keyedEventID of its dedupe key (cmd/listener/role_keep.go:1350-1353 at B d00d0711 and H): the
-// first 16 bytes of the key's SHA-256, in lowercase hex.
 func identifierKeyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16])
 }
 
-// identifierPublishEnvelope is the envelope a notification's data holds, nil where it holds none.
 func identifierPublishEnvelope(call map[string]any) map[string]any {
 	data, _ := call["data"].(map[string]any)
 	envelope, _ := data["json"].(map[string]any)
 	return envelope
 }
 
-// assignPublishes assigns every notification of each side's window to its source
-// (identifierPublishSource), whether or not a stream position of any pair needs binding, and
-// records on res each one of no source's form: a publish of a sender no rule names fails even where
-// the two sides' orders agree.
 func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResult) {
 	roles := identifierModeRoles[c.cfg.Mode]
 	for i, side := range []struct {
@@ -16752,21 +15082,6 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 	}
 }
 
-// publishOrders is each side's notification positions by stream sequence, left first, through which
-// the stream positions of a pair of notifications bind where the two differ: the outbox, the
-// listener and the announcer publish to one stream at once, so only each source's own order is the
-// order its code sent in, and the interleaving of the sources is set aside. Each wake report is
-// published on a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:388 at B and H,
-// :398 at W; the agent delivery's report, unplaceable_delivery.go:157 at B and H; the sweep's,
-// role_keep_sweep.go:472 at B and H; listener_ready's, wake.go:420 at B and H, :433 at W), so only
-// its shared copy's place before its project copy (storeWakeCopies, wake.go:230 then :249 at B and
-// H) is an order its code fixes, and every other order of a wake is set aside. It reads them once
-// and records on res each fault that leaves a side with no such order: a notification with no
-// stream sequence or one outside its window's range, which runs from past its stream head through
-// as many messages as its counter took (as its log holds, where it keeps no counter), and a
-// sequence of that range that no notification, or more than one, holds. A side with such a fault,
-// or with a notification of no source (assignPublishes), has no positions, so no stream position of
-// it binds.
 func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult) [2]map[int64]identifierPublishPosition {
 	if c.publishes != nil {
 		return *c.publishes
@@ -16840,10 +15155,6 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 	return orders
 }
 
-// identifierWindowAnnouncement is a row of server_build_announcements a window published: its seq,
-// its commit, when the announcing process found every live process serving that commit, and the
-// lists the announcing build wrote of what it emits (emits, emits_fields), nil where the row holds
-// null or, at a build of the release before them, has no such column.
 type identifierWindowAnnouncement struct {
 	seq                int64
 	commit             string
@@ -16851,12 +15162,6 @@ type identifierWindowAnnouncement struct {
 	emits, emitsFields []string
 }
 
-// identifierAnnouncementsPublished is, by the event id of its envelope, each row of
-// server_build_announcements d's window published: a row the window found with published_at null
-// and left with published_at set to a time inside the window, as a process's publish pass sets it
-// once the stream took the envelope (started.go publish, :311 at W 6cece6d2, :494 at B d00d0711
-// and H), its seq, commit and announced_at as the window found them, since the announcement was
-// written before the window.
 func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[string]identifierWindowAnnouncement {
 	out := map[string]identifierWindowAnnouncement{}
 	for _, row := range d.Tables["server_build_announcements"] {
@@ -16891,9 +15196,6 @@ func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[strin
 	return out
 }
 
-// identifierAnnouncementList reads a text[] column of a server_build_announcements row as the
-// announcer scans it into a BuildLists list: nil for null or an absent column, and a list, empty
-// included, for an array of strings. ok is false for any other value.
 func identifierAnnouncementList(value any) (list []string, ok bool) {
 	if value == nil {
 		return nil, true
@@ -16913,15 +15215,6 @@ func identifierAnnouncementList(value any) (list []string, ok bool) {
 	return list, true
 }
 
-// identifierAnnouncementEnvelope is the data of the envelope started.go's Envelope builds of a row
-// of server_build_announcements (internal/dispatch/startup/started.go:331-353, shortCommit
-// :356-361, at W 6cece6d2; :514-536 and :539-544 at B d00d0711): event_id, source_event_id,
-// dedupe_key and trace_id dispatch-server-started-<commit>-<seq>, source dispatch, topic the
-// announcement subject, issued_at announced_at cut to the second in epoch milliseconds,
-// payload_summary naming the commit's first seven characters, and payload the JSON text of the
-// commit and that second (started.go Payload, :48-51 at W, :67-71 at B d00d0711), then, as a build
-// that writes the row's lists encodes them (started.go Payload and BuildLists at B d00d0711 and H), emits and
-// emits_fields where the row holds them: a list the row holds as null is left out.
 func identifierAnnouncementEnvelope(a identifierWindowAnnouncement) (map[string]any, error) {
 	at := a.announcedAt.UTC().Truncate(time.Second)
 	payload, err := json.Marshal(struct {
@@ -16945,24 +15238,10 @@ func identifierAnnouncementEnvelope(a identifierWindowAnnouncement) (map[string]
 	}, nil
 }
 
-// identifierAnnouncementPair is the envelope data of each side's own announcement row, left first,
-// that a pair of server.started notifications carries (bindAnnouncement).
 type identifierAnnouncementPair [2]map[string]any
 
-// identifierAnnouncementMembers are the members of a server.started envelope whose value each
-// side's row gives it beyond its whole commit, which the binder holds as it holds any whole id:
-// the second it was announced, and the commit's first seven characters, in the summary and in the
-// payload beside that second.
 var identifierAnnouncementMembers = map[string]bool{"issued_at": true, "payload_summary": true, "payload": true}
 
-// bindAnnouncement holds a pair of server.started notifications at at, each a published copy of its
-// side's own stored row, to the envelope its side's own started.go builds of the row of
-// server_build_announcements its window published (identifierAnnouncementsPublished,
-// identifierAnnouncementEnvelope), where that row's commit is the build of the side's own process,
-// as the stack-build rule holds a build column (identifierEffectBuildColumns), and the side's data
-// is that envelope whole. Then the members the row alone gives each side bind to its own envelope,
-// in the data and in its raw bytes (announcedMember); any other pair keeps every value to the
-// comparison.
 func (c *identifierEffectContext) bindAnnouncement(at string, l, r map[string]any) {
 	var pair identifierAnnouncementPair
 	for i, side := range []struct {
@@ -16990,9 +15269,6 @@ func (c *identifierEffectContext) bindAnnouncement(at string, l, r map[string]an
 	c.announced[at] = &pair
 }
 
-// announcedMember is the binding bindAnnouncement gives member of a pair of server.started
-// notifications at path: the member in the data, or a token of the data's raw bytes under it. Each
-// side's value must be its own envelope's, whether or not the two values differ.
 func (c *identifierEffectContext) announcedMember(path, member string) (identifierTimestampBinding, bool) {
 	call, rest, _ := strings.Cut(path, ".")
 	pair := c.announced[call]
@@ -17011,12 +15287,6 @@ func (c *identifierEffectContext) announcedMember(path, member string) (identifi
 
 const identifierOwnBuildsSource = "build commit of each side's own process"
 
-// bindOwnBuilds binds, in a W-to-B comparison, the commit W's process serves to the commit B's
-// serves, where each side's /healthz commit is the commit the harness built for it (BuildCommit,
-// BuiltCommit). The announcer names its own build whole in the ids of each server.started envelope
-// it publishes, dispatch-server-started-<commit>-<seq> in event_id, source_event_id, dedupe_key,
-// trace_id and the Nats-Msg-Id (started.go Envelope, :337 at W 6cece6d2, :520 at B d00d0711),
-// which then bind through this pair as any whole id does.
 func (c *identifierEffectContext) bindOwnBuilds() {
 	l, r := c.lAnswer, c.rAnswer
 	if c.cfg.Mode != compareWToB || l.BuildCommit == "" || r.BuildCommit == "" || l.BuildCommit != l.BuiltCommit || r.BuildCommit != r.BuiltCommit {
@@ -17025,17 +15295,6 @@ func (c *identifierEffectContext) bindOwnBuilds() {
 	_ = c.binder.BindPair(l.BuiltCommit, r.BuiltCommit, identifierOwnBuildsSource)
 }
 
-// The spans the CI reconcile's listings of a workflow's runs take from their clock
-// (cireconcile/ciresults.go, the same values at W 6cece6d2, B d00d0711 and H): CIResultsRetention,
-// the watermark's floor (:24 at W, :23 at B and H); CIResultsSweepReach, CIResultsRerunLimit,
-// CIResultsRunTimeLimit and CIResultsRetention together (:51 at W, :50 at B and H, of :32, :41 and
-// :24 at W, :31, :40 and :23 at B and H); CIResultsRecentReach (:63 at W, :62 at B and H); and
-// Interval, the loop's period where DISPATCH_TEST_CI_RECONCILE_INTERVAL gives none
-// (cireconcile/cireconcile.go:127 at W, :151 at B and H), which each build reads
-// (cmd/dispatch/boot_config_testing.go:32 at W, :36 at B and H) and runs the loop and bounds each
-// pass at (startup_github_loops.go:98 at W, startup_application.go:36 at B and H; PassTimeout,
-// cmd/dispatch/cireconcile.go:140 at W, :132 at B and H; Reconciler.period,
-// cireconcile/cireconcile.go:415 at W, :475 at B and H).
 const (
 	identifierCIResultsRetention   = 7 * 24 * time.Hour
 	identifierCIResultsSweepReach  = (30+35)*24*time.Hour + identifierCIResultsRetention
@@ -17043,11 +15302,8 @@ const (
 	identifierCIReconcileInterval  = 5 * time.Minute
 )
 
-// identifierRunsListingPath is the escaped path of a listing of one workflow's runs
-// (/repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs).
 var identifierRunsListingPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/[^/]+/runs$`)
 
-// identifierRunsListingCreated is the created member of a call that lists a workflow's runs.
 func identifierRunsListingCreated(call map[string]any) (string, bool) {
 	path, _ := call["escaped_path"].(string)
 	query, _ := call["query"].(map[string]any)
@@ -17059,15 +15315,6 @@ func identifierRunsListingCreated(call map[string]any) (string, bool) {
 	return created, ok
 }
 
-// bindRunsListing binds two paired listings of a workflow's runs: the created=<since>..<until>
-// member each side's listing formats from the two ends it is handed (delivery/github_runs.go
-// fetchWorkflowRunsPage :264 at W 6cece6d2; githubapp/pages.go Client.ListWorkflowRuns at B
-// ccd91893 and H), the raw query and request URI that carry it, each byte of which
-// outside the range compares exactly, and the time its GitHub front received the call
-// (received_at). Each side's range and receive time bind to its own side's code and window,
-// both sides' to one form of that code (identifierRunsListingOwn), whether or not the two sides'
-// values are equal: two equal ranges are not both their own. It binds only where both windows
-// carry their stacks' settings.
 func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lCreated, lok := identifierRunsListingCreated(l)
 	rCreated, rok := identifierRunsListingCreated(r)
@@ -17120,14 +15367,8 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 	}
 }
 
-// identifierMergedWindowPattern is the merged: window of the merged search's query, each bound UTC
-// RFC3339 seconds (delivery/github_prs.go:539 mergedPullRequestQuery, at B d00d0711 and H).
 var identifierMergedWindowPattern = regexp.MustCompile(` merged:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\.\.(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)`)
 
-// identifierPassCallWindow is the window a reconcile pass's GitHub call asks for: a workflow runs
-// listing's created window, with the workflow path it lists (githubapp/pages.go
-// Client.ListWorkflowRuns at B ccd91893 and H), or the merged search's merged: window, with no
-// path.
 type identifierPassCallWindow struct {
 	WorkflowPath string
 	Window       identifierWindowFragment
@@ -17148,10 +15389,6 @@ func identifierPassCallWindowOf(call map[string]any) (identifierPassCallWindow, 
 	return identifierPassCallWindow{}, false
 }
 
-// explained is nil where a sample of pass asks for w, by the derivation the observed rows' texts
-// take (identifierPassSamples): a created window by a step that reads its workflow
-// (identifierCreatedSamples), and a merged: window by the merged search's step, whole or halved
-// (identifierRegularSamples).
 func (w identifierPassCallWindow) explained(pass *identifierReconcilePass) error {
 	within, err := identifierPassWithin(pass, "GitHub call's window")
 	if err != nil {
@@ -17180,8 +15417,6 @@ func (w identifierPassCallWindow) explained(pass *identifierReconcilePass) error
 	return nil
 }
 
-// replaced is value, a text or the bytes of a call that asks for w, with w's window, as the call
-// carries it decoded or query-escaped, put for to's; false where value carries it neither way.
 func (w identifierPassCallWindow) replaced(value any, to identifierPassCallWindow) (string, bool) {
 	text, ok := value.(string)
 	if raw, isBytes := identifierEffectBytes(value); isBytes {
@@ -17194,13 +15429,6 @@ func (w identifierPassCallWindow) replaced(value any, to identifierPassCallWindo
 	return strings.ReplaceAll(strings.ReplaceAll(text, from, into), url.QueryEscape(from), url.QueryEscape(into)), true
 }
 
-// bindPassCall binds, in a window whose answer names each side's witnessed reconcile pass
-// (identifierComparisonConfig.EffectPasses), two paired GitHub calls of those passes that ask for
-// a window, whether or not the two sides' windows are equal: a runs listing's created window in its
-// created query member, raw query and request URI, and the merged search's merged: window in its
-// query variable and body. Each side's window must be one a sample of its own pass asks for
-// (identifierPassCallWindow.explained), and each member must be the left's with its window put
-// for the right's, so a window of another pass, or one shifted, fails.
 func (c *identifierEffectContext) bindPassCall(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lp, rp := c.cfg.EffectPasses[0], c.cfg.EffectPasses[1]
 	lw, lok := identifierPassCallWindowOf(l)
@@ -17244,13 +15472,6 @@ func (c *identifierEffectContext) bindPassCall(at string, l, r map[string]any, t
 	}
 }
 
-// bindPassRow binds, in a window whose answer names each side's witnessed reconcile pass
-// (identifierComparisonConfig.EffectPasses), each text of a row's image after the window that
-// prints a pass time (identifierPrintsPassValue) through the two passes, as the observed rows bind
-// theirs (identifierFragmentBinding), each such text of its image before the window through the
-// earlier pass whose writes of the row's table the window found on each side (EffectPriorPasses),
-// and a runs backfill's progress through after the window as the row each side's pass left
-// (identifierBackfillThroughBinding).
 func (c *identifierEffectContext) bindPassRow(root, table string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lp, rp := c.cfg.EffectPasses[0], c.cfg.EffectPasses[1]
 	prior := func(side int) *identifierReconcilePass {
@@ -17280,10 +15501,6 @@ func (c *identifierEffectContext) bindPassRow(root, table string, l, r map[strin
 	}
 }
 
-// identifierBackfillThroughBinding binds a runs backfill's progress through after a window, on
-// each side, to the row that side's pass left (identifierReconcileStep.Backfill), which a walk of
-// whole windows from the row it found reaches (identifierBackfillWindows): a through of another
-// pass, or one shifted, fails. lAfter and rAfter are the two rows after the window.
 func identifierBackfillThroughBinding(lp, rp *identifierReconcilePass, lAfter, rAfter map[string]any) identifierTimestampBinding {
 	explain := func(value any, image map[string]any, pass *identifierReconcilePass) (string, error) {
 		text, _ := value.(string)
@@ -17326,27 +15543,12 @@ func identifierBackfillThroughBinding(lp, rp *identifierReconcilePass, lAfter, r
 	}}
 }
 
-// identifierCallReceivedAt is the time a call's front received it (identifierCapturedRequest's
-// ReceivedAt), zero where the front kept none.
 func identifierCallReceivedAt(call map[string]any) time.Time {
 	text, _ := call["received_at"].(string)
 	at, _ := time.Parse(time.RFC3339Nano, text)
 	return at
 }
 
-// identifierRunsListingOwn is the form of the code that wrote created, a listing's
-// <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win, whose GitHub front
-// received the call at received, and whose CI reconcile's period is period, or why it is no form
-// of it. readCIResultsRuns takes until from the clock before it lists (cireconcile/ciresults.go:176
-// at W 6cece6d2, :184 at B d00d0711 and H), so until lies in the window and is no later than the
-// call's receive time, which itself lies in the window. since is a clock less a span, in one of
-// three forms: recent, a process's first pass's recentSince, the clock as that pass began less the
-// period and CIResultsRecentReach (r.clock().Add(-r.period() - CIResultsRecentReach), pass.go:234
-// at W, :763 at B and H), so the pass's start is since plus that span, which lies in the window
-// and is no later than until, since recentUntil is the until of that same pass (ciresults.go:249
-// at W, :244 at B and H); sweep, until less CIResultsSweepReach (:311 at W, :307 at B and H); and
-// retention, until less CIResultsRetention, where the watermark the process keeps in memory is
-// earlier (:307 at W, :303 at B and H). The code reads no end from storage.
 func identifierRunsListingOwn(created string, received time.Time, win identifierTimeWindow, period time.Duration) (string, error) {
 	sinceText, untilText, ok := strings.Cut(created, "..")
 	since, sErr := time.Parse(time.RFC3339, sinceText)
@@ -17360,9 +15562,6 @@ func identifierRunsListingOwn(created string, received time.Time, win identifier
 	if !win.contains(received) {
 		return "", fmt.Errorf("the call's receive time %s is outside its window", received.Format(time.RFC3339Nano))
 	}
-	// The format cuts each clock sample to the second, so a sample cut to t lies in the window where
-	// t plus a second is after its start; with the code's spans whole seconds, the cut keeps the
-	// samples' order.
 	sampled := func(t time.Time) bool { return t.Add(time.Second).After(win.Start) }
 	if !sampled(until) || until.After(received) {
 		return "", fmt.Errorf("until %s is outside its window or after the call's receive time", untilText)
@@ -17379,15 +15578,12 @@ func identifierRunsListingOwn(created string, received time.Time, win identifier
 	return "", fmt.Errorf("since %s is no end its code takes for until %s", sinceText, untilText)
 }
 
-// identifierCallLengthOwn reports whether v, a call's Content-Length, is the length of the call's
-// own captured body: a call's body is its payload's raw bytes (identifierProbeCall).
 func identifierCallLengthOwn(call map[string]any, v any) bool {
 	payload, _ := call["payload"].(map[string]any)
 	body, ok := identifierEffectBytes(payload["raw"])
 	return ok && v == any(strconv.Itoa(len(body)))
 }
 
-// identifierHeaderFirst is the first value of a captured header, by any spelling of its name.
 func identifierHeaderFirst(headers map[string]any, name string) string {
 	for key, values := range headers {
 		if list, _ := values.([]any); strings.EqualFold(key, name) && len(list) > 0 {
@@ -17398,12 +15594,6 @@ func identifierHeaderFirst(headers map[string]any, name string) string {
 	return ""
 }
 
-// sdkInvocation binds the Amz-Sdk-Invocation-Id values of two paired blob calls. The AWS SDK draws
-// one UUID for each operation and sends it on every attempt of the operation (aws/middleware
-// ClientRequestID), and SigV4 signs it as it signs every header but a few it ignores. Each side's
-// value must be a UUID that its own call's valid signature covers and that only one operation's
-// attempts carry (identifierInvocationOwn); the two bind one to one, so the attempts of one
-// operation share one pair and two operations never share one.
 func (c *identifierEffectContext) sdkInvocation(l, r map[string]any) func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		ls, _ := left.(string)
@@ -17423,10 +15613,6 @@ func (c *identifierEffectContext) sdkInvocation(l, r map[string]any) func(path s
 	}
 }
 
-// identifierInvocationOwn reports why id is not the invocation id of call's own operation: it must
-// be a UUID, covered by call's valid signature under secret, and carried among the side's blob
-// calls by one operation's attempts alone, numbered 1, 2, ... by their Amz-Sdk-Request header
-// (aws/retry MetricsHeader), or by one call where they carry no number.
 func identifierInvocationOwn(call map[string]any, id string, calls []map[string]any, secret string) error {
 	if !idRefInventoryUUIDRe.MatchString(id) {
 		return fmt.Errorf("not a UUID")
@@ -17463,20 +15649,10 @@ func identifierInvocationOwn(call map[string]any, id string, calls []map[string]
 	return nil
 }
 
-// identifierEnvelopeDraw reports whether s has the form of an envelope draw: id.New, sixteen random
-// bytes in lowercase hex (internal/id/id.go).
 func identifierEnvelopeDraw(s string) bool {
 	return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-// bindEnvelopeDraws binds the source_event_id and trace_id of two paired notifications as draws of
-// their envelope: contracts.MessageEnvelope draws event_id, source_event_id and trace_id together,
-// each with id.New (internal/contracts/message_envelope.go:37-47). It binds them only where the
-// binder holds the two event_ids from a delivery row each side's request wrote (a
-// <table>_deliveries.envelope_id pair), each draw has id.New's form, and no call or row of its
-// side's capture but the notification itself holds it: the notification's decoded data and its raw
-// bytes are the one copy the producer makes. A draw that fails any of these stays unbound, so the
-// comparison records it.
 func (c *identifierEffectContext) bindEnvelopeDraws(l, r map[string]any) {
 	envelope := func(call map[string]any) map[string]any {
 		data, _ := call["data"].(map[string]any)
@@ -17501,18 +15677,6 @@ func (c *identifierEffectContext) bindEnvelopeDraws(l, r map[string]any) {
 	}
 }
 
-// bindKeyedWake binds the ids of two paired notifications that are each a copy of a wake report
-// B's or H's listener names by its dedupe key (publishWakeReport and storeKeyedWake,
-// cmd/listener/wake.go:261 and :343 at B d00d0711 and H). Such a report's event_id, which its
-// source_event_id repeats (wakeReportEnvelope, wake.go:102-104), is identifierKeyedEventID of its
-// dedupe_key, so it adds nothing once the two dedupe keys compare under the binder, as the
-// comparison holds the keys themselves: each side's event_id, recomputed from its own key, binds.
-// The report draws only its trace_id (id.New, wake.go:110), which binds as that report's draw
-// where both have id.New's form and each side's capture holds it in that report's own copies
-// alone, the notifications on a wake subject with its event_id: storeWakeCopies stores one
-// envelope on the shared subject and, where the registry names the session's project, on that
-// project's (wake.go:230-254). W's listener draws a wake's ids itself (identifierPublishSource), so
-// a comparison with a W side binds none of them here; bindWakeTraces binds a W-to-B pair's draws.
 func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
 	for _, role := range identifierModeRoles[c.cfg.Mode] {
 		if role != "B" && role != "H" && role != "B-own" && role != "B-shared" {
@@ -17565,15 +15729,6 @@ func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
 
 const identifierWakeTraceSource = "trace_id drawn with the wake report of the same subject and payload"
 
-// bindWakeTraces binds, in a W-to-B comparison, the trace_id of each wake report of W's window to
-// that of the report of B's window that reports the same thing. Each build's wakeReportEnvelope
-// draws a report's trace_id with id.New (cmd/listener/wake.go:196 at W 6cece6d2, :222 at B
-// ccd91893), and nothing else of the report names it. A report is its side's wake reporter's
-// notifications of one event_id (identifierPublishSource), and what it reports is its first copy's
-// subject and its payload (identifierWakeReported). It binds only where each window holds exactly
-// one report that reports it, both draws have id.New's form and differ, and each side's capture
-// holds its draw in that report's own copies alone: each side's draw is then its own report's, and
-// the pairing is one to one.
 func (c *identifierEffectContext) bindWakeTraces() {
 	if c.cfg.Mode != compareWToB {
 		return
@@ -17627,11 +15782,6 @@ func (c *identifierEffectContext) bindWakeTraces() {
 	}
 }
 
-// identifierWakeReported is what a wake report's notification reports: its subject, and the
-// wakeReport its payload encodes (cmd/listener/wake.go: the same members at W 6cece6d2 and B
-// ccd91893 but kept, which B sets on a role report of a kept copy), the kind and the role,
-// session or topic it names, but for at, the listener's own
-// clock at the report. A payload that is no JSON object reports nothing.
 func identifierWakeReported(call map[string]any) (string, bool) {
 	subject, _ := call["subject"].(string)
 	text, _ := identifierPublishEnvelope(call)["payload"].(string)
@@ -17645,8 +15795,6 @@ func identifierWakeReported(call map[string]any) (string, bool) {
 	return subject + "\x00" + string(encoded), err == nil
 }
 
-// identifierCapturePlaces counts the calls and table rows of one side's capture that hold value in
-// any string or stored bytes.
 func identifierCapturePlaces(calls map[string][]map[string]any, tables map[string][]r4TableRow, value string) int {
 	var holds func(v any) bool
 	holds = func(v any) bool {
@@ -17690,14 +15838,6 @@ func identifierCapturePlaces(calls map[string][]map[string]any, tables map[strin
 	return places
 }
 
-// identifierRequestDigest is the request_digest a keyed write stores for sent, as
-// api/request_keys.go computes it: sha256, in hex, over writeRequestFields' fields, each prefixed
-// with its length as a uvarint - the method, the route pattern, each path wildcard's value
-// (patternWildcards), the query re-encoded and the media type less a multipart boundary - then the
-// body as bodyDigest writes it, each multipart boundary masked. The warning release, main and this
-// head compute it alike; a build that computed it otherwise would fail this recomputation, never
-// pass it. A request naming a run (contracts.GoingRunHeader) adds a field first that sent does not
-// hold, so its stored digest is not this one.
 func identifierRequestDigest(sent identifierSentRequest) (string, error) {
 	values, err := identifierPathValues(sent.Pattern, sent.Path)
 	if err != nil {
@@ -17722,9 +15862,6 @@ func identifierRequestDigest(sent identifierSentRequest) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-// identifierPathValues is each wildcard value of path under pattern, in the pattern's order, as
-// net/http's ServeMux gives PathValue it: a segment unescaped, a {name...} wildcard the rest of the
-// path unescaped, a segment that does not unescape as it is, and {$} no value.
 func identifierPathValues(pattern, path string) ([]string, error) {
 	unescape := func(s string) string {
 		if v, err := url.PathUnescape(s); err == nil {
@@ -17756,8 +15893,6 @@ func identifierPathValues(pattern, path string) ([]string, error) {
 	return values, nil
 }
 
-// identifierDigestedBody is the media type writeRequestFields digests for sent and the body bytes
-// bodyDigest writes: a multipart boundary dropped from the one and masked in the other.
 func identifierDigestedBody(sent identifierSentRequest) (string, []byte) {
 	contentType := strings.TrimSpace(sent.ContentType)
 	mediaType, parameters, err := mime.ParseMediaType(contentType)
@@ -17772,10 +15907,6 @@ func identifierDigestedBody(sent identifierSentRequest) (string, []byte) {
 	return mime.FormatMediaType(mediaType, parameters), body
 }
 
-// identifierSentRequestsBind reports why two sent requests are not one request up to the pairs the
-// binder holds: one method, route and digested media type, a path and query equal or differing
-// only by bound pairs, and bodies that, as the digest reads them, are equal or one JSON text up to
-// bound pairs.
 func identifierSentRequestsBind(l, r identifierSentRequest, binder *identifierIDBinder) error {
 	if l.Method != r.Method || l.Pattern != r.Pattern {
 		return fmt.Errorf("the requests are of two routes")
@@ -17805,7 +15936,6 @@ func identifierSentRequestsBind(l, r identifierSentRequest, binder *identifierID
 	return nil
 }
 
-// amzDate binds two SigV4 request times each inside its own side's capture window, to the second.
 func (c *identifierEffectContext) amzDate(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	lWin, rWin, ok := c.windows()
 	inside := func(v any, win identifierTimeWindow) bool {
@@ -17820,8 +15950,6 @@ func (c *identifierEffectContext) amzDate(path string, left, right any, _ func(l
 	res.differ(path+" SigV4 request time outside the capture window", identifierGeneratedFact("timestamp", path, "SigV4 request time outside the capture window", left, right))
 }
 
-// identifierEffectBindings binds a differing value of a raw JSON token: through the effect
-// context where the comparison carries one, and otherwise only to a pair the binder holds.
 func identifierEffectBindings(path, member string, left, right any, cfg identifierComparisonConfig, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if cfg.effect != nil {
 		cfg.effect.bind(path, member, "", left, right, nil, nil, identifierEffectSent, ids, times)
@@ -17836,14 +15964,6 @@ func identifierEffectBindings(path, member string, left, right any, cfg identifi
 	}
 }
 
-// pairPartialChanges pairs the delivery_changes rows the partial completions of the window's pass
-// wrote (identifierComparisonConfig.PartialCompletions) by their contents, as pairRows pairs rows
-// alike once their generated values are set aside (rowSignature), and binds each pair's seq one to
-// one (identifierBindRowIdentity), over the right row whose seq is the left row's own
-// (identifierIDBinder.rows): the completions run at once, and each draws its row's seq as it
-// commits (identifierPartialCompletionsSource), so each side's seqs follow the order its
-// completions ended in. A row of a repository and number no completion names, and a group of rows
-// alike that the two sides hold unequally many of, keep the pairing their keys give them.
 func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonResult) {
 	completions := c.cfg.PartialCompletions
 	if len(completions) == 0 {
@@ -17885,26 +16005,6 @@ func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonRe
 	}
 }
 
-// pairRows pairs each row one side's request stored with the row the other side's request stored
-// in its place, where no key or binding pairs them yet, and binds the identity (primary key) of
-// each pair: a row is its own identity's source. Rows pair where their contents agree once each
-// generated value is set aside (rowSignature), and only one-to-one; a group of rows alike pairs in
-// each side's own order (identifierSortAlike) and is left unpaired where none orders it strictly.
-// Pairing only proposes rows: every column of a pair is then compared exactly, under the bindings
-// it may use. Binding one table's identities can pair another table's rows, so it repeats while a
-// pass pairs a row by a pair the binder did not hold: each such pass binds a new pair of the rows' own
-// values, of which there are finitely many, so it ends. A bind after which the left row's key still
-// resolves to no key of the right row (resolveR4RightRowKey) pairs nothing and is a difference
-// (identifierUnresolvedRowPair). A dpop_proofs row pairs only as its own request's proof
-// (pairOwnProofs): its key holds the request's URL, whose generated ids the signature sets aside, so
-// a signature would pair the proofs of two requests to different paths. A row a window deleted of a
-// table with no primary key whose unique index names it pairs only by that index
-// (pairDeletedByIndex), never by its place among rows alike. A row keyed by numbers its database
-// draws (identifierGeneratedKey) pairs by its contents before its key is read as it stands: two
-// stacks draw those numbers apart, so the other side's row of an equal key may be another row. A
-// pair whose two keys are equal is recorded as a row pair, so resolution takes the pair the
-// contents made; a row the contents pair with none is left to its own key (resolveR4RightRowKey),
-// and the comparison names each of its columns that differs, or the row where no key names one.
 func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 	left, right, binder := c.left.Tables, c.right.Tables, c.binder
 	for progress := true; progress; {
@@ -17980,30 +16080,14 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 	}
 }
 
-// identifierKeylessUniqueIndexes names, by table with no primary key, the columns of each partial
-// unique index that names one of its rows, every column an identifier: a comment_list_marks row is
-// one comment's mark in its issue's list, (issue_key, comment_id) where issue_key is set, or in its
-// document's list, (artifact_id, comment_id) where artifact_id is
-// (store/migrations/20261213074229_comment_list_marks.up.sql:49-50 at B d00d0711 and H; W 6cece6d2
-// has no such table). A deleted row of any other table with no primary key pairs as every other row
-// does (rowSignature, identifierSortAlike).
 var identifierKeylessUniqueIndexes = map[string][][]string{
 	"comment_list_marks": {{"issue_key", "comment_id"}, {"artifact_id", "comment_id"}},
 }
 
-// identifierDeletedRow reports whether row is one its window deleted, its image before the window
-// alone.
 func identifierDeletedRow(row r4TableRow) bool {
 	return row.Columns["operation"] == "deleted"
 }
 
-// identifierDeletedRowIndexKey is the key a row its window deleted holds in the unique index of
-// table whose columns its image before the window all holds (identifierKeylessUniqueIndexes), with
-// each value on the left written as the right side's: as the pair binder holds for it, or, paired
-// on neither side, as itself, as an id a database cloned from the other side's holds alike. It
-// answers false for a row its window did not delete, one no index names, and a left value binder
-// pairs only as another left value's right one, so a left id that names a comment binder pairs with
-// another or with none matches no right row of another comment.
 func identifierDeletedRowIndexKey(table string, row r4TableRow, binder *identifierIDBinder, left bool) (string, bool) {
 	if !identifierDeletedRow(row) {
 		return "", false
@@ -18031,16 +16115,6 @@ indexes:
 	return "", false
 }
 
-// pairDeletedByIndex pairs each left row of table that its window deleted with the right row the
-// right side's window deleted whose unique index key is the left's (identifierDeletedRowIndexKey),
-// binding the two as one row and their seqs one to one (identifierBindKeylessRows). A deleted row is
-// an image the window found: a comment_list_marks row's seq is the watermark value the comment's
-// last write before the window raised its list to (comment_list_mark, :57-83 of the same migration),
-// so the order of two marks' seqs is the order their side's own writers committed in, which two
-// fixtures' concurrent settlements choose each for itself, while the index names which comment of
-// which list a mark is. A deleted row no such pair holds stays unpaired, and the comparison names
-// it. It answers the left rows left to the signature pairing, none of them deleted, and whether it
-// bound a pair the binder did not hold.
 func (c *identifierEffectContext) pairDeletedByIndex(table string, lFree, rRows []r4TableRow, matched map[string]bool, rByKey map[string]r4TableRow, res *identifierComparisonResult) ([]r4TableRow, bool) {
 	rIndex := map[string]r4TableRow{}
 	shared := map[string]bool{}
@@ -18083,9 +16157,6 @@ func (c *identifierEffectContext) pairDeletedByIndex(table string, lFree, rRows 
 	return rest, progress
 }
 
-// identifierUnresolvedRowPair records two rows pairRows proposed and bound whose left key the binder
-// still writes as no key of the right row: it names the table, both keys and each key part the
-// binder rewrote away from the right row's, with the source of the pair it rewrote it by.
 func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDBinder, res *identifierComparisonResult) {
 	candidate, rewrites := r4BoundRowKey(table, lKey, binder)
 	right := map[string]string{}
@@ -18110,15 +16181,6 @@ func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDB
 	})
 }
 
-// identifierSortAlike orders a group of one side's rows that are alike once their generated values
-// are set aside, and reports false where nothing orders it strictly: by their serial keys, the
-// side's own insertion order; for graph_nodes, which has none, by the least graph_tuples.seq
-// among the side's tuples that names each node (identifierSortByNamingTuples), each paired node's
-// identity then binding every tuple that names it, so a pairing the two orders disagree on fails at
-// the tuples; and for rows of a table with no primary key, by the seq each holds
-// (identifierSortKeylessBySeq), each pair's columns then comparing exactly under the pairs the
-// binder holds, so a pairing the two orders disagree on fails at the ids those rows name, as a
-// comment_list_marks row's comment_id.
 func identifierSortAlike(table string, rows []r4TableRow, tables map[string][]r4TableRow) bool {
 	if identifierSortBySerialKey(rows) || identifierSortKeylessBySeq(rows) {
 		return true
@@ -18126,12 +16188,6 @@ func identifierSortAlike(table string, rows []r4TableRow, tables map[string][]r4
 	return table == "graph_nodes" && identifierSortByNamingTuples(rows, tables["graph_tuples"])
 }
 
-// identifierSortKeylessBySeq orders rows of a table with no primary key by the integer seq each
-// row's own image holds, and reports false where a row is keyed, holds no such seq, or shares its
-// seq with another. A comment_list_marks row's seq is the watermark value its write raised its
-// list to (store/migrations/20261213074229_comment_list_marks.up.sql:65-91, the same at B d00d0711
-// and H), so a reply's marks of itself and of the comment it answers, which one transaction's
-// deferred triggers write (:95-124), stand in the order those triggers ran on each side.
 func identifierSortKeylessBySeq(rows []r4TableRow) bool {
 	keys := make([]int64, len(rows))
 	taken := map[int64]bool{}
@@ -18154,9 +16210,6 @@ func identifierSortKeylessBySeq(rows []r4TableRow) bool {
 	return true
 }
 
-// identifierSortByNamingTuples orders graph_nodes rows by the least seq of the tuples that name each
-// node as their from or to end, the order the writer stated the nodes in, and reports false where a
-// node no tuple names or two nodes share their least tuple.
 func identifierSortByNamingTuples(nodes, tuples []r4TableRow) bool {
 	least := map[[2]string]int64{}
 	for _, tuple := range tuples {
@@ -18191,8 +16244,6 @@ func identifierSortByNamingTuples(nodes, tuples []r4TableRow) bool {
 	return true
 }
 
-// identifierRowKeyColumns is the primary-key columns of a row as identifierRequestEffectsDelta
-// writes its key: "column=value" joined by commas.
 func identifierRowKeyColumns(key string) []string {
 	var cols []string
 	for part := range strings.SplitSeq(key, ",") {
@@ -18213,8 +16264,6 @@ func identifierRowImage(row r4TableRow) map[string]any {
 	return before
 }
 
-// identifierSortBySerialKey orders rows by their one integer key column, and reports false where a
-// row's key is not one integer.
 func identifierSortBySerialKey(rows []r4TableRow) bool {
 	keys := make([]int64, len(rows))
 	for i, row := range rows {
@@ -18236,7 +16285,6 @@ func identifierSortBySerialKey(rows []r4TableRow) bool {
 	return true
 }
 
-// identifierSortRowsBy orders rows in place by keys, each row's own.
 func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 	order := make([]int, len(rows))
 	for i := range order {
@@ -18250,14 +16298,6 @@ func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 	copy(rows, sorted)
 }
 
-// identifierBindRowIdentity binds each key column whose values differ between two rows pairRows
-// proposes, as its own table and column's pair, and refuses the rows where a pair breaks the
-// binder's one-to-one rule: a decimal-integer key's within its own table and column (the binder's
-// key pairs), any other key's across every value the binder holds. It reports true only where it
-// bound a pair the binder did not hold: pairRows repeats while a pass binds a new pair, and a pair
-// it held already would repeat it without end. A key column aside names, by its listed member's
-// entry (identifierListedKeyColumns), binds no pair: the rows pair as rows (pairRow), and the
-// column's two values stay for the entry to judge.
 func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder, aside map[string]string) ([]identifierBindingRecord, bool) {
 	cols := identifierRowKeyColumns(l.Key)
 	if len(cols) == 0 {
@@ -18267,8 +16307,6 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		return nil, false
 	}
 	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
-	// An R4 observation names a table it read at an earlier step after that step ("first|events"),
-	// whose key is still that table's (identifierIDBinder.memberHoldsIDKind).
 	own := table[strings.LastIndexByte(table, '|')+1:]
 	type pair struct{ l, r, source, kind string }
 	var pairs []pair
@@ -18314,8 +16352,6 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		} else if _, held := binder.match(p.l, p.r); !held {
 			fresh = true
 		}
-		// A key pair is written among the values too where no value there holds either number,
-		// so a reader that looks a value up there finds it.
 		_ = binder.BindPair(p.l, p.r, p.source)
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
@@ -18329,15 +16365,6 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 	return records, fresh
 }
 
-// identifierBindKeylessRows binds two rows of a table with no primary key that row pairing proposes
-// one to one by their columns once each generated value is set aside (pairRows): each row's key is
-// the digest of its own image (identifierKeylessRowKey), and the binder then holds the two keys as
-// one row, so the pair resolves (resolveR4RightRowKey) and its columns are compared. Each sequence
-// or id number the row holds (identifierGeneratedNumberMember) binds pairwise, as a keyed row's
-// key columns do: comment_list_marks.seq, the watermark value its write raised the list to
-// (store/migrations/20261213074229_comment_list_marks.up.sql:44), is such a column of a keyless
-// table. It reports, as identifierBindRowIdentity does, whether it bound a pair the binder did not
-// hold.
 func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	for _, row := range []r4TableRow{l, r} {
 		key, err := identifierKeylessRowKey(identifierRowImage(row))
@@ -18375,41 +16402,11 @@ func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifier
 	return records, fresh
 }
 
-// identifierGeneratedNumberMember reports whether a number under member is one a database
-// generates for its own rows, which each side draws for itself: a key column's (keyCols), an id or
-// a sequence.
 func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 	return slices.Contains(keyCols, member) || member == "id" || member == "seq" || member == "source_event" ||
 		strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
 }
 
-// identifierIDKindHolders names, for a kind of generated integer id a bound pair can carry, each
-// member besides the kind's own column that holds an id of that kind, in the migrations of W
-// 6cece6d2, B d00d0711 and H (store/migrations; the lines below are B's and H's), but for
-// delivery_intents.receipt_event_id (20261222210717_delivery_intents.up.sql:73 at B and H), which it
-// does not name. An events.id is held by:
-//   - event_id: 0154_suggestion_outcome_cursor.up.sql:17, 20261101180039_comment_fallback_copies.up.sql:44,
-//     20261116085957_project_access_changes.up.sql:23, 20261118115645_block_index_event_cursors.up.sql:45,50,
-//     20261119050003_word_questions.up.sql:44,76, 20261120021308_search_text_versions.up.sql:118,135,
-//     20261124134448_outbox_role_copy_expiries.up.sql:67,92 and 20261207134734_event_write_ids.up.sql:48,
-//     and role.undelivered's payload (model/model.go:2176 at W, :2291 at B and H);
-//   - source_event: 20261109013400_graph_store.up.sql:46,61, 20261112024320_priority_nodes.up.sql:53,66 and
-//     20261116235202_workflow_nodes.up.sql:43,56;
-//   - source_seq, the global events.id and not the owner's events.seq (0032_refs_provenance.up.sql:3-12,
-//     0121_block_graph.up.sql:56, 0142_item_blocks.up.sql:128,142, 20261101143211_ask_blocks.up.sql:89), and
-//     legacy_source_seq (20261109013400_graph_store.up.sql:62);
-//   - event_ids, a write answer's write_recipients (model/write_recipients.go:8 at B and H; W has none);
-//   - answer_event_id, the ask.answered event of the answer a person agreed to (answer_agreements,
-//     20261206012053_answer_agreements.up.sql:38) or of the person's order the merge bot journals
-//     (merge_bot_person_order_journal, 20261213191810_merge_bot_person_order_journal.up.sql:4), in
-//     each a key column (:43, :12; W has neither table);
-//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, :74 at B and H; model/model.go:2427 at W, :2616 at
-//     B and H).
-//
-// last_seq, event_seq and found_seq hold an owner's own event sequence, events.seq, and no
-// events.id (events/broker.go:122-131 at W, :127-136 at B and H;
-// 20261120021308_search_text_versions.up.sql:31). A Yjs client id is held by
-// doc_retired_clients.client (20261128234500_doc_retired_clients.up.sql:29).
 var identifierIDKindHolders = map[string][]string{
 	"events.id":     {"answer_event_id", "event_id", "event_ids", "legacy_source_seq", "opened_event_id", "source_event", "source_seq"},
 	"yjs client id": {"client"},
@@ -18417,11 +16414,6 @@ var identifierIDKindHolders = map[string][]string{
 
 var identifierIDKindPattern = regexp.MustCompile(`^([a-z][a-z0-9_]*)(?:\[[^\]]*\])?\.([a-z][a-z0-9_]*)`)
 
-// identifierIDKind is the kind of id a bound pair's source names: the table and column it starts
-// with ("events.id of <key>"; an IDPaths source after its comparison's mode, "b-to-h events.id"),
-// with the selector of the row between them where a prepared case's source catalog names one
-// ("events[architecture-source-sha256=<hex>].id", r4PreparedSourceCatalog.identity), or the whole
-// source where it starts with none ("yjs client id").
 func identifierIDKind(source string) string {
 	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH, compareWToH} {
 		source = strings.TrimPrefix(source, string(mode)+" ")
@@ -18432,10 +16424,6 @@ func identifierIDKind(source string) string {
 	return source
 }
 
-// memberHoldsIDKind reports whether member, a column of a row of table or a member of a JSON value
-// such a row holds, holds an id of the kind source binds: that kind's own column, or a member b's
-// holders name for it. An R4 observation names a table it read at an earlier step of its case after
-// that step ("first|events"), and the table is the part after the last "|".
 func (b *identifierIDBinder) memberHoldsIDKind(table, member, source string) bool {
 	table = table[strings.LastIndexByte(table, '|')+1:]
 	kind := identifierIDKind(source)
@@ -18454,19 +16442,6 @@ func identifierDecimalInteger(s string) bool {
 	return err == nil
 }
 
-// rowSignature is a row's columns with each value the binder pairs written as the right side's,
-// each value its own row determines written as the rule that determines it where the value
-// follows that rule (ownRowValues), and each generated value set aside: a UUID, an RFC 3339 time, a
-// run of hex, the stored bytes of a value (a bytea column's hex text among them), an integer an id,
-// key or sequence column holds, and each such value inside a nested JSON text, which is read as
-// bind reads it (identifierNestedJSON). A bound pair of integers is written so only under a member
-// that holds an id of its kind (identifierIDBinder.memberHoldsIDKind): a small integer of one kind
-// is often the value of an unrelated column too, as an events.id pair 10/7 meets
-// artifact_versions.renderer_version 10. Such a member takes first the pair row pairing bound for
-// its kind (identifierIDBinder.keys). Any other bound value names its one row wherever it stands.
-// In a W-to-B or W-to-H comparison, each member a compatibility list entry names for the row's
-// table is set aside too (identifierWToBListedMembers), but where the scope rule keeps a member
-// whose value holds a lone-CR identifier (identifierLoneCRHeld).
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
@@ -18492,7 +16467,6 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 		case []byte, identifierRawJSONBytes:
 			return "\x00bytes"
 		case json.Number:
-			// Both sides write a bound pair's right value: the left its partner, the right its own.
 			if left {
 				if mapped, _, ok := binder.keyPairFor(table, member, tv.String()); ok {
 					return mapped
@@ -18553,10 +16527,6 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 	return string(sig)
 }
 
-// identifierWithoutListedMembers takes each member an entry names for table
-// (identifierWToBListedMembers) out of each image of columns, a row's columns as ownRowValues
-// copies them, copying each map below an image on the member's path rather than changing the row,
-// but a member whose value keep holds.
 func identifierWithoutListedMembers(table string, columns map[string]any, keep func(v any) bool) {
 	for _, listed := range identifierWToBListedMembers {
 		if listed.Table != table {
@@ -18571,8 +16541,6 @@ func identifierWithoutListedMembers(table string, columns map[string]any, keep f
 	}
 }
 
-// identifierWithoutMember takes the member at path out of m, unless keep holds its value, putting
-// a copy in place of each map on the way to it.
 func identifierWithoutMember(m map[string]any, path []string, keep func(v any) bool) {
 	if len(path) == 1 {
 		if v, ok := m[path[0]]; ok && !keep(v) {
@@ -18589,9 +16557,6 @@ func identifierWithoutMember(m map[string]any, path []string, keep func(v any) b
 	identifierWithoutMember(child, path[1:], keep)
 }
 
-// listedKeyColumns is, by column, the entry of each listed member of table that names a column
-// (identifierWToBListedMembers), in a W-to-B or W-to-H comparison: where such a column is one of
-// the row's key columns, rows pair across it (identifierBindRowIdentity).
 func (c *identifierEffectContext) listedKeyColumns(table string) map[string]string {
 	if c.cfg.Mode != compareWToB && c.cfg.Mode != compareWToH {
 		return nil
@@ -18608,13 +16573,6 @@ func (c *identifierEffectContext) listedKeyColumns(table string) map[string]stri
 	return aside
 }
 
-// ownRowValues is row's columns with each value its own row, its side's database or its side's
-// request determines (bindRowDerived) written as the rule that determines it, where the value
-// follows that rule on its own side: a day that is its own time's UTC date (identifierRowDays), a
-// render stamp that is its side's head doc_updates row, a measured duration inside its side's
-// operation window (identifierEffectDurations), and a transaction value of its side's own window
-// (identifierXidColumns). A value that breaks its rule stays as it is, so its row pairs only with a
-// row holding that same value.
 func (c *identifierEffectContext) ownRowValues(table string, row r4TableRow, left bool) map[string]any {
 	side, answer := c.right, c.rAnswer
 	if left {
@@ -18652,9 +16610,6 @@ func (c *identifierEffectContext) ownRowValues(table string, row r4TableRow, lef
 	return out
 }
 
-// identifierTakeOutSide is one side's items a W-to-B list take-out can take, as copies the
-// comparison owns: an answer's tables, calls and counters, or an R4 observation's tables, log
-// streams and counters (calls nil). marked receives each notification taken out.
 type identifierTakeOutSide struct {
 	tables map[string][]r4TableRow
 	calls  map[string][]map[string]any
@@ -18663,13 +16618,6 @@ type identifierTakeOutSide struct {
 	marked map[int]string
 }
 
-// identifierApplyTakeOuts takes each take-out's items out of its side: rows and whole tables,
-// calls (a notification is marked rather than removed, so the stream range keeps its sequence),
-// log lines or named attributes of them, and amounts of counters. An item that does not exist, or
-// that two take-outs name, is a difference naming the entry, and so is a counter the take-out would
-// lower below zero. Where the scope rule bounds the comparison (scope), an item that holds a lone-CR
-// identifier value is not taken, nor are its take-out's counters lowered. Each item taken records
-// its entry.
 func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identifierTakeOutSide, scope identifierComparisonConfig, res *identifierComparisonResult) {
 	names := [2]string{"left", "right"}
 	type taking struct{ entry, source string }
@@ -18886,7 +16834,6 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 				}
 				kept = append(kept, entry)
 			}
-			// A stream of one side's lines alone, all taken out, is no stream the other side lacks.
 			if _, other := sides[1-s].logs[stream]; len(kept) == 0 && !other {
 				delete(side.logs, stream)
 				continue
@@ -18896,8 +16843,6 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 	}
 }
 
-// identifierTakeOutRowImages is the columns of each row of a table, for the scope rule's check of
-// a whole table taken out.
 func identifierTakeOutRowImages(rows []r4TableRow) []any {
 	images := make([]any, len(rows))
 	for i, row := range rows {
@@ -18906,9 +16851,6 @@ func identifierTakeOutRowImages(rows []r4TableRow) []any {
 	return images
 }
 
-// identifierObservationTakeOuts is left and right with the take-outs of cfg taken out of copies of
-// their own tables, log streams and counters; their answers stay as they are, since each answer
-// takes its own (compareIdentifierRequestEffects).
 func identifierObservationTakeOuts(left, right r4Observation, cfg r4ComparisonConfig, res *identifierComparisonResult) (r4Observation, r4Observation) {
 	if len(cfg.CompatTakeOuts) == 0 {
 		return left, right
@@ -18922,15 +16864,11 @@ func identifierObservationTakeOuts(left, right r4Observation, cfg r4ComparisonCo
 	return left, right
 }
 
-// identifierStrayCall is a call of one side's log that the log's concurrent-calls spec refuses: its
-// index in the log as the side made it, and why.
 type identifierStrayCall struct {
 	Index  int
 	Detail string
 }
 
-// identifierSameCallKinds reports whether l and r hold the same calls by their kind under spec
-// (identifierCallKindUnder), each kind as many times.
 func identifierSameCallKinds(spec identifierConcurrentCalls, l, r []map[string]any) bool {
 	counts := map[string]int{}
 	for _, call := range l {
@@ -18947,8 +16885,6 @@ func identifierSameCallKinds(spec identifierConcurrentCalls, l, r []map[string]a
 	return true
 }
 
-// identifierCallKindUnder is call's kind under spec: the calls spec names, one of its Beside kinds,
-// or else the call's method and escaped path.
 func identifierCallKindUnder(spec identifierConcurrentCalls, call map[string]any) string {
 	method, _ := call["method"].(string)
 	path, _ := call["escaped_path"].(string)
@@ -18964,23 +16900,6 @@ func identifierCallKindUnder(spec identifierConcurrentCalls, call map[string]any
 	return "other " + method + " " + path
 }
 
-// identifierOrderConcurrent puts each run of calls spec names, which their producer makes at once,
-// in the order of their escaped path and then their whole value, so the two sides' runs are
-// compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
-// instead, each keeping its order, with the Shared calls, by identity and then in their order, and
-// a Mint's calls, in their order, between the two, so the sequences compare whatever their
-// interleaving and each in its own order, with every call counted. It answers too each call the
-// spec refuses: one of neither goroutine's kinds (identifierConcurrentCalls.Beside, BesideRest,
-// Pass), a call of a Sequence out of its order or before a call of each Shared identity, and,
-// where the spec names a Mint, a call carrying an installation token its side does not account for
-// (identifierTokenOwn), against the mints before it in the log (answered_token,
-// githubProxyCall.Answered) and the mints its side's front logged (minted). Every other call
-// carrying a token compares with that token written as one placeholder (identifierWithOwnToken),
-// and a mint's answered token leaves the call it orders: each side's tokens are judged on that side
-// alone, since the client's mints race (identifierPairMints) and the two sides' races differ. Where
-// the spec names a Grant, each grant read its side's own calls explain (identifierGrantReadOwn)
-// leaves the log and is answered among the taken grant reads (identifierTakenGrant); every other
-// grant read is a call the spec refuses.
 func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls, minted map[string][]identifierMintedToken) ([]map[string]any, []identifierStrayCall, []identifierTakenGrant) {
 	out := slices.Clone(calls)
 	rank := func(call map[string]any) int { return identifierRankIn(spec.Sequence, call) }
@@ -19055,9 +16974,6 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				}
 			}
 		}
-		// The mints GitHub answered come before those it refused, so the answered pair as
-		// identifierPairMints holds them and the refused compare as calls do, by count and content in
-		// their order.
 		for _, answered := range []bool{true, false} {
 			for _, call := range out {
 				if spec.Mint.matches(call) && identifierMintAnswered(call) == answered {
@@ -19089,10 +17005,6 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 	return out, nil, nil
 }
 
-// identifierTakenGrant is a grant read identifierOrderConcurrent took out of its side's log
-// (identifierConcurrentCalls.Grant): its index in that log, the installation its path names, the
-// index of the refused mint of that installation it is counted against, which came before it, and
-// the index of the mint of that installation that follows it.
 type identifierTakenGrant struct {
 	Index        int
 	Installation int64
@@ -19100,20 +17012,8 @@ type identifierTakenGrant struct {
 	Mint         int
 }
 
-// identifierGrantReadKind is the kind of the binding record a comparison writes for each grant read
-// it took out of a log (identifierTakenGrant), which the R4 comparisons' summaries log by name.
 const identifierGrantReadKind = "mint-race-grant-read"
 
-// identifierGrantReadOwn is "" where a grant read (identifierConcurrentCalls.Grant) of installation
-// is one its side's own calls explain, and otherwise why it is not. A mint reads its
-// installation's grant first where the client holds no live grant (githubapp/client.go:1530-1549
-// at B d00d0711 and H, :1149-1168 at W 6cece6d2), and each refused mint forgets the grant
-// (:1624-1626 at B and H, :1225-1227 at W), so a refused mint of one goroutine makes the other's
-// next mint of the installation read it. The read must be of the installation every stand-in names
-// (idRefGitHubInstallationID), answered 200 with that installation's grant (answered_grant,
-// githubProxyCall.Granted), one of no more than the refused mints of the installation before it
-// in its side's log (refused, of which counted are taken already), and followed by a mint of the
-// installation (mintFollows).
 func identifierGrantReadOwn(call map[string]any, installation int64, refused, counted int, mintFollows bool) string {
 	switch {
 	case installation != idRefGitHubInstallationID:
@@ -19132,10 +17032,6 @@ func identifierGrantReadOwn(call map[string]any, installation int64, refused, co
 	return ""
 }
 
-// identifierJudgeGrantReads is each read of grant in calls, one log in its side's order, that the
-// log's own refused mints explain (identifierGrantReadOwn), each counted against the earliest
-// refused mint of its installation no earlier read is counted against and followed by a mint of
-// its installation, and, by its index in calls, why each other read of grant is not.
 func identifierJudgeGrantReads(calls []map[string]any, mint, grant identifierCallIdentity) ([]identifierTakenGrant, map[int]string) {
 	var taken []identifierTakenGrant
 	strays := map[int]string{}
@@ -19165,24 +17061,6 @@ func identifierJudgeGrantReads(calls []map[string]any, mint, grant identifierCal
 	return taken, strays
 }
 
-// identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
-// identifierOrderConcurrent ordered them, of one window the spec applies to on both, and answers
-// the two logs with the mints past the fewer side's count taken out. Token minting collapses no
-// concurrent callers (githubapp/client.go:1184-1256 at W 6cece6d2, :1565-1650 at B d00d0711 and
-// H): each goroutine that finds no live token mints one, carries that fresh token on the call that
-// asked for it, and writes it over the cached token every later call reads, so a side holds at
-// least one mint and at most one for each goroutine that carried an installation token, the
-// Sequence's and the other's, whatever the other side holds, and none where no goroutine carried
-// one (a webhook redelivery sweep reads with the App's JSON Web Token alone: DeliveryPage reads
-// each page with it, githubapp/deliveries.go:68-84). A mint past the fewer side's count, with no
-// partner on the other side, must be its side's first mint again but for its receipt time and its
-// App JSON Web Token, which must verify under the side's App key and be live across the side's
-// window (identifierSameMint); the rest pair in their order with the other side's, their App JSON
-// Web Tokens held by the signed-credential binding. The installation tokens the calls carry pair
-// with nothing: one side's race can hand one token to both goroutines while the other's hands each
-// its own, so each side's are judged on that side alone (identifierTokenOwn). Only a mint the
-// stand-in answered (identifierMintAnswered) is held so: a refused mint answers no token, so it
-// stays with the other calls, compared by count and content in its order.
 func identifierPairMints(spec identifierConcurrentCalls, left, right []map[string]any, keys map[string]*rsa.PublicKey, lWin, rWin identifierTimeWindow, res *identifierComparisonResult) ([]map[string]any, []map[string]any) {
 	at := "effect:" + spec.Log + "-calls"
 	answered := func(call map[string]any) bool { return spec.Mint.matches(call) && identifierMintAnswered(call) }
@@ -19230,41 +17108,18 @@ func identifierPairMints(spec identifierConcurrentCalls, left, right []map[strin
 	return trim("left", left, lMints, lWin), trim("right", right, rMints, rWin)
 }
 
-// idRefGitHubInstallationID is the installation every GitHub stand-in of the harness answers each
-// installation lookup and listing with.
 const idRefGitHubInstallationID = int64(1)
 
-// identifierMintedToken is one mint a GitHub front logged an answer to, as the token the answer
-// carried keys it (identifierEffectSnapshot.Minted): the installation the mint's path names
-// (identifierMintInstallation), when the front received the mint, and the expiry the answer carried,
-// zero where it carried none the front could read.
 type identifierMintedToken struct {
 	Installation    int64
 	Minted, Expires time.Time
 }
 
-// identifierMintInstallation is the installation a mint's escaped path names
-// (identifierInstallationMint), or a grant read's (identifierInstallationGrant), 0 where its
-// segment is no installation id.
 func identifierMintInstallation(path string) int64 {
 	id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/app/installations/"), "/access_tokens"), 10, 64)
 	return id
 }
 
-// identifierTokenOwn is "" where the installation token call carries is one its side's stand-in
-// answered, before call, to a mint of installation idRefGitHubInstallationID, and had not expired
-// when call reached its front, and otherwise why it is not. mint is the last mint before call in
-// its side's log whose answer carried the token, nil where none did, and minted is each mint its
-// side's front logged an answer of the token to, of which mint's own is the one the front received
-// at mint's received_at: a prepared stand-in answers every mint with one token
-// (identifier_refusals_r4_prepared_arch_e2e_test.go:125, _ci_e2e_test.go:191,
-// _last_error_e2e_test.go:150). A front sees no installation in a call that is not a mint, but
-// every GitHub stand-in of the harness answers each installation lookup and listing with
-// installation 1 (r4NativeStartGitHubStandIn, identifier_refusals_r4_native_github_e2e_test.go:152-158
-// and :166-173; identifier_refusals_r4_prepared_arch_e2e_test.go:108-110,
-// _ci_e2e_test.go:176-184 and _last_error_e2e_test.go:144-146; startIdentifierGitHubStandIn,
-// identifier_refusals_e2e_test.go:4412-4424), so a token is that installation's where the mint that
-// answered it is POST /app/installations/1/access_tokens.
 func identifierTokenOwn(call, mint map[string]any, minted []identifierMintedToken) string {
 	if mint == nil {
 		return "call carrying an installation token no mint of its side answered before it"
@@ -19285,13 +17140,8 @@ func identifierTokenOwn(call, mint map[string]any, minted []identifierMintedToke
 	return ""
 }
 
-// identifierOwnTokenPlaceholder is the credential every call carrying an installation token its
-// side accounts for (identifierTokenOwn) compares under, on both sides.
 const identifierOwnTokenPlaceholder = "<installation token its side's mint answered before it>"
 
-// identifierWithOwnToken is a copy of call with the installation token its Authorization carries
-// written as identifierOwnTokenPlaceholder. The log's call, and the headers and values it shares
-// with the window's delta, stay as they are.
 func identifierWithOwnToken(call map[string]any) map[string]any {
 	out := maps.Clone(call)
 	headers, _ := call["headers"].(map[string]any)
@@ -19315,8 +17165,6 @@ func identifierWithOwnToken(call map[string]any) map[string]any {
 	return out
 }
 
-// identifierMintAnswered is whether the stand-in answered call, a mint, with a token: a 2xx status,
-// at which a GitHub front logs the token the answer carried (githubProxyCall.Answered).
 func identifierMintAnswered(call map[string]any) bool {
 	var status float64
 	switch s := call["status"].(type) {
@@ -19330,11 +17178,6 @@ func identifierMintAnswered(call map[string]any) bool {
 	return status >= 200 && status < 300
 }
 
-// identifierSameMint is nil where mint, which pairs with no mint of the other side, is its side's
-// first mint again: the same call but for the time the front received it and its App JSON Web
-// Token, which a mint signs at its own send. That token must verify under the key keys holds for the
-// issuer and key id the first mint's names, the App's key the signed-credential binding checks the
-// side's paired tokens with (identifierSignedTokens), and be live across its side's window win.
 func identifierSameMint(first, mint map[string]any, keys map[string]*rsa.PublicKey, win identifierTimeWindow) error {
 	strip := func(call map[string]any) ([]byte, string) {
 		call = maps.Clone(call)
@@ -19386,13 +17229,6 @@ func identifierSameMint(first, mint map[string]any, keys map[string]*rsa.PublicK
 	return nil
 }
 
-// identifierPairCalls pairs the calls of one log one to one: a notification, or an agent-stream
-// frame, with the other side's of the same key (identifierNotificationPairKey), in each side's
-// order within that key; a call of any other log with the other side's call at its place in the
-// log. A stack's responders on two control subjects take their frames on goroutines of their own,
-// so only the order within one subject is the order Dispatch sent them in. It answers the pairs, by
-// their indexes, and each side's calls left unpaired, each of which differs: a call past the other
-// side's last call, a wake past W's last call among them, is a call the other side never made.
 func identifierPairCalls(log string, l, r []map[string]any, binder *identifierIDBinder) (pairs [][2]int, lFree, rFree []int) {
 	if log != "nats" && log != identifierHeldWakeLog && log != "agent-stream" {
 		for i := range max(len(l), len(r)) {
@@ -19428,18 +17264,8 @@ func identifierPairCalls(log string, l, r []map[string]any, binder *identifierID
 	return pairs, lFree, rFree
 }
 
-// identifierSharedWakeSubject is the wake subject every listener stores each wake report on
-// (bus.LegionWakeTopic). bus.IsLegionWakeSubject also takes a project's wake subject, whose
-// notifications keep their stream order.
 const identifierSharedWakeSubject = "notifications.legion.wake"
 
-// identifierNotificationPairKey is what a notification or an agent-stream frame pairs by: its
-// subject, and on identifierSharedWakeSubject also the report it carries (identifierWakeIdentity),
-// a left value's tokens written through the pairs binder holds. Each wake report is the publish of
-// a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:388 at B d00d0711 and H, :398
-// at W 6cece6d2; the agent delivery's report on the durable's delivery goroutine,
-// unplaceable_delivery.go:157 at B and H, :254 at W), so two reports on that subject keep no order
-// between them; r4BindDraws binds a report's draws by the same key.
 func identifierNotificationPairKey(call map[string]any, left bool, binder *identifierIDBinder) string {
 	through := func(s string) string {
 		if !left {
@@ -19464,10 +17290,6 @@ func identifierNotificationPairKey(call map[string]any, left bool, binder *ident
 	return key
 }
 
-// identifierWakeIdentity is what a wake report's notification names, from the wakeReport its
-// envelope's payload encodes (cmd/listener/wake.go:151-157 at W 6cece6d2, :76-83 at B d00d0711
-// and H): its kind, and the role, session and topic it names. It is nil where the payload is no
-// JSON object with a kind.
 func identifierWakeIdentity(call map[string]any) []string {
 	text, _ := identifierPublishEnvelope(call)["payload"].(string)
 	decoded, err := decodeStrictJSON([]byte(text))
@@ -19584,8 +17406,6 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 				}
 				res.differ(at+" is a "+call.Detail, fact)
 			}
-			// Each grant read the race explains leaves the comparison recorded by its place in its
-			// side's log, and leaves the count of the requests its side's front took.
 			for _, grant := range taken {
 				read := calls[grant.Index]
 				res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -19600,8 +17420,6 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		if applied == 2 && spec.Mint.Path != "" {
 			lCalls, rCalls := leftCalls[spec.Log], rightCalls[spec.Log]
 			leftCalls[spec.Log], rightCalls[spec.Log] = identifierPairMints(spec, lCalls, rCalls, cfg.Effects.TokenKeys, lWin, rWin, res)
-			// The log's front counts every request it took, the mints that left the pairing among
-			// them.
 			probe := spec.Log + "_requests"
 			if _, ok := leftProbes[probe]; ok {
 				leftProbes[probe] -= int64(len(lCalls) - len(leftCalls[spec.Log]))
@@ -19663,9 +17481,6 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	}
 }
 
-// applyTakeOuts takes the comparison's W-to-B list take-outs, and in a B-to-H comparison each
-// side's own github_rate messages (identifierGitHubRateOwnTakeOuts), out of copies of each side's
-// delta (identifierApplyTakeOuts), and keeps each side's counters as compared apart from the delta's.
 func (c *identifierEffectContext) applyTakeOuts(res *identifierComparisonResult) {
 	left, right := *c.left, *c.right
 	var sides [2]*identifierTakeOutSide
@@ -19679,22 +17494,10 @@ func (c *identifierEffectContext) applyTakeOuts(res *identifierComparisonResult)
 	c.left, c.right = &left, &right
 }
 
-// identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
-// takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :85 at B d00d0711 and H; the sweep starts at listener/main.go:2316-2317 at W,
-// :1550-1551 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :433 at B
-// and H), so a write a record owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
 
-// identifierSweptRoleWakeSource names a notification set aside as the kept-role sweep's wake report.
 const identifierSweptRoleWakeSource = "the kept-role sweep's wake report of a role"
 
-// identifierSweptRoleWakeKey reports whether key is the message id the listener's kept-role sweep
-// names its wake report of a role by: legion.wake.role.<role>.<the start of the roleWakeInterval it
-// ran in, in Unix seconds> (sweptRoleWakeID, cmd/listener/wake.go:287-290 at W 6cece6d2, :321-322 at
-// B d00d0711 and H). The sweep publishes it on its own tick for a role whose kept lane still holds a
-// copy (raiseKeptRoleWake, role_keep_sweep.go:451, the publish at :472 at B and H), so no request
-// makes it; where a tick lands in a window is the listener's phase, not the request's.
 func identifierSweptRoleWakeKey(key string) bool {
 	rest, ok := strings.CutPrefix(key, "legion.wake.role.")
 	dot := strings.LastIndexByte(rest, '.')
@@ -19705,10 +17508,6 @@ func identifierSweptRoleWakeKey(key string) bool {
 	return err == nil && start > 0 && start%int64(identifierKeptRoleSweepInterval/time.Second) == 0
 }
 
-// setAsideSweptRoleWakes marks each notification of either side's window whose dedupe key is the
-// kept-role sweep's (identifierSweptRoleWakeKey) as the sweep's, as a take-out marks one: it pairs
-// with nothing, keeps its place in its stream's range, and leaves the count of the messages its
-// side's window took (nats_stream_head) one lower for each.
 func (c *identifierEffectContext) setAsideSweptRoleWakes(res *identifierComparisonResult) {
 	names := identifierModeRoles[c.cfg.Mode]
 	for i, d := range []*identifierRequestEffectDelta{c.left, c.right} {
@@ -19727,9 +17526,6 @@ func (c *identifierEffectContext) setAsideSweptRoleWakes(res *identifierComparis
 	}
 }
 
-// identifierPairUnmarkedCalls pairs l and r as identifierPairCalls does, leaving each notification a
-// take-out marked (identifierEffectContext.marked) out of the pairing, and answers indexes into l
-// and r.
 func identifierPairUnmarkedCalls(log string, l, r []map[string]any, binder *identifierIDBinder, marked [2]map[int]string) (pairs [][2]int, lFree, rFree []int) {
 	if log != "nats" || len(marked[0])+len(marked[1]) == 0 {
 		return identifierPairCalls(log, l, r, binder)
@@ -19759,11 +17555,6 @@ func identifierPairUnmarkedCalls(log string, l, r []map[string]any, binder *iden
 	return pairs, lFree, rFree
 }
 
-// identifierDeltaEffectConfig is effects where it names a token key, a blob secret or calls made at
-// once, and otherwise the configuration left's and right's deltas carry
-// (identifierRequestEffectDelta.EffectConfig) where the two carry the same keys, secret and
-// concurrent calls: each side's calls then bind by what its own stack signs with, and only where the
-// two stacks sign alike.
 func identifierDeltaEffectConfig(effects identifierEffectConfig, left, right *identifierRequestEffectDelta) identifierEffectConfig {
 	if effects.TokenKeys != nil || effects.S3Secret != "" || effects.ConcurrentCalls != nil {
 		return effects
@@ -19838,9 +17629,6 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 	}
 	var bindings []identifierBindingRecord
 	member := ""
-	// B's string a member permission verified must stand in B's bytes only at the one token H
-	// changed to H's string: a member name a JSON text repeats hides a copy of it from the decoded
-	// answer that compareR4StoredMember counts.
 	storedAt := 0
 	for i, j, n := 0, 0, 0; ; n++ {
 		if i == len(left) || j == len(right) {
@@ -19872,7 +17660,6 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		rv, re := decodeStrictJSON(rraw)
 		lcanonical, _ := json.Marshal(lv)
 		rcanonical, _ := json.Marshal(rv)
-		// Ahead of the type check, which no bool passes: an attempt's kept is one.
 		if cfg.effect != nil && le == nil && re == nil && bytes.Equal(lraw, lcanonical) && bytes.Equal(rraw, rcanonical) && cfg.effect.ownAttemptToken(member, lv, rv) {
 			bindings = append(bindings, identifierBindingRecord{
 				Path: fmt.Sprintf("%s.token[%d]", path, n), Kind: "own-delivery-row",
@@ -19926,11 +17713,6 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 	}
 }
 
-// identifierUnexaminedEffectDimensions names each field of d's call logs that d does not hold for
-// every call. An agent log is held to its fields only where d has the log or the counter its stack
-// keeps beside it: only a stack whose responders keep stop frames counts them, and only a hook
-// stack, whose relay is the in-memory one the publish hook feeds, watches its relay
-// (identifierAgentRelay).
 func identifierUnexaminedEffectDimensions(d *identifierRequestEffectDelta) []string {
 	missing := map[string]bool{}
 	request := []string{"method", "path", "status", "escaped_path", "request_uri", "raw_query", "query", "headers", "host", "payload"}
@@ -19961,9 +17743,6 @@ func identifierUnexaminedEffectDimensions(d *identifierRequestEffectDelta) []str
 	return slices.Sorted(maps.Keys(missing))
 }
 
-// identifierCapturedRequest is one call as a front captured it. ReceivedAt is when the front
-// received it, which the R4 GitHub front keeps (r4StartGitHubFront) to witness the clock ends a
-// listing of runs carries (identifierRunsListingOwn), zero elsewhere.
 type identifierCapturedRequest struct {
 	Host        string
 	EscapedPath string
@@ -20044,7 +17823,6 @@ func identifierProbeCall(method, path string, status int, request *identifierCap
 	return out
 }
 
-// identifierSplitCredential is an Authorization value's scheme word and credential.
 func identifierSplitCredential(v string) (scheme, credential string) {
 	if scheme, credential, ok := strings.Cut(v, " "); ok {
 		return scheme, credential
@@ -20052,8 +17830,6 @@ func identifierSplitCredential(v string) (scheme, credential string) {
 	return "", v
 }
 
-// identifierJWTPair reports whether l and r are each a JSON Web Token, alone or after one scheme
-// word the two share.
 func identifierJWTPair(l, r string) bool {
 	ls, lt := identifierSplitCredential(l)
 	rs, rt := identifierSplitCredential(r)
@@ -20069,9 +17845,6 @@ func identifierIsJWT(token string) bool {
 	return err == nil && json.Valid(header) && bytes.HasPrefix(bytes.TrimSpace(header), []byte("{"))
 }
 
-// identifierInstallationToken is the installation token a GitHub call carries: its
-// Authorization's credential where that is no App JSON Web Token, and "" for a call that carries
-// none.
 func identifierInstallationToken(call map[string]any) string {
 	headers, _ := call["headers"].(map[string]any)
 	if _, credential := identifierSplitCredential(identifierHeaderFirst(headers, "Authorization")); credential != "" && !identifierIsJWT(credential) {
@@ -20080,10 +17853,6 @@ func identifierInstallationToken(call map[string]any) string {
 	return ""
 }
 
-// identifierSignedTokens binds two JSON Web Tokens of one credential that each side's stack sent:
-// their headers and claims are equal but for when each was issued (iat, nbf) and expires (exp),
-// each signature verifies under its issuer's key (keys, by iss), each was issued before its own
-// side's capture window ended and expires after it began, and both have one lifetime.
 func identifierSignedTokens(l, r string, lWin, rWin identifierTimeWindow, keys map[string]*rsa.PublicKey) error {
 	ls, lt := identifierSplitCredential(l)
 	rs, rt := identifierSplitCredential(r)
@@ -20150,14 +17919,10 @@ func identifierClaimSeconds(claims map[string]any, name string) (int64, error) {
 	return n.Int64()
 }
 
-// identifierTokenKeyName names the key an issuer signs with under key id kid, "" where its tokens
-// name none.
 func identifierTokenKeyName(issuer, kid string) string {
 	return issuer + "|" + kid
 }
 
-// identifierRSAJWK reads one JSON Web Key of a key set: its key id and, for an RSA key, its public
-// key; a key of another type answers no key.
 func identifierRSAJWK(raw []byte) (kid string, key *rsa.PublicKey, err error) {
 	var jwk struct {
 		Kty string `json:"kty"`
@@ -20188,9 +17953,6 @@ func identifierRSAJWK(raw []byte) (kid string, key *rsa.PublicKey, err error) {
 
 var identifierBroadcastRoute = regexp.MustCompile(`^/api/v[12]/broadcasts$`)
 
-// identifierBroadcastLookups names the listener reads a request makes at once: a broadcast reads
-// the registry entry of each session it names on a goroutine of its own, so their order is not
-// part of what it does.
 func identifierBroadcastLookups(method, path string) []identifierConcurrentCalls {
 	route, _, _ := strings.Cut(path, "?")
 	if method != http.MethodPost || !identifierBroadcastRoute.MatchString(route) {
@@ -20204,23 +17966,6 @@ func identifierBroadcastLookups(method, path string) []identifierConcurrentCalls
 
 var identifierIssueCommentRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/comments$`)
 
-// goroutines at once, each call to its goroutine by its kind: the write queues each mention's intent
-// (queueMentionIntents, api/comment_create.go:832 at B d00d0711 and H), which the outbox relays once
-// the write commits, on a goroutine of its own (outbox/publisher.go:1518-1529 at B, :1519-1530 at H),
-// reading the mention's target (envoy_resolve.go resolveDeliveryTarget, :50 and :55 at B, :51 and :56
-// at H: a role's GET /v1/roles/, a session's GET /v1/registry/, envoy/client.go :903 and :1065 at B,
-// :920 and :1082 at H) and sending to it (comment_delivery.go:123 Send and :203 PublishToRole, at
-// both: POST /v1/messages/send and /v1/messages/publish, client.go :1144-1145 at B, :1174-1175 at
-// H); the mention's resolution before the commit reads its target the same way, ahead of both
-// goroutines' calls. Meanwhile the handler answers (comment_create.go:858), with no wait for the
-// relay, through the writer that names the write's recipients (write_recipients.go:168), reading the
-// listener's interests in each subject the write stored its events on, one after another
-// (write_recipients.go:254; GET /v1/interests/?subject=, client.go :788 at B, :805 at H). W makes no
-// interests read of a write (write_recipients.go is absent at 6cece6d2). Each goroutine's calls keep
-// their order; only how the two interleave is not part of what the write does, and a call of neither
-// goroutine's kinds fails. A message's write waits up to a second for the relay to settle its attempt
-// before it answers (messages.go:525 and delivery_intent_wait.go:14 at B, :526 and :14 at H), so its
-// calls keep the one order the code fixes where the relay settles the attempt within that second.
 func identifierCommentSendsApart(method, path string) []identifierConcurrentCalls {
 	route, _, _ := strings.Cut(path, "?")
 	if method != http.MethodPost || !identifierIssueCommentRoute.MatchString(route) {
@@ -20238,13 +17983,6 @@ func identifierCommentSendsApart(method, path string) []identifierConcurrentCall
 
 var identifierAskRewriteRoute = regexp.MustCompile(`^/api/v[12]/asks/[^/]+/rewrites$`)
 
-// identifierAskRewriteRunApart names the listener calls a person's Rewrite of an ask makes on two
-// goroutines at once: the handler starts the rewrite's run on a goroutine of its own before it
-// answers, and the run reads the asking session's registry entry, while the answer reads the
-// listener's interests in each subject the rewrite's event was stored on, one after another. Each
-// goroutine's calls keep their order; only how the two interleave is not part of what the request
-// does, and a call of neither goroutine's kinds fails. W reads no interests for a write's answer,
-// so its log and another build's hold different calls, which SameKinds leaves in their one order.
 func identifierAskRewriteRunApart(method, path string) []identifierConcurrentCalls {
 	route, _, _ := strings.Cut(path, "?")
 	if method != http.MethodPost || !identifierAskRewriteRoute.MatchString(route) {
@@ -20258,54 +17996,10 @@ func identifierAskRewriteRunApart(method, path string) []identifierConcurrentCal
 	}}
 }
 
-// identifierRouteConcurrentCalls is every set of calls a request of method and path makes at once
-// (identifierBroadcastLookups, identifierCommentSendsApart, identifierAskRewriteRunApart).
 func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentCalls {
 	return slices.Concat(identifierBroadcastLookups(method, path), identifierCommentSendsApart(method, path), identifierAskRewriteRunApart(method, path))
 }
 
-// identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
-// one Dispatch process the window launched, which reads GitHub on a goroutine of its own beside the
-// pass the window holds. The process starts it as it starts (startup_github_loops.go:259, go
-// runRateReading; ratereading.go:55 and :67-69), and its first pass runs at once (run, :147-:150),
-// sending, in this order and each as that path sends it: the App's installation list (pass, :175;
-// githubapp/client.go:1060 ReadInstallations, :1075 GET /app/installations, whose query the page
-// walk writes, githubapp/pages.go:73-80), the App where the list names no App id and slug (:173,
-// app, :346; client.go:1112 AppIdentity, :1120 GET /app), then, for the one installation each
-// stand-in lists and with its token (read, :438, client.go:1553 Token), its first repository
-// (core, :442; repository, :500 and :538 GET /installation/repositories?per_page=1), the core
-// counter on that repository (:509-:510 GET /repos/<owner>/<repo>/actions/workflows?per_page=1)
-// and the GraphQL counter (:449 GET /rate_limit), each read through client.go:1835 ReadPastHold;
-// every line is the same at B ccd91893 and H.
-//
-// A pass sends two of those identities too, which no front tells from the reading's: its own
-// installation list, through ListInstallations, whose cache a launched process holds cold
-// (client.go:1048-1053, :1068-1075), from delivery/github_prs.go:400 and cireconcile/apps.go:52, and
-// its App read (client.go:1112-1120) from prclose/records.go:214. So the list and the App read are
-// Shared: their calls leave both sequences and compare as a group, by count and content. The
-// reading's own calls from its repository on compare in the start path's order, each once, and
-// each after a call of both. The installation's repository list those passes read next
-// (delivery/github_prs.go:448, cireconcile/apps.go:66; client.go:1207-1234 GET
-// /installation/repositories) is the pass's alone. Every other call is the pass's, but for a call
-// on one of the named paths with another method or query, which is of neither. Each line is the
-// same at B d00d0711 and H. The page walk writes the two lists' queries in key order,
-// page=1&per_page=100, where W writes per_page=100&page=1 itself (githubapp/client.go:828 and
-// :964 at W 6cece6d2), so each identity names W's query apart (identifierCallIdentity.WQuery).
-//
-// The token mint (client.go:1592, POST /app/installations/<id>/access_tokens), which the reading
-// or the pass may send, is a group of its own (identifierInstallationMint): token minting collapses
-// no concurrent callers, so either goroutine that finds no live token mints, and each side's mints
-// are held as identifierPairMints holds them. Each call carrying an installation token must carry
-// one that a mint of its side answered before it, of the installation every stand-in names and
-// live at the call (identifierTokenOwn), and then compares with its token as one placeholder on both
-// sides (identifierWithOwnToken). A refused mint forgets the installation's grant (client.go:1624-
-// 1457), so the other goroutine's next mint reads it first (client.go:1530-1549, GET
-// /app/installations/<id>) where the first did not read it again in between: whether a side sends
-// that read depends on how its two goroutines interleave, so each grant read the side's refused
-// mints explain leaves its log (identifierInstallationGrant, identifierGrantReadOwn). A window that
-// launched no process, or more than one, keeps its calls in one order, so a periodic reading
-// inside it differs by its place, beside the window's own failure where it reaches a process's
-// next reading (r4WindowReachesRateReading).
 var identifierStartReadingApart = identifierConcurrentCalls{
 	Log: "github", Apart: true, BesideRest: true, Launched: true,
 	Shared: []identifierCallIdentity{
@@ -20323,56 +18017,22 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	Source: "cmd/dispatch/startup_github_loops.go:259 starts the launched process's rate reading (ratereading.go:175, :354, :376, :471, :448, :387) beside the window's pass, which shares its installation list (delivery/github_prs.go:400, cireconcile/apps.go:52) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1624-1626, :1530-1549), at B d00d0711 and H",
 }
 
-// identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1592
-// at B d00d0711 and H), whose answer's token a GitHub front logs beside it (answered_token).
 var identifierInstallationMint = identifierCallIdentity{Method: http.MethodPost, Path: "/app/installations/*/access_tokens"}
 
-// identifierInstallationGrant is the read of an installation's grant a mint sends first where its
-// client holds no live grant (githubapp/client.go:1530-1549, GET at :1535, at B d00d0711 and H;
-// :1149-1168 at W 6cece6d2), whose answer's installation a GitHub front logs beside it
-// (answered_grant).
 var identifierInstallationGrant = identifierCallIdentity{Method: http.MethodGet, Path: "/app/installations/*"}
 
-// identifierPartialRow is a partial delivery_pull_requests row, by its repository and number, that
-// a reconcile pass completes beside the others it lists (identifierComparisonConfig.PartialCompletions).
-// reconcilePartialPullRequests completes them through boundedFanOut, up to eight at once
-// (identifierPartialCompletionsSource), and each completion, completePartialPullRequest
-// (delivery/reconcile.go:599-633 at H, :605-639 at B d00d0711, :832-869 at W 6cece6d2), makes its
-// own GitHub calls in one order: FetchPullRequest's RepositoryToken looks the repository's
-// installation up, GET /repos/<repo>/installation with the App's JSON Web Token, unless the
-// process's repository cache holds it (delivery/github_prs.go:112 at B and H, :120 at W;
-// githubapp/client.go:953-961 and :928 at B and H, :725-730 and :697 at W), and mints a token unless
-// one is cached, which the start reading's Mint group takes (identifierStartReadingApart); it then
-// reads GET /repos/<repo>/pulls/<number> (github_prs.go:161 at B and H, :174 at W) and, once that
-// answers, GET /repos/<repo>/pulls/<number>/commits?per_page=1 (:120 at B and H, :128 at W); and a
-// merged pull request's completePullRequest pages GET /repos/<repo>/pulls/<number>/commits with
-// per_page=100 (delivery/intake.go:632 fetchCommitMessages and githubapp/pages.go:475
-// PullRequestCommitMessages at B and H, delivery/intake.go:995 at W). Its write of the row,
-// MarkPullRequestUnfetchable (delivery/store.go:571-578 at H, :552-559 at B, :522-529 at W) or
-// UpsertPullRequest, logs one delivery_changes row of kind pull_request naming the row's repository
-// and, as ref, its number (store/migrations/20261203200310_pull_request_attribution_tried.up.sql:40-52
-// at W, :43-55 at B and H).
 type identifierPartialRow struct {
 	Repo   string
 	Number int
 }
 
-// owns reports whether a call of escaped path is one the row's completion makes: its repository's
-// installation lookup, or a read of its pull request or below it.
 func (p identifierPartialRow) owns(path string) bool {
 	pull := "/repos/" + p.Repo + "/pulls/" + strconv.Itoa(p.Number)
 	return path == "/repos/"+p.Repo+"/installation" || path == pull || strings.HasPrefix(path, pull+"/")
 }
 
-// identifierPartialCompletionsSource cites the code that completes a pass's partial rows at once,
-// and that orders their delivery_changes rows as they commit.
 const identifierPartialCompletionsSource = "delivery/reconcile.go:460 completes each partial row through boundedFanOut (:438-451) at reconcilePartialConcurrency 8 (:453) at H, :466 (:444-457, :459) at B d00d0711, :630 (:586-599, :611) at W 6cece6d2; each completion's delivery_changes row draws its seq under the change log's lock as its transaction commits (store/migrations/0100_delivery_changes.up.sql:31-38, delivery/changes.go:76-80, the same at W, B and H)"
 
-// identifierGroupPartialCompletions answers calls, one side's GitHub log, with the calls each row of
-// rows owns (identifierPartialRow.owns) taken out and put back, at the first of them, as one group
-// for each row, in the order of the rows' repositories and numbers, each group's calls in their
-// order, and the log's other calls from there on after them in their order: the completions run at
-// once, so only the order of each one's own calls is its code's.
 func identifierGroupPartialCompletions(calls []map[string]any, rows []identifierPartialRow) []map[string]any {
 	rows = slices.SortedFunc(slices.Values(rows), func(a, b identifierPartialRow) int {
 		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
@@ -20397,8 +18057,6 @@ func identifierGroupPartialCompletions(calls []map[string]any, rows []identifier
 	return slices.Concat(calls[:first], slices.Concat(groups...), rest)
 }
 
-// identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
-// iss claim and kid header name (identifierTokenKeyName).
 func identifierVerifiedJWT(token string, keys map[string]*rsa.PublicKey) (header, claims map[string]any, err error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -20445,8 +18103,6 @@ func identifierVerifiedJWT(token string, keys map[string]*rsa.PublicKey) (header
 	return header, claims, nil
 }
 
-// identifierSigV4Fields is a SigV4 Authorization value's credential scope parts, signed headers and
-// signature.
 func identifierSigV4Fields(auth string) (credential []string, signedHeaders, signature string, ok bool) {
 	rest, found := strings.CutPrefix(auth, "AWS4-HMAC-SHA256 ")
 	if !found {
@@ -20466,8 +18122,6 @@ func identifierSigV4Fields(auth string) (credential []string, signedHeaders, sig
 	return credential, signedHeaders, signature, len(credential) == 5 && signedHeaders != "" && signature != ""
 }
 
-// identifierSigV4Scope is a SigV4 Authorization value without its date and signature: the access
-// key, region, service and signed headers.
 func identifierSigV4Scope(v any) (string, bool) {
 	auth, _ := v.(string)
 	credential, signedHeaders, _, ok := identifierSigV4Fields(auth)
@@ -20477,10 +18131,6 @@ func identifierSigV4Scope(v any) (string, bool) {
 	return strings.Join([]string{credential[0], credential[2], credential[3], credential[4], signedHeaders}, "/"), true
 }
 
-// identifierSigV4Valid reports whether the SigV4 signature a captured blob-store call carries is
-// the one its own request gives under secret: the canonical request of its method, escaped path,
-// query, signed headers (host from the call's own host) and payload hash, signed for its own
-// X-Amz-Date (AWS Signature Version 4).
 func identifierSigV4Valid(call map[string]any, secret string) error {
 	headers, _ := call["headers"].(map[string]any)
 	header := func(name string) (string, bool) {
@@ -20557,7 +18207,6 @@ func identifierSigV4Valid(call map[string]any, secret string) error {
 	return nil
 }
 
-// identifierAWSURIEncode is SigV4's URI encoding: every byte but an unreserved one as %XX.
 func identifierAWSURIEncode(s string) string {
 	var b strings.Builder
 	for i := range len(s) {
@@ -20571,20 +18220,11 @@ func identifierAWSURIEncode(s string) string {
 	return b.String()
 }
 
-// identifierWriteRecipientRows is what one side's database holds of the rows a write answer's
-// write_recipients names: an events row's type and creation time by id, and a delivery attempt's
-// creation time by the message or comment it delivers and its attempt number.
 type identifierWriteRecipientRows struct {
 	Event   func(id int64) (eventType string, createdAt time.Time, ok bool)
 	Attempt func(itemID string, attempt int64) (createdAt time.Time, ok bool)
 }
 
-// identifierBindWriteRecipients binds the generated values of each side's write_recipients to the
-// rows its own request wrote: the event id at each position of event_ids to the events row of that
-// id on its side, of one type on both sides and created inside its side's request window, and each
-// attempt's item_id to the delivery row of that item and attempt on its side, made inside its
-// side's window. A value of another side's database, or of a row the request did not write, binds
-// nothing and stays a difference.
 func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTimeWindow, l, r identifierWriteRecipientRows, binder *identifierIDBinder, idPaths map[string]string) {
 	lRoot, lErr := decodeStrictJSON(lBody)
 	rRoot, rErr := decodeStrictJSON(rBody)
@@ -20660,25 +18300,10 @@ func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTim
 	}
 }
 
-// identifierOwnAttemptValue is one member of a write_recipients attempt that the two answers give
-// differently and each side's own delivery row explains (identifierOwnDeliveryConfig): At is its
-// path below the answer's root, and Left and Right each side's value as fmt prints it.
 type identifierOwnAttemptValue struct {
 	At, Member, Left, Right string
 }
 
-// identifierOwnDeliveryConfig is cfg with a binding at each state and kept of a write_recipients
-// message_deliveries row as its request effects left it. A broadcast answers once its messages
-// commit, with no wait for their delivery, which the relay makes after the commit
-// (api/broadcasts.go:149-156,370-381 at B d00d0711, :153-160,374-385 at H),
-// commit and delivers behind its answer (api/broadcasts.go:149-156,370-381 at B d00d0711, :153-160,374-385 at H),
-// and the answer reads each attempt's state as it then stands, its kept being state == "queued"
-// (api/write_recipients.go:351-376 at B and H). The attempt's row is written pending
-// (api/broadcasts.go:361-362 at B, :365-366 at H) and leaves pending once, for its settled state
-// (api/relay_message_intent.go:189-197 at B and H, message_delivery.go:434-435 at B, :435-436 at H, each updating
-// only a pending row). So each side's state must be pending or its own row's settled state, its
-// kept must follow that state, and the two rows must have settled alike; the rows themselves
-// still compare exactly, and any other difference stays one.
 func identifierOwnDeliveryConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonConfig {
 	lItems, _ := identifierJSONAt(identifierDecodedBody(left), "$.write_recipients.items")
 	rItems, _ := identifierJSONAt(identifierDecodedBody(right), "$.write_recipients.items")
@@ -20730,12 +18355,6 @@ func identifierOwnDeliveryConfig(left, right identifierObservedAnswer, cfg ident
 	return cfg
 }
 
-// identifierOwnAttemptSettled is the state that attempt's own delivery row, attempt being one
-// attempt of a side's write_recipients, settled to in that side's request effects, or why the
-// attempt's state and kept are not ones that row held: pending or the row's settled state, with
-// kept true for queued alone. A message's attempt is its message_deliveries row, by message and
-// attempt, and a comment's its comment_deliveries row, by comment, target and attempt
-// (api/write_recipients.go:328-333 at B d00d0711).
 func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequestEffectDelta) (string, error) {
 	state, _ := attempt["state"].(string)
 	kept, isBool := attempt["kept"].(bool)
@@ -20776,8 +18395,6 @@ func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequ
 	return settled[0], nil
 }
 
-// identifierOwnAttemptBinding binds a member identifierOwnDeliveryConfig judged: why is nil where
-// each side's own delivery row explains the member's value, and otherwise says why it does not.
 func identifierOwnAttemptBinding(why error) func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
 	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		if why != nil {
@@ -20790,14 +18407,6 @@ func identifierOwnAttemptBinding(why error) func(path string, left, right any, p
 	}
 }
 
-// identifierStoredErrorConfig is cfg with each side's stored copy of its answer judged under cfg's
-// R4 permission at $.error, where cfg holds one: a refusal whose text the case lets the two sides
-// word differently (api/results.go:888,896 at B d00d0711, :891,899 at H) is stored by its
-// keyed write as the handler wrote it (api/request_keys.go:1181 at B, :1195 at H). So in the
-// request_keys row the left side's request stored, after.response.json.error must be each side's
-// own answer's error and after.response.raw each side's own answer's bytes, and the two errors
-// must pass that permission. A permission the comparison already holds at either path
-// (r4PermitStoredErrors) stays, and any other value there stays a difference.
 func identifierStoredErrorConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonConfig {
 	var perm identifierR4Permission
 	for _, p := range cfg.R4Permissions {
@@ -20849,9 +18458,6 @@ func identifierStoredErrorConfig(left, right identifierObservedAnswer, cfg ident
 	return cfg
 }
 
-// identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
-// the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
-// It logs and counts each failure, and a fatal one stops the binder alone (identifierRunSoftly).
 type identifierSoftT struct {
 	testing.TB
 	failures int
@@ -20886,8 +18492,6 @@ func (s *identifierSoftT) Skip(...any)          { panic(identifierSoftStop{}) }
 func (s *identifierSoftT) Skipf(string, ...any) { panic(identifierSoftStop{}) }
 func (s *identifierSoftT) SkipNow()             { panic(identifierSoftStop{}) }
 
-// identifierRunSoftly runs fn under an identifierSoftT of t and answers how many of its checks
-// failed; a fatal check ends fn there.
 func identifierRunSoftly(t testing.TB, fn func(testing.TB)) int {
 	soft := &identifierSoftT{TB: t}
 	func() {
@@ -20903,23 +18507,13 @@ func identifierRunSoftly(t testing.TB, fn func(testing.TB)) int {
 	return soft.failures
 }
 
-// identifierMintedTokenMatches reports whether token is the plaintext of the agent_tokens row that
-// stores prefix and hash: a personal token is "dsp_" and then the stored prefix
-// (api/agent_tokens.go PersonalAgentTokenPrefix and the prefix it slices after it), and its SHA-256
-// is the stored hash.
 func identifierMintedTokenMatches(token, prefix string, hash []byte) bool {
 	sum := sha256.Sum256([]byte(token))
 	return prefix != "" && strings.HasPrefix(token, "dsp_"+prefix) && bytes.Equal(sum[:], hash)
 }
 
-// identifierTokenRow is what the agent_tokens row a token id names holds on one side: whose token
-// it is and its name.
 type identifierTokenRow struct{ Owner, Name string }
 
-// identifierBindActTokenIDs binds each act.token_id two answers hold at one path to the
-// agent_tokens row that minted it on its own side (lookup): both rows are one owner's token of one
-// name, which the case's fixture mints once on each stack. An id no row of its own side holds, or
-// whose row is another owner's or another name's token, binds nothing.
 func identifierBindActTokenIDs(lRoot, rRoot any, lLookup, rLookup func(id string) (identifierTokenRow, bool), binder *identifierIDBinder, idPaths map[string]string) {
 	var walk func(path, parent string, l, r any)
 	walk = func(path, parent string, l, r any) {
@@ -20962,8 +18556,6 @@ func identifierBindActTokenIDs(lRoot, rRoot any, lLookup, rLookup func(id string
 	walk("$", "", lRoot, rRoot)
 }
 
-// identifierR4TransformPermission is an answer path's R4 permission, held to one approved transform
-// (verifyR4Transform) as the r4 families declare it through r4PermittedTransform.
 func identifierR4TransformPermission(path string, transform r4PermittedTransform) identifierR4Permission {
 	return identifierR4Permission{RuleID: transform.RuleID, Path: path, Check: func(left, right any) error {
 		return verifyR4Transform(transform, left, right)
@@ -21039,8 +18631,6 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("an-attempt-state-binds-as-one-its-own-delivery-row-held", func(t *testing.T) {
-		// Each side's broadcast answer, kept in its own request_keys row, with the message_deliveries
-		// row its request effects left for the attempt.
 		side := func(item string, win identifierTimeWindow, state string, kept bool, settled string) identifierObservedAnswer {
 			text := fmt.Sprintf(`{"id":"b","write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":%q,"delivery":"btw","session_id":"s","kept":%t,"attempt":1}]}],"event_ids":[]}}`+"\n", item, state, kept)
 			a := answer(text, win, http.Header{"Content-Length": {strconv.Itoa(len(text))}})
@@ -21086,8 +18676,6 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("a-comment-attempt-state-binds-as-one-its-own-comment-delivery-row-held", func(t *testing.T) {
-		// Each side's comment answer, with the comment_deliveries rows its request effects left, each
-		// by comment, target and attempt.
 		type row struct{ comment, target, attempt, state string }
 		side := func(item string, win identifierTimeWindow, state string, rows ...row) identifierObservedAnswer {
 			text := fmt.Sprintf(`{"id":%q,"write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":%q,"delivery":"btw","session_id":"s","kept":false,"attempt":1}]}],"event_ids":[]}}`+"\n", item, item, state)
@@ -21116,9 +18704,6 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 		if res := compare(pending, side("c-r", rWin, "sent", row{"c-r", "session:s", "1", "sent"})); !res.Equal {
 			t.Fatalf("a comment answer that read its attempt pending and one that read it sent must bind where both comment_deliveries rows settled sent: %v", res.Differences)
 		}
-		// In the another-target pair both sides hold the same rows, one of the attempt's target at
-		// attempt 2 and one of another target at attempt 1, so the window rows pair and only the rule,
-		// which matches the target too, finds no row of the attempt.
 		for name, pair := range map[string][2]identifierObservedAnswer{
 			"no-row":                   {pending, side("c-r", rWin, "sent")},
 			"a-row-of-another-attempt": {pending, side("c-r", rWin, "sent", row{"c-r", "session:s", "2", "sent"})},
@@ -21262,8 +18847,6 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("a-stored-refusal-copy-is-judged-as-its-own-side's-answer", func(t *testing.T) {
-		// Each side's refusal of a recording's screenshot (api/results.go), text, with the copy the
-		// request_keys row of its keyed write stored, stored.
 		const key = "login=ada,idempotency_key=k"
 		sent := "\rdispatch://K-1/artifact/shot-png"
 		refusal := func(screenshot string) string {
@@ -21551,8 +19134,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			d.Tables["server_build_announcements"] = []r4TableRow{{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": published}}}
 			return d
 		}
-		// A W-to-B comparison also holds the row's commit to each side's own build
-		// (identifierWToBBuildColumns), which these windows' answers do not carry.
 		if res := compareIn(compareBToH, announced(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"})), announced(window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started}))); !res.Equal {
 			t.Fatalf("the announcement of a row each window published is the announcer's, in its own order: %v", res.Differences)
 		}
@@ -21587,8 +19168,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		const position = "stream position differs from its place in its source's order"
 		const roleKey, keptKey = "legion.wake.0123456789abcdef0123456789abcdef", "publish.k:role:r:aside"
 		keptEvent, wForm := strings.Repeat("c", 32), strings.Repeat("e", 32)
-		// A role publish with no holder: the left side published the role's wake before the role's
-		// kept copy, the right side after it, since the two run on separate goroutines.
 		swapped := func(mode identifierComparisonMode, lEvent, lKey, rEvent, rKey string) identifierComparisonResult {
 			return compareIn(mode,
 				notes(lWin, 10, note(11, created, "dispatch-3", "dispatch-3"), note(12, wake, lEvent, lKey), note(13, kept, keptEvent, keptKey)),
@@ -21697,9 +19276,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("blob-signatures-verify-under-each-stack's-secret", func(t *testing.T) {
-		// AWS's published S3 example (Signature Version 4, "GET Object"): its secret, request and
-		// signature check the signer below before the signer signs anything else. The access key
-		// id is not signed, so a synthetic one stands in for AWS's example id.
 		const (
 			awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 			emptySHA  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -21820,8 +19396,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
-		// A session's interests read is of neither goroutine's kinds: it fails though both sides
-		// made it at the same place.
 		stray := call(http.MethodGet, "h", "/v1/interests/s-1", nil)
 		if equal(reads(lWin, role, a, stray, role, b, publish), reads(rWin, role, a, stray, role, b, publish), comment) {
 			t.Error("a call no goroutine's kind assigns must fail, though both sides made it")
@@ -21883,8 +19457,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if equal(reads(lWin, a, registry, b, send), reads(rWin, registry, a, b, send), rewrite) {
 			t.Error("a call of neither goroutine's kinds must fail, though both sides made it")
 		}
-		// W's log holds no interests read: against another build's, the calls it lacks must fail
-		// where they fall, with no concurrent set ordering the rest around them.
 		for name, w := range map[string]*identifierRequestEffectDelta{
 			"w's-registry-read-alone":         reads(lWin, registry),
 			"a-log-lacking-an-interests-read": reads(lWin, registry, a),
@@ -21922,10 +19494,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		pull := func(token string) map[string]any {
 			return gh(http.MethodGet, "/repos/acme/deploy/pulls/1", "", "Bearer "+token)
 		}
-		// Each call reaches its front inside its side's window, in the log's order, and each answered
-		// mint's token is the installation's its path names and lasts an hour past the window's end,
-		// as a front logs them; a case that judges either gives the call a received_at, or the delta a
-		// minted map, of its own.
 		reads := func(win identifierTimeWindow, launched int, calls ...map[string]any) *identifierRequestEffectDelta {
 			stamped := make([]map[string]any, len(calls))
 			minted := map[string][]identifierMintedToken{}
@@ -21951,14 +19519,10 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if !equal(l, reads(rWin, 1, list, install, mint(tok), app, pull(tok), repos(tok), workflows(tok), rate(tok)), cfg) {
 			t.Fatal("a launched process's start reading, the pass and the mint in another interleaving must compare equal")
 		}
-		// Each token read mints where tokens expire at once, so the two goroutines' mints come in the
-		// order they interleave, and each side's tokens are its own stand-in's.
 		native := reads(lWin, 1, list, app, mint("ghs_r4_1"), mint("ghs_r4_2"), repos("ghs_r4_1"), install, pull("ghs_r4_2"), workflows("ghs_r4_1"), rate("ghs_r4_1"))
 		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_8"), rate("ghs_r4_8")), cfg) {
 			t.Fatal("each side's own tokens must compare equal whatever order the mints came in")
 		}
-		// A pass lists the installations and reads the App as the reading does, and lists the
-		// installation's repositories: the shared calls compare as a group whatever their place.
 		passRepos := gh(http.MethodGet, "/installation/repositories", "page=1&per_page=100", "Bearer "+tok)
 		shared := reads(lWin, 1, list, list, app, mint(tok), passRepos, repos(tok), app, pull(tok), workflows(tok), rate(tok))
 		if !equal(shared, reads(rWin, 1, list, app, list, mint(tok), repos(tok), passRepos, pull(tok), app, workflows(tok), rate(tok)), cfg) {
@@ -21967,9 +19531,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if equal(shared, reads(rWin, 1, list, app, mint(tok), repos(tok), passRepos, pull(tok), app, workflows(tok), rate(tok)), cfg) {
 			t.Error("a shared group one list short must fail")
 		}
-		// Token minting collapses no concurrent callers, so the reading and the pass may each mint. A
-		// mint the other side has no partner for verifies under its side's App key, live across its
-		// side's window, and is its side's first mint again.
 		appKey, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			t.Fatal(err)
@@ -22025,8 +19586,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
-		// One side's reading and pass raced to one mint and carry its token, while the other's each
-		// minted and carry their own.
 		once := func(win identifierTimeWindow) *identifierRequestEffectDelta {
 			return reads(win, 1, install, list, app, mintFor("ghs_r4_1", installationMint, signed(appKey, appIssuer, win.Start)),
 				repos("ghs_r4_1"), pull("ghs_r4_1"), workflows("ghs_r4_1"), rate("ghs_r4_1"))
@@ -22058,14 +19617,9 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compared(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_1"), workflows("ghs_r4_8"), rate("ghs_r4_8")), cfg); !failsAs(res, "no mint of its side answered before it") {
 			t.Errorf("a-call-carrying-the-other-side's-token: must fail as a call carrying a token no mint of its side answered: %v", res.Differences)
 		}
-		// The client's mints have no single flight (githubapp/client.go:1184-1256 at W 6cece6d2,
-		// :1565-1650 at B d00d0711 and H): a goroutine carries the token it minted on the call that
-		// asked and the other the token cached last, so one goroutine's calls can carry each of two
-		// tokens, in whatever order the two raced on that side.
 		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_8")), cfg) {
 			t.Error("one-token-paired-with-two: each side's own tokens, whichever calls carry them, must compare equal")
 		}
-		// Each control holds both sides alike, so only its side's own judgment of its tokens fails it.
 		for name, tc := range map[string]struct {
 			side   func(win identifierTimeWindow) *identifierRequestEffectDelta
 			detail string
@@ -22112,8 +19666,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if !equal(reads(lWin, 1, install, list, app), reads(rWin, 1, list, install, app), cfg) {
 			t.Error("a window whose goroutines carried no installation token mints none, and must compare equal")
 		}
-		// A mint the stand-in refused answers no token: it leaves the mints' bound and compares by
-		// count and content in its order after the answered mints, wherever it fell among the calls.
 		refused := func() map[string]any {
 			call := gh(http.MethodPost, "/app/installations/1/access_tokens", "", jwt)
 			call["status"] = http.StatusInternalServerError
@@ -22136,10 +19688,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
-		// A refused mint forgets the installation's grant, so the other goroutine's next mint reads it
-		// first where the two interleave so. The logs are B's and H's of
-		// r4/github/response/all-contributions/repository-token-500-lone-cr at harness 9e6d705c,
-		// every mint refused: B read the grant twice, H never.
 		grantRead := func(method, path, query string, status int, granted any) map[string]any {
 			call := gh(method, path, query, jwt)
 			call["status"] = status
@@ -22180,8 +19728,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compared(reads(lWin, 1, bLog(grant(), grant())...), reads(rWin, 1, hLog...), noGrant); !failsAs(res, "effect:github_requests mismatch: left=18(true) right=16(true)") || !failsAs(res, "effect:github-calls[1]") {
 			t.Errorf("without the grant rule the two reads must differ as the run did, by the request count and at github-calls[1]: %v", res.Differences)
 		}
-		// Each control holds both sides alike, so only its side's own judgment of its grant reads
-		// fails it.
 		for name, tc := range map[string]struct {
 			calls  []map[string]any
 			detail string
@@ -22227,8 +19773,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail, though both sides made it", name)
 			}
 		}
-		// B's and H's page walk writes the two lists' queries in key order and W writes per_page
-		// first, so each side's lists are its own goroutines' calls in its own build's order alone.
 		wList := gh(http.MethodGet, "/app/installations", "per_page=100&page=1", jwt)
 		wPassRepos := gh(http.MethodGet, "/installation/repositories", "per_page=100&page=1", "Bearer "+tok)
 		const strayDetail = "call of no goroutine the request's code runs"
@@ -22345,8 +19889,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("a-define-use's-word-row-binds-its-id-key-and-time-to-its-own-side-and-its-day-to-its-own-time", func(t *testing.T) {
 		const lDefinition, rDefinition = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
-		// Each window spans a UTC midnight, so a day one off its row's time is still a UTC day of the
-		// window, and the two sides' captures fall on other days.
 		lMid := identifierTimeWindow{Start: time.Date(2026, 12, 14, 23, 59, 59, 0, time.UTC), End: time.Date(2026, 12, 15, 0, 0, 1, 0, time.UTC)}
 		rMid := identifierTimeWindow{Start: time.Date(2026, 12, 15, 23, 59, 59, 0, time.UTC), End: time.Date(2026, 12, 16, 0, 0, 1, 0, time.UTC)}
 		lBefore, lAfter := lMid.Start.Add(500*time.Millisecond), lMid.End.Add(-500*time.Millisecond)
@@ -22391,7 +19933,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if bound(lAfter, dayOf(lBefore), rMid, rAfter, dayOf(rBefore)) {
 			t.Fatal("days one off their rows' times on both sides, across UTC midnight, must fail")
 		}
-		// Equal days on both sides pair, and the day is still held to its own row's time.
 		if bound(lBefore, "2026-12-13", lMid, lBefore.Add(100*time.Millisecond), "2026-12-13") {
 			t.Fatal("two equal days that are not their rows' UTC dates must fail")
 		}
@@ -22439,8 +19980,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			text   string
 			origin *[2]uint64
 		}
-		// update writes a V1 update of one string item per client, either at the start of the root
-		// "prosemirror" or after origin, its clients by descending id as Yjs writes them.
 		update := func(items ...item) []byte {
 			sorted := slices.Clone(items)
 			slices.SortFunc(sorted, func(a, b item) int { return cmp.Compare(b.client, a.client) })
@@ -22550,9 +20089,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			t.Fatal("a right time inside the other side's window must fail")
 		}
 
-		// blocks writes a V1 update of one client's paragraphs at the start of the root
-		// "prosemirror", each after the one before it, and each followed by one attribute, key,
-		// holding its id, as pmdoc writes an element and then its attributes.
 		blocks := func(client uint64, key string, ids ...string) []byte {
 			b := varUint(varUint(varUint(varUint(nil, 1), uint64(2*len(ids))), client), 0)
 			for i, id := range ids {
@@ -22675,9 +20211,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return true
 		}
-		// B publishes an issue's events on a second subject, so outside a W-to-B or W-to-H
-		// comparison, which set published_destinations aside (identifierWToBListedMembers), its
-		// rows' signatures differ from W's.
 		w := window(lWin, create, 1, 3, event(3, "message.created", "id", lMsg, "issue"), event(4, "message.delivery", "message_id", lMsg, "issue"))
 		b := window(rWin, create, 6, 10, event(10, "message.created", "id", rMsg, "issue", "project"), event(11, "message.delivery", "message_id", rMsg, "issue", "project"))
 		bound := messages()
@@ -22721,8 +20254,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("w-to-b-events-rows-pair-across-the-members-list-entries-name", func(t *testing.T) {
 		const subject = "notifications.dispatch.issue.K-1.issue.updated"
-		// side is a window whose request appended events row id, its image as edit leaves it, and
-		// published it through the outbox, which names the envelope by the row's id.
 		side := func(win identifierTimeWindow, id int, edit func(image map[string]any)) identifierObservedAnswer {
 			image := map[string]any{
 				"id": json.Number(strconv.Itoa(id)), "issue_key": "K-1", "seq": json.Number("3"), "type": "issue.updated", "notify": true,
@@ -22873,8 +20404,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		const session, other = "0195d1a0-3242-7000-8000-00000000a2f4", "0195d1a0-3242-7000-8000-00000000a2f5"
 		draw := func(digit string) string { return strings.Repeat(digit, 32) }
 		lFresh, rFresh := "legion.wake."+draw("b"), "legion.wake."+draw("c")
-		// wake is one copy of a wake report of B's and H's form: its event id keyed from its dedupe
-		// key (keyedEventID), its payload the wakeReport's text.
 		type wake struct{ subject, key, trace, payload string }
 		at := func(win identifierTimeWindow) int64 { return win.Start.Add(500 * time.Millisecond).UnixMilli() }
 		roleWake := func(win identifierTimeWindow, key, trace, role string, kept bool) wake {
@@ -22907,8 +20436,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return answerOf(delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil))
 		}
-		// The binder holds the message event each agent report names and the draw in each side's
-		// role report's fresh key, which a project copy's Nats-Msg-Id carries with its subject.
 		compareIn := func(l, r identifierObservedAnswer) identifierComparisonResult {
 			binder := newIdentifierIDBinder()
 			for _, pair := range [][3]string{{"3", "7", "events.id"}, {draw("b"), draw("c"), "listener wake dedupe_key"}} {
@@ -22949,7 +20476,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				}
 			}
 		}
-		// A project's wake subject and an agent's keep their stream order.
 		project := side(lWin, 10, on(lRole, projectWake), on(lAgent, projectWake))
 		if res := compareIn(project, side(rWin, 40, on(rRole, projectWake), on(rAgent, projectWake))); !res.Equal {
 			t.Errorf("two reports in one order on a project's wake subject must compare equal: %v", res.Differences)
@@ -23026,8 +20552,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	t.Run("a-bound-integer-pair-replaces-only-a-member-of-its-kind", func(t *testing.T) {
 		const lID, rID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
 		const lArtifact, rArtifact = "0195d1a0-3242-7000-8000-0000000000c3", "0195d1a0-3242-7000-8000-0000000000c4"
-		// The event pair of refusal-build issue-labels-create-v1/ordinary: B's create appended event
-		// 10 and H's event 7, and both stamp their spec version renderer_version 10.
 		bind := func() identifierComparisonConfig {
 			binder := newIdentifierIDBinder()
 			for _, p := range [][3]string{{"10", "7", "events.id"}, {lArtifact, rArtifact, "artifacts.id"}} {
@@ -23084,8 +20608,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
-	// within is compare, failing the test where the comparison has not returned in 10 s: row pairing
-	// that repeats without end would otherwise hold it to the binary's deadline.
 	within := func(t *testing.T, l, r identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 		t.Helper()
 		answered := make(chan identifierComparisonResult, 1)
@@ -23110,15 +20632,11 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	}
 
 	t.Run("serial-keys-two-stacks-drew-apart-pair-by-their-rows", func(t *testing.T) {
-		// refusal-build r01-post-api-v2-issues-actor-id/ordinary of census 22 at 76b7a137: B accepted
-		// three lone-CR deliveries that H refused, so B's events and graph_tuples ran 3 ahead of H's,
-		// and B's issue tuples held the seqs of H's spec tuples.
 		type tuple struct{ kind, fromKind, fromID, toKind, toID string }
 		issue := []tuple{
 			{"visibility", "issue", "K-1", "value", "project"}, {"state", "issue", "K-1", "value", "live"}, {"project", "issue", "K-1", "value", "K"},
 			{"visibility", "artifact", "K-1/spec", "value", "project"}, {"state", "artifact", "K-1/spec", "value", "live"}, {"project", "artifact", "K-1/spec", "value", "K"},
 		}
-		// refusal-build r01-post-api-v2-comments-id-replies-actor-id/ordinary of the same run.
 		reply := []tuple{
 			{"visibility", "comment", "C-1", "value", "project"}, {"state", "comment", "C-1", "value", "live"}, {"project", "comment", "C-1", "value", "K"},
 			{"authored_by", "comment", "C-1", "session", "0195d1a0-3242-7000-8000-00000000a002"},
@@ -23195,8 +20713,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			t.Errorf("a tuple only H wrote must fail naming H's row: %v", res.Differences)
 		}
 
-		// B's event 66 is bound to H's 63, and H's own event 66 is another event: the pair wins over
-		// the equal key.
 		events := func(win identifierTimeWindow, ids map[int]string) identifierObservedAnswer {
 			return side(win, ids, 0, 0, nil)
 		}
@@ -23220,8 +20736,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("a-row-key-takes-a-bound-integer-only-in-a-column-of-its-kind", func(t *testing.T) {
 		const lMsg, rMsg = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
-		// Each side's request appended events of its own, and an events.id pair 1/2 meets the attempt
-		// both deliveries number 1.
 		if res := within(t, delivery(lWin, lMsg, "1"), delivery(rWin, rMsg, "1"), bindPairs(t, [3]string{"1", "2", "events.id"})); !res.Equal || rowUnpaired(res, "message_deliveries") {
 			t.Fatalf("deliveries of one attempt must pair whatever events.id pair their attempt's number meets: %v", res.Differences)
 		}
@@ -23233,9 +20747,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := within(t, undelivered(lWin, "10"), undelivered(rWin, "7"), bindPairs(t, [3]string{"10", "7", "events.id"})); !res.Equal || rowUnpaired(res, "outbox_role_undelivered_notes") {
 			t.Fatalf("an event_id key part, which holds an events.id, must take the bound pair and pair: %v", res.Differences)
 		}
-		// A prepared case's source catalog names the row of a source between its table and column
-		// (r4PreparedSourceCatalog.identity), and an R4 observation names a table it read at an
-		// earlier step after that step: B's event 2 and H's event 1 of one architecture source.
 		catalogued := bindPairs(t, [3]string{"2", "1", "events[architecture-source-sha256=0a1b2c].id"}).IDBinder
 		for _, table := range []string{"events", "first|events"} {
 			if key, ok := resolveR4RightRowKey(table, "id=2", map[string]r4TableRow{"id=1": {Key: "id=1"}}, catalogued); !ok || key != "id=1" {
@@ -23253,11 +20764,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	t.Run("an-answer-event-id-takes-its-events-pair", func(t *testing.T) {
 		const lAsk1, lAsk2 = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2"
 		const rAsk1, rAsk2 = "0195d1a0-3242-7000-8000-0000000000e3", "0195d1a0-3242-7000-8000-0000000000e4"
-		// One person agrees to the answers of two asks, and each side numbers the two answer events
-		// in its own log: B's 10 and 11 are H's 7 and 8. Row pairing by contents sets both numbers
-		// and both asks aside, and orders no group of alike rows under a two-column key
-		// (identifierSortAlike), so these rows pair by their keys alone; a lone such row would pair
-		// by its contents whether or not its column is a holder.
 		agreements := func(win identifierTimeWindow, marks [][2]string) identifierObservedAnswer {
 			at := win.Start.Add(time.Second).Format(time.RFC3339Nano)
 			var rows []r4TableRow
@@ -23286,9 +20792,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("a-row's-own-integer-key-pairs-within-its-own-table", func(t *testing.T) {
 		const lMsg, rMsg, xMsg = "0195d1a0-3242-7000-8000-0000000000f5", "0195d1a0-3242-7000-8000-0000000000f6", "0195d1a0-3242-7000-8000-0000000000f7"
-		// A message delete writes the message's repair row and its body history row, and each table
-		// draws its id from a sequence of its own: B's earlier writes left both B sequences at 7 and
-		// both H sequences at 4.
 		deleted := func(win identifierTimeWindow, message, repair string, histories ...string) identifierObservedAnswer {
 			at := win.Start.Add(time.Second).Format(time.RFC3339Nano)
 			tables := map[string][]r4TableRow{"meaning_vectors_owner_repairs": {{Key: "id=" + repair, Columns: map[string]any{"operation": "added", "after": map[string]any{
@@ -23311,7 +20814,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				"id": json.Number(id), "kind": "message", "item_id": item, "issue_key": "K-1", "artifact_id": nil, "old_search": "'bodi':3",
 			})
 		}
-		// The request's own event took B's number 461 too, bound to H's event 434.
 		if res := within(t, queued(lWin, "461", lMsg), queued(rWin, "452", rMsg), bindPairs(t, [3]string{"461", "434", "events.id"}, messages)); !res.Equal || rowUnpaired(res, "search_term_queue") {
 			t.Errorf("a queue row whose left id an events.id pair holds must pair as its own table's: %v", res.Differences)
 		}
@@ -23324,8 +20826,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, xMsg, "4", "4"), bindPairs(t, messages)); res.Equal || !located(res, "table:post_body_history[id=7].after.message_id") {
 			t.Errorf("a history row of another message than the bound one must fail at its message: %v", res.Differences)
 		}
-		// An event row pairs by its own table's pair while another kind's pair holds its left number,
-		// and a column that names the event takes that pair: as a key part and as a value.
 		appended := func(win identifierTimeWindow, event, named string) identifierObservedAnswer {
 			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{
 				"events": {{Key: "id=" + event, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": json.Number(event), "type": "issue.updated"}}}},
@@ -23347,8 +20847,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("legion-reads-pair-by-their-columns-not-by-their-ids", func(t *testing.T) {
-		// One settings wake reads every configured project at once, and each side numbers the reads
-		// in the order they finish (identifierKeylessComparedTables).
 		read := func(win identifierTimeWindow, id int, project, reason string, byID bool) r4TableRow {
 			at := win.Start.Add(time.Duration(id) * time.Millisecond).Format(time.RFC3339Nano)
 			image := map[string]any{
@@ -23395,8 +20893,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("row-pairing-ends-where-a-bind-leaves-the-left-key-on-no-right-row", func(t *testing.T) {
-		// One message stands on both sides and the binder pairs it with another message, so once the
-		// rows' attempts bind, the left key resolves to a delivery of that other message.
 		const shared, other = "0195d1a0-3242-7000-8000-0000000000f3", "0195d1a0-3242-7000-8000-0000000000f4"
 		res := within(t, delivery(lWin, shared, "1"), delivery(rWin, shared, "2"), bindPairs(t, [3]string{shared, other, "messages.id"}))
 		lKey, rKey := "message_id="+shared+",attempt=1", "message_id="+shared+",attempt=2"
@@ -23535,8 +21031,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			a.Window = op
 			return a
 		}
-		// durations is a check's keyword, meaning and total times, an empty one null: a stage the
-		// check did not run.
 		durations := func(keyword, meaning, total string) [3]any {
 			var out [3]any
 			for i, v := range []string{keyword, meaning, total} {
@@ -23618,9 +21112,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	const lRevised, rRevised = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
 	const lSpec, rSpec = "0195d1a0-3242-7000-8000-0000000000f3", "0195d1a0-3242-7000-8000-0000000000f4"
-	// Each side's transaction snapshots around its request: the left's window ran the transactions
-	// from 105 up to 112 but 111, still running at its after snapshot, and the right's from 203 up
-	// to 210 but 207.
 	lXacts := identifierXactWindow{Before: "100:105:", After: "110:112:111"}
 	rXacts := identifierXactWindow{Before: "200:203:", After: "206:210:207"}
 	xactEqual := func(t *testing.T, l, r map[string][]r4TableRow, rXacts identifierXactWindow) bool {
@@ -23635,8 +21126,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		lDelta.Transactions, rDelta.Transactions = lXacts, rXacts
 		return equal(lDelta, rDelta, identifierComparisonConfig{IDBinder: binder})
 	}
-	// keyless is rows of a table with no primary key that a window added, each keyed as the
-	// snapshot keys it (identifierKeylessRowKey).
 	keyless := func(t *testing.T, table string, images ...map[string]any) map[string][]r4TableRow {
 		t.Helper()
 		rows := make([]r4TableRow, 0, len(images))
@@ -23888,8 +21377,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if marks("9", [2]string{"5", "7"}) {
 			t.Fatal("a mark's seq the binder pairs with another value must fail")
 		}
-		// A reply marks itself and the comment it answers in one list, so each side's window holds
-		// two marks alike but for their comment ids and seqs.
 		const lParent, rParent = "0195d1a0-3242-7000-8000-0000000000fa", "0195d1a0-3242-7000-8000-0000000000fb"
 		replied := func(rMarks ...map[string]any) bool {
 			binder := newIdentifierIDBinder()
@@ -23939,9 +21426,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("deleted-list-marks-pair-by-their-unique-index", func(t *testing.T) {
-		// A mark the window deleted is its image before the window: its seq is the watermark value
-		// its comment's last earlier write raised its list to, so each side's marks stand in the
-		// order that side's own writers committed in.
 		const (
 			lFirst, rFirst   = "0195d1a0-3242-7000-8000-000000000101", "0195d1a0-3242-7000-8000-000000000201"
 			lSecond, rSecond = "0195d1a0-3242-7000-8000-000000000102", "0195d1a0-3242-7000-8000-000000000202"
@@ -24338,8 +21822,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			_, _ = h.Write([]byte(data))
 			return h.Sum(nil)
 		}
-		// signed is a blob GET signed under secret at date, carrying an invocation id and an attempt
-		// number, its signature covering the invocation id unless bare.
 		signed := func(date, id, attempt string, bare bool) map[string]any {
 			names := []string{"amz-sdk-invocation-id", "amz-sdk-request", "host", "x-amz-content-sha256", "x-amz-date"}
 			if bare {
@@ -24474,7 +21956,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			s.msgID += ":" + projectWake
 			return s
 		}
-		// The outbox's copy of the event the wake reports, its payload carrying trace.
 		outbox := func(event, trace string) stored {
 			id := "dispatch-" + event
 			return stored{"notifications.dispatch.issue.K-1.ask.follower_added", id, map[string]string{
@@ -24563,8 +22044,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		payload := func(win identifierTimeWindow, session string) string {
 			return fmt.Sprintf(`{"kind":"agent","session":%q,"at":%d}`, session, win.Start.Add(500*time.Millisecond).UnixMilli())
 		}
-		// w is an agent wake report of W's form, every id of it drawn; b is one of B's form, its
-		// event id made of the dedupe key that names the message it reports.
 		w := func(event, session, trace string) map[string]string {
 			return map[string]string{"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": "legion.wake." + event,
 				"topic": wake, "trace_id": trace, "payload": payload(lWin, session)}
@@ -24594,8 +22073,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if !drawnWith(res) || located(res, trace) {
 			t.Fatalf("W's and B's reports of one subject and payload must bind their trace draws: %v", res.Differences)
 		}
-		// A report with no counterpart pairs with no notification of the other side
-		// (identifierNotificationPairKey), so it fails as a call the other side never made.
 		for name, c := range map[string]struct {
 			l, r identifierObservedAnswer
 			at   []string
@@ -24621,7 +22098,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 
 	t.Run("alike-nodes-pair-in-the-order-of-the-tuples-naming-them", func(t *testing.T) {
-		// The ids' own order disagrees with the order the tuples state the nodes in.
 		const u1, u2 = "0195d1a0-3242-7000-8000-00000000a0a2", "0195d1a0-3242-7000-8000-00000000a0a1"
 		const v1, v2 = "0195d1a0-3242-7000-8000-00000000b0b9", "0195d1a0-3242-7000-8000-00000000b0b1"
 		type naming struct {
@@ -24734,8 +22210,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compareStored(bBody, hBody, raw); !res.Equal {
 			t.Fatalf("H's stored bytes that are B's with only the error transformed must pass: %v", res.Differences)
 		}
-		// The raw comparison takes a substitution only in the spelling Go's encoder gives by default,
-		// which escapes < and > as the server's WriteJSON does.
 		escaped := func(s string) string { return `{"error":"\u003c` + s + `\u003e"}` }
 		if res := compareStored(escaped(`HOLDA\rHOLDB`), escaped(r4LoneCRWords), raw); !res.Equal {
 			t.Fatalf("an error in the encoder's escaping on both sides must pass: %v", res.Differences)
@@ -24825,8 +22299,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 		}
 
-		// A member that fails its permission is a difference of its own, and the rest of the answer
-		// still compares, that member's pair of strings set aside.
 		failures := func(res identifierComparisonResult) (permission, raw bool) {
 			for _, f := range res.facts {
 				if f.Location == rawPath {
@@ -25031,8 +22503,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		rows := map[string]r4TableRow{
 			"events":                  {Key: "id=7", Columns: map[string]any{"id": json.Number("7")}},
 			"comment_fallback_copies": copyRow,
-			// A table whose writer backs off no attempt: its next_attempt_at keeps the clock rule.
-			"unbacked_attempts": copyRow,
+			"unbacked_attempts":       copyRow,
 		}
 		backedOff := func(table string, win identifierTimeWindow, attempt int, wait time.Duration) *identifierRequestEffectDelta {
 			after := maps.Clone(rows[table].Columns)
@@ -25083,7 +22554,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"write_suggestions": {{Key: row, Columns: columns}}})
 		}
-		// Each side's least id is at another place of its list, as the sides drew their ids.
 		level := identifierComparisonConfig{LevelSuggestions: [2][]string{{lHigh, lLow}, {rLow, rHigh}}}
 		if res := compare(answerOf(suggestion(lWin, lLow, false)), answerOf(suggestion(rWin, rLow, false)), level); !res.Equal || !bound(res, "level-suggestion", "") {
 			t.Fatalf("each side's offer of its own least id of the items ranked level must bind: %v", res.Differences)
@@ -25146,7 +22616,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("a-document-edit-notice's-due-time-binds-to-its-own-write-time-and-its-side's-quiet", func(t *testing.T) {
 		const artifact = "0195d1a0-3242-7000-8000-0000000000f1"
-		// A window shorter than two seconds puts a write time a second off its own outside it.
 		lShort := identifierTimeWindow{Start: lWin.Start, End: lWin.Start.Add(time.Second)}
 		rShort := identifierTimeWindow{Start: rWin.Start, End: rWin.Start.Add(time.Second)}
 		image := func(version int, due any) map[string]any {
@@ -25339,8 +22808,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			d.Settings = map[string]string{identifierCIReconcileIntervalSetting: "1s"}
 			return d
 		}
-		// Each side's pass runs inside one second of its window, so an end a second off its own
-		// falls outside that window or off its code's span.
 		within := func(win identifierTimeWindow) identifierTimeWindow {
 			return identifierTimeWindow{Start: win.Start.Add(200 * time.Millisecond), End: win.Start.Add(700 * time.Millisecond)}
 		}
@@ -25378,8 +22845,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				}
 			}
 		}
-		// In a window that spans two seconds, an until and a pass start in the second second can
-		// still lie past the call's receive time in the first, which the code cannot write.
 		wide := identifierTimeWindow{Start: rWin.Start.Add(200 * time.Millisecond), End: rWin.Start.Add(1700 * time.Millisecond)}
 		until := wide.Start.Add(1100 * time.Millisecond)
 		recent := forms["recent"]
@@ -25451,11 +22916,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return out
 		}
-		// Each side's event 5 took seq 5 and its owner's later events left the owner's last_seq at 7,
-		// so a batch that read the event wrote 5, 6 or 7. The delta is read from the two snapshots, as
-		// a window reads it: an issue's last_seq from the issues rows the snapshot reads, and an
-		// artifact's or a project's, whose table no default snapshot reads, from what the capture
-		// reads beside the rows (identifierEffectSnapshot.OwnerSeqs), unless captured is false.
 		type ownerOf struct {
 			column, key string
 			captured    bool
@@ -25741,10 +23201,6 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 }
 
-// identifierTestAnnouncementLists is what the build of commit writes of what it emits, as the
-// BuildLists startup.Envelope takes and as the columns emits and emits_fields of its announcement
-// row: nothing at w, whose release writes no list and has no such column, and at any other build
-// the lists a process of this release passes (cmd/dispatch startup_http.go).
 func identifierTestAnnouncementLists(commit, w string) (startup.BuildLists, map[string]any) {
 	columns := map[string]any{}
 	if commit == w {
@@ -25772,10 +23228,6 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 	start := time.Date(2026, 12, 15, 23, 31, 18, 299_900_000, time.UTC)
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
-	// answer is a window of a process of build holding the envelope startup.Envelope builds of a row
-	// of commit announced 1.3 s before the window, with the lists its build writes (third is W's
-	// commit), as edit changes it, and, where published, that row as the window found it unpublished
-	// and left it published.
 	answer := func(win identifierTimeWindow, build, commit string, published bool, edit func(*contracts.Envelope)) identifierObservedAnswer {
 		t.Helper()
 		announced := win.Start.Add(-1300 * time.Millisecond)
@@ -25866,10 +23318,6 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 	start := time.Date(2026, 12, 15, 23, 31, 18, 299_900_000, time.UTC)
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
-	// answer is a window of a process whose /healthz reports health and which the harness built
-	// from built, holding the row announcing commit 1.3 s before the window, with the lists its
-	// build writes, as the window found it unpublished and left it published, and the envelope
-	// startup.Envelope builds of that row.
 	answer := func(win identifierTimeWindow, health, built, commit string) identifierObservedAnswer {
 		t.Helper()
 		announced := win.Start.Add(-1300 * time.Millisecond)
@@ -25897,7 +23345,6 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 		}
 		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: effects, BuildCommit: health, BuiltCommit: built}
 	}
-	// compare holds b to W's window under WB-60, which takes B's lists out of its rows.
 	compare := func(b identifierObservedAnswer) identifierComparisonResult {
 		w := answer(lWin, wBuild, wBuild, wBuild)
 		cfg := identifierComparisonConfig{Mode: compareWToB, IDBinder: newIdentifierIDBinder()}
@@ -26047,9 +23494,6 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 		}
 	}
 	proc := filepath.Join(dir, "proc")
-	// 100 is the test binary, 101 and 102 its children and 103 a child of 102; 104, a zombie child of
-	// 102, names no VmRSS, and 200 descends from none of them, though its command name holds a
-	// parenthesis and the number 100.
 	for pid, files := range map[string][2]string{
 		"100": {"100 (dispatch.test) S 1 100 100", "Name:\tdispatch.test\nVmRSS:\t    1000 kB\n"},
 		"101": {"101 (envoy-dispatch) S 100 100 100", "VmRSS:\t2 kB\n"},

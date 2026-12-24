@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The engine starts no architect, so no phase start carries news into accepting: the move of an
-// owed member into accepting is what queues the reconcile of its tree's news (record.OwedNews over
-// the record the move leaves), which sends that member's news to the architect that owns it. The
-// control is the same move of a member whose holder took the approved version already, which is
-// owed nothing and queues none.
 func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -48,10 +43,6 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 	}
 }
 
-// The write of a gate row that raises a step's approved version queues the reconcile of the tree's
-// news, once: a raise while that reconcile is still to run queues no second beside it, since the
-// reconcile reads what each holder is owed when it runs. A new version that closes the gate queues
-// none, since a closed gate owes nobody anything.
 func TestAGateWriteThatRaisesTheApprovedVersionQueuesOneReconcile(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

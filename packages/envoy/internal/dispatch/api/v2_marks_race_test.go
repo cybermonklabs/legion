@@ -16,29 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestV2BulkMarksOfTwoPeopleAtOnceBothLand: two people's writes of their marks under PATCH
-// /api/v2/me/marks, lined up so that each could hold a lock the other waits for, both land. Two
-// people's writes share no mark row and take no marks lock of each other's (lockPersonMarks), so
-// what orders them is the owners of their threads and the projects their writes and events name,
-// which writeMarksIn takes before the first item write, each set in one sorted order. Each row is
-// one way two such writes could cross where those locks were taken as each item reached them:
-//
-//   - two issue marks each, in the two projects in opposite orders: each write takes its first
-//     item's project as it writes it (writeUserIssueStateIn), and would wait for the second while
-//     the other held it;
-//   - one read mark each, of a thread both people are in: a read mark takes its thread's owner
-//     exclusively (moveThreadReadIn), and two writes that each held that owner in shared mode first
-//     would each wait for the other's shared hold to end;
-//   - an issue mark in one project and an ask snooze in the other, or a dismissal of a thread in
-//     the other: the dismissal takes its project only with the events, after the
-//     issue mark took its own, so each write would hold one project and wait for the other's.
-//
-// The crossing is made rather than waited for. A transaction of the test's own holds every owner
-// the row names; the first person's write queues behind it, then the second's, each watched by
-// the backend holding that person's marks lock (awaitMarksWrite); and the hold ends at once, so
-// each write is given the first lock it waits for and goes on to its next. Where the two take
-// their locks in one order they queue at the same first lock and one follows the other; where
-// they do not, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
@@ -149,21 +126,6 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	}
 }
 
-// TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing: a read mark under
-// PATCH /api/v2/me/marks of a thread the caller had no row for when the write took its threads
-// (lockMarkThreads) writes nothing, as one of a thread the caller has no row for does, even where
-// the caller's row lands before the read mark's turn comes. By then the write holds its projects
-// (lockMarkProjects), and taking that thread's owner there would wait for a writer of that owner
-// that may itself wait for one of those projects.
-//
-// The window is made rather than waited for. A transaction of the test's own holds the project of
-// Alice's issue mark, so her write queues there having taken its threads, and found no row of hers
-// on the thread her read mark names. Her reply in that thread then commits, which writes her row
-// on it (user_threads_record), and a second transaction of the test's, a writer of that thread's
-// owner, takes the owner and keeps it. Once the project is let go, a write that went on to the
-// thread's owner would queue behind that writer while holding the project; the writer then asks
-// for the project, and Postgres breaks the cycle with a 40P01. The write must answer instead, its
-// issue mark written and its read mark not.
 func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
@@ -205,22 +167,6 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	}
 }
 
-// TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing: a
-// dismissal of an Agent thread under PATCH /api/v2/me/marks whose root was out of the caller's
-// Inbox when the write took its roots (lockMarkThreads) writes nothing, even where the thread is
-// back in the Inbox before the dismissals run. By then the write holds the caller's user_threads
-// rows of the threads it names, and the Inbox's lock order takes a root before those rows
-// (markInboxReadThreads).
-//
-// The window is made rather than waited for. A transaction of the test's own holds the owner of a
-// thread Alice's write also dismisses, so her write queues there having read her Agent thread as
-// dismissed. A session's reply in that thread then commits, whose trigger clears her dismissal
-// (user_agent_thread_dismissed_clear), and a second transaction of the test's takes the root as
-// that trigger takes it, `for key share`, and keeps it. Once the owner is let go, a write that
-// went on to take the root `for update` would queue behind that hold while holding her thread's
-// row; the holder, taking the two in the Inbox's order, then asks for that row, and Postgres
-// breaks the cycle with a 40P01. The write must answer instead, its thread dismissed and its Agent
-// thread not.
 func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -279,20 +225,6 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	}
 }
 
-// TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand: one person's snooze of an ask under PUT
-// /api/v1/me/asks/{id}/snooze and the same person's mark of that ask under PATCH /api/v2/me/marks,
-// lined up so that each could hold a lock the other waits for, both land. The snooze writes one
-// mark row and takes no marks lock (lockPersonMarks), so that lock does not order the two. Each
-// writes the person's user_ask_snooze row of the ask and appends its event to the ask's project:
-// the mark takes the project before its item writes (lockMarkProjects), and the snooze takes it
-// before its row (snoozeAskIn). A snooze that wrote its row first and took the project only with
-// its event would hold the row the mark waits for while it waits for the project the mark holds.
-//
-// The crossing is made rather than waited for, as in TestV2BulkMarksOfTwoPeopleAtOnceBothLand. A
-// transaction of the test's own holds the ask's project; the mark queues behind it, watched by the
-// backend holding the person's marks lock (awaitMarksWrite), then the snooze; and the hold ends at
-// once, so the mark is given the project first and goes on to the row. Where the snooze wrote the
-// row before it queued, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})

@@ -9,25 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A tuple holds the write that caused it (R1 of this change), and the two base
-// attributes every node carries - `visibility` and `state` - are attribute tuples under that
-// rule (R8). So a comment's `visibility` and `state` must name the event the same transaction
-// appended, exactly as its `authored_by` does.
-//
-// This replaces the graphstore test of the same name, with the tester's consent, and it is
-// written to three conditions the replacement is read against:
-//
-//   - it drives the real comment create path, through the request handler, rather than calling
-//     graphstore.Write directly: the defect it holds closed was an ordering of that path's own
-//     writes, so a test that writes through the store cannot see it come back;
-//   - it reads every tuple the write appended with no `to_kind` filter, the attribute tuples
-//     included. graphstore.CurrentOut binds `to_kind <> 'value'`, because it answers the far
-//     ends of a node and a value is no node, and that filter is what hid this defect: the test
-//     beside this one reads the write through CurrentOut and passed while both base attributes
-//     carried the sentinel, because neither was in what it read;
-//   - it names the event by reading `events`, never the node row's `source_event` column. The
-//     row's column is written by the same request, so a test that read the cause from there
-//     would compare the write with itself and hold nothing.
 func TestEveryBaseAttributeTupleCarriesTheWriteThatCausedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

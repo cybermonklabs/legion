@@ -140,17 +140,6 @@ func architectOf(t *testing.T) claim.Token {
 	return claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 }
 
-// The owner's plan is stored where its task has not started: for a root the daemon
-// recorded at admitted, at the root's generation, so that its gate opens to the plan's first step;
-// for an issue the daemon has not recorded, at generation 0, where a later version replaces a
-// waiting task's steps. The version is the owner's, of its document, by its giver, at the
-// engine's clock, and each task waits at no act with the steps its block names, each with the type
-// of its role. A block that names no steps runs the default steps, and given again it changes no
-// task, also while the task runs: the held plan is read as its block was given, not from its steps.
-// The version taken while the task runs queues one row, the run's plan node at that version.
-// An issue that started its work before Legion took plans is refused and walks today's line, and
-// so is a plan given at a generation the issue has left, and one given to a member of a lingering
-// tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	t.Parallel()
 	t.Run("a root at admitted takes it, and its gate opens to the plan's first step", func(t *testing.T) {
@@ -308,17 +297,6 @@ func runningRefusal() *intake.Refusal {
 	return intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
 }
 
-// A later version changes a task that waits or is stopped, and of a running task its text alone
-// (TestALaterVersionChangesTheTextOfARunningTaskAlone). While task a runs, a version that changes
-// its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
-// changes only the prose outside the task and role blocks, is taken, a goes on at its step, and
-// the run's plan node is written again at that version. A version at or below the one in force,
-// and a version of another document, are refused. A version given while a is stopped that leaves
-// its block as it is
-// is taken and a stays stopped; one with other steps is taken, and starts a again at its first
-// step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
-// started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
-// A version that changes a task that is done, or one whose issue left the workflow, is refused.
 func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	t.Parallel()
 	t.Run("while a runs, then after it is stopped", func(t *testing.T) {
@@ -446,11 +424,6 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	})
 }
 
-// A version refused because its task ran is judged again when the owner's same call comes after
-// stop_task, which the route names by the same id (issue, generation, document, version): the
-// workflow judges every PlanGiven whatever its id's mark (intake's factApplies), so it is taken,
-// rather than answered as a duplicate that took nothing. The refusal leaves the id unmarked, which
-// only a release before reads.
 func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -516,15 +489,6 @@ func walkStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	return at
 }
 
-// The walk of the version an owner gave holds to its end, and holds the same across a boot. The
-// issue walks the line of version 1, implementing, reviewing, merging, with the retro beside it,
-// and, at its merge, verifying, where it waits for the checks of its goal with its task done; its
-// run's plan holds version 1 alone at each move. With the daemon booted in the middle of the walk,
-// the engine built again on the same store, the walk is the same. The control: version 2 given
-// while the task waits, before its first step, is taken, and the walk starts planning. That a
-// version Dispatch holds and nobody gave reaches no walk is the route's to prove, since the route
-// alone reads Dispatch's versions: api's TestAVersionNobodyGaveChangesNothing,
-// beside TestRegisterPlanTakesAPlanAndRefusesWithReasons.
 func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 	t.Parallel()
 	const merged = "merge-42"
@@ -626,15 +590,6 @@ func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 	return rows
 }
 
-// The held plan a later version is compared with is the stored rows read back as task blocks
-// (record.PlanTask.Block), each with what its block said: its merges, its parent and its owner. So
-// a running task whose block says merges="true", names a parent and names an owner takes a later
-// version that changes its text alone, as any running task does (plan.RunningChange).
-//
-// The fault it catches is a field lost on the way to the held plan, under which the held task
-// differs from the later version beside its text and the version is refused as a change of the
-// running task (its controls: Block without Merges, and heldPlan without the parent or the owner
-// the fact's read of version 1 carries, intake.PlanGiven.Held).
 func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

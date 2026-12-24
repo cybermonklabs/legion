@@ -119,22 +119,6 @@ type keptWork struct {
 	prs    int
 }
 
-// Each task with implementation work keeps its work, or the version is refused and changes
-// nothing, and no refusal names a task without work as one with work. The property gives
-// register_plan's fact (with the route's own check of the version, plan.Refusals, first) over drawn
-// plans: task a running, one or two more in any state but held with any work their state can hold,
-// and z, which merges, and a later version that keeps, retexts, resteps or removes each task and
-// may add one. The root's pull request #42 is taken out first, so each pull request is one the draw
-// gave. Where the version is refused, the issue and its plan stand as they stood, and no reason says
-// that a task the draw gave no work has implementation work; where it is taken, each task that held
-// work is still in the plan, on the branch it held, with its pull request's rows, and the version
-// queued no close of a pull request and no removal of a working copy.
-//
-// The faults it catches are a version that removes a task with implementation work (its control:
-// compareVersion without the work check, under which a drawn case whose version removes a waiting
-// or stopped task with work is taken and the task's rows go), and a refusal of a task with no work
-// (its control: issueWork.of naming every task's state as work). A failing case names its seed,
-// which LEGION_TEST_PLAN_INTAKE_SEED runs again.
 func TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused(t *testing.T) {
 	t.Parallel()
 	seed := intakeSeed(t)

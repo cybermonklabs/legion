@@ -17,23 +17,6 @@ type listedInclude struct {
 	blocks  bool
 }
 
-// A list of documents with include=text reads its page's documents at once (documentTexts): the
-// stamps of the documents no room holds in one batch, then each document's block references, its
-// blocks' embedding states and its version in a second. Each row it answers is, byte for byte, the
-// row GET /api/v2/artifacts/{id} answers for the same document with the same include= and
-// Dispatch-Asks header, which reads its one document a statement at a time through documentText;
-// and the row's text, its token, version, unsettled, asks and blocks are what
-// GET /api/v1/artifacts/{id}/text answers, which reads through documentText too.
-//
-// The documents hold what each batched statement reads: blocks, a comment anchored to a paragraph
-// and an ask anchored to a table's cell, an ask block, windows whose vectors are embedded, windows
-// waiting for theirs and a document no window covers, and text that a version stores beside text
-// that no version stores (unsettled). The project's list and the issue's are each read with and
-// without the blocks, as a reader of asks and as a reader of a release before, on the server that
-// wrote the documents, where some are in rooms, and on two servers holding no room, where every
-// document's read is cold and its stamp is read in the batch: one reads each list first, so the
-// list's cold reads fold the documents, and the other each document first, so they find the read
-// cache's entries.
 // If this test fails because it is brittle, delete it.
 func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	t.Parallel()

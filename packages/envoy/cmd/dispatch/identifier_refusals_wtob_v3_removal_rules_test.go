@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The own-session removal of own-session-subscriber-controls/v1-issues/person-scope's ordinary step
-// as census 21 recorded it (r02-get, run 20261220T191643Z-eaff8cee8ce5-0002, private request effects
-// b7ed98c7cc45ed8e): the issue, its project, the removed session, W's person actor and B's session
-// actor, each as its side's outbox wrote it in the envelope.
 const (
 	wtobV3OwnIssue        = "ARB4C0C76E-1"
 	wtobV3OwnProject      = "ARB4C0C76E"
@@ -26,11 +22,6 @@ const (
 	wtobV3OwnSessionActor = `{"kind":"session","id":"ar1os-1-person-scope-ordinary","owner":"ada@example.test"}`
 )
 
-// wtobV3OwnSide is one build's removal: its events' actor and notify, their payload's by where it
-// is not the actor ("" for the actor), the removed document's id on this side ("" on an issue
-// route), the events' ids, the destinations of its subscription.removed, the subjects it publishes
-// that event on, its envelope's source_session ("" for none), whether its publishes require the
-// notification stream (WB-13), and the issue_sessions rows its window changed. win is its window.
 type wtobV3OwnSide struct {
 	win      identifierTimeWindow
 	actor    string
@@ -45,10 +36,6 @@ type wtobV3OwnSide struct {
 	sessions []r4TableRow
 }
 
-// wtobV3OwnRemoval is a subscriber removal of the session on route pattern at path, sent with cred,
-// as each side recorded it under caseID: issue names the removal's issue ("" on a document route),
-// project its project, docTopic the removed document's subject prefix ("" on an issue route), and
-// seq the removal request's events.seq, its completion's the next.
 type wtobV3OwnRemoval struct {
 	caseID, pattern, path, issue, project, docTopic, session string
 	seq                                                      int
@@ -56,9 +43,6 @@ type wtobV3OwnRemoval struct {
 	w, b                                                     wtobV3OwnSide
 }
 
-// delta is one side's window: the removal's two events, its subscription.removed's publishes, and
-// the issue_sessions table each side's capture reads, holding the rows its window changed; the
-// events are created 100 and 110 ms into the window.
 func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelta {
 	created := [2]string{side.win.Start.Add(100 * time.Millisecond).Format(time.RFC3339Nano), side.win.Start.Add(110 * time.Millisecond).Format(time.RFC3339Nano)}
 	topic, owners := "notifications.dispatch.issue."+o.issue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, o.issue)
@@ -124,10 +108,6 @@ func (o wtobV3OwnRemoval) build() identifierWToBCase {
 			Body: []byte(fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"}}`, o.session)), Credential: o.cred}}
 }
 
-// compare is the comparison in mode of c, a case o builds, under builders: of its request effects
-// beside B's key echo as wtobFxEffects compares them, or with answers of its own answers, with W's
-// and B's document ids bound as the harness binds the ids each side's request path names
-// (artifacts.id).
 func (o wtobV3OwnRemoval) compare(t *testing.T, mode identifierComparisonMode, c identifierWToBCase, answers bool, builders ...wtobFxBuilder) identifierComparisonResult {
 	t.Helper()
 	rules, errs := wtobFxRules(c, builders...)
@@ -149,24 +129,16 @@ func (o wtobV3OwnRemoval) compare(t *testing.T, mode identifierComparisonMode, c
 	return compareIdentifierAnswersUnrecorded(w, b, cfg)
 }
 
-// wtobV3OwnSessionRow is B's issue_sessions row of the removing session at at, as its window added it.
 func wtobV3OwnSessionRow(issue, session string, at time.Time) r4TableRow {
 	return wtobFxRow("issue_key="+issue+",session_id="+session, "added", nil,
 		map[string]any{"first_at": at.Format(time.RFC3339Nano), "issue_key": issue, "session_id": session})
 }
 
-// wtobV3RecordedOwnRemoval is the recorded v1 issue removal: W's events 6 and 7, published on the
-// issue's key-only subject and the removed session's agent subject; B's 8 and 9, on the key-only and
-// the project-keyed subject, with source_session and B's issue_sessions row at its first event.
 func wtobV3RecordedOwnRemoval() wtobV3OwnRemoval {
 	return wtobV3IssueOwnRemoval("own-session-subscriber-controls/v1-issues/person-scope/ordinary", "/api/v1/issues/{key}/subscribers/{session_id}",
 		wtobV3OwnIssue, wtobV3OwnProject, wtobV3OwnSession, 2, [2]int64{6, 7}, [2]int64{8, 9})
 }
 
-// wtobV3IssueOwnRemoval is a person token's removal of session's subscription to issue of project
-// on the issue route pattern, as census 21 recorded each such removal: W's events wIDs, published on
-// the issue's key-only subject and the removed session's agent subject; B's bIDs, on the key-only
-// and the project-keyed subject, with source_session and B's issue_sessions row at its first event.
 func wtobV3IssueOwnRemoval(caseID, pattern, issue, project, session string, seq int, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
 	keyOnly := contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")
 	projectKeyed := contracts.DispatchIssueSubject(project, issue, "subscription.removed")
@@ -181,11 +153,6 @@ func wtobV3IssueOwnRemoval(caseID, pattern, issue, project, session string, seq 
 	}
 }
 
-// wtobV3DocumentOwnRemoval is a person token's removal of session's subscription to a document of
-// project, whose subject prefix is docTopic, on the document route pattern, as census 21 recorded
-// each such removal: W's document wDoc and events wIDs, published on the document's subject and the
-// removed session's agent subject; B's document bDoc and events bIDs, on the document's subject
-// alone, with source_session. The path names W's document. No issue_sessions row is written.
 func wtobV3DocumentOwnRemoval(caseID, pattern, project, docTopic, session, wDoc, bDoc string, seq int, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
 	docSubject := docTopic + ".subscription.removed"
 	agent := "notifications.agent." + session
@@ -198,12 +165,6 @@ func wtobV3DocumentOwnRemoval(caseID, pattern, project, docTopic, session, wDoc,
 	}
 }
 
-// wtobV3KeyedOwnRemoval is o sent under key, as census 21 recorded each keyed own removal: both
-// builds stored the key, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the
-// private recipients header naming its subscription.removed; each side read the removed session's
-// interests and unsubscribed it, and B then read the interests of each owner topic subject of that
-// event; each side's 204 carries the Vary it sent, W's two lines from the writers outside its keyed
-// layer and B's one line merged with Prefer.
 func wtobV3KeyedOwnRemoval(o wtobV3OwnRemoval, key string) identifierWToBCase {
 	c := o.build()
 	c.Request.IdempotencyKey = key
@@ -236,14 +197,6 @@ func wtobV3KeyedOwnRemoval(o wtobV3OwnRemoval, key string) identifierWToBCase {
 	return c
 }
 
-// wtobV3TestWB12e holds WB-12e to the six own-session removals of own-session-subscriber-controls'
-// person-scope steps, each with its recorded values (r02-get, run
-// 20261220T191643Z-eaff8cee8ce5-0002). Each case passes under the rules it needs and beside the
-// others of WB-4a, WB-4c, WB-10a and WB-12d, and fails in B-to-H and without each rule it needs:
-// WB-12e and WB-13 everywhere, WB-10a on an issue, whose event B also publishes on its
-// project-keyed subject, and WB-4a and WB-4c under a key. WB-12d adds nothing to any of them: it
-// cuts B's act.session, and B's session actor carries no act. WB-10a adds nothing to a document
-// removal, whose event names no issue (wtobFxProjectSubject). Each near miss fails by name.
 func wtobV3TestWB12e(t *testing.T) {
 	builders := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB12eAnswer, wtobWB13Answer}
 	type rule struct {
@@ -416,24 +369,17 @@ func wtobV3TestWB12e(t *testing.T) {
 	})
 }
 
-// wtobV3OwnRepeatRequest is the keyed own removal of own-session-subscriber-controls/v2-issues and
-// its same-key replay, as the case sends it: cred's token, the path's session as the body's actor,
-// and the key B created on the case's ordinary-keyed step (run 20261220T191643Z-eaff8cee8ce5-0002).
 func wtobV3OwnRepeatRequest(cred identifierCredentialKind, session, key string) wtobTestRequest {
 	r := wtobTestKeyed(http.MethodDelete, "/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/AR226B2AAF-1/subscribers/"+session, key)
 	r.body, r.cred, r.replay, r.origin = fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"}}`, session), cred, wtobReplayBCreated, wtobReplayBCreated
 	return r
 }
 
-// wtobV3NamedFail is a near miss of an answer rule: a case its builder chooses the rule for, whose
-// comparison must fail with a difference that names named.
 type wtobV3NamedFail struct {
 	name, named string
 	c           identifierWToBCase
 }
 
-// wtobV3RunNamedFails runs each near miss of shape under build as wtobTestRunAnswers runs a failing
-// case, then holds its comparison to a difference that names the near miss's clause.
 func wtobV3RunNamedFails(t *testing.T, shape identifierWToBShape, build wtobTestBuilder, fails []wtobV3NamedFail) {
 	t.Helper()
 	cases := make([]wtobTestAnswerCase, len(fails))
@@ -454,10 +400,6 @@ func wtobV3RunNamedFails(t *testing.T, shape identifierWToBShape, build wtobTest
 	}
 }
 
-// wtobV3TestWB12bRepeat holds the WB-12b amendment to the replay of
-// own-session-subscriber-controls/v2-issues/no-person-scope as census 21 recorded it (private
-// answers 64cd30d7cfa91ef1): W's gate refuses the repeat 403 as it refused the first send, and B
-// replays the 204 its key stored. Neither window holds an effect.
 func wtobV3TestWB12bRepeat(t *testing.T) {
 	const session, key = "ar1os-2-no-person-scope-keyed", "ar1os-2-no-person-scope-2184-keyed"
 	repeat := wtobV3OwnRepeatRequest(credSharedAgent, session, key)
@@ -496,9 +438,6 @@ func wtobV3TestWB12bRepeat(t *testing.T) {
 	}
 }
 
-// wtobV3ExpectNoEffects holds a replay to the windows its entry states, none on either side: build
-// gives c no path rule, take-out or error, so two empty windows compare equal, and an event, an
-// interests read or a rewritten key row in B's window each fails, named.
 func wtobV3ExpectNoEffects(t *testing.T, c identifierWToBCase, build wtobTestBuilder) {
 	t.Helper()
 	if rules, errs := wtobFxRules(c, wtobFxBuilder(build)); len(rules.Paths)+len(rules.TakeOuts)+len(errs) != 0 {
@@ -525,17 +464,6 @@ func wtobV3ExpectNoEffects(t *testing.T, c identifierWToBCase, build wtobTestBui
 	}))
 }
 
-// wtobWB4cReplayRoutes are the keyed write routes of both builds whose row answers 204 (Shape
-// Status 204 in api/route_api_*.go at B and W), each as method, pattern and the path a case below
-// sends: every /api/v2 DELETE row so declared that /api/v2's rules bind, and every such POST, which
-// is a test hook here, at its /api/v1 path and at the /api/v2/_test path a hook also answers
-// (testHookRoutes and testHookV2Pattern, api/routes_versions.go:351-357,58-62 at B and
-// :661-667,141-145 at W). keyedMethod keys both (api/request_keys.go:163-174 and
-// api/decode_v2.go:145-147 at B, api/request_keys.go:349-360 at W), so B replays a B-created 204 of
-// each through replayStoredAnswer and deliverWriteAnswer. The daemon setting's row
-// (route_api_v2_projects_{key}_legion_daemon+delete.go) is of the INFRA-979 tree, which takes no key;
-// a PUT or DELETE takes none at /api/v1 or at a hook's /api/v2/_test path, which is not decoded (only
-// a row's mount is, api/routes_versions.go:340 at B, :648 at W); and the GitHub age hook is B's alone.
 var wtobWB4cReplayRoutes = [][3]string{
 	{http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d-1"},
 	{http.MethodDelete, "/api/v2/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/d-1/subscribers/ses-a"},
@@ -557,12 +485,6 @@ var wtobWB4cReplayRoutes = [][3]string{
 	{http.MethodPost, "/api/v2/_test/artifacts/{id}/outside-schema", "/api/v2/_test/artifacts/d-1/outside-schema"},
 }
 
-// wtobV3TestWB4cReplay holds the WB-4c amendment to the replay of
-// own-session-subscriber-controls/v2-issues/person-scope as census 21 recorded it (private answers
-// d4d67152b46e3cbe): both builds replay their own keyed 204, and only Vary differs, W's two lines and
-// B's one merged with Prefer. Neither window holds an effect. The same replay passes on every route
-// of wtobWB4cReplayRoutes, the ask follower's among them, and a Vary on either side other than the
-// stated two fails, named.
 func wtobV3TestWB4cReplay(t *testing.T) {
 	const session, key = "ar1os-2-person-scope-keyed", "ar1os-2-person-scope-2320-keyed"
 	repeat := wtobV3OwnRepeatRequest(credPersonalPerson, session, key)

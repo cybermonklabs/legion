@@ -21,20 +21,6 @@ func inRepository(block dispatch.CheckBlock, repo string) dispatch.CheckBlock {
 	return block
 }
 
-// The merge snapshot a next change's clear keeps is the newest merge of the issue's set, by
-// GitHub's merged_at, the task's own breaking a tie only (record.Store.ClearChangeGeneration,
-// dispatch://INFRA-5910 D6): the merge the issue entered verifying at, which its checks read and
-// the change follows. LEGION-208 links acme/deploy#6990, which merges while its own #42 is open,
-// so the issue waits in merging; then #42 merges and the issue enters verifying at the newer of
-// the two merges. A check fails, so its next change starts, and that start deletes the merged rows
-// of #42 and #6990. Its rows:
-//   - acme/deploy#6990 merged after #42: the issue enters verifying at #6990's merge, and after the
-//     start's clear the snapshot is still #6990's, in acme/deploy at its merge commit;
-//   - #42 merged after acme/deploy#6990: the snapshot is #42's before and after the clear.
-//
-// The fault it catches: a clear that keeps the merge of the task's own row whatever its time,
-// under which the first row's change starts its branch at #42's merge, older than the merge its
-// checks read, and the change follows a merge the issue never verified.
 func TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -81,24 +67,6 @@ func TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot(t *testing.T) {
 	}
 }
 
-// A next change follows a merge by its repository and its number, as every reference the record
-// keeps to a pull request names it (Issue.NextChangeFollowsRepo and NextChangeFollows,
-// dispatch://INFRA-5910 D1). Its rows:
-//   - the change follows acme/deploy#42: LEGION-208's own #41 merges, and acme/deploy#42, which it
-//     links, merges after it, so the issue enters verifying at acme/deploy#42's merge, and a failed
-//     check starts its next change there. The change opens its own #42, in the issue's repository,
-//     and a person merges it in the change's retro. A read that passes the change's check leaves
-//     the change open, since #42 of the issue's repository is the change's own merge and not the
-//     merge it follows, and the retro's completion ends the change as merged by #42, its reason
-//     merged.
-//   - the reverse: the change follows the issue's own #42, which merges after acme/deploy#42, and
-//     opens no pull request of its own. The merged #42 comes back, as an opened and a merge
-//     delivered again write it, and a read that passes the change's check ends the change with no
-//     pull request: #42 of the issue's repository is the merge it follows.
-//
-// The fault it catches: a change that follows a number alone, under which the first row's read
-// ends the change with no pull request while its own #42 merged, its retro unfinished, and its
-// reason never marked merged.
 func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	deploy := intake.PullRequestLink{Repo: "acme/deploy", Number: 42}

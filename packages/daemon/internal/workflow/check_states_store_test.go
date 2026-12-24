@@ -39,14 +39,6 @@ func heldStates(t *testing.T, pool *pgxpool.Pool, issue, head, eventID string) (
 
 const heldLine = "workflow: a check state is held"
 
-// A check.state_changed event of an issue the workflow records, applied through intake.ApplyFact
-// and the engine as the live consumer applies a fact, leaves the head's set and the check's state
-// in the record, which record.Store's HeadStates reads back, beside the event's record as
-// processed, logs that it is held, and moves nothing. A later event of the same check at a lower
-// Dispatch sequence changes nothing and logs nothing, and an event of an issue the workflow does
-// not record is held nowhere, though it leaves its record as processed too. Before the fact's
-// transaction, ReadFact neither reads an agent's totals nor opens a transaction to look for the
-// agents, since the fact starts and ends no step.
 func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

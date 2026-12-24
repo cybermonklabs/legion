@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// LinkBareKeys is answer, an answer's markdown, with each issue key it writes bare that returned
-// reports true for written as the link to the issue, [KEY](dispatch://KEY), which the bar draws
-// as the issue's chip. The prompt tells the model to link each item it names, and it does not
-// always. returned says whether a read of the run returned the key,
-// so an answer still links only items its run read: a key no read returned stays text.
-//
-// A bare key stands in the answer's plain text - outside a link's words and its href, an
-// autolink, a picture, code and an escaped character (rewriteMarkdown) - as a whole token
-// (wholeKey). So DEMO-3 in "DEMO-3/spec", "https://x/DEMO-3", "$DEMO-3" or "DEMO-30" stays as
-// written, and DEMO-3 before a full stop, a comma, a parenthesis or a space is bare. Every link
-// stays as written, and a link with a key as its words is no bare key, so LinkBareKeys of what it
-// wrote is what it wrote.
 func LinkBareKeys(answer string, returned func(key string) bool) string {
 	return rewriteMarkdown(answer, writeLink, func(out *strings.Builder, markdown string, start, end int) {
 		written := start
@@ -38,10 +26,6 @@ func LinkBareKeys(answer string, returned func(key string) bool) string {
 	})
 }
 
-// HoldsKey reports whether key, an issue's key, stands in text as a whole token, as LinkBareKeys
-// reads a bare key (wholeKey): DEMO-3 stands in `"key": "DEMO-3"` and in "DEMO-3, DEMO-4", not
-// in "DEMO-30" or "DEMO-3/spec". The server reads with it whether a tool result of a run returned
-// a key the run's answer writes bare.
 func HoldsKey(text, key string) bool {
 	for at := 0; at < len(text); {
 		found := strings.Index(text[at:], key)

@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim whose launches failed launch_failure_limit times within the
-// hour is launched no more in that hour until a retry by a person or the controller resets its
-// count. The operator's retry of a failed phase worker starts the issue's phase again, and that
-// start reaches the claim as the workflow's own retry (supervise.RequestRetry, the outbox's
-// startRetry), which leaves the count of the hour. So the route empties the claim's window before
-// the restart (Machine.ForgetLaunchFailures), and the start launches the worker at once. A worker
-// whose launch the workflow's retry already holds out of the pacing for that hour is launching, not
-// failed, so the operator's retry reaches its machine (supervise.RequestAskedRetry) and launches it
-// at once there.
-//
-// failedPhaseWorker's runtime refuses the worker's three launches, the harness's
-// launch_failure_limit, all at one moment (stillClock), so the failed worker's window holds the
-// limit within the hour.
 func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *testing.T) {
 	t.Parallel()
 	retry := func(t *testing.T, h *harness, token claim.Token) {

@@ -1,9 +1,3 @@
-// question_reference_create_test.go holds the `#id` edge of a source this transaction creates:
-// a route writing a new ask, comment, reply, issue message, approval request or settled ask
-// block has only queued that row's insert (INFRA-636), so the document its `#id`s resolve
-// against cannot be read back from the row and is handed to the reader instead
-// (refs.PendingDocument). Each test writes `#q1` against a settled question block of the issue's
-// spec and reads the one edge it must store, or the event that must name the target it moved.
 package api
 
 import (
@@ -52,9 +46,6 @@ func questionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID 
 	return edges
 }
 
-// A `#q1` in the question of an ask this route creates names the question block of the issue's
-// spec, the document the ask belongs to once its queued row is written (refs.ScopeOf), and is
-// stored as that ask's edge.
 func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new ask citing a question")
@@ -73,8 +64,6 @@ func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	}
 }
 
-// The same for a comment this route creates on the issue: its `#q1` resolves against the issue's
-// spec, the document ScopeOf answers for a comment that names none itself.
 func TestANewCommentsQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new comment citing a question")
@@ -93,8 +82,6 @@ func TestANewCommentsQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T)
 	}
 }
 
-// A reply names no document of its own: its scope is its parent's, which ScopeOf walks the
-// thread for, and the reply's queued row cannot answer that walk.
 func TestANewReplysQuestionReferenceResolvesAgainstItsThreadsDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new reply citing a question")
@@ -122,8 +109,6 @@ func TestANewReplysQuestionReferenceResolvesAgainstItsThreadsDocument(t *testing
 	}
 }
 
-// An issue message belongs to its issue's spec, and its row's insert is queued with the rest of
-// the write (createStoredMessage), so its `#q1` is resolved from what that row will hold.
 func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new message citing a question")
@@ -134,9 +119,6 @@ func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testi
 	}
 }
 
-// An approval request is an ask this route opens with its row's insert queued too, and the
-// summary the requester wrote is part of its question: a `#q1` in that summary resolves against
-// the issue's spec, the document the request belongs to.
 func TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "An approval request citing a question")
@@ -157,9 +139,6 @@ func TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec(t *te
 	}
 }
 
-// Settlement opens the ask of a new question block with that ask's insert queued, and the
-// document the block is on - the one that declares every question a `#q1` in it can name - is
-// the ask's own scope. A second question block citing the first stores that edge.
 func TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "An ask block citing a question")
@@ -171,10 +150,6 @@ func TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument(t *testing.
 	}
 }
 
-// Settlement opens the ask of every new question block of one edit in one transaction, each
-// insert queued and no read of the asks table answering for it. A `#q2` written in the question
-// of a block that same edit declares still names the ask of that block, because the question
-// map is the document's as the transaction leaves it (refs.QuestionMap).
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
@@ -195,10 +170,6 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	}
 }
 
-// The edge is only half of what the write owes: the ask.opened of the citing block names the
-// ask it moved, so a reader refreshes that ask's cards and its panel by name rather than
-// falling back. The target's row is one this very transaction queued, and a read of the asks
-// table answers for none of it (refs.Pending).
 func TestANewAskBlocksEventNamesTheAskOfTheSameEdit(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)

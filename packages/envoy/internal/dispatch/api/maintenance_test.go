@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Two envoy-dispatch processes run the maintenance sweep on one database, each on a pool of its
-// own (storetest.SecondProcess, as a second process has). The keys past their window and the
-// deliveries a dead process owed need one pass per period across the two, not one per process:
-// each pass records its period under the lease (duty.RunLeasedOn), so the other process's tick
-// inside a period already served makes no statement of its own. Both runners tick at the
-// server's own period on one fake clock, which the test moves a period at a time once both have
-// armed their tick, and the passes are counted once both have armed the next one: each runner
-// arms its next tick only once its tick before it has returned, its pass or its refusal included.
 func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

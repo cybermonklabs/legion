@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// keyedRefusalBase makes afresh the objects an entry's route writes, and answers the route's
-// ordinary request for the entry's branch, before the entry's field is placed in it.
 type keyedRefusalBase func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest
 
-// keyedRefusalBaseOf is the base of entry's request: a request of the route's own where its route
-// takes one, and else the route tour's step of the route, or of the /api/v2 route that takes the
-// same write (keyedRefusalTwins). It answers false for a route this test builds no request for.
 func keyedRefusalBaseOf(entry identifierEntry) (keyedRefusalBase, bool) {
 	if own, held := keyedRefusalOwnBases[entry.Method+" "+entry.Pattern]; held {
 		return own, true
@@ -30,7 +25,6 @@ func keyedRefusalBaseOf(entry identifierEntry) (keyedRefusalBase, bool) {
 	return keyedRefusalStepBase(entry)
 }
 
-// keyedRefusalStepBase is the base of entry's request that a step of the route tour sends.
 func keyedRefusalStepBase(entry identifierEntry) (keyedRefusalBase, bool) {
 	if pattern, v2 := strings.CutPrefix(entry.Pattern, "/api/v2"); v2 {
 		return func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
@@ -58,8 +52,6 @@ func keyedRefusalStepBase(entry identifierEntry) (keyedRefusalBase, bool) {
 	}, true
 }
 
-// keyedRefusalOrdinary is the base keyedRefusalStepBase builds for entry, for an own base whose
-// special case entry is not.
 func keyedRefusalOrdinary(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	base, built := keyedRefusalStepBase(entry)
@@ -69,9 +61,6 @@ func keyedRefusalOrdinary(t *testing.T, rig *keyedRefusalRig, entry identifierEn
 	return base(t, rig, entry)
 }
 
-// keyedRefusalStepName is the name of the route tour's step of method and version-free pattern
-// that sends entry's branch: the step of the union arm the branch names (state:answered,
-// kind:issue), or the step of a route whose steps write different members.
 func keyedRefusalStepName(method, pattern string, entry identifierEntry) string {
 	arm, _, _ := strings.Cut(entry.Branch, "/")
 	switch method + " " + pattern {
@@ -93,7 +82,6 @@ func keyedRefusalStepName(method, pattern string, entry identifierEntry) string 
 		if arm == "proven_sessions" {
 			return "its proven-sessions setting off, by a person"
 		}
-		// A default assignee is the person's to set, so a session writes the gated steps.
 		if entry.Row == 1 {
 			return "its gated steps, by the deployment's daemon"
 		}
@@ -109,21 +97,16 @@ func keyedRefusalStepName(method, pattern string, entry identifierEntry) string 
 	return named
 }
 
-// keyedRefusalTwin is the /api/v2 route whose tour step sends a /api/v1 route's write, under its
-// own pattern or body: the step of method and version-free pattern named name (or the one
-// keyedRefusalStepName names), changed to the /api/v1 route's path and body.
 type keyedRefusalTwin struct {
 	method, pattern, name string
 	change                func(t *testing.T, request tourRequest) tourRequest
 }
 
-// withoutState is a union arm's request as the /api/v1 route of that arm takes it: with no state.
 func withoutState(t *testing.T, request tourRequest) tourRequest {
 	t.Helper()
 	return withoutBodyMember(t, request, "state")
 }
 
-// withoutBodyMember is request with its JSON body's member name taken out.
 func withoutBodyMember(t *testing.T, request tourRequest, name string) tourRequest {
 	t.Helper()
 	body := bodyMapOf(t, request.Body)
@@ -132,8 +115,6 @@ func withoutBodyMember(t *testing.T, request tourRequest, name string) tourReque
 	return request
 }
 
-// keyedRefusalTwins are the /api/v1 routes whose write a /api/v2 route of another pattern takes.
-// A /api/v1 route absent here takes the step of the /api/v2 route of its own method and pattern.
 var keyedRefusalTwins = map[string]keyedRefusalTwin{
 	"POST /api/v1/artifacts/{id}/rebuild": {method: http.MethodPost, pattern: "/artifacts/{id}/rebuilds"},
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": {
@@ -197,10 +178,6 @@ var keyedRefusalTwins = map[string]keyedRefusalTwin{
 	"POST /api/v1/results/{id}/retract": {method: http.MethodPut, pattern: "/results/{id}/state", change: withoutState},
 }
 
-// keyedRefusalOwnBases are the bases of the routes no step of the route tour sends as an entry
-// needs: the /api/v1 routes /api/v2 has none of, and the branches of a toured route whose request
-// its step does not make (a multipart project upload, a result naming a screenshot, a session a
-// group holds, the daemon's controller, a session's project, reword or agent mark).
 var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           keepDecisionBase,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":             slugBase("issues", editBody),
@@ -243,9 +220,6 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"DELETE /api/v2/settings/new-issue":                            newIssueSettingsBase,
 }
 
-// newIssueSettingsBase is a write of the deployment's new-issue settings, which the route tour
-// takes no step of, under alice's sign-in: a label and a session for PUT, and an empty body for
-// DELETE, whose actor is optional.
 func newIssueSettingsBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if entry.Method == http.MethodDelete {
@@ -258,15 +232,8 @@ func newIssueSettingsBase(t *testing.T, rig *keyedRefusalRig, entry identifierEn
 	}
 }
 
-// keyedRefusalOwner makes the object request writes the session's own: the author of the post or
-// the ask it corrects, the session of the result it retracts, the holder of the claim it releases,
-// a follower or subscriber it removes. A session that names itself in a request of row 1 or row 3
-// writes only its own, so its value, lone CR and all, is stored as a warning-build process stored
-// it, before the request is sent.
 type keyedRefusalOwner func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string)
 
-// keyedRefusalOwners are the routes whose object a session must own to write it, by method and
-// pattern.
 var keyedRefusalOwners = map[string]keyedRefusalOwner{
 	"PATCH /api/v1/comments/{id}":       storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
 	"PATCH /api/v2/comments/{id}":       storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
@@ -300,7 +267,6 @@ var keyedRefusalOwners = map[string]keyedRefusalOwner{
 	},
 }
 
-// storedAs is the owner that runs statement with the request's path value param and the session.
 func storedAs(statement, param string) keyedRefusalOwner {
 	return func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string) {
 		t.Helper()
@@ -314,17 +280,12 @@ func storedAs(statement, param string) keyedRefusalOwner {
 	}
 }
 
-// subscribes tells the tour's listener that session follows the topics under base.
 func (rig *keyedRefusalRig) subscribes(session, base string) {
 	rig.listener.mu.Lock()
 	defer rig.listener.mu.Unlock()
 	rig.listener.interests[session] = []string{base + ".>"}
 }
 
-// acceptanceBase is a step route's request for entry's branch: on row 2, a person's, the
-// acceptance of a pull request that alice, the assignee of a new issue, records
-// (requireStepWriter), which on the commits route names the head it accepts of a run she made
-// first; on any other row the route tour's step, the daemon's write.
 func acceptanceBase(commits bool) keyedRefusalBase {
 	return func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 		t.Helper()
@@ -365,8 +326,6 @@ func versionBody() map[string]any {
 	return map[string]any{"summary": "The version the keyed test names."}
 }
 
-// slugBase is a write to a document of an issue's or a project's own, which the path names by its
-// owner's key and its slug.
 func slugBase(owner string, body func() map[string]any) keyedRefusalBase {
 	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
@@ -407,7 +366,6 @@ func constraintBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourR
 	}
 }
 
-// lens invokes a lens of kind on issue's spec, as alice.
 func (rig *keyedRefusalRig) lens(t *testing.T, issue tourIssue, kind string) lensInvoked {
 	t.Helper()
 	invoked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
@@ -433,7 +391,6 @@ func riskBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest
 	}
 }
 
-// lensNodeBase is a write of body to a trade-off lens of a new issue's spec, as alice.
 func lensNodeBase(body map[string]any) keyedRefusalBase {
 	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
@@ -443,10 +400,6 @@ func lensNodeBase(body map[string]any) keyedRefusalBase {
 	}
 }
 
-// settleBase is a settle of a trade-off lens of a new issue's spec that alice proposed, the one
-// state a node is settled from. A caller with no person scope settles only a proposal of the
-// author its credential proves, which the shared agent token proves for nobody, so row 1 sends
-// alice's personal token that holds no scope, which proves her.
 func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := lensNodeBase(map[string]any{})(t, rig, entry)
@@ -466,7 +419,6 @@ func statusChangeBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tou
 	return tourRequest{Path: map[string]string{"key": rig.issue(t).Key}, Body: map[string]any{"status": "in_progress"}, As: tourPerson("alice")}
 }
 
-// inboxBase is a write of the Inbox through now named mark, narrowed to types where any are named.
 func inboxBase(mark string, types []string) keyedRefusalBase {
 	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
@@ -485,7 +437,6 @@ func inboxDismissBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tou
 	return tourRequest{Body: dismissBody(t, rig.database, "alice", []string{row}), As: tourPerson("alice")}
 }
 
-// streamPublishBase is a frame replayed to a session of its own: the hook takes a session uuid.
 func streamPublishBase(*testing.T, *keyedRefusalRig, identifierEntry) tourRequest {
 	return tourRequest{
 		Path: map[string]string{"session_id": uuid.NewString()}, Query: url.Values{"as": {"replay"}},
@@ -493,8 +444,6 @@ func streamPublishBase(*testing.T, *keyedRefusalRig, identifierEntry) tourReques
 	}
 }
 
-// projectCreateBase is the route tour's project create, naming the person the project's unowned
-// work lands on where the shared agent token, which acts for no person, creates it.
 func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
@@ -506,8 +455,6 @@ func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry
 	return request
 }
 
-// marksBase is the route tour's mark write, its agent mark on the broker token's own session where
-// that token writes it: a broker token acting for a session of its own marks no other session.
 func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
@@ -531,9 +478,6 @@ func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRe
 	return request
 }
 
-// rewordBase is the route tour's reword of an ask. A personal token's reword names its session in
-// the body as well (rewordAsk resolves the body's actor first), so a `?session` sent by that token
-// is paired with a body session, which placed writes as the query's value without its CR.
 func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
@@ -545,9 +489,6 @@ func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourR
 	return request
 }
 
-// askStateBase is the route tour's state write of an ask. On an unchanged branch the ask already
-// stands in that state by alice's own same write, so the request is the equal write that changes
-// nothing (putAskStateV2's no-op answer).
 func askStateBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
@@ -615,9 +556,6 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) t
 	if entry.Branch != "daemon" {
 		request := keyedRefusalOrdinary(t, rig, entry)
 		if entry.Row == 1 {
-			// The ordinary request clears the controller, which only the project's daemon or a
-			// credential holding the person scope may do (putProjectController), so the actor's
-			// session is named under alice's personal token rather than the shared agent token.
 			request.As = tourBearer(rig.approveToken)
 		}
 		return request
@@ -625,7 +563,6 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) t
 	n := rig.sequence.Add(1)
 	body := map[string]any{"session": fmt.Sprintf("session-keyed-controller-%d", n), "revision": n}
 	if entry.Field == "status_session" {
-		// A null session leaves status_session alone to name the controller.
 		body["session"], body["status_session"] = nil, fmt.Sprintf("session-keyed-status-controller-%d", n)
 	}
 	return tourRequest{
@@ -635,9 +572,6 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) t
 	}
 }
 
-// cleanValueOf is the clean value of entry's field in request: the broker's or the daemon's own
-// session for a branch whose act names it, the value the route's ordinary request already holds
-// there, or one of the rig's own: for an actor of row 1, the session the tour's fixtures write as.
 func (rig *keyedRefusalRig) cleanValueOf(entry identifierEntry, request tourRequest) string {
 	if strings.HasSuffix(entry.Branch, "broker-own-session") {
 		return brokerTestSession
@@ -676,9 +610,6 @@ func (rig *keyedRefusalRig) cleanValueOf(entry identifierEntry, request tourRequ
 	return fmt.Sprintf("sidea%05dsideb%05d", n, n)
 }
 
-// heldValueOf is the value field holds in request's ordinary form, where the route's own request
-// names one the route needs: the session it writes as, the path's session, a name, a check, a
-// turn, a gate's document, a screenshot, a group's session.
 func heldValueOf(field string, request tourRequest) string {
 	upload, multipartBody := request.Body.(tourUpload)
 	if multipartBody {
@@ -719,13 +650,6 @@ func heldValueOf(field string, request tourRequest) string {
 	return ""
 }
 
-// callerOf is the credential entry's branch sends its field under: the broker's token acting for
-// its own session, whether the body names that session or another (its approve-only token on a
-// route a box sign-in with approve may not call, since it creates or approves a credential), the
-// Legion daemon's token admitted as the project's controller, alice's personal token holding
-// person and approve, her token holding settings alone, on row 1 the bearer token the route's
-// request chose or else the shared agent token a body names its session under, and the route's
-// own otherwise.
 func (rig *keyedRefusalRig) callerOf(entry identifierEntry, own tourCaller) tourCaller {
 	switch {
 	case strings.HasSuffix(entry.Branch, "broker-own-session"), strings.HasSuffix(entry.Branch, "broker-other-session"):
@@ -747,8 +671,6 @@ func (rig *keyedRefusalRig) callerOf(entry identifierEntry, own tourCaller) tour
 	return own
 }
 
-// createsCredential is whether entry's route, or the state its branch writes, creates or approves
-// a credential (apiRoute.CreatesCredential, CreatesCredentialStates).
 func (rig *keyedRefusalRig) createsCredential(entry identifierEntry) bool {
 	route := rig.mounted[entry.Method+" "+entry.Pattern]
 	arm, _, _ := strings.Cut(entry.Branch, "/")
@@ -756,19 +678,11 @@ func (rig *keyedRefusalRig) createsCredential(entry identifierEntry) bool {
 	return route.CreatesCredential || (isState && slices.Contains(route.CreatesCredentialStates, state))
 }
 
-// needsSettings is whether entry's route holds its writer to the settings scope, which a broker
-// token holds nowhere: such a route admits that token only as its project's controller.
 func (rig *keyedRefusalRig) needsSettings(entry identifierEntry) bool {
 	route := rig.mounted[entry.Method+" "+entry.Pattern]
 	return slices.Contains(route.OAuthScopes, model.ScopeSettings) || route.OAuthAlternative == controllerRule
 }
 
-// controllerSeeded names the broker token's own session, or the daemon token's on a branch of a
-// credential that proves a session and holds no person scope, the controller of the project the
-// request's path names, so the controller rule admits that token on a settings write. A daemon
-// branch's request then presents a daemon token bound to that project alone, since a
-// project-bound token's caller project must be the project the rule admits it on
-// (projectControllerMatches).
 func (rig *keyedRefusalRig) controllerSeeded(t *testing.T, entry identifierEntry, request tourRequest) tourRequest {
 	t.Helper()
 	project := request.Path["key"]
@@ -796,13 +710,10 @@ func (rig *keyedRefusalRig) controllerSeeded(t *testing.T, entry identifierEntry
 	return request
 }
 
-// sessionActorOf is a body's actor naming the session id.
 func sessionActorOf(id string) map[string]any {
 	return map[string]any{"kind": "session", "id": id}
 }
 
-// actorText is the JSON of a body's actor naming the session id, as a multipart field or a query
-// value carries it.
 func actorText(t *testing.T, id string) string {
 	t.Helper()
 	encoded, err := json.Marshal(sessionActorOf(id))
@@ -812,7 +723,6 @@ func actorText(t *testing.T, id string) string {
 	return string(encoded)
 }
 
-// placed is made with value in entry's field, under the credential entry's branch sends it.
 func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierEntry, made tourRequest, value string) tourRequest {
 	t.Helper()
 	request := cloneTourRequest(t, made)
@@ -820,7 +730,6 @@ func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierEntry, made tou
 	return placeField(t, entry, request, value)
 }
 
-// placeField is request, a copy of its own, with value in entry's field.
 func placeField(t *testing.T, entry identifierEntry, request tourRequest, value string) tourRequest {
 	t.Helper()
 	if upload, multipartBody := request.Body.(tourUpload); multipartBody {
@@ -847,11 +756,6 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 			request.Path["session_id"] = value
 		}
 	case "?session":
-		// The act names its session in the query. A route that also reads a body session takes
-		// the one the query names once a CR before or after it is trimmed (actSessionFromBody);
-		// every other route's body names none. A personal token's close of another session's
-		// ask reaches the act only as a body session (askCloser), so it names the trimmed value,
-		// or a session of its own where the trim leaves none.
 		request.Query.Set("session", value)
 		if actor, named := body["actor"].(map[string]any); named {
 			actor["id"] = strings.Trim(value, "\r")
@@ -875,7 +779,6 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 		body["labels_add"] = []string{value}
 		delete(body, "labels")
 	case "session_ids[]":
-		// The tour's recipient is live, so the broadcast has a session to reach either way.
 		body["session_ids"] = []string{tourRecipient, value}
 	case "sessions[]", "add[]", "remove[]", "screenshots[]", "pinned_items[]":
 		body[strings.TrimSuffix(entry.Field, "[]")] = []string{value}
@@ -894,7 +797,6 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 	return request
 }
 
-// firstItem is the first member of body's items.
 func firstItem(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()
 	items, _ := body["items"].([]any)
@@ -908,7 +810,6 @@ func firstItem(t *testing.T, body map[string]any) map[string]any {
 	return item
 }
 
-// bodyMapOf is a JSON body as a map of its members, a copy the caller may change.
 func bodyMapOf(t *testing.T, body any) map[string]any {
 	t.Helper()
 	members := map[string]any{}
@@ -925,7 +826,6 @@ func bodyMapOf(t *testing.T, body any) map[string]any {
 	return members
 }
 
-// cloneTourRequest is request with its path, query, header and body copies of their own.
 func cloneTourRequest(t *testing.T, request tourRequest) tourRequest {
 	t.Helper()
 	request.Path = maps.Clone(request.Path)

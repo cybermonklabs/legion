@@ -1,10 +1,3 @@
-// results_merged_heads_test.go holds GET /api/v1/issues/{key}/results to which heads a
-// `before_merge` check's pass must stand at where its issue holds a merged pull request: the head
-// of each open pull request of the issue, and where it has none, the final head of the newest
-// merged one. A merged head stays a basis beside an open one, and is no subject. A pass stands only
-// when one stands at each subject, and the answer says the state of each. The tests, their types
-// and their helpers are cybermonklabs/legion#4230's (results_subjects_test.go, ci_job_results_test.go
-// and results_branch_head_test.go there), over newHeadRuleRig.
 package api
 
 import (
@@ -110,10 +103,6 @@ func passStandsFrom(t *testing.T, check displaymodel.CheckBlock, what, answer st
 	}
 }
 
-// TestAMergedHeadStaysABasisWhileAPullRequestIsOpen: ACME-1's pull request #69 merged at
-// ciJobCommit, and #70 is open at ciJobHead. k1 compares with both heads: the merged one stays a
-// basis and is no subject. A tester's pass at the merged head stands at that basis, and no pass of
-// k1 stands, since the open head, the one subject, holds no result.
 func TestAMergedHeadStaysABasisWhileAPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -141,11 +130,6 @@ func TestAMergedHeadStaysABasisWhileAPullRequestIsOpen(t *testing.T) {
 	}
 }
 
-// TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen: ACME-1 has no open pull request and
-// two merged ones, #69 at ciJobCommit and #70, the newest, at ciJobHead. k1 compares with both
-// heads, and #70's final head is its one subject: a tester's pass at #69's head stands at that
-// basis, and no pass of k1 stands, since #70's head holds no result. The control: a tester's pass at
-// #70's head makes that subject yes, and k1 reads a pass from the tester.
 func TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

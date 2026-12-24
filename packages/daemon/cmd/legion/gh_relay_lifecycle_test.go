@@ -36,8 +36,6 @@ func (c *ghLockWaitContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A separate process holds the real flock until its stdin closes. The parent also tries the
-// lock itself, so a kernel that did not exclude another process cannot pass these tests.
 func TestTheCacheLockHolder(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("TEST_GH_RELAY_LOCK_PATH")
@@ -135,8 +133,6 @@ func (h ghHeldRelayLock) requireHeld(t *testing.T) {
 	}
 }
 
-// A relay request whose context ended before the relay sent it reaches no upstream: the relay
-// aborts it with no HTTP status and counts nothing.
 func TestARelayRequestThatEndedBeforeItWasSentIsNeitherSentNorCounted(t *testing.T) {
 	t.Parallel()
 	for _, end := range []string{"cancellation", "deadline"} {
@@ -674,9 +670,6 @@ func TestTheCacheMarksAWriteBeforeCreatingItsTemporaries(t *testing.T) {
 	ghCacheBoundaryTotal(t, cache)
 }
 
-// A `legion gh` killed while it writes the pod's record of finished reads leaves the record's
-// temporary and the cache's write marker, and the next store reclaims both. A write of the record
-// that finishes leaves no marker, so the store after it needs no scan.
 func TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads(t *testing.T) {
 	t.Parallel()
 	cache := ghCacheBoundary(t)
@@ -710,8 +703,6 @@ func TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads(t *testing.T
 	ghCacheBoundaryTotal(t, cache)
 }
 
-// A marker an earlier writer left is that writer's: a write of the record that finishes keeps it,
-// so the next store still reclaims that writer's temporary.
 func TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker(t *testing.T) {
 	t.Parallel()
 	cache := ghCacheBoundary(t)

@@ -27,11 +27,6 @@ func (f *answersFixture) reaches(t *testing.T, commentID, session string) bool {
 	return slices.Contains(f.destinations(t, "comment.created", commentID), contracts.LegacyAgentSubject(session))
 }
 
-// The reported case: a session that wrote in a person's comment thread kept receiving every later
-// reply in it, and nothing let it stop. Once it leaves the thread, a person's later reply reaches
-// the other session that wrote there and not the one that left, and the one that left lists
-// nothing of it among what people wrote to it. The control is the other session, which wrote in
-// the same thread and did not leave.
 func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -55,7 +50,6 @@ func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
 	}
 }
 
-// Leaving names the thread by any comment of it: a reply's id leaves the thread its root starts.
 func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -70,8 +64,6 @@ func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 	}
 }
 
-// A comment as deep in a legacy nested thread as the outbox counts in it names that thread: the
-// walk up to the root is bound edge for edge like the outbox's (threadreach.MaxDepth).
 func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -99,8 +91,6 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 	}
 }
 
-// A reply that mentions a session that left the thread still reaches it: the mention is a
-// delivery of its own, which leaving a thread does not stop.
 func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -121,8 +111,6 @@ func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T)
 	}
 }
 
-// A session that left a thread rejoins it by following it again, or by writing in it again, as a
-// reply to an ask follows the ask.
 func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	t.Parallel()
 	t.Run("follow", func(t *testing.T) {
@@ -167,8 +155,6 @@ func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	})
 }
 
-// Each change of a session's place in a thread appends one event naming the thread's root, the
-// session and who made the change; a repeat of the same choice appends nothing.
 func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -207,9 +193,6 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	}
 }
 
-// A session credential leaves or joins a thread for itself alone; a person may move any session,
-// and the write is the person's. An ask's thread is the ask's to follow, so its comments refuse the
-// route, naming the ask.
 // If this test fails because it is brittle, delete it.
 func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t *testing.T) {
 	t.Parallel()
@@ -255,6 +238,46 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 	}
 }
 
+func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ask := f.ask(t, answersSession, "Which database backs the queue?")
+	comment := f.comment(t, map[string]any{"body": "Which pool size?"}, "alice")
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/asks/" + ask + "/followers/", http.StatusNoContent},
+		{"/api/v2/asks/" + ask + "/followers/", http.StatusOK},
+		{"/api/v1/comments/" + comment + "/followers/", http.StatusNoContent},
+	} {
+		ok := keyedRequest(t, f.handler, http.MethodPut, tc.path+"run-holds%2Fexample", nil, "alice", "valid-follow")
+		if ok.Code != tc.want {
+			t.Errorf("PUT %srun-holds%%2Fexample: %d %s, want %d", tc.path, ok.Code, ok.Body.String(), tc.want)
+		}
+		refused := keyedRequest(t, f.handler, http.MethodPut, tc.path+"TT.victim", nil, "alice", "invalid-follow")
+		if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "FOLLOWER_INPUT" {
+			t.Errorf("PUT %sTT.victim: %d %s, want 400 FOLLOWER_INPUT", tc.path, refused.Code, refused.Body.String())
+		}
+	}
+	if _, err := f.database.Pool.Exec(t.Context(),
+		`insert into ask_followers (ask_id, session_id) values ($1, 'TT.victim')`, ask); err != nil {
+		t.Fatal(err)
+	}
+	removed := keyedRequest(t, f.handler, http.MethodDelete, "/api/v2/asks/"+ask+"/followers/TT.victim", nil, "alice", "remove-legacy-follow")
+	if removed.Code != http.StatusNoContent {
+		t.Errorf("DELETE of the stored follower: %d %s, want 204", removed.Code, removed.Body.String())
+	}
+	if n := countRows(t, f.database, `select count(*) from ask_followers where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
+		t.Errorf("DELETE left %d invalid followers, want none", n)
+	}
+	f.answer(t, ask, nil, "PostgreSQL.", nil)
+	f.publishOutbox(t)
+	if got := f.destinations(t, "ask.answered", ask); !slices.Contains(got, "notifications.agent.run-holds/example") {
+		t.Errorf("answer destinations %v lack the slash-ID follower's subject", got)
+	}
+}
+
 func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID string) []commentThreadFollower {
 	t.Helper()
 	response := dispatchRequestBearer(t, f.handler, version+"/comments/"+commentID+"/followers")
@@ -265,14 +288,6 @@ func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID stri
 	return decodeBody[commentThreadFollowers](t, response).Followers
 }
 
-// The deployment's shared token, which holds no scope, reads who follows a comment thread on both
-// versions: the session that wrote in it, the session its document credits and nothing else names,
-// and the session that followed it without writing there, in that order, each with the title it
-// stamped and how the thread reaches it. The document is the issue's spec, which credits the
-// editor too on this issue nobody routes or claims, and the editor is listed once, as document,
-// the way that comes first. A reply's id names the same thread as its first comment's. Each
-// session that leaves the thread is gone from the list, until nobody follows it and the list is
-// empty.
 func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -320,11 +335,6 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	}
 }
 
-// The followers read refuses, on both versions, a comment in an ask's thread with 409 ASK_THREAD
-// naming the ask's followers route, and a comment no row holds with 404 COMMENT_NOT_FOUND. Once the
-// comment's project is private and the shared token does not read it, a comment of it, one in an
-// ask's thread among them, answers exactly as one that does not exist, and the project's owner
-// still reads the followers of the thread that is no ask's.
 func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -382,10 +392,6 @@ func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when st
 	}
 }
 
-// A person's comment in any thread of an issue that has no route and no session claimant reaches
-// each session the issue's spec credits (the outbox's addPrimaryDocumentAuthors), so the followers
-// read lists such a session, with how spec and its stored title, on a thread that is on no
-// document at all. Once the session leaves the thread, the list no longer names it.
 func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeaves(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -401,10 +407,6 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 	f.requireThreadFollowers(t, reply, "after "+specSession+" left the thread", []commentThreadFollower{})
 }
 
-// A session claimant hears a person's comment on its issue in the place of the sessions the
-// issue's spec credits (takesPrimaryAuthors), so once a session claims the issue the followers
-// read no longer lists a session the spec alone credits. The issue keeps no route, so the claim
-// alone takes the session off the list.
 func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -429,9 +431,6 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 	f.requireThreadFollowers(t, root, "once "+answersOther+" claims the issue", []commentThreadFollower{})
 }
 
-// A route's holder hears a person's comment on its issue in the place of the sessions the
-// issue's spec credits (takesPrimaryAuthors), so on an issue that has a route and no claimant the
-// followers read lists no session the spec alone credits.
 func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -445,9 +444,6 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	f.requireThreadFollowers(t, root, "once the issue is routed to role:reviewer", []commentThreadFollower{})
 }
 
-// A session that wrote in the thread and that the issue's spec credits too is listed once, as a
-// writer: the thread's own ways come before the spec's, and each session is listed by the first.
-// The session the spec alone credits follows it, as spec.
 func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

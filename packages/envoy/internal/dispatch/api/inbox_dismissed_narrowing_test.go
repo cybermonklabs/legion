@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -21,10 +22,6 @@ const (
 	dismissedNarrowingQuery    = "?kind=reply,agent&state=dismissed"
 )
 
-// The Dismissed view answers full pages until the cursor after the fifth page reads no row.
-// A `limit` is not a query parameter of this state. The two SQL statements that cut the page
-// are explained with the arguments the route sent: their generic plans must read no more rows
-// at 1,000 dismissed threads than at 250.
 func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	t.Parallel()
 	shape := seedDismissedNarrowing(t)
@@ -112,7 +109,7 @@ func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	if tied != dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1 || agents == 0 || agents == tied {
 		t.Fatalf("tied %d threads, %d of them Agent roots, want %d of both kinds", tied, agents, dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	return shape
@@ -147,7 +144,7 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	if tag.RowsAffected() != int64(count) {
 		t.Fatalf("put back %d threads, want %d", tag.RowsAffected(), count)
 	}
-	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, shape.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze after the put-back: %v", err)
 	}
 }

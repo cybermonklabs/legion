@@ -19,17 +19,6 @@ const crossProjectRaceRounds = 8
 
 type dependencyEdge struct{ issue, target string }
 
-// TestBlockedByCrossesAProjectAndStillRefusesACycle: a `blocked_by` target may be an issue of
-// another project, so an issue that waits on work tracked elsewhere can record that wait
-// (INFRA-3036). Every refusal that stood before stands across projects too — a ring, a child
-// waiting on its parent, a parent waiting on its descendant and an issue waiting on itself —
-// and concurrent writers that would close a ring between projects meet on the deployment-wide
-// dependency lock every dependency write takes exclusively, so each ends with the write applied
-// or with the cycle refusal, never with a deadlock and never with the ring committed — the pair
-// whose every target is its own project's included, which shares no project lock with the other
-// and has nothing but that one lock to order it. A caller whose credential names one project
-// links a target of another project as a caller whose credential names none does (INFRA-4799),
-// and a link to an issue that does not exist is refused it as it is refused every caller.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -363,12 +352,6 @@ type foreignChildOpenAnswer struct {
 	} `json:"issues"`
 }
 
-// TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject: a status write of retro or done that
-// carries refuse_open_foreign_children, which the Legion daemon's sign_off and close_root send, is
-// refused while a child of another project is open. Open is what the daemon's record.ChildOpen
-// says of a child it does not record, which a child of another project always is: any status but
-// done and icebox. A write without the field, a person's, and a write over an open child of the
-// issue's own project, which the parent's own daemon judges, are taken as before.
 func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -460,8 +443,6 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	})
 }
 
-// TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus: refuse_open_foreign_children asks for the
-// check of an acceptance write, so it is refused beside any other status or none.
 func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -477,9 +458,6 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 	}
 }
 
-// TestAnAcceptanceWriteTakesTheDependencyLock: the acceptance check and its write run under the
-// deployment dependency lock that every parent write takes, so no child is filed between the two.
-// A status write without the field takes no dependency lock, as before.
 // If this test fails because it is brittle, delete it.
 func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	t.Parallel()
@@ -545,11 +523,6 @@ func patchIssueParent(t *testing.T, handler http.Handler, key, parent string) *h
 	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent}, "alice")
 }
 
-// TestParentCrossesAProjectAndStillRefusesACycle: an issue's parent may be an issue of another
-// project, on create and on PATCH, so a root that delivers part of another project's issue can
-// stand under it. The parent lists the child and hears child.added as it does for a child of its
-// own project, and every refusal that stood inside one project stands across two: a ring of
-// parent links, and a chain past the depth cap, whichever projects its links alternate between.
 func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -625,12 +598,6 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 }
 
-// TestRacingReparentsAcrossProjectsCommitNoRing: two writes that would close a ring of parents
-// through two projects, an ALPHA issue moved under a BETA issue and that BETA issue moved under
-// the ALPHA one, sent at once. Both take the deployment-wide dependency lock, and each locks the
-// other's project for its parent, so they run one after the other: each round ends with exactly
-// one taken and the other refused as a cycle, never with both committed, never with a deadlock.
-// The race is replayed crossProjectRaceRounds times, each round on the pair cleared of parents.
 func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -681,12 +648,6 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject: a credential that names
-// one project names a parent or a blocked_by target of another project as a credential that names
-// no project does (INFRA-4799). For each field, a create that names it is made, an unforced near
-// copy that names it reaches the near-copy gate, which refuses the copy and records the refusal, a
-// PATCH that sets it is taken, and a close that also sets it settles the issue's documents first
-// and closes the issue.
 func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"parent", "blocked_by"} {
@@ -785,12 +746,6 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 	}
 }
 
-// TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck: a credential that names one
-// project records a result on a check of another project's issue, and retracts it, as a
-// credential that names no project does (INFRA-4799). The results routes reach such a check
-// through a parent of another project (resolveCheck reads the Verification documents of the
-// issue and every issue above it, across projects), and a result and its retraction land on the
-// check's issue; a result recorded on that issue itself reaches it through its address.
 func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -851,12 +806,6 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	record("a scoped result recorded on another project's issue itself", approved)
 }
 
-// TestInheritedValuesStopAtTheProjectEdge: an issue inherits its repository, its components, its
-// architecture owner and the legion label only from ancestors of its own project, because one
-// project's deployment acts on each. A parent of another project passes on none of them, and
-// neither does a chain that leaves the project and comes back into it: BETA's issue under
-// ALPHA's issue under BETA's issue is a root of its own for every one of the four. A child and a
-// grandchild of the issue's own project still inherit each, which is the control.
 func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

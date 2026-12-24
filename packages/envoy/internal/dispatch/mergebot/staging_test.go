@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,18 +48,23 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	t         *testing.T
-	mu        sync.Mutex
-	builder   *stagingBuilder
-	jobs      map[int64][]mergebot.RunJob
-	failures  map[int64]mergebot.RunFailures
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns    bool                  // the run listing shows no run
-	keepHeads bool
-	onJobs    func(int64)
-	pull      map[int]mergebot.PullRequestState
-	pullErr   error
-	pullErrs  map[int]error // a failed read of one pull request, beside pullErr's of every one
+	mu              sync.Mutex
+	builder         *stagingBuilder
+	jobs            map[int64][]mergebot.RunJob
+	failures        map[int64]mergebot.RunFailures
+	runs            []mergebot.StagingRun
+	noRuns          bool
+	keepHeads       bool
+	onJobs          func(int64)
+	pull            map[int]mergebot.PullRequestState
+	pullErr         error
+	pullErrs        map[int]error
+	baseRuns        map[int64]mergebot.GroupRun
+	mainBaseSHA     string
+	mainRuns        []mergebot.StagingRun
+	mainInputs      map[int64]json.RawMessage
+	attemptFailures map[int]map[int64]mergebot.RunFailures
+	t               *testing.T
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, repo string, run int64) (out []mergebot.RunJob, err error) {
@@ -85,8 +91,6 @@ func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	return jobs
 }
 
-// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
-// failed, cancelled when any was cancelled and none failed, else successful.
 func (g *stagingReads) runState(run int64) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -113,6 +117,14 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // GitHub ends it from its jobs.
 func (g *stagingReads) EventRuns(_ context.Context, repo, sha, event string) (out []mergebot.StagingRun, err error) {
 	defer func() { g.recordCall("EventRuns", []any{repo, sha, event}, out, err) }()
+	if event == "workflow_dispatch" {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if sha != g.mainBaseSHA {
+			return nil, nil
+		}
+		return slices.Clone(g.mainRuns), nil
+	}
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -154,13 +166,49 @@ func (g *stagingReads) EventRuns(_ context.Context, repo, sha, event string) (ou
 }
 func (g *stagingReads) FailedTargets(_ context.Context, repo string, run mergebot.GroupRun) (out mergebot.RunFailures, err error) {
 	defer func() { g.recordCall("FailedTargets", []any{repo, run}, out, err) }()
-	if run.Attempt != 1 {
-		return mergebot.RunFailures{}, errors.New("read another attempt")
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if run.Attempt != 1 {
+		if failures, ok := g.attemptFailures[run.Attempt][run.ID]; ok {
+			return failures, nil
+		}
+		return mergebot.RunFailures{}, errors.New("read another attempt")
+	}
 	return g.failures[run.ID], nil
 }
+func (g *stagingReads) RunState(_ context.Context, _, _ string, run int64) (mergebot.GroupRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, ok := g.baseRuns[run]
+	if !ok {
+		return mergebot.GroupRun{}, fmt.Errorf("no base run %d", run)
+	}
+	return state, nil
+}
+
+func (g *stagingReads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, "workflow_dispatch")
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	for _, run := range runs {
+		if run.Branch == "main" {
+			out = append(out, run.GroupRun)
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) MainRunInputs(_ context.Context, _, sha string, run int64) (json.RawMessage, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if sha != g.mainBaseSHA {
+		return nil, fmt.Errorf("read event fields at another base %s", sha)
+	}
+	return g.mainInputs[run], nil
+}
+
 func (g *stagingReads) Changes(_ context.Context, repo string, n int, head string) (out mergebot.MemberChange, err error) {
 	defer func() { g.recordCall("Changes", []any{repo, n, head}, out, err) }()
 	p := fmt.Sprintf("other/%d.go", n)
@@ -185,14 +233,14 @@ func (g *stagingReads) recordCall(call string, arguments, answer any, err error)
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	sent          []conflicts.StageRequest
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
-	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	memberCommits bool
+	runs          *stagingPushRuns
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -296,8 +344,6 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
 			continue
 		}
-		// A newly declared ready group needs its full window facts too. Existing
-		// facts remain caller-controlled for lapse and unreadable-fact cases.
 		pr := readyPull(m.Number, 1)
 		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
 		pr.Approvals[0].Commit = m.Head
@@ -318,8 +364,6 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
-	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
-	// start a staging only from a group of their own mode.
 	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -538,9 +582,6 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-// refusingStagingChanges answers each read of a member's changed files made before the staging's
-// push, the reads that decide the access its writes take, and refuses every read after it, which
-// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
@@ -561,7 +602,6 @@ func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int
 func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
-	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
 	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
 {"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}

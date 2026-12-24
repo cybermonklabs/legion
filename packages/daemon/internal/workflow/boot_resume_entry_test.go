@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A claim the daemon suspended by rule that stands behind the entry its run names is started by
-// the boot on the work of that entry, as the ready of such a claim is
-// (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask): the phase's resume
-// task says to carry the existing phase work on, and the work of an entry this claim was never
-// given is work it does not have. Sent the resume, the worker spends its first turn after the boot
-// on the wrong prompt, and the completion it answers with is refused as behind that entry, so the
-// entry's own task reaches it only on the next admission pass or entry sweep. A claim level with
-// its run is resumed with that entry as the start row's fence; the delivery itself carries no entry.
 func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,

@@ -10,15 +10,8 @@ import (
 	"time"
 )
 
-// The rule tests of WB-81, WB-85 and WB-86, B''' d00d0711's entries. No census has recorded them
-// yet: each case is built from the values d00d0711 writes, as the entry states them.
-
-// wtobV3TestWB81 holds B's added_at and requested_by to what the window's write predicts: a
-// comment's create, an edit that adds a mention, and a Retry that opens an attempt or takes a
-// pending one; each near miss fails by name.
 func wtobV3TestWB81(t *testing.T) {
 	const comment, target = "0195d1a0-3242-7000-8000-0000000000c1", "session:sess-b"
-	// A timestamptz as a row image holds it, a second and a bit into its side's window.
 	at := func(start time.Time) string {
 		return start.Add(1234567 * time.Microsecond).Format("2006-01-02T15:04:05.999999-07:00")
 	}
@@ -126,8 +119,6 @@ func wtobV3TestWB81(t *testing.T) {
 	}
 }
 
-// wtobV3GitHubRate is one github_rate message as B's pass sends it: its stream place, its scope and
-// account, its seq and read_at, and the process that sent it.
 type wtobV3GitHubRate struct {
 	place                int64
 	kind, scope, account string
@@ -139,16 +130,11 @@ type wtobV3GitHubRate struct {
 	started              time.Time
 	source               string
 	deployment           string
-	// subject, id and dedupe are the message's own where set, else what its scope and payload make.
-	subject, id, dedupe string
+	subject, id, dedupe  string
 }
 
-// wtobV3GitHubRateStart is when the process of wtobV3GitHubRate's messages started.
 var wtobV3GitHubRateStart = time.Date(2026, 12, 17, 11, 58, 30, 123456789, time.UTC)
 
-// note is m as a window captures it, its envelope and payload written as
-// githubrateevents.Envelope writes them (packages/envoy/githubrateevents/githubrateevents.go:579-611
-// at d00d0711).
 func (m wtobV3GitHubRate) note(t *testing.T) map[string]any {
 	t.Helper()
 	host, deployment := m.host, m.deployment
@@ -201,8 +187,6 @@ func (m wtobV3GitHubRate) note(t *testing.T) map[string]any {
 	return wtobFxNote(m.place, subject, envelope, wtobFxHeaders("Nats-Msg-Id", sourceID, "Nats-Expected-Stream", "ENVOY_NOTIFICATIONS"))
 }
 
-// wtobV3GitHubRateDelta is a window of win whose stream head stood at 8 before it, holding the
-// notes of messages after it and naming pids as its stack's Dispatch processes.
 func wtobV3GitHubRateDelta(t *testing.T, win identifierTimeWindow, pids []int, messages ...wtobV3GitHubRate) *identifierRequestEffectDelta {
 	t.Helper()
 	notes := make([]map[string]any, len(messages))
@@ -215,10 +199,6 @@ func wtobV3GitHubRateDelta(t *testing.T, win identifierTimeWindow, pids []int, m
 	return d
 }
 
-// wtobV3TestWB85 holds B's github_rate messages in a W-to-B window to WB-85: a minute's message for
-// each scope beside one its pass held from the minute before, a stop's leaving message, and a
-// restart's two processes each with its own sequences pass, taken out of B's notifications and its
-// stream head; each near miss fails by name.
 func wtobV3TestWB85(t *testing.T) {
 	const pid, relaunched = 4321, 4400
 	minute := wtobFxRWin.Start.Truncate(time.Minute)
@@ -289,10 +269,6 @@ func wtobV3TestWB85(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB85BToH holds the comparator's own B-to-H take-out of github_rate messages: each side's
-// messages, held to WB-85 against its own processes, leave its own side and never pair across, so
-// two sides whose minutes and stops fall apart compare equal; a message held to the other side's
-// process, or a side that names no process, fails by name.
 func wtobV3TestWB85BToH(t *testing.T) {
 	const bPID, hPID = 4321, 4500
 	at := func(win identifierTimeWindow) time.Time { return win.Start.Truncate(time.Minute) }
@@ -331,7 +307,6 @@ func wtobV3TestWB85BToH(t *testing.T) {
 	wtobFxExpect(t, "the same messages compared as one stack's", false, wtobFxEffects(compareSameStack, apart))
 }
 
-// wtobV3BindingSources is the source of each of res's bindings at path.
 func wtobV3BindingSources(res identifierComparisonResult, path string) []string {
 	var out []string
 	for _, b := range res.Bindings {
@@ -342,9 +317,6 @@ func wtobV3BindingSources(res identifierComparisonResult, path string) []string 
 	return out
 }
 
-// wtobV3TestWB86 holds B's three github_rate publication counts on a W-to-B metrics scrape: taken
-// out where W's scrape has none of the family, each present with its one result label and a whole
-// number of 0 or more; each near miss fails by name.
 func wtobV3TestWB86(t *testing.T) {
 	series := func(result string) string { return wtobWB86Family + `{result="` + result + `"}` }
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

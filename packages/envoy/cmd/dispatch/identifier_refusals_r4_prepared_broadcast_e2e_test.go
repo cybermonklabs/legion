@@ -39,8 +39,6 @@ func r4PreparedRegister(t *testing.T, s *r4PreparedStack, sessionID string, fiel
 	return registered
 }
 
-// r4PreparedTryRegister registers sessionID with the stack's native listener and answers what the
-// listener answered, which a case that seeds a value the listener may refuse records.
 func r4PreparedTryRegister(t *testing.T, s *r4PreparedStack, sessionID string, fields map[string]any) httpAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(r4PreparedRegisterBody(sessionID, fields))
@@ -51,7 +49,6 @@ func r4PreparedTryRegister(t *testing.T, s *r4PreparedStack, sessionID string, f
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, string(encoded))
 }
 
-// r4PreparedRegisterBody is the body r4PreparedTryRegister sends for sessionID, with fields.
 func r4PreparedRegisterBody(sessionID string, fields map[string]any) map[string]any {
 	body := map[string]any{
 		"session_id": sessionID, "dir": "/work/r4", "host": "r4-machine", "title": "R4 session",
@@ -62,8 +59,6 @@ func r4PreparedRegisterBody(sessionID string, fields map[string]any) map[string]
 	return body
 }
 
-// r4PreparedKeepSent keeps sent, the request obs's answer name answered, on that answer, so that
-// the compatibility list sees its route (r4ListenerSubscribeSent).
 func r4PreparedKeepSent(obs *r4Observation, name string, sent *identifierSentRequest) {
 	answer := obs.Answers[name]
 	answer.Sent = sent
@@ -85,8 +80,6 @@ func r4PreparedJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-// r4PreparedAwaitBroadcastSettled waits until every message of broadcastID has an attempt that
-// settled with an envelope or an error, so a later read of its attempts reads them as they stay.
 func r4PreparedAwaitBroadcastSettled(t *testing.T, s *r4PreparedStack, what, broadcastID string) {
 	t.Helper()
 	r4PreparedPoll(t, what+" first sends settled", r4PreparedWait, func() (string, bool) {
@@ -110,8 +103,6 @@ func r4PreparedKeySnapshot(t *testing.T, s *r4PreparedStack, key string) string 
 	return row
 }
 
-// r4PreparedExcludedTitle is the one exclusion's title an answer or recovery point holds, "" when
-// it holds none.
 func r4PreparedExcludedTitle(body []byte) (string, bool) {
 	var read struct {
 		Excluded []struct {
@@ -129,8 +120,6 @@ func r4PreparedFirstExcludedTitle(body []byte) string {
 	return title
 }
 
-// r4PreparedSendBroadcast sends one keyed broadcast and adds its answer, with the request it sent
-// for it, to obs as name.
 func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, version, body, key, prefer string) httpAnswer {
 	t.Helper()
 	header := http.Header{"Idempotency-Key": {key}}
@@ -147,9 +136,6 @@ func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r
 	return answer
 }
 
-// r4PreparedObserveListenerRecord adds the native listener's own record of sessionID to obs as the
-// answer name, whole (r4PreparedObserveListenerAnswer): its title, which no broadcast or claim may
-// change, among the rest. A read the listener does not answer 200 fails t by name.
 func r4PreparedObserveListenerRecord(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, sessionID string) httpAnswer {
 	t.Helper()
 	stored := r4PreparedListenerRead(t, s, "/v1/registry/"+url.PathEscape(sessionID))
@@ -160,10 +146,6 @@ func r4PreparedObserveListenerRecord(t *testing.T, obs *r4Observation, name stri
 	return stored
 }
 
-// r4PreparedRememberBroadcastWrites records that operation, over window, wrote the created_at of
-// broadcastID's row, of each of its messages and of their attempts, under the names the binder's
-// catalog gives those rows, so a later answer that returns one of them binds it to the write that
-// made it (r4PreparedWrittenBefore).
 func r4PreparedRememberBroadcastWrites(t *testing.T, obs *r4Observation, s *r4PreparedStack, operation, broadcastID string, window identifierTimeWindow) {
 	t.Helper()
 	catalog := r4PreparedArchCatalog(t, s, "broadcasts", "messages", "message_deliveries")
@@ -190,9 +172,6 @@ func r4PreparedRememberBroadcastWrites(t *testing.T, obs *r4Observation, s *r4Pr
 	}
 }
 
-// r4PreparedRouteLines are the lines Dispatch logs on a keyed write route's path, each a stream of
-// its own: the keyed-write layer's (api/request_keys.go) as it renews a lease, stores an answer and
-// its recipients and releases a key, and a handler fault's (api/handler_errors.go).
 var r4PreparedRouteLines = map[string]string{
 	"keyed-lease-renew": "dispatch: renew a keyed request's lease",
 	"keyed-recipients":  "dispatch: store a keyed request's recipients",
@@ -201,16 +180,12 @@ var r4PreparedRouteLines = map[string]string{
 	"handler-fault":     "dispatch: API handler failed",
 }
 
-// r4PreparedBroadcastLines are the lines Dispatch logs on a broadcast's path: the keyed route's
-// (r4PreparedRouteLines) and a recipient's failed delivery (api/broadcasts.go).
 func r4PreparedBroadcastLines() map[string]string {
 	lines := maps.Clone(r4PreparedRouteLines)
 	lines["broadcast-delivery"] = "dispatch: broadcast delivery"
 	return lines
 }
 
-// r4PreparedObserveLines stops s's Dispatch process, so every line it was to write is written,
-// and observes its lines as r4PreparedObserveWrittenLines does.
 func r4PreparedObserveLines(t *testing.T, obs *r4Observation, s *r4PreparedStack, since int, lines map[string]string) {
 	t.Helper()
 	select {
@@ -222,11 +197,6 @@ func r4PreparedObserveLines(t *testing.T, obs *r4Observation, s *r4PreparedStack
 	r4PreparedObserveWrittenLines(obs, s, since, lines)
 }
 
-// r4PreparedObserveWrittenLines adds to obs as each stream of lines every line s's Dispatch
-// process has written after the first since bytes of its output whose msg is that stream's. A
-// stream no line holds is observed empty, so a line on one side alone is a difference. It is for
-// a process that runs on past the case, whose lines on the case's path are written by the time
-// the case's own reads of them have returned.
 func r4PreparedObserveWrittenLines(obs *r4Observation, s *r4PreparedStack, since int, lines map[string]string) {
 	output := s.Process.Output.String()[since:]
 	for stream, msg := range lines {
@@ -242,8 +212,6 @@ func r4PreparedObserveWrittenLines(obs *r4Observation, s *r4PreparedStack, since
 
 var r4PreparedLeaseRewindAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// r4PreparedLeaseRewound declares a rewound key's stored leased_at as the fixed instant the case
-// rewound it to, on both programs.
 func r4PreparedLeaseRewound(cfg *r4ComparisonConfig, table, rowKey string) {
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
@@ -253,9 +221,6 @@ func r4PreparedLeaseRewound(cfg *r4ComparisonConfig, table, rowKey string) {
 	}
 }
 
-// r4PreparedBroadcastVariant is one selected session left out of a broadcast: its id and the
-// listener title the exclusion names. A fallback variant has no title, so its exclusion names the
-// session id instead.
 type r4PreparedBroadcastVariant struct {
 	sessionID string
 	title     string
@@ -300,8 +265,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				if name != "session-id-fallback-guard" {
 					t.Fatalf("%s native registration refused: status=%d", role.Name, registration.status)
 				}
-				// The native listener refuses this session id at registration, so no send can name
-				// it; the refusal is what the programs are compared on.
 				r4PreparedObserveListenerAnswer(t, obs, prefix+"registration", http.MethodPost, r4PreparedListenerOwnOf(t, s), registration, time.Now())
 				r4PreparedKeepSent(obs, prefix+"registration", r4ListenerSubscribeSent(r4PreparedRegisterBody(variant.sessionID, fields)))
 				r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d native registration refused status=%d", role.Name, name, index, registration.status))
@@ -313,8 +276,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				ids = []string{okID, variant.sessionID}
 			}
 			key := fmt.Sprintf("r4p-bc-%s-%d", name, index)
-			// The binder's catalog names a broadcast and its messages by their body, so each
-			// variant sends a body of its own.
 			body := r4PreparedJSON(t, map[string]any{"body": fmt.Sprintf("R4 broadcast fixture %d", index), "delivery": "aside", "session_ids": ids})
 			s.quiesce(t, role.Name+" before broadcast "+prefix)
 			before := captureR4Probes(t, s.Probes)
@@ -336,24 +297,17 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			}
 			switch {
 			case refusal:
-				// The keyed refusal is stored; a repeat of the key answers it from the store.
 				r4PreparedSendBroadcast(t, obs, prefix+"replay", s, version, body, key, "")
 				if variant.title == "" && !strings.Contains(string(answer.body), strings.Trim(r4PreparedJSON(t, variant.sessionID), `"`)) {
 					t.Errorf("%s broadcast-title/%s %s: the empty-title exclusion does not name the exact session id", role.Name, name, prefix)
 				}
 			case name == "new-recovery":
-				// The replay reads every recipient's attempt as it stands, so it waits until each
-				// copy the send owed has settled on this program.
 				broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string)
 				r4PreparedAwaitBroadcastSettled(t, s, role.Name+" broadcast "+prefix, broadcastID)
-				// The replay's window waits for the wakes the create's held copies owe, so they
-				// are awaited here, in a slice the variant's probe span leaves out.
 				left = append(left, r4AwaitHeldWakeSlice(t, s.identifierRoleStack, role.Name+" broadcast "+prefix+" before its replay", before["nats_stream_head"]))
 				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedLeaseRewindAt); err != nil {
 					t.Fatal(err)
 				}
-				// The resume reads the listener for the owed recipients, so a changed title is what
-				// tells a replay of the saved exclusion from one prepared again from a fresh read.
 				r4PreparedRegister(t, s, variant.sessionID, map[string]any{"title": "R4 replacement title", "capabilities": []string{"btw"}, "topics": topics})
 				replay := r4PreparedSendBroadcast(t, obs, prefix+"replay", s, version, body, key, "")
 				if got, ok := r4PreparedExcludedTitle(replay.body); !ok || got != r4PreparedFirstExcludedTitle(answer.body) {
@@ -370,8 +324,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 					t.Errorf("%s broadcast-title/%s %s: the recovery point's exclusion title is not the answer's (%s)", role.Name, name, prefix, r4PreparedShape(got))
 				}
 			}
-			// The settle below waits for every copy the listener holds, which would bring each
-			// copy's wake into the span, so the wakes are awaited first, in a slice it leaves out.
 			left = append(left, r4AwaitHeldWakeSlice(t, s.identifierRoleStack, role.Name+" after broadcast "+prefix, before["nats_stream_head"]))
 			s.quiesce(t, role.Name+" after broadcast "+prefix)
 			for probe, delta := range r4SpanProbes(before, captureR4Probes(t, s.Probes), left...) {
@@ -397,8 +349,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				"answer_sha="+r4PreparedDigest(string(answer.body)))
 		}
 		if name == "session-id-fallback-guard" && raw {
-			// The rehearsal refuses no lone-CR session id before its claim, so the head's answer
-			// and window are held to B's.
 			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
 			r4PreparedSendBroadcast(t, obs, "invalid-id|create", s, version, body, "r4p-bc-invalid-id", "")
 		}
@@ -410,7 +360,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			if ans.status != http.StatusBadRequest || ans.code() != "BROADCAST_INPUT" {
 				t.Errorf("invalid session_ids must be refused before claim: status=%d code=%s", ans.status, ans.code())
 			}
-			// A newly refused lone-CR form stores nothing, request_keys and its recovery rows among it.
 			r4RequireOwnWrites(t, "broadcast-title/invalid-session-id", s.identifierRoleStack,
 				identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, IdempotencyKey: key, Credential: credPersonalPerson}, ans, effects, false)
 			r4NativeAssertNoLeakOnH(t, "broadcast-title/invalid-session-id", ans.body, ans.header,
@@ -458,14 +407,10 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		}
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
 	}
-	// Each replay repeats the key its own build's create wrote: new-recovery's after the test
-	// cleared the stored answer, so the build answers it from the recovery point, and a refusal's
-	// from the kept refusal. Neither answer shows that state, so the list case names it.
 	var wToB, bToH r4ComparisonConfig
 	for index := range variants {
 		answer := fmt.Sprintf("v%d|replay", index)
@@ -485,7 +430,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		prefix := fmt.Sprintf("v%d|", index)
 		row := "idempotency_key=" + fmt.Sprintf("r4p-bc-%s-%d", name, index)
 		if refusal {
-			// The refusal's sentence names the left-out session by its title; only that title changes.
 			slot := func(rule string, location r4Location) r4PermittedTransform {
 				return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF, Slot: variant.title}
 			}
@@ -497,8 +441,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			r4PermitStoredErrors(&bToH, *left, *hObs, prefix+"create", stored.RuleID, r4FixedTransform(stored))
 			continue
 		}
-		// Every copy of the title in the answers and stored rows, but the listener's own record,
-		// which no broadcast changes.
 		for _, permit := range r4PreparedPermitCopies("P11-title", left, variant.title) {
 			if strings.HasSuffix(permit.Location.Answer, "|listener") {
 				continue
@@ -535,11 +477,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	r4PreparedCompareFor(t, h, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedBroadcastPredictions is, by create answer, the write_recipients B names for each
-// variant's broadcast to r4p-bc-ok-<n> and the variant's session. The variant's session advertises
-// btw alone, so the aside broadcast leaves it out and stores one copy, to the ok session: B names
-// that copy's message.created event and its attempt 1, pending as the write opens it
-// (api/broadcasts.go:361-362 at B). The copy's message id is the one obs's own answer gives it.
 func r4PreparedBroadcastPredictions(obs *r4Observation, variants int) (map[string]identifierWToBPrediction, error) {
 	type broadcastCopy struct {
 		SessionID string `json:"session_id"`
@@ -617,7 +554,6 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 				}
 				recoveries[obs], broadcastIDs[obs] = recovery, broadcastID
 			}
-			// replay answers the offset of stack's output its replays' lines follow.
 			replay := func(obs *r4Observation, stack *r4PreparedStack) int {
 				since := len(stack.Process.Output.String())
 				key := keys[obs]
@@ -666,8 +602,6 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 			if err := bToH.IDBinder.BindPair(keys[bObs], keys[hObs], "idempotency key"); err != nil {
 				t.Fatal(err)
 			}
-			// The B and H keys wrote two broadcasts of one body into one database, so each side's
-			// rows are named by the send that wrote them (r4PreparedHistoryBroadcastSources).
 			send := "broadcast-title/" + version + "/" + name + " send"
 			for obs, stack := range map[*r4Observation]*r4PreparedStack{bObs: base, hObs: head} {
 				r4PreparedHistoryBroadcastSources(t, obs, stack, send, "", keys[obs], broadcastIDs[obs], requests[obs], settled[obs])

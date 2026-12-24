@@ -40,13 +40,6 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 	return ""
 }
 
-// A hit whose text holds an angled path, `<org/repo>`, which the substitution turns into a tag,
-// keeps the snippet the first headline gives: the split text's parser reads a tag where the
-// stored text reads none, so the second headline stands for no range of the stored text
-// (pmdoc.PartsHeadline). The message is found by the meaning list alone, as the rows above are.
-//
-// Negative control, seen failing: without the tag check in PartsHeadline, the snippet writes the
-// angled path's bytes over with the view's spaces, `Clone   and read …`.
 func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
@@ -61,15 +54,6 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	}
 }
 
-// A hit whose query word Postgres's parser keeps inside a longer token, a host, a file path or a
-// URL, has that word marked in its snippet: ts_headline marks no part of such a token, so where
-// its headline marks nothing, the snippet is cut again from the same text with each `.`, `:` or
-// `/` between two letters or digits read as a space, and its marks set back into the text as
-// written. Each message is found by the meaning list alone, its window embedded near the query, as a
-// hit found through a part of a joined name is: no keyword list holds a lexeme for the part.
-//
-// Negative control: the release before marks nothing in any of the three snippets, as the
-// headline of the text as written holds no mark.
 func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ shape, word, body, want string }{
@@ -93,18 +77,6 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 	}
 }
 
-// A hit whose headline marks a word keeps that headline, byte for byte, and is not cut a second
-// time: where the text also writes a joined name holding the second query word, that part stays
-// unmarked, since the first headline marked something. A hit whose second headline marks nothing
-// either keeps the first headline, and so does one whose text joins no name: the plain comment is
-// a sanity check of the snippet itself, since its text holds no `.`, `:` or `/` between two
-// letters or digits and the SQL cuts no second headline for it, whatever the gates do.
-//
-// Negative control, seen failing: a second headline cut whatever the first marked, in SQL, marks
-// `slub` in the joined comment's snippet. The Go gate beside it (`strings.Contains(headlineParts,
-// start)`, search.go) has no control: the SQL cuts no second headline for a row whose first marks
-// something, so the gate only saves the work of setting back a second headline that marks
-// nothing, and taking it out changes no answer these rows read.
 func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	t.Parallel()
 	embedder := &snippetWordEmbedder{word: "keeper"}
@@ -127,17 +99,6 @@ func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	}
 }
 
-// The second headline is cut only from a text that holds a lexeme of the query, in any case
-// (searchPartsGateSQL): a hit the meaning list found for words its text does not hold pays no
-// second ts_headline, however many names its text joins, while a joined name that holds the
-// query's word still gets one. The stemmer writes a final `y` after a consonant as `i`, so a stem
-// ending in `i` is tested with that `i` written back as `y` as well, which admits `query`,
-// `policy`, `registry` and their like. A word neither form reaches (`die` of `dying`) leaves its
-// part unmarked, as before the second headline.
-//
-// Negative controls, each seen failing: the gate as the joined name alone
-// (`p.text ~ '[[:alnum:]][.:/][[:alnum:]]'`) admits the unrelated text; the gate without the `y`
-// form refuses the query, policy and registry rows.
 func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

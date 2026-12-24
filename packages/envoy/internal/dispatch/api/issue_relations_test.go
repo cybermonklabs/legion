@@ -375,9 +375,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}
 }
 
-// TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple replaces issue_links rows
-// atomically while a stale needs tuple remains asserted. Reads, lists, blocks, graph edges,
-// backlink counts, retitle answers and the next issue.updated event follow issue_links.
 func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -513,10 +510,6 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 	assertViews("current-patch", []string{targets[1]})
 }
 
-// TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy replays a finished keyed status
-// change from a recovery point a build before needs wrote, whose issues carry blocked_by alone, as
-// the route's replay reads it (replayRecovered): the answer's issue and each changed entry's issue
-// carry needs equal to blocked_by.
 func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing.T) {
 	t.Parallel()
 	earlier := func(key string, blockedBy []string) map[string]any {
@@ -557,9 +550,6 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
 }
 
-// TestIssueBlockedByDecodeKeepsTheStringListDecoderText refuses a malformed blocked_by INVALID_JSON,
-// naming the member, and storing nothing; repeated members take the last, and needs decides
-// beside a malformed duplicate.
 func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 	t.Parallel()
 	type createIssueInput struct {

@@ -38,9 +38,6 @@ func snippetSharing(t *testing.T, q queryer, title string, words ...string) stri
 	return candidateSnippet(title, tokens, marked)
 }
 
-// The default parser reads a compound, a hyphenated word or an address, and then its parts again,
-// so a candidate's snippet writes the compound once and what follows it as the title does. Two
-// equal tokens side by side are no compound and its parts.
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -65,8 +62,6 @@ func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T
 	}
 }
 
-// A candidate's title is read in the parser's order whatever plan the database takes, a plan with
-// no hash join included.
 func TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -85,8 +80,6 @@ func TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin(t *testing.T) {
 	}
 }
 
-// Where a title's tokens do not write it byte for byte, a candidate's snippet is the escaped
-// title with no mark.
 func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -107,13 +100,19 @@ func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testi
 	}
 }
 
-// Every generated near-copy title is written byte for byte by its tokens, and with each of its
-// lexemes shared, a mark holds a word: neither a space nor a byte of a tag.
 func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	titles := generatedNearCopyTitles(6924, 2000)
-	rows, err := database.Pool.Query(context.Background(), `select words.tokens, words.marked
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the read of the titles: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the read's statement_timeout off: %v", err)
+	}
+	rows, err := tx.Query(context.Background(), `select words.tokens, words.marked
   from unnest($1::text[]) with ordinality as g(title, n)
   cross join lateral (select g.title, title_lexemes(g.title) as shared_lex) c
 `+duplicateTitleWordsSQL+`

@@ -105,8 +105,6 @@ func loneCRSideTokens(sent string) []string {
 	return tokens
 }
 
-// loneCRFieldCoverage is read by TestEveryInventoryRefusalHasARow directly from the
-// package-level slices iterated by the seven field tests.
 type loneCRFieldCoverage struct {
 	EntryIDs      []string
 	Row12Branches [][3]string
@@ -237,11 +235,8 @@ type loneCRFieldRig struct {
 	approveToken     string
 	approveOnlyToken string
 	personal         agentTokenResponse
-	// settingsOnly holds settings and not person; broker answers for the Legion daemon tokens
-	// daemonTokenFor binds to one project each: the two credentials that take settingsWriter's own
-	// ?session read.
-	settingsOnly agentTokenResponse
-	broker       *ciphertokentest.StubBroker
+	settingsOnly     agentTokenResponse
+	broker           *ciphertokentest.StubBroker
 
 	stream       *agentstream.Memory
 	live         *liveRegistry
@@ -326,14 +321,11 @@ func (rig *loneCRFieldRig) nextProject(t *testing.T, prefix string) string {
 	return key
 }
 
-// seedBrokerController names the broker token's own session the project's controller, so the
-// controller rule admits that token on a settings write, a scope no broker token holds.
 func (rig *loneCRFieldRig) seedBrokerController(t *testing.T, project string) {
 	t.Helper()
 	rig.seedController(t, project, brokerTestSession)
 }
 
-// seedController names session the project's controller, in place of any it names.
 func (rig *loneCRFieldRig) seedController(t *testing.T, project, session string) {
 	t.Helper()
 	seedExec(t, rig.database, "name "+session+" "+project+"'s controller", `insert into project_controllers
@@ -342,9 +334,6 @@ func (rig *loneCRFieldRig) seedController(t *testing.T, project, session string)
 		project, session)
 }
 
-// daemonTokenFor is a broker-issued Legion daemon token bound to project alone, proving
-// loneCRDaemonSession, which it names the project's controller: a project-bound token's caller
-// project must be the project the controller rule admits it on (projectControllerMatches).
 func (rig *loneCRFieldRig) daemonTokenFor(t *testing.T, project string) string {
 	t.Helper()
 	token := "lone-cr-daemon-token-" + project
@@ -408,10 +397,6 @@ func (rig *loneCRFieldRig) snapshot(t *testing.T) loneCRStateSnapshot {
 	}
 	awaitLoneCRDeliveriesSettled(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
-	// Authentication bookkeeping is written when a request proves its credential, before
-	// route validation decides whether to accept or refuse; exclude it from route effects. A
-	// broker token's session is tied to its person there too (recordSessionToken), the one
-	// writer of session_owners.
 	delete(tables, "dpop_proofs")
 	delete(tables, "session_owners")
 	delete(tables, "event_horizon")
@@ -435,11 +420,6 @@ func (rig *loneCRFieldRig) snapshot(t *testing.T) loneCRStateSnapshot {
 	return loneCRStateSnapshot{tables: tables, probes: probes}
 }
 
-// awaitLoneCRDeliveriesSettled waits, where a delivery intent is pending or an outbox holds the
-// publisher hold, until the relay settles every intent and the outbox publishes what it can: the
-// relay writes an earlier request's delivery, and the outbox the delivered_to tuples of an earlier
-// request's events (outbox/delivered_graph.go), after that request answered, which would otherwise
-// land inside a later request's snapshot window. With neither, nothing writes after an answer.
 func awaitLoneCRDeliveriesSettled(t *testing.T, database *store.Store) {
 	t.Helper()
 	var owed bool
@@ -600,8 +580,6 @@ func requireLoneCRCompatRefusal(t *testing.T, label string, response *httptest.R
 
 func requireLoneCRLogClean(t *testing.T, label, added, sent string) {
 	t.Helper()
-	// The access log's path field is the request's own escaped path (accesslog.go:1312), logged
-	// whatever the answer, so a value sent in the path is checked everywhere but there.
 	var kept []string
 	for _, field := range strings.Fields(added) {
 		if !strings.HasPrefix(field, "path=") {
@@ -641,19 +619,17 @@ type loneCRFieldAttempt struct {
 }
 
 type loneCRFieldCase struct {
-	name           string
-	entryID        string
-	row12          [][3]string
-	fieldTerms     []string
-	code           string
-	status         int
-	keyed          bool
-	ordinaryStatus int
-	forms          []string
-	refuses        []string
-	compat         map[string]loneCRCompatAnswer
-	// compatNoKeyEcho marks a compat refusal that happens outside keyedWrites (e.g. a
-	// v2 body decoder refusal or unkeyed route) or where the handler answers before claim.
+	name            string
+	entryID         string
+	row12           [][3]string
+	fieldTerms      []string
+	code            string
+	status          int
+	keyed           bool
+	ordinaryStatus  int
+	forms           []string
+	refuses         []string
+	compat          map[string]loneCRCompatAnswer
 	compatNoKeyEcho bool
 	base            string
 	spell           func(base, form string) string

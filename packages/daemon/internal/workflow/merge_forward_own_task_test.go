@@ -102,24 +102,6 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 	}
 }
 
-// Tasks a, which merges, and b, which does not, of the issue each have a pull request whose head
-// conflicts with main and whose record holds an ask of the merge forward of that head (ownTaskIssue).
-// Each row acts for b, and asks, holds, names or drops b's ask on b's #45 alone, leaving a's #42 as
-// it was:
-//   - b's step enters testing at its head while the ask of implementing stands (mergeForwardOnEntry):
-//     by main's rule (classify.ConflictDefersForRound, withdrawUnowed) that ask is
-//     withdrawn on b's #45, the record keeping it marked withdrawn, and no worker is held;
-//   - the ready of test-c, b's held worker, holds it again for b's head (holdSentWorker);
-//   - the ready of implementer-2's launch 2, which owes the ask made in testing while b stands at
-//     its tester's step, asks it again for b's head at that launch (askAgain);
-//   - the failure of implementer-2's claim names the merge of b's head as owed to it, and test-c as
-//     held for it (owedAskClause);
-//   - b's tester's fail moves b back into implementing, which drops b's ask alone
-//     (mergeForwardOnEntry).
-//
-// The fault it catches is a reader of the pull request of the task that merges (its control: each
-// of the readers reads a's #42, so each row asks, holds, names, withdraws or drops a's ask of a's
-// head, and a's record changes where a row writes it).
 func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -218,44 +200,61 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 	})
 }
 
-// The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
-// claim the role's phases row now names: the issue's task b stands at its tester's step, whose
-// agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
-// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
-// a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The fixture holds b for test-c's failed claim
-// (heldByFailure). The owner's retry starts test-c at the entry b's row names, leaving a's row
-// as the role's row. The merge hold goes to test-c once and names #45.
-//
-// The fault it catches is the worker selected for the issue's role instead of the task's (its
-// control: holdOf calling RoleWorker over the same runs instead of mergeForwardAskedWorker(s,
-// worker, runs): a's tester claim receives b's hold instead of test-c).
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
-	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
-		agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
-	apply := applyFacts(t, pool, engine)
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{
+		{name: "operator retry"},
+		{name: "current tester failed", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			pool := migratedPool(t)
+			ask := ownTaskAsk(phase.Testing)
+			engine := ownTaskIssue(t, pool, phase.Testing, ask)
+			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
+			token := agentClaim(t, key, "test-c")
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+				token, record.RunEntry{Entry: 1}, stepClock, true)
+			apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleTester, failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c").Claim)
-	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
+			if tc.lost {
+				named, err := record.SuperviseClaimNamed("legion", key, claim.RoleTester, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustTake(t, "the loss of b's tester", apply("tester-lost",
+					intake.ClaimFailed{Issue: key, Role: claim.RoleTester, Claim: named, Reason: budgetRanOut, StartRow: 1}))
+			} else {
+				stale := apply("retry-former-tester", intake.RestartPhase{Issue: key, Role: claim.RoleTester, Claim: agentClaim(t, key, "tester-2")})
+				if stale.Refusal == nil || stale.Refusal.Code != "PHASE_NOT_RESTARTED" {
+					t.Fatalf("retry of b's former tester = %+v, want PHASE_NOT_RESTARTED", stale)
+				}
+				if starts, messages := roleStartsOf(t, pool, key, claim.RoleTester), mergeForwardMessages(t, pool); len(starts)+len(messages) != 0 {
+					t.Fatalf("the refused retry queued starts %+v and messages %+v, want neither", starts, messages)
+				}
+				mustTake(t, "the operator's exact retry of b", apply("retry-b",
+					intake.RestartPhase{Issue: key, Role: claim.RoleTester, Claim: token}))
+			}
+			starts := roleStartsOf(t, pool, key, claim.RoleTester)
+			if len(starts) != 1 || starts[0].PlanTask != "b" || starts[0].Entry != 1 || !starts[0].ResendEntry {
+				t.Fatalf("the restart queued %+v, want one resend of b's tester entry 1", starts)
+			}
+			if got, err := starts[0].ClaimOf("legion", key); err != nil || got != token {
+				t.Fatalf("the restart queued work for claim %s (%v), want %s", got, err, token)
+			}
 
-	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
-	if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-		t.Fatalf("after the retry of b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
+			want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
+			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
+				t.Fatalf("after restarting b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
+			}
+			assertMergingTaskAsSeeded(t, pool, ask)
+		})
 	}
 }
 
-// A leave of an issue drops the merge forward of the pull request of each of its tasks: tasks a,
-// which merges, and b, which does not, of LEGION-208 each have a pull request whose record holds an
-// ask of the merge forward of its head that stands, owed in testing, where b stands (ownTaskIssue).
-// The issue moves to the backlog, and the record of neither pull request holds an ask after it.
-//
-// The fault it catches is a clear of the issue's one pull request (its control: clearMergeForward
-// writes the pull request on the issue's own branch alone, a's #42, and b's ask stands).
 func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -286,16 +285,6 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	}
 }
 
-// The ask again of a launch reads the pull request the claim's run names, an ended run's too, and
-// not the one the ranking of its task's branch now prefers. b's #45, which implementer-2's ended
-// run names (ownTaskIssue), stands onto a base of its own and holds the implementer's ask of its
-// head; #46 opens on b's branch onto main, the issue's default branch, which the ranking prefers
-// (record.Store.PullRequestOfTask) and which holds no ask. The ready of implementer-2's launch 2
-// asks #45's head again, as it does with no #46 beside it, and a's #42 stands as seeded.
-//
-// The fault it catches is the task's own pull request ranked among its branch's rows again where
-// the claim's run names one (its control: askAgain choosing b's first row among each task's, #46,
-// which holds no ask, so that nothing is sent).
 func TestTheAskAgainAtALaunchReadsThePullRequestItsEndedRunNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

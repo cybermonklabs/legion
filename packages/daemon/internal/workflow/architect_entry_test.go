@@ -55,19 +55,6 @@ func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.Sup
 	return starts[0]
 }
 
-// A root's architect holds a row of the phases record carrying the entry its work stands at,
-// that entry's task and the moment it was raised (record.PhaseRow.Entry, EntryTask,
-// EntryRaisedAt): the architect runs no step, so its entry stays on its own row
-// (record.ArchitectRow), where a phase worker's is its run's. EnterArchitect is the one way that
-// entry is raised, and it raises the number rather than writing one: a tree whose architect has
-// been handed work before counts from where it stood, which is what tells the work of one entry
-// from the work of the next.
-//
-// Each raise writes the wait a resume's entry answers (record.PhaseRow.EntryAwaiting), so the wait
-// a resume's entry kept goes with that entry: a raise that names none clears it.
-//
-// The row is the architect's own: the entry of a phase worker of the same issue stands where it
-// was, on its run, because the record counts the entries each role has been handed.
 func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -113,11 +100,6 @@ func enterArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 	return entry
 }
 
-// What a root's architect is owed is read off the record exactly as a phase worker's is: the
-// entry its phases row names against the entry its claim was last queued a task of
-// (record.RoleClaim.GivenEntry), with a queued start that already carries the entry counting as
-// that entry's work on its way (OwedEntry). A role the daemon holds no claim row of was given
-// nothing, which is the architect of a tree whose first start has not run.
 func TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -184,16 +166,6 @@ func seedArchitectClaimGiven(t *testing.T, pool *pgxpool.Pool, root record.Issue
 	}
 }
 
-// The resume of a root that waited on a person hands its architect work it was not on, so it
-// raises the architect's entry, writes the resume task as the work of that entry and carries the
-// number on the start it writes (ResumeAwaitedRoot). The start carries the wait it answers and no
-// text, because its task is rendered at its send from the record as it stands then; the row keeps
-// that same wait beside the text rendered at the resume, because the sweep's send of a lost start
-// builds the resume's start again from it once the root's own wait is gone (SendArchitectStart).
-// Both of its callers get it: the promotion of an answered root, which calls it as this case does
-// (internal/admit's record.LineAnswered branch), and the reconcile that finds a person already
-// acted after the hand-back, which tells the live architect where it stands (tellInPlace). A row
-// lost at tellInPlace would lose a person's answer, which is what the record is for.
 func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.T) {
 	t.Parallel()
 	answeredAt := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -276,16 +248,6 @@ func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	return reflect.DeepEqual(g, w)
 }
 
-// A wake brings a released pod back and tells the role why; it hands the architect no phase
-// entry's work, so its start carries no entry (wakeRow) and the architect's row is left where it
-// stood. The two numbers on the claim stand with it, because a delivery that carries no entry
-// moves neither (supervise's TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone),
-// and the wake's queued start carries none either, so it is not read as the work of the entry the
-// row names. So an architect behind its entry is still behind it after the wake, and the pass
-// that converges entries would still send the work that entry names.
-//
-// The resume of a cancelled idle release is the other delivery of this shape (the daemon's
-// releaseResume), which carries no task at all.
 func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

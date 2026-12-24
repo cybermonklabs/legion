@@ -103,22 +103,6 @@ func rolePushDescendantRows() []rolePushNamedRow {
 	}
 }
 
-// A push that names a descendant of @ sends it as the step left it, with a write in @ that no
-// command has snapshotted: where the step has a commit or a word to change, it takes the push's one
-// snapshot first, and the real push then runs with --ignore-working-copy and takes no snapshot of
-// its own, so every commit id the step reads, Y's among them, names the commit the real push sees
-// (rolePushDescendantRows). Over P, the other role's commit with the implementer's trailer, E on P
-// under be and Y on E under by, the implementer's, and Q on main under bq, the other role's with
-// the implementer's trailer, with @ brought back to E by jj edit and a write in E, `-r mine()`
-// sends be and by, and `-b bq --named n=heads(mine())` puts n on Y, which the step gives the push
-// as its id, each commit of E's and Y's with the write. The push exits 0, origin holds the refs the
-// row names and no other beside main, P and Q, where sent, with the implementer's author, the step
-// prints each rewrite and the line of the ids, and no change is divergent; jj alone, on a twin
-// state made the same way, sends the same refs with the write, P and Q as they were. Over E on main
-// and Y on E alone, with nothing to rewrite, `-c <H>`, H the commit of Y that a describe hid, sends
-// Y as the step's one snapshot rebased it, with the write: the step takes that snapshot (a
-// recording jj ahead of the real one sees one command of the step's with no
-// --ignore-working-copy), runs no metaedit, prints the line of H's id, and no change is divergent.
 func TestADescendantOfTheWorkingCopyGoesWithItsWaitingWrite(t *testing.T) {
 	t.Parallel()
 	rolePushRunNamed(t, rolePushDescendantRows())
@@ -139,30 +123,6 @@ func (f *rolePushFixture) opsSince(op string) []string {
 }
 
 // If this test fails because it is brittle, delete it.
-// The step's jj commands run one after another, and the real push starts after the last of them
-// ends (a recording jj ahead of the real one writes when each starts and ends), each push with a
-// write in @ that no command has snapshotted. With a commit to rewrite, @ by the other role in each
-// waiting form, the recording jj sees one command of the step's with no --ignore-working-copy, its
-// snapshot, and none after the step's first metaedit, and the real push runs with
-// --ignore-working-copy as its first word, once, so that the step's snapshot is the push's one
-// snapshot (check); the repository's operation log holds that one snapshot, older than each
-// metaedit of the step; and the remote gets the write in the commit the step printed. What that
-// snapshot prints on standard error reaches the role once, as jj alone's push prints it, though
-// the stand-in that prints it runs at every command that takes a snapshot, a real push without
-// --ignore-working-copy among them; with the role's own --quiet, that snapshot runs with --quiet
-// too, and a line that --quiet silences, as jj's of the descendants of @ it rebased, never reaches
-// the role. A snapshot of an @ outside the push, with an empty author, runs with the push's own
-// --config user.email, which so becomes @'s author's email, as jj alone's push would leave it.
-// With nothing to rewrite, @ by its trailer's role, every command of the step's carries
-// --ignore-working-copy, the real push carries none, as the role wrote none, and the one snapshot
-// is the real push's own. Where the push takes a snapshot of its own, the step compares git's
-// HEAD and branches with jj's, which git left as jj's commands set them, with reads that carry
-// --ignore-working-copy (checkCompared); where it takes none, the step compares nothing. With the
-// role's own --ignore-working-copy, before the subcommand pair or after it, and a commit to
-// rewrite, every command of the step's carries --ignore-working-copy, the real push carries that
-// flag once, as the role wrote it, and the push adds no snapshot: the remote gets @ with the
-// implementer's author and without the write, as jj alone, on a twin state made the same way,
-// sends @ without the write, with its author as it was, and adds no snapshot either.
 func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 	t.Parallel()
 	type row struct {

@@ -21,11 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// identifierLiveSubscriptions is every delivery view the harness subscribed one Dispatch process
-// to, with the first snapshot of each, and the subscriptions whose snapshot has not arrived yet.
-// The hub holds a view only from a Subscribe that names its key until the view's last sub leaves
-// (api/delivery_live_hub.go Subscribe and leaveLocked), and the harness is the only client of the
-// processes it starts, so a key no earlier subscription of the process named has no view there.
 type identifierLiveSubscriptions struct {
 	mu      sync.Mutex
 	named   map[string]bool
@@ -38,9 +33,6 @@ type identifierLivePendingKey struct {
 	sub  string
 }
 
-// identifierLivePending is a subscribe frame the harness wrote: the view, the harness reading just
-// before the write, and, for a view an earlier subscription of the process named, that view's
-// first snapshot.
 type identifierLivePending struct {
 	view     identifierLiveView
 	before   identifierClockReading
@@ -57,12 +49,6 @@ func identifierLiveSubscriptionsOf(process *dispatchProcess) *identifierLiveSubs
 	return subs.(*identifierLiveSubscriptions)
 }
 
-// identifierLiveSubscribe writes a subscribe frame for view on conn, a live socket to s's process,
-// and records how the hub will answer it. A view no earlier subscription of the process named is
-// created by this Subscribe and marked dirty for it (Subscribe's default branch), so the recompute
-// that answers it reads its hub sample after the frame is written: its snapshot is fresh. A view an
-// earlier subscription named can be answered from the clean body that one's computation left
-// (Subscribe's first branch), or by a recompute that may have begun before the frame.
 func identifierLiveSubscribe(t *testing.T, s *identifierRoleStack, conn *gws.Conn, sub string, view map[string]any) {
 	t.Helper()
 	resolved, err := identifierLiveViewOf(view)
@@ -81,10 +67,6 @@ func identifierLiveSubscribe(t *testing.T, s *identifierRoleStack, conn *gws.Con
 	}
 }
 
-// identifierLiveSnapshotOf is the snapshot raw, just read on conn for sub, as a captured frame: a
-// fresh one witnessed by the harness bracket from before its subscribe frame to now, a retained
-// one, which holds the exact mapped bytes of its view's first snapshot, bound to that snapshot's
-// witness, and any other answer of a view an earlier subscription named a gap.
 func identifierLiveSnapshotOf(t *testing.T, s *identifierRoleStack, conn *gws.Conn, sub string, raw []byte) *identifierLiveFrame {
 	t.Helper()
 	after := identifierReadHarnessClock()
@@ -121,8 +103,6 @@ func identifierLiveSnapshotOf(t *testing.T, s *identifierRoleStack, conn *gws.Co
 	return frame
 }
 
-// identifierRequireLiveRevisions checks each revision of frame whose input holds a mapped clock
-// value against the frame's own bytes, for a capture whose comparison keeps the body alone.
 func identifierRequireLiveRevisions(t *testing.T, label string, frame *identifierLiveFrame) {
 	t.Helper()
 	for _, field := range slices.Sorted(maps.Keys(identifierLiveRevisedFields[frame.View.Kind])) {
@@ -132,8 +112,6 @@ func identifierRequireLiveRevisions(t *testing.T, label string, frame *identifie
 	}
 }
 
-// identifierRequireWitnessed checks each mapped clock value of a read whose answer no comparison
-// holds against its own witness.
 func identifierRequireWitnessed(t *testing.T, label string, body []byte, clocks map[string]identifierClockValue) {
 	t.Helper()
 	if err := identifierWitnessedValuesError(body, clocks); err != nil {
@@ -141,14 +119,6 @@ func identifierRequireWitnessed(t *testing.T, label string, body []byte, clocks 
 	}
 }
 
-// identifierPassRecord is what the harness knows of the one reconcile pass a delivery process it
-// launched runs: the harness reading just before the launch, the progress each windowed step had
-// stored then, which nothing writes until the process starts, so it is what the pass reads, the
-// github_rate_limits rows then, and the process. The process's stand-in receipts and its log, both
-// whole once it has exited, give the rest, with the rows the pass left each runs backfill it walks
-// and the rate limits it left (pass). A record of a window (closeWindow) is instead the one pass a
-// running process ran inside that window, its readings taken as the window opened, while the stack
-// still held the reconcile's lease, so no pass of the process wrote between them and the pass.
 type identifierPassRecord struct {
 	role         string
 	started      identifierClockReading
@@ -158,41 +128,25 @@ type identifierPassRecord struct {
 	alignment    *identifierProcessAlignment
 	gh           identifierPassStandIn
 	pool         *pgxpool.Pool
-	// until, set for a record of a window, is the harness reading as that window closed: the
-	// record's pass is the one whose lines reached the harness from started until then, and a pass
-	// the process ran before, as a stack's own loop does before the stack holds its lease, or after,
-	// is none of the record's.
-	until *identifierClockReading
-	// settled is the witness settle read while pool was open, for a stack that closes its pool
-	// before the comparison runs.
-	settled *identifierReconcilePass
-	// logged makes the record's witness and requests logged once, however many comparisons hold
-	// the record.
-	logged sync.Once
+	until        *identifierClockReading
+	settled      *identifierReconcilePass
+	logged       sync.Once
 }
 
-// closeWindow makes the record one of the window it started in, which closes now (until).
 func (r *identifierPassRecord) closeWindow() {
 	end := identifierReadHarnessClock()
 	r.until = &end
 }
 
-// settle reads the record's witness now, once its process has exited, so a later pass() answers
-// it after the stack's pool has closed.
 func (r *identifierPassRecord) settle() {
 	r.settled = r.pass()
 }
 
-// identifierPassStandIn is a GitHub stand-in that marks each launch of a process that reads it and
-// answers the requests it received from one launch until the next.
 type identifierPassStandIn interface {
 	mark(at identifierClockReading)
 	passRequests(started identifierClockReading) []identifierStandInRequest
 }
 
-// identifierStandInLaunches attributes a GitHub stand-in's requests to the processes that read it,
-// which run one after another: each request's step key (identifierPassStepKey) and receipt, read on
-// the harness clock as its handler began, and the harness reading just before each launch.
 type identifierStandInLaunches struct {
 	launchMu sync.Mutex
 	requests []identifierStandInRequest
@@ -205,15 +159,12 @@ func (l *identifierStandInLaunches) receive(key string, receipt identifierClockR
 	l.requests = append(l.requests, identifierStandInRequest{Key: key, Receipt: receipt})
 }
 
-// mark records the harness reading just before a process that reads the stand-in is launched.
 func (l *identifierStandInLaunches) mark(at identifierClockReading) {
 	l.launchMu.Lock()
 	defer l.launchMu.Unlock()
 	l.marks = append(l.marks, at)
 }
 
-// launchedAt reports whether receipt lies from the launch marked at started until the next launch
-// marked, which is when the process launched at started ran.
 func (l *identifierStandInLaunches) launchedAt(started, receipt identifierClockReading) bool {
 	l.launchMu.Lock()
 	defer l.launchMu.Unlock()
@@ -228,8 +179,6 @@ func (l *identifierStandInLaunches) launchedAt(started, receipt identifierClockR
 	return true
 }
 
-// passRequests is every request the stand-in received from the launch marked at started until the
-// next launch it marked: the requests of the process launched at started.
 func (l *identifierStandInLaunches) passRequests(started identifierClockReading) []identifierStandInRequest {
 	l.launchMu.Lock()
 	requests := slices.Clone(l.requests)
@@ -243,16 +192,6 @@ func (l *identifierStandInLaunches) passRequests(started identifierClockReading)
 	return out
 }
 
-// identifierPassStepKey names a request that a delivery reconcile pass's own steps send after the
-// clock sample (*Reconcile).runOnce takes (delivery/reconcile.go:236 at W, :187 at B and H), and
-// that nothing else sends: the merged search's GraphQL query, whose merged qualifier holds a window
-// from that sample (delivery/github_prs.go mergedPullRequestQuery, reached only from
-// reconcileMergedPullRequests), and a workflow runs listing with a created window and no event,
-// from reconcileWorkflow and backfillWindow (W's fetchWorkflowRunsPage; B's ListWorkflowRuns and
-// H's listWorkflowRuns, each through githubapp's Client.ListWorkflowRuns), named by a digest of its
-// workflow path. Any other request names none, since another consumer can send it before the
-// sample: the App group's start read sends GET /app/installations, and the permission check's
-// installation lookup is a read other callers make too.
 func identifierPassStepKey(r *http.Request, body []byte) string {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql" && bytes.Contains(body, []byte("is:pr is:merged merged:")):
@@ -265,11 +204,6 @@ func identifierPassStepKey(r *http.Request, body []byte) string {
 	return ""
 }
 
-// identifierReconcilePassStart reads, while no process serves s's database, or, for a record of a
-// window (closeWindow), while s holds the reconcile's lease inside that window, each windowed
-// step's stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go
-// backfillRuns read it by step and scope) and the github_rate_limits rows, then the harness clock,
-// and marks the reading on gh, the stand-in the next pass reads.
 func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes identifierPassScopes, gh identifierPassStandIn) *identifierPassRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -310,8 +244,6 @@ func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes i
 	return record
 }
 
-// identifierBackfillRowOf is the runs backfill row readBackfillProgress reads (delivery/store.go):
-// step's under scope with a began_at, nil where there is none.
 func identifierBackfillRowOf(ctx context.Context, pool *pgxpool.Pool, step, scope string) (*identifierBackfillRow, error) {
 	var row identifierBackfillRow
 	err := pool.QueryRow(ctx, `select through, began_at from delivery_reconcile_progress where step = $1 and scope = $2 and began_at is not null`,
@@ -325,8 +257,6 @@ func identifierBackfillRowOf(ctx context.Context, pool *pgxpool.Pool, step, scop
 	return &row, nil
 }
 
-// identifierRateLimitRows is each scope's github_rate_limits.updated_at, the column a held
-// request's text names (githubapp/deliveries.go:185, ratelimit.Store.Wait).
 func identifierRateLimitRows(ctx context.Context, pool *pgxpool.Pool) (map[string]time.Time, error) {
 	rows, err := pool.Query(ctx, `select scope, updated_at from github_rate_limits`)
 	if err != nil {
@@ -345,15 +275,11 @@ func identifierRateLimitRows(ctx context.Context, pool *pgxpool.Pool) (map[strin
 	return out, rows.Err()
 }
 
-// launched names the process s now runs as the record's, and leaves the record to s's stop to
-// settle while s's pool is open.
 func (r *identifierPassRecord) launched(s *identifierRoleStack) {
 	r.process, r.alignment = s.Process, s.ClockAlignment
 	s.passes = append(s.passes, r)
 }
 
-// identifierProcessOutputs holds, by process, the lines of each Dispatch process whose output the
-// harness observes (identifierObserveOutput).
 var identifierProcessOutputs sync.Map
 
 type identifierOutputLines struct {
@@ -361,9 +287,6 @@ type identifierOutputLines struct {
 	lines []identifierPassOutput
 }
 
-// identifierObserveOutput records each line process writes to its output pipe with the harness
-// reading taken inside the pipe's write of that line. A line written before the call holds the
-// reading of the call, which is after the line arrived.
 func identifierObserveOutput(process *dispatchProcess) {
 	received := &identifierOutputLines{}
 	identifierProcessOutputs.Store(process, received)
@@ -375,8 +298,6 @@ func identifierObserveOutput(process *dispatchProcess) {
 	})
 }
 
-// identifierOutputsOf is every line identifierObserveOutput recorded of process, none for a process
-// the harness did not observe.
 func identifierOutputsOf(process *dispatchProcess) []identifierPassOutput {
 	value, ok := identifierProcessOutputs.Load(process)
 	if !ok {
@@ -388,14 +309,6 @@ func identifierOutputsOf(process *dispatchProcess) []identifierPassOutput {
 	return slices.Clone(received.lines)
 }
 
-// pass is the record's witness. The process must have exited, so its log is whole, and have run
-// exactly one leased reconcile pass (duty.Exclusive logs each pass that ran or that a shutdown cut
-// short), or, for a record of a window, exactly one inside that window (passesRanError): the launch,
-// or the window's opening, bounds that pass's sample below, and above it the first request the
-// stand-in received from the record's start until the next mark that the pass's own steps send
-// after the sample (identifierPassStepKey), the merged search or a listing of one of its steps'
-// workflows, or the harness's receipt of the pass's first step failure line where that came first
-// (identifierOnePassOf, identifierObserveOutput).
 func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	gap := func(format string, args ...any) *identifierReconcilePass {
 		return &identifierReconcilePass{Gap: r.role + " " + fmt.Sprintf(format, args...)}
@@ -444,9 +357,6 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	return pass
 }
 
-// passesRanError is why the record holds other than exactly one reconcile pass, nil where it holds
-// one: among the pass lines of its process's whole log, or, for a record of a window, among those
-// that reached the harness inside the window (outputs).
 func (r *identifierPassRecord) passesRanError() error {
 	if r.until == nil {
 		ran := len(r.process.logLines("dispatch duty: leased pass ran", "lease=delivery-reconcile")) +
@@ -469,8 +379,6 @@ func (r *identifierPassRecord) passesRanError() error {
 	return nil
 }
 
-// outputs is every line of the record's process the harness received (identifierOutputsOf), or,
-// for a record of a window, those it received from the record's start until the window closed.
 func (r *identifierPassRecord) outputs() []identifierPassOutput {
 	outputs := identifierOutputsOf(r.process)
 	if r.until == nil {
@@ -481,8 +389,6 @@ func (r *identifierPassRecord) outputs() []identifierPassOutput {
 	})
 }
 
-// bound gives pass the bounds of its sample from requests, those the stand-in received from the
-// record's start until the next mark, and from the process's output (identifierOnePassOf, outputs).
 func (r *identifierPassRecord) bound(pass *identifierReconcilePass, requests []identifierStandInRequest) {
 	one := identifierOnePassOf(r.started, identifierStepRequests(pass.Steps, requests), r.outputs())
 	pass.Lower, pass.Upper, pass.LowerSource, pass.UpperSource, pass.Gap = one.Lower, one.Upper, one.LowerSource, one.UpperSource, one.Gap
@@ -491,9 +397,6 @@ func (r *identifierPassRecord) bound(pass *identifierReconcilePass, requests []i
 	}
 }
 
-// witnessWith is the record's witness had the stand-in received requests from the record's launch
-// until the next launch in place of the requests it did: bound as pass() bounds it, over the rows
-// and the process its witness read. A witness with a gap stays as it is.
 func (r *identifierPassRecord) witnessWith(requests []identifierStandInRequest) *identifierReconcilePass {
 	witness := *r.pass()
 	if witness.Gap == "" {
@@ -502,9 +405,6 @@ func (r *identifierPassRecord) witnessWith(requests []identifierStandInRequest) 
 	return &witness
 }
 
-// log writes the record's witness, with the product source of each window its steps walk, and
-// each request the stand-in received from the record's launch until the next launch, which
-// attributes the request to the record's pass (identifierPassRequestLines), once for each record.
 func (r *identifierPassRecord) log(t *testing.T) {
 	t.Helper()
 	r.logged.Do(func() {
@@ -525,11 +425,6 @@ func (r *identifierPassRecord) log(t *testing.T) {
 	})
 }
 
-// identifierDerivedFacts is what one observation captured that the comparison derives bindings
-// from: each live frame a table row holds, by the row column's path, the reconcile pass whose
-// diagnostics each part of the observation holds, by the prefix of its answers', tables' and logs'
-// names, and, by a window's answer name, the reconcile pass the case names as the one that ran
-// inside it and the earlier ones whose writes it found.
 type identifierDerivedFacts struct {
 	mu      sync.Mutex
 	frames  map[string]*identifierLiveFrame
@@ -559,10 +454,6 @@ func identifierDerivedOf(t *testing.T, obs *r4Observation) *identifierDerivedFac
 	return facts.(*identifierDerivedFacts)
 }
 
-// identifierObserveLiveFrame records that obs's table column at location holds frame, and checks
-// each mapped clock value of frame against its witness now, as every other live capture does
-// (identifierLiveFrame.clocks): a run that compares nothing binds none of them, and a retained
-// snapshot whose original computation was not witnessed, or a recomputed one, must fail there too.
 func identifierObserveLiveFrame(t *testing.T, obs *r4Observation, location string, frame *identifierLiveFrame) {
 	t.Helper()
 	label := obs.Role + " " + location
@@ -577,8 +468,6 @@ func identifierObserveLiveFrame(t *testing.T, obs *r4Observation, location strin
 	facts.frames[location] = frame
 }
 
-// identifierObservePass records that the diagnostics obs holds under names beginning with prefix
-// were written by record's pass.
 func identifierObservePass(t *testing.T, obs *r4Observation, prefix string, record *identifierPassRecord) {
 	facts := identifierDerivedOf(t, obs)
 	facts.mu.Lock()
@@ -586,14 +475,6 @@ func identifierObservePass(t *testing.T, obs *r4Observation, prefix string, reco
 	facts.passes[prefix] = record
 }
 
-// identifierObservePassWindow records that record's pass is the one that ran inside the window obs
-// holds as answer (r4ObserveWindow), whose calls and rows' images after it then bind the times they
-// print through it, and, by table name, the earlier pass whose writes its rows' images before it
-// hold, "" naming it for every table priors names no pass for; those images' times bind through
-// that pass (identifierComparisonConfig.EffectPasses, EffectPriorPasses). A table's own entry is
-// there for a pass whose write of that table was refused, so its rows hold an earlier pass's. A
-// window the case names no pass for binds none: a prefix that names a pass's diagnostics
-// (identifierObservePass) can cover a window another pass ran in.
 func identifierObservePassWindow(t *testing.T, obs *r4Observation, answer string, record *identifierPassRecord, priors map[string]*identifierPassRecord) {
 	facts := identifierDerivedOf(t, obs)
 	facts.mu.Lock()
@@ -601,8 +482,6 @@ func identifierObservePassWindow(t *testing.T, obs *r4Observation, answer string
 	facts.windows[answer] = identifierWindowPassRecords{record, priors}
 }
 
-// windowPasses is the pass the case named as the one that ran inside answer's window, nil where it
-// named none, and by table the passes whose writes the window found (identifierObservePassWindow).
 func (f *identifierDerivedFacts) windowPasses(answer string, resolved map[*identifierPassRecord]*identifierReconcilePass) (*identifierReconcilePass, map[string]*identifierReconcilePass) {
 	f.mu.Lock()
 	records := f.windows[answer]
@@ -626,7 +505,6 @@ func (f *identifierDerivedFacts) windowPasses(answer string, resolved map[*ident
 	return witness(records.pass), priors
 }
 
-// passFor is the pass of the longest recorded prefix of name, nil where none is.
 func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPassRecord]*identifierReconcilePass) *identifierReconcilePass {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -646,13 +524,6 @@ func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPa
 	return resolved[record]
 }
 
-// identifierDerivedConfig adds to cfg, the comparison of left with right, a binding of each value
-// the two sides derive from a witnessed generating operation: the mapped clock values and revisions
-// of every live frame a table row holds, through each side's frame and witness, and every
-// diagnostic or request target that prints a reconcile or created window, through the pass that
-// wrote it on each side, found by its answer's, table row's or log stream's name. A window the
-// case names a pass for on either side (identifierObservePassWindow) takes the two sides' named
-// passes (identifierComparisonConfig.EffectPasses), through which its rows and calls bind theirs.
 func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right *r4Observation) {
 	t.Helper()
 	lf, rf := identifierDerivedOf(t, left), identifierDerivedOf(t, right)
@@ -789,9 +660,6 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 	}
 }
 
-// r4PreparedCompareWitnessed is r4PreparedCompare with the values each comparison derives from a
-// witnessed generating operation bound on both sides (identifierDerivedConfig). With no B, the
-// head's comparison is W's (r4PreparedCompare), so W's and the head's are bound.
 func r4PreparedCompareWitnessed(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	switch {
@@ -810,9 +678,6 @@ func r4PreparedCompareWitnessed(t *testing.T, caseID string, w, wBase, b, h *r4O
 	r4PreparedCompare(t, caseID, w, wBase, b, h, wToB, bToH)
 }
 
-// r4NativeAssertCompareTripleWitnessed is r4NativeAssertCompareTriple with the values each
-// comparison derives from a witnessed generating operation bound on both sides
-// (identifierDerivedConfig). With no B, W's and the head's are bound.
 func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	switch {
@@ -827,11 +692,6 @@ func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w, b *r4O
 	r4NativeAssertCompareTriple(t, caseID, w, b, h, wToB, bToH)
 }
 
-// identifierWrongPassControls checks a case's pass witnesses as r4NativeWorkflowViewControls checks
-// a view: left and right, a window text each side's pass wrote, must bind through the passes lp and
-// rp witnessed (identifierFragmentBound), and must be refused once the earliest request a step of
-// lp's pass sent is attributed to the wrong pass: reattributed to rp's, whose process launched
-// after lp's sent it, or moved before lp's launch, out of its own pass's [L, U].
 func identifierWrongPassControls(t *testing.T, caseID, left, right string, lp, rp *identifierPassRecord) {
 	t.Helper()
 	if _, source, err := identifierFragmentBound(left, right, lp.pass(), rp.pass()); err != nil || source == "" {
@@ -882,9 +742,6 @@ func TestIdentifierDerivedConfigBindsOnlyTheNamedWindowsPass(t *testing.T) {
 	}
 	left, right := observe("named-window-control-B"), observe("named-window-control-H")
 	for _, obs := range []*r4Observation{left, right} {
-		// The prior pass's prefix covers every name, as a case that names its diagnostics by no
-		// prefix records it; the failing pass, which ran in a window of its own, is named for that
-		// window alone, and the prior pass as the one whose writes that window found.
 		prior, failing := &identifierPassRecord{role: obs.Role + " prior"}, &identifierPassRecord{role: obs.Role + " failing"}
 		identifierObservePass(t, obs, "", prior)
 		identifierObservePassWindow(t, obs, "window:prior pass", prior, nil)
@@ -892,7 +749,6 @@ func TestIdentifierDerivedConfigBindsOnlyTheNamedWindowsPass(t *testing.T) {
 	}
 	var cfg r4ComparisonConfig
 	identifierDerivedConfig(t, &cfg, left, right)
-	// An unlaunched record's witness is a gap that names its record's role.
 	took := func(passes [2]*identifierReconcilePass, pass string) bool {
 		return passes[0] != nil && passes[1] != nil && strings.HasPrefix(passes[0].Gap, "named-window-control-B "+pass+" ") &&
 			strings.HasPrefix(passes[1].Gap, "named-window-control-H "+pass+" ")
@@ -932,9 +788,6 @@ func TestIdentifierWindowPassRecordHoldsOnlyItsWindowsPass(t *testing.T) {
 	ran := func(offset time.Duration) identifierPassOutput {
 		return output(offset, `level=INFO msg="dispatch duty: leased pass ran" lease=delivery-reconcile`)
 	}
-	// The stack's own loop ran passes as its process booted, before the stack held the reconcile's
-	// lease, one of them failing a step; the record starts at 10 s as its window opens, and the
-	// window closes at 20 s.
 	boot := []identifierPassOutput{ran(time.Second), output(1500*time.Millisecond, `level=ERROR msg="dispatch delivery: close pull requests" error="boot"`), ran(2 * time.Second)}
 	start, end := at(10*time.Second), at(20*time.Second)
 	record := func(outputs []identifierPassOutput) *identifierPassRecord {

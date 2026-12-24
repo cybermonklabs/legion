@@ -22,15 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The controller's todo reaches a labelled child whose next change runs in implementing, through
-// the workflow and then admission, as the daemon applies a Dispatch event. Under a live tree the
-// workflow keeps that change: the child keeps its generation, its change markers and its tree,
-// takes the observation and is set back to in_progress, and admission stops at the sequence fence
-// the kept observation wrote. Under a tree whose root closed and lingers, the workflow writes
-// nothing, so admission's orphan door still takes the child as a root of its own
-// (readmitOrphan), as before: it carries its run's phase and takes the slot the closed root
-// released. A kept observation there would have stopped admission as outdated and stranded the
-// child in a tree that runs nothing.
 func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

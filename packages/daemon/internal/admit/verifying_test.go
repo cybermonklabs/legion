@@ -21,11 +21,6 @@ func seedVerifyingRoot(t *testing.T, pool *pgxpool.Pool, key, rank string) recor
 	return issue
 }
 
-// A root whose close waits in verifying, and one whose next change runs, are each left in the
-// workflow by the release of a root nothing would ever start: the wait and the change are the
-// daemon's own work, and a release would take the issue out of the workflow where its own
-// checks are what close it. The control is the root beside them that has stopped, which the
-// release takes as it always did.
 func TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -63,9 +58,6 @@ func closeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// An issue that waits in verifying holds none of the cap's slots, so the project's one slot is
-// free for the next root: the waiting root keeps no row, and a second labelled root is admitted
-// while the first still waits for its checks. The test reads the slot rows.
 func TestAnIssueInVerifyingHoldsNoAdmissionSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

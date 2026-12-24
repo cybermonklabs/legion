@@ -1,9 +1,4 @@
-// private_project_document_credentials_test.go holds an agent credential's reads of a private
-// project's documents to what its own credential reads (access.Resolve), a broker token's writes of
-// a private project's documents by id to what its person reads and its every other write to its
 // list alone (withinProjectScope), and a request to one read of what its caller reads
-// (withRequestViewer). The rig, the callers and the route helpers are
-// private_project_documents_test.go's and private_project_rig_test.go's.
 package api
 
 import (
@@ -62,16 +57,7 @@ func (rig *privateProjectRig) namingTokenOf(person string) string {
 	return token
 }
 
-// TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads: a broker token that names the
-// private project, whose list so covers it (access.CredentialCovers), and that acts for the
-// unlisted person, whom the project's access list does not name, writes none of the project's
-// documents: the project check answers its write as a target that resolves to nothing
 // (withinProjectScope), 403 PROJECT_SCOPE, byte for byte as the same write to a document that does
-// not exist. The check reads the caller's projects for such a target alone and changes nothing
-// else, one row each: that token's write to the public project's document, its read of that
-// document, its read of the private project's document as a missing one, and the write to the
-// private project's document by the same token held by the person the list names and by the
-// owner.
 func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -115,10 +101,6 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	}
 }
 
-// TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce: a read of a document by a short id
-// answers as the read by the document's whole id does: the owner's read of the private project's
-// document and the unlisted person's of the public project's are taken, each by its whole id and by
-// a short one, and the unlisted person's read of the private project's document is answered 404.
 func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -141,14 +123,6 @@ func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 	}
 }
 
-// TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt: a document read by id,
-// its text and the v2 read with its text, and the read of the project's documents, answer each
-// credential as access.Resolve decides for its project. A broker token of the owner that lists the
-// private project reads it, one that lists only another project is answered 404 as for a document
-// that does not exist, and a personal token, of the owner or of the listed person, lists no project
-// and so reads no private project's document: a token is held to what its own credential reads,
-// never to what the person holding it reads at a browser. Every one of them reads the public
-// project's document, as the person it acts for does.
 func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -210,19 +184,6 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 	return answer, ran, reads.take()
 }
 
-// TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed: the unlisted person's
-// broker token that names the private project is held to its list alone on every project-scoped
-// write whose path names no document and no ask by its id: an issue's PATCH, a message posted on
-// the issue and the edit of a message its own session posted, a comment's resolve, the retraction
-// of a result its own session recorded, the delivery-rank and related-searches POST reads, and
-// gated-steps, a write of the project's key. The whole server answers each as the route's handler
-// answers it: each write is taken, the delivery rank is read,
-// and the related-item check's handler answers a project its caller does not read 404
-// PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a project its
-// person does not read is R-33's open gap, which the project check leaves to row security; a write
-// whose path names a document by its id answers it as a missing id
-// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and so does one whose path names
-// an ask by its id (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -266,13 +227,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 	}
 }
 
-// TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList: a CI run's results token that names
-// a private project whose access list does not name the token's person writes that project's
-// results. POST /api/v1/projects/{key}/results names the project by its key and no document by its
-// id, so the project check holds the token to its one project (restricted), and the route's
-// handler stores the result.
-// That the token writes the results of a project its person does not read is R-33's open gap, which
-// the project check leaves to row security.
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRigOn(t, testServerOptions{})
@@ -285,12 +239,6 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
 }
 
-// TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue: a job's token whose entry
-// names the private project writes that project's document by its id and its issue. The token
-// names no person, and a credential of no person has no person's limit (access.Resolve, R3): the
-// project check's read of what its caller reads, on the write that names the document by its id,
-// finds the project its list names, and the issue's PATCH, which names no document, is decided by
-// its list alone. Both are taken.
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -313,10 +261,6 @@ func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *test
 	}
 }
 
-// TestARequestCarriesTheProjectsOfOneCaller: withRequestViewer refuses a caller other than the
-// one whose projects the context already carries: the context it answers reads no projects for that
-// caller, the first caller's least of all, and the read fails (errViewerCallerMismatch), which a
-// route answers 500.
 func TestARequestCarriesTheProjectsOfOneCaller(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})

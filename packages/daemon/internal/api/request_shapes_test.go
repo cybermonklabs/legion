@@ -41,7 +41,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
 	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
 	"POST /legion/v1/phase/backward":          reflect.TypeFor[PhaseBackwardRequest](),
-	"POST /legion/v1/phase/retry":             reflect.TypeFor[PhaseRetryRequest](),
 	"POST /legion/v1/signoff":                 reflect.TypeFor[SignOffRequest](),
 	"POST /legion/v1/roots/close":             reflect.TypeFor[RootCloseRequest](),
 	"POST /legion/v1/children/rerun":          reflect.TypeFor[ChildRequest](),
@@ -90,6 +89,7 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
 	"POST /legion/v1/children/park":                         true,
+	"POST /legion/v1/phase/retry":                           true,
 }
 
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {
@@ -224,14 +224,6 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 }
 
 // If this test fails because it is brittle, delete it.
-// Every field a recorded contract's plugin sends is a field this daemon's request type reads by
-// name, or a row of AcceptedByName says why it no longer needs to be, and every row of that
-// table is a field the type does read by name. The records are this build's: the frozen ones and
-// those the entry fixtures compose (requestRecordsOfBuild). The record of this daemon's own
-// contract is among them, and each of its routes is held to equal the type's field paths less the
-// fields AcceptedByName declares for the route: a request type that loses a field before
-// `-update` is red here, and so is one that reads a field its record does not hold and no row
-// declares.
 func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
 	t.Parallel()
 	if rewritingFixtures() {

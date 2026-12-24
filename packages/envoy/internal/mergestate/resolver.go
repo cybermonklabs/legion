@@ -10,16 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// Installation is one installation of the GitHub App: its ID and the login of the account it is
-// installed on.
 type Installation struct {
 	ID           int64
 	AccountLogin string
 }
 
-// RepositoryCatalog supplies authoritative names to one discovery pass, read fresh rather than
-// from a cache. A subject is lossy: a dot and an underscore can name the same topic, never the
-// same lookup.
 type RepositoryCatalog interface {
 	ReadInstallations(context.Context) ([]Installation, error)
 	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
@@ -58,9 +53,6 @@ func (s *catalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, 
 	return names, err
 }
 
-// NewRepositoryResolver resolves a topic's pull request to every installed repository whose name
-// the topic's subject spells. It reads catalog once per resolver, so one Reader pass shares one
-// snapshot and the next pass reads the catalog again.
 func NewRepositoryResolver(catalog RepositoryCatalog) RepositoryResolver {
 	snapshot := &catalogSnapshot{source: catalog}
 	return func(ctx context.Context, p PullRequest) ([]PullRequest, error) {
@@ -100,9 +92,6 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 	return matches, nil
 }
 
-// shownRepository is p's owner and repository as a diagnostic shows them. A topic record's tokens
-// come from a session's stored interest topic, which can hold a lone carriage return, and a
-// diagnostic shows such an identifier only as lonecr.LoneCRWords.
 func shownRepository(p PullRequest) string {
 	return lonecr.Diagnostic(p.Owner) + "/" + lonecr.Diagnostic(p.Repo)
 }

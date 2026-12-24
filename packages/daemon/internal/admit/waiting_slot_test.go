@@ -17,35 +17,6 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 	seedSlottedInPhase(t, pool, testProject, key, key, at, shape)
 }
 
-// A started issue can give up its admission slot while it waits for another issue to finish.
-// This test reads which issues one pass releases, which keep their slots and which lose them
-// under the ordinary slot rule rather than because of the wait.
-//
-// Two waits count. A Dispatch blocker of the issue that is not done — in_progress, parked, or an
-// issue the daemon holds no mirror row of at all, which is the safe reading
-// (blockers.Unfinished) — and an open Dispatch child the issue's own first phase waits for
-// (record.LineFacts.ChildWaits). An issue in testing or held from implementing gives its row
-// back, as one in implementing does.
-//
-// In accepting, retro or merging, an issue keeps its slot only with a live binding
-// (record.SlotRule.KeepsSlotAt). A wait in one of those phases gives no slot back
-// (blockers.waitsOf). The fixtures in merging and accepting are unbound, so the pass's
-// ordinary release takes back their seeded slots (admit's releaseSlots). Neither gets a
-// release-for-wait mark or enters the line for a slot (record.Waiting).
-//
-// Three started issues keep theirs though a wait names them. A root in awaiting_person waits on a
-// person, and the row it holds is what its resume takes back. A tree's own root whose design
-// gate has never opened is its architect writing the design, the whole of that tree's work
-// (record.AtWork at phase.Admitted): releasing it would take the slot of the one issue of the
-// tree that is working, and it is still the root that may hand its work to a person, which this
-// test reads of it last (record.CanWaitOnPerson). And a root that arrived from another tree
-// carrying the row it held there (record.QueuedRoot) keeps it, because the line judges such a
-// root by the queued-root rule, which starts a root carrying a run whatever its links say: the
-// subtest below reads that one.
-//
-// blockers.Exempt is read by no part of this. That rule is the promotion's, about what a
-// candidate may start in spite of its links, so an issue carrying a run — which every issue in a
-// worker phase does — gives its row back like any other.
 func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -205,12 +176,6 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	})
 }
 
-// A started issue released for a wait goes on working (releaseSlotsForWaits stops nothing), so
-// its work can pass its review while the wait still stands. Once it stands in accepting, where an
-// approval moves it in the default steps, it holds no slot by the phase rule (record.KeepsSlot),
-// so the wait has no slot to keep from it: the ordinary release clears the mark (releaseSlots,
-// which reads record.NeedsSlot over every marked issue), and the issue leaves the waiting line
-// rather than standing in it for a slot it does not need.
 func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	t.Parallel()
 	const (

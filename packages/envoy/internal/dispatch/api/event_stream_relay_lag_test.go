@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEventStreamRelayLogsItsLagBehindTheHead checks what a generation's read logs as its lag behind
-// the head (RelayLagMeasurement) while an event write holds a lower id open and a higher one
-// commits: the relay's cursor stands below the held id, the head it reads is at or past the
-// committed one, lag_ids is positive, and lag_ms is no more than the time since the write began to
-// hold it, since it counts from the first read that fell behind and not from the age of the event
-// the cursor stands on, which committed before the hold. Committing the held id returns lag_ids and
-// lag_ms to zero.
 // If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	t.Parallel()
@@ -52,9 +45,6 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	})
 }
 
-// TestEventStreamRelayLogsHowLongASlowReadTook checks read_ms: a page held open while the test
-// commits ten events is a read at least as long as the hold, and the line that read logs says so.
-// The hold is real time spent on real commits, not a sleep.
 // If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	t.Parallel()
@@ -91,9 +81,6 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	t.Logf("a page held %d ms logged read_ms=%d", hold, line.readMs)
 }
 
-// TestEventStreamRelayLagIsLoggedAtMostOnceASecond checks relayLagEvery: measurements at one
-// moment, and one 999 ms later, log one line between them; the one a full second after the first
-// logs the second. Without the limit each of the four would log.
 func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

@@ -117,13 +117,6 @@ func movesIntoMerging(t *testing.T, pool *pgxpool.Pool, want []record.MergeForwa
 	}
 }
 
-// The merger is asked in merging and moves the issue back out of it. Where the ask's row then ends
-// there undelivered, which sends nothing while no role owes the merge, retro's completion that
-// moves the issue back into merging tells the merger's launch the ask, once, as a row sent at that
-// launch: into merging from accepting by the architect's sign-off, or from retro. Its delivery
-// records the launch, and neither a ready of that launch nor a later read of the conflict tells it
-// again. A row still queued across the move is left to deliver the ask, and a launch a row reached
-// before the move out is told nothing at the move.
 func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testing.T) {
 	t.Parallel()
 	asked := []record.MergeForwardMessage{sentAgain(mergerAsked(), 1)}
@@ -165,13 +158,6 @@ func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testin
 	})
 }
 
-// The move into merging tells each launch of the merger the ask it owes once, with the launch the
-// claim store holds at the move. A launch whose ready came while no role owed the merge is told at
-// the move; a launch whose ready comes after the move finds the move's row queued and leaves the
-// ask to it, and so does a released merger, which the row wakes. A row still queued across the
-// move that then ends undelivered sends the ask to the launch at its end. A claim that failed or
-// retired, and a merger the daemon holds no claim of, are told nothing at the move: the ready of
-// their next launch asks.
 func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 	t.Parallel()
 	none := []record.MergeForwardMessage{}

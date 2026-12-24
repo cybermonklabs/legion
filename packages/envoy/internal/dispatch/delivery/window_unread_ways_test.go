@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -161,19 +161,19 @@ func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 					t.Fatalf("the pass that reads #7's CI record: %v", err)
 				}
 			}
-			ci.set(cistore.State{}, false, readErr)
+			ci.set(cievents.Head{}, false, readErr)
 		},
 		facts: map[string]string{mergewindow.UnreadChecks: "no CI record of the head"},
 		again: func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, errors.New("the CI record store did not answer"))
+			ci.set(cievents.Head{}, false, errors.New("the CI record store did not answer"))
 			return map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record store did not answer"}
 		},
-		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cistore.State{}, true, nil) }}
+		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cievents.Head{}, true, nil) }}
 	if readErr != nil {
 		way.name = "a CI record read that fails " + rows[hasRow]
 		way.facts = map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: " + readErr.Error()}
 		way.again = func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, nil)
+			ci.set(cievents.Head{}, false, nil)
 			return map[string]string{mergewindow.UnreadChecks: "no CI record of the head"}
 		}
 	}
@@ -207,10 +207,10 @@ func windowRefreshStoppedWay() windowUnreadWay {
 }
 
 func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
-	run := uint64(702)
+	run := int64(702)
 	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
 		run++
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", run, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", run, "failure")
 		fake.directRefused = false
 		facts := windowNodeRefusedAgain(7, "mergeable")(t, r, fake, ci, id)
 		facts[mergewindow.UnreadApprovalCheck] = "the read of it failed: " + facts[mergewindow.UnreadReviews]
@@ -297,7 +297,7 @@ func windowUnreadWays() []windowUnreadWay {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("the pass that reads run 701: %v", err)
 		}
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
 	}
 	checkAnswered := func(fake *windowTestGitHub, _ *windowTestCI) {
 		fake.directRefused, fake.reviewsRefused, fake.nodeRefused = false, false, nil
@@ -443,15 +443,10 @@ func windowUnreadWays() []windowUnreadWay {
 
 func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHub, *windowTestCI, *logtest.Buffer) {
 	t.Helper()
-	var r *WindowReconcile
-	var fake *windowTestGitHub
-	var ci *windowTestCI
+	ci := &windowTestCI{present: true}
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, ci)
 	if w.checkMode {
-		r, fake = newApprovalCheckReconcile(t)
-		ci = r.ci.(*windowTestCI)
-	} else {
-		ci = &windowTestCI{present: true}
-		r, fake = newWindowTestReconcile(t, ci)
+		configureWindowApprovalCheck(t, r, fake)
 	}
 	fake.mu.Lock()
 	w.prepare(t, r, fake, ci)
@@ -508,8 +503,6 @@ func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string)
 	return cause
 }
 
-// storeWindowCause stores cause as the answer of pull request number's fact, which is unread, as a
-// build before this one could have stored GitHub's text.
 func storeWindowCause(t *testing.T, r *WindowReconcile, number int, fact, cause string) {
 	t.Helper()
 	tag, err := r.pool.Exec(t.Context(), `
@@ -520,7 +513,6 @@ func storeWindowCause(t *testing.T, r *WindowReconcile, number int, fact, cause 
 	}
 }
 
-// windowSnapshotOf is acme/widgets as the evaluator loads it now (Attributor.LoadWindowSnapshot).
 func windowSnapshotOf(t *testing.T, r *WindowReconcile) mergewindow.Snapshot {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
@@ -530,10 +522,6 @@ func windowSnapshotOf(t *testing.T, r *WindowReconcile) mergewindow.Snapshot {
 	return s
 }
 
-// requireWindowInput fails t unless after, a snapshot the evaluator loaded, is before with the
-// answer of pull request number's fact set to cause, or before itself where cause is "". The
-// evaluator judges a repository again only where the input it hashes, the snapshot's JSON
-// (fingerprintOf), changes.
 func requireWindowInput(t *testing.T, step string, before, after mergewindow.Snapshot, number int, fact, cause string) {
 	t.Helper()
 	if cause != "" {
@@ -561,9 +549,6 @@ func requireWindowInput(t *testing.T, step string, before, after mergewindow.Sna
 	}
 }
 
-// requireJudgedOn fails t unless the evaluator judges pull request number Not judged on an unread
-// fact whose words begin with fact, with cause as the answer of the read that left it unread
-// (PullRequestVerdict.Causes; the check run's line prints a cause with each line break a space).
 func requireJudgedOn(t *testing.T, r *WindowReconcile, number int, fact, cause string) {
 	t.Helper()
 	for _, v := range windowEvaluationBy(t, t.Context(), r.pool, windowAttributor()).Heads {

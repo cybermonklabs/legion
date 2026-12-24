@@ -15,8 +15,6 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// pairKind names a pair of commits: the old head and the new head, or the old tested main and the
-// new one.
 type pairKind string
 
 const (
@@ -24,9 +22,6 @@ const (
 	mainPair pairKind = "main"
 )
 
-// finding is one changed declaration, or one changed file the tool judges whole, and the shards it
-// reaches: in the pair's diff, on the old or the new side, at File's Line, with Reason saying why
-// it reaches Shards, or none.
 type finding struct {
 	Pair        pairKind `json:"pair"`
 	Side        string   `json:"side"`
@@ -38,9 +33,6 @@ type finding struct {
 	shards      shardSet
 }
 
-// changedLines is, for two versions of a file (nil where it is absent), each line of the old one
-// that the new one deletes or replaces and each line of the new one that it inserts or replaces,
-// numbered from 1.
 func changedLines(old, new []byte) (oldLines, newLines []int) {
 	a, b := splitLines(old), splitLines(new)
 	prefix := 0
@@ -73,19 +65,11 @@ func splitLines(src []byte) []string {
 	return strings.SplitAfter(string(src), "\n")
 }
 
-// span is a top-level declaration of a Go file: the lines it holds, its doc comment's among them.
 type span struct {
 	from, to int
 	decl     ast.Decl
 }
 
-// classifyGo is a finding for each declaration of the Go file rel that lines, its changed lines on
-// side, touch, judged by what the side's programs run (a). A function is judged by the shards whose
-// closure holds it; anything else at package level (a variable, a constant, a type, an init
-// function, a blank import, the package clause, a build directive) by the shards whose closure
-// holds a function of its package, as a change there can reach any of them. A comment or an import
-// outside every declaration changes no program. A test file of the harness's binary is judged by
-// the harness's own rules (sideAnalysis.testDecls).
 func (a *sideAnalysis) classifyGo(rel, side string, src []byte, lines []int) []finding {
 	all := a.model.all()
 	base := finding{Pair: a.kind, Side: side, File: rel}
@@ -257,7 +241,6 @@ func overlaps(lines []int, from, to int) bool {
 	return slices.ContainsFunc(lines, func(l int) bool { return l >= from && l <= to })
 }
 
-// reachWord is the end of a reason: who runs the thing a finding names, by the shards it reaches.
 func reachWord(s, all shardSet, who string) string {
 	switch s {
 	case 0:
@@ -311,12 +294,6 @@ func genName(d *ast.GenDecl) string {
 	return d.Tok.String() + " " + strings.Join(names, ", ")
 }
 
-// classifyPath judges a changed file other than a Go file a program compiles, on the pair's side
-// where it exists: every shard where a shard's run reads or builds it (a migration or other SQL, a
-// build or configuration file, an embedded asset, the dispatch CLI the harness runs, and on the
-// head side the harness's script, libraries and test data) or the tool cannot place it within
-// packages/envoy, and none where no shard's run reads it (documentation, a changelog entry, the
-// test data of another package, or a file outside the module, the CLI and the harness).
 func classifyPath(kind pairKind, rel string, embedded string) (bool, string) {
 	base := path.Base(rel)
 	ext := path.Ext(rel)
@@ -355,9 +332,6 @@ func classifyPath(kind pairKind, rel string, embedded string) (bool, string) {
 	return false, "outside every input of a shard's run: the envoy module, the dispatch CLI, the harness's script and libraries, and the build configuration"
 }
 
-// cliFile reports whether rel is a source of the dispatch CLI the harness runs
-// (packages/envoy-client/bin/dispatch.ts) or of a workspace package it imports at run time, other
-// than a test.
 func cliFile(rel string) bool {
 	for _, dir := range []string{"packages/envoy-client/", "packages/contracts/", "packages/cipher-client/"} {
 		if strings.HasPrefix(rel, dir) {

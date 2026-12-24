@@ -18,12 +18,6 @@ import (
 
 var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer for this question")
 
-// GoingFrozenSearch is a test process's frozen answers of production's own search, one question
-// at a time (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks). The card
-// harness (packages/envoy/scripts/card-questions.sh) reads each question's search answer from
-// production and starts a server whose card takes it as its seed (goingFrozenSeed), so the card
-// is measured on production's hits on a database that holds only the items they name. A
-// deployment never sets it.
 type GoingFrozenSearch struct {
 	mu        sync.Mutex
 	questions map[goingFrozenKey]*goingFrozenQuestion
@@ -44,9 +38,6 @@ type goingFrozenLine struct {
 	} `json:"reads"`
 }
 
-// LoadGoingFrozenSearch reads the frozen search's file at path, one JSON line a question. It
-// refuses a line with no words or no read, a read with no answer, a degraded answer (which is not
-// production's whole answer), an answer whose took_ms is below zero, and a question named twice.
 func LoadGoingFrozenSearch(path string) (*GoingFrozenSearch, error) {
 	file, err := os.Open(path)
 	if err != nil {

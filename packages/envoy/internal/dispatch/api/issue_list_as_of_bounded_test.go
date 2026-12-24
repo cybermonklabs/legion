@@ -1,12 +1,3 @@
-// issue_list_as_of_bounded_test.go holds the issue listing at a cut (listIssuesPageQueryAtCut) to
-// what main's grouped progress join answered, over a world whose children move and close between
-// the cuts (ao-same), and holds the shared blocks it reads to its page, not to the database
-// (ao-bounded). The one difference between main's
-// paged listing at a cut and this change's is the join that counts each page row's children:
-// main's grouped read scans every issue in the database to test each reconstructed parent_key
-// against the page; this change's lateral reads each page row's children from their candidates
-// (issueProgressLateralAtCut). Every other listing text at a cut keeps main's grouped read
-// (listingProgressJoin); issue_list_as_of_plan_test.go holds every text at a cut to main's reads.
 package api
 
 import (
@@ -73,15 +64,6 @@ func vacuumCutTables(t *testing.T, database *store.Store) {
 	}
 }
 
-// TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered is the check ao-same for the listing. It
-// lists a project at three cuts with this change's at-cut listing and with main's, each bound to
-// the cut and run with no cut on the context, over a world whose children are added, moved and
-// closed across the cuts (writeCutWorld). Every column of every row of each pair is equal,
-// including each row's children_done and children_total: this change counts a page row's children
-// from the candidates its events name, an index's superset of the answer, and the issues shadow's
-// own parent_key at the cut decides it, so a child moved away from a page row before the cut is a
-// candidate that must not count, as main's grouped read, which reconstructs every issue to test its
-// parent, does not count it.
 // If this test fails because it is brittle, delete it.
 func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
 	t.Parallel()
@@ -100,16 +82,6 @@ func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
 	}
 }
 
-// TestTheListingAtACutReadsBlocksInProportionToItsPage is the check ao-bounded for the listing. It
-// reads a page of one project's issues at a cut, each page row with its count of children, bound to
-// the cut and run with no cut on the context, as the shared blocks of the top node of the
-// statement's plan under EXPLAIN (ANALYZE, BUFFERS), a custom plan, run once to warm and then read.
-// The project's page and its page rows' children stay fixed; only unrelated issues — other projects
-// and other trees, none a page row or a page row's child — are added, ten times as many as the
-// database held. This change's listing reads each page row's children from their candidates, so its
-// blocks must not grow with the database; main's grouped read scans every issue in the database to
-// test its parent against the page, so its blocks must grow (the control). The two answer the same
-// rows across the noise.
 func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

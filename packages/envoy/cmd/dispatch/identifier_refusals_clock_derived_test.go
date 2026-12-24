@@ -21,17 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// identifierLiveRevision is api/live_frames.go's deliveryLiveRevision: the 64-bit FNV-1a of an
-// encoding, as 16 lowercase hex digits.
 func identifierLiveRevision(encoded []byte) string {
 	hash := fnv.New64a()
 	_, _ = hash.Write(encoded)
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// identifierLiveRevisionWithout is api/delivery_live_diff.go's deliveryLiveRevisionWithout: the
-// revision of a field's encoding less the subfields excluded leaves out, as json.Marshal writes
-// what is left.
 func identifierLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
 	if len(excluded) == 0 {
 		return identifierLiveRevision(value), nil
@@ -50,16 +45,11 @@ func identifierLiveRevisionWithout(value json.RawMessage, excluded []string) (st
 	return identifierLiveRevision(kept), nil
 }
 
-// identifierLiveRevisedFields is, for each view kind whose revised fields hold a mapped clock value,
-// each such field with the subfields its native revision leaves out (api/live_frames.go
-// deliveryLiveKinds): the window revised whole, the timeline's measures less their computed_at,
-// window and freshness, and the measures view's measures whole.
 var identifierLiveRevisedFields = map[string]map[string][]string{
 	"timeline": {"window": nil, "measures": {"computed_at", "window", "freshness"}},
 	"measures": {"window": nil, "measures": nil},
 }
 
-// identifierLiveFrameParts is a snapshot's or delta's members as the frame's own bytes hold them.
 type identifierLiveFrameParts struct {
 	Type string                     `json:"type"`
 	Body map[string]json.RawMessage `json:"body"`
@@ -81,8 +71,6 @@ func identifierLiveFramePartsOf(raw []byte) (identifierLiveFrameParts, error) {
 	return parts, fmt.Errorf("a %q frame is no snapshot or delta", parts.Type)
 }
 
-// members is what the frame carries of the view's body: a snapshot's whole body, or the fields a
-// delta's set replaces, with the path prefix of each.
 func (p identifierLiveFrameParts) members() (map[string]json.RawMessage, string) {
 	if p.Type == "snapshot" {
 		return p.Body, "$.body"
@@ -90,9 +78,6 @@ func (p identifierLiveFrameParts) members() (map[string]json.RawMessage, string)
 	return p.Set, "$.set"
 }
 
-// identifierLiveRevisionError says why the frame's revs.fields[field] is not the native revision
-// of the same frame's own field bytes: a snapshot revises every field it holds, and a delta
-// revises exactly the fields its set sends.
 func identifierLiveRevisionError(raw []byte, kind, field string) error {
 	excluded, ok := identifierLiveRevisedFields[kind][field]
 	if !ok {
@@ -121,9 +106,6 @@ func identifierLiveRevisionError(raw []byte, kind, field string) error {
 	return nil
 }
 
-// identifierLiveRevisionBinding binds a frame's revs.fields[field] on each side through that
-// side's own frame bytes, left and right, never by comparing the two hashes: the hashed inputs are
-// compared at their own paths under their own bindings.
 func identifierLiveRevisionBinding(kind, field string, left, right []byte) identifierTimestampBinding {
 	return identifierTimestampBinding{Derived: func(path string, lv, rv any, _ func(left, right any) error, res *identifierComparisonResult) {
 		bound := true
@@ -163,17 +145,12 @@ func identifierLiveRevisionRule(kind, field string) string {
 	return "whole"
 }
 
-// identifierLiveView is a subscribed delivery view as the hub resolves it
-// (api/delivery_live_hub_view.go parseDeliveryLiveView): its kind, its preset's days, 0 for a
-// custom range and for a pipeline view, and the canonical key every identical view shares.
 type identifierLiveView struct {
 	Kind   string
 	Preset int
 	Key    string
 }
 
-// identifierLiveViewOf resolves a subscribe frame's view as parseDeliveryWindowView and
-// parsePipelineLiveView key it.
 func identifierLiveViewOf(view any) (identifierLiveView, error) {
 	encoded, err := json.Marshal(view)
 	if err != nil {
@@ -237,10 +214,6 @@ func identifierLiveViewOf(view any) (identifierLiveView, error) {
 	return resolved, nil
 }
 
-// identifierLiveProducer is the generating operation of a live frame's clock values: a recompute's
-// read (api/delivery_live_hub_worker.go (*deliveryHub).read), whose hub sample the view's read and
-// compute take, or an expiry, which samples again and computes over the population it retained,
-// narrowed to the window then ((*deliveryHub).expire).
 func identifierLiveProducer(kind string, expiry bool) string {
 	if expiry {
 		return "api/delivery_live_hub_worker.go (*deliveryHub).expire: h.clock.Now() over the retained population narrowed to the window"
@@ -251,10 +224,6 @@ func identifierLiveProducer(kind string, expiry bool) string {
 	return "api/delivery_live_hub_worker.go (*deliveryHub).read: h.clock.Now() handed to readDeliveryView and deliveryLiveCompute"
 }
 
-// identifierLiveMappedClocks is the closed map's /ws/live rows for one frame of view: each clock
-// value a snapshot's body, or a delta's set as it sends it, carries from the generating sample, and
-// what the hub adds to that sample. The hub's sample is in UTC (hubClockOf) and the body is
-// json.Marshal's (encodeDeliveryBody). A custom window's ends stay exact, and so does a pinned at.
 func identifierLiveMappedClocks(view identifierLiveView, raw []byte, expiry bool) (map[string]identifierMappedClock, error) {
 	parts, err := identifierLiveFramePartsOf(raw)
 	if err != nil {
@@ -300,10 +269,6 @@ func identifierLiveMappedClocks(view identifierLiveView, raw []byte, expiry bool
 	return paths, nil
 }
 
-// identifierLivePresetError checks one frame of a preset view against the exact derivations of
-// its one hub sample, which witness no clock: each window's from is exactly its to less the
-// preset's days of 24 hours, the computation timestamp is that to, and a frame that holds both of
-// the timeline's window objects holds the same window twice.
 func identifierLivePresetError(view identifierLiveView, raw []byte) error {
 	if view.Preset == 0 {
 		return nil
@@ -371,20 +336,12 @@ func identifierLivePresetError(view identifierLiveView, raw []byte) error {
 	return nil
 }
 
-// How the hub produced a captured frame (api/delivery_live_hub.go Subscribe): fresh, by the
-// recompute or expiry the harness bracketed; retained, from the clean body an earlier computation
-// left; or recomputed, a snapshot of a view an earlier subscription named whose bytes are not that
-// body's, which a recompute already under way at the subscribe may have answered.
 const (
 	identifierLiveFresh      = "fresh"
 	identifierLiveRetained   = "retained"
 	identifierLiveRecomputed = "recomputed"
 )
 
-// identifierLiveFrame is one snapshot or delta of a delivery view as the harness captured it: its
-// bytes unmodified, the view, how the hub produced it (Origin), and the witness of the generating
-// operation: for a fresh frame the harness bracket of the subscribe frame, write or expiry that
-// caused it, and for a retained snapshot that of the computation that produced it (Original).
 type identifierLiveFrame struct {
 	View     identifierLiveView
 	Raw      []byte
@@ -394,10 +351,6 @@ type identifierLiveFrame struct {
 	Original *identifierLiveFrame
 }
 
-// clocks is each mapped clock value of the frame, by its frame path, with its witness. A retained
-// snapshot binds to its original computation's witness and must hold that computation's exact
-// timestamp bytes. One whose original computation was not witnessed, and a recomputed snapshot, are
-// gaps, answered without a witness so that no comparison binds them.
 func (f *identifierLiveFrame) clocks() (map[string]identifierClockValue, error) {
 	mapped, err := identifierLiveMappedClocks(f.View, f.Raw, f.Expiry)
 	if err != nil {
@@ -424,8 +377,6 @@ func (f *identifierLiveFrame) clocks() (map[string]identifierClockValue, error) 
 	return identifierWitnessedClocks(mapped, witness), gap
 }
 
-// identifierLiveRetainedError says why retained does not hold, at every mapped path, the exact
-// timestamp bytes of original, the snapshot of the computation that produced it.
 func identifierLiveRetainedError(retained, original *identifierLiveFrame, mapped map[string]identifierMappedClock) error {
 	if original.View.Key != retained.View.Key {
 		return fmt.Errorf("a retained snapshot of %s names an original of %s", retained.View.Key, original.View.Key)
@@ -448,9 +399,6 @@ func identifierLiveRetainedError(retained, original *identifierLiveFrame, mapped
 	return nil
 }
 
-// identifierLiveHeldClocks is what a subscriber holds after a snapshot and then each delta, by
-// body path: a delta replaces the clock values of the fields its set sends, and a field it does not
-// send keeps the earlier value and that value's witness.
 func identifierLiveHeldClocks(frames []*identifierLiveFrame) (map[string]identifierClockValue, error) {
 	held := map[string]identifierClockValue{}
 	for index, frame := range frames {
@@ -480,9 +428,6 @@ func identifierLiveHeldClocks(frames []*identifierLiveFrame) (map[string]identif
 	return held, nil
 }
 
-// identifierRerootedClocks is clocks with the from prefix of each path replaced by to: a frame's
-// body paths as an answer that holds the body alone names them, or as a table row holding the
-// frame names them.
 func identifierRerootedClocks(clocks map[string]identifierClockValue, from, to string) map[string]identifierClockValue {
 	if clocks == nil {
 		return nil
@@ -496,8 +441,6 @@ func identifierRerootedClocks(clocks map[string]identifierClockValue, from, to s
 	return out
 }
 
-// identifierWitnessedValuesError says why a mapped clock value of body does not bind through its
-// own witness, for a read whose answer no comparison holds.
 func identifierWitnessedValuesError(body []byte, clocks map[string]identifierClockValue) error {
 	root, err := decodeStrictJSON(body)
 	if err != nil {
@@ -517,15 +460,11 @@ func identifierWitnessedValuesError(body []byte, clocks map[string]identifierClo
 	return nil
 }
 
-// Delivery/reconcile.go's BackfillWindow and reconcileOverlap, which stepSince derives a step's
-// since from.
 const (
 	identifierReconcileBackfill = 28 * 24 * time.Hour
 	identifierReconcileOverlap  = time.Hour
 )
 
-// identifierStandInRequest is one request the harness's GitHub stand-in received, read on the
-// harness clock as its handler began.
 type identifierStandInRequest struct {
 	Key     string
 	Receipt identifierClockReading
@@ -535,8 +474,6 @@ func identifierRunsStepKey(workflowPath string) string {
 	return "runs " + sha256HexString(workflowPath)[:16]
 }
 
-// identifierStepRequests is each of requests that a step of steps sends after its pass's sample
-// (identifierPassStepKey): the merged search, and a listing of a workflow one of the steps reads.
 func identifierStepRequests(steps []identifierReconcileStep, requests []identifierStandInRequest) []identifierStandInRequest {
 	keys := map[string]bool{"search": true}
 	for _, step := range steps {
@@ -553,12 +490,6 @@ func identifierStepRequests(steps []identifierReconcileStep, requests []identifi
 	return out
 }
 
-// identifierPassRequestLines is a line for each request a GitHub stand-in received from the launch
-// of a pass's process, read at launch, until the next launch it marked, which attributes the
-// request to that pass (identifierStandInLaunches), in the order received: its step key and the
-// steps of the pass that send it, its receipt, and whether it is the earliest request a step sends
-// after the sample, which bounds the sample above unless a failure line reached the harness first
-// (identifierOnePassOf). A key is fixed text or a digest, so a line holds no identifier.
 func identifierPassRequestLines(pass string, steps []identifierReconcileStep, launch identifierClockReading, requests []identifierStandInRequest) []string {
 	sent := map[string][]string{}
 	for _, step := range steps {
@@ -591,11 +522,6 @@ func identifierPassRequestLines(pass string, steps []identifierReconcileStep, la
 	return lines
 }
 
-// identifierReconcileStep is one windowed step of a reconcile pass: the scope walkWindowed writes
-// before the step's window, the delivery_reconcile_progress row stepSince reads (step and scope),
-// the through the pass read from it, nil where it read none, and the workflow path a runs step asks
-// GitHub for, empty for the merged-pull-request search. A runs backfill's step carries the rows it
-// walks in place of a through.
 type identifierReconcileStep struct {
 	Scope         string
 	Step          string
@@ -605,39 +531,23 @@ type identifierReconcileStep struct {
 	Backfill      *identifierBackfillRows
 }
 
-// identifierBackfillRows is a runs backfill's delivery_reconcile_progress row (through and
-// began_at) as the pass found it, nil where it found none, and as the pass left it, nil where it
-// left none (delivery/reconcile_backfill.go backfillRuns).
 type identifierBackfillRows struct {
 	Before, After *identifierBackfillRow
 }
 
 type identifierBackfillRow struct{ Through, BeganAt time.Time }
 
-// Delivery/reconcile_backfill.go's backfillWindow and backfillWindowsPerPass.
 const (
 	identifierBackfillWindow         = time.Hour
 	identifierBackfillWindowsPerPass = 24
 )
 
-// identifierPassScopes is how one program names its pass's steps: the repository the merged
-// search names (delivery/github_prs.go searchScopeLabel of the one installation's repositories),
-// how a diagnostic names a workflow path (delivery/github_runs.go shownWorkflowPath), and whether
-// the case observes the runs backfills, whose rows are then read before and after the pass. A
-// case that observes them reads the pass's witness (identifierPassRecord.settle) once its process
-// has exited and before another process on the database runs a pass.
 type identifierPassScopes struct {
 	SearchRepo string
 	Shown      func(workflowPath string) string
 	Backfills  bool
 }
 
-// identifierPassSteps is the windowed steps of a reconcile pass over the stored delivery settings
-// (delivery/reconcile.go runOnce): the merged search, each workflow's runs listing and, where the
-// case observes them, the runs backfills. A workflow's listing and its backfills write one scope
-// (delivery/github_runs.go listWorkflowRuns), and reconcileWorkflow and backfillWindow wrap the walk's
-// failure alike, as "list <kind> workflow runs: %w" (reconcile.go, reconcile_backfill.go), so a
-// window printed behind that scope is any of those steps' (identifierPassSamples).
 func identifierPassSteps(deployRepo, deployPath, prPath string, authors, excluded []string, scopes identifierPassScopes) []identifierReconcileStep {
 	runs := func(step, path string, backfill bool) identifierReconcileStep {
 		out := identifierReconcileStep{Scope: scopes.Shown(path) + " workflow runs for " + deployRepo, Step: step,
@@ -647,8 +557,6 @@ func identifierPassSteps(deployRepo, deployPath, prPath string, authors, exclude
 		}
 		return out
 	}
-	// The stand-in's App has one installation, 1, covering the deploy repository alone, which the
-	// merged search names by its repositories.
 	steps := []identifierReconcileStep{{
 		Scope: "search merged PRs for " + scopes.SearchRepo, Step: "merged_pull_requests/installation/1",
 		ProgressScope: fmt.Sprintf("authors=%s excluded=%s deploy=%s", strings.Join(authors, ","), strings.Join(excluded, ","), deployRepo),
@@ -666,10 +574,6 @@ func identifierPassSteps(deployRepo, deployPath, prPath string, authors, exclude
 	return steps
 }
 
-// identifierReconcilePass is one reconcile pass's witness: the harness readings that bound the
-// sample (*Reconcile).runOnce takes before its first GitHub call, the steps the pass read progress
-// for, the github_rate_limits rows read before and after its process ran, and the process the
-// alignment record aligns. Gap says why no witness exists.
 type identifierReconcilePass struct {
 	Lower, Upper             identifierClockReading
 	LowerSource, UpperSource string
@@ -680,20 +584,10 @@ type identifierReconcilePass struct {
 	Gap                      string
 }
 
-// identifierLimitRows is one scope's github_rate_limits.updated_at as the harness read it before
-// the pass's process started and after it exited, nil where the scope had no row. Record and
-// Strike (githubapp/ratelimit/ratelimit.go) write the column with the database's now(), so a value
-// that changed between the reads was written while the process ran.
 type identifierLimitRows struct {
 	Before, After *time.Time
 }
 
-// identifierReconcilePassesOf is the witness of each reconcile pass of one process, in order, from
-// the harness reading before the process started and the stand-in's receipts of each pass's
-// requests. A pass samples its clock before its first GitHub call, and a process runs its passes
-// one at a time, each after the last request of the one before returned: the first pass is bounded
-// below by the process's start, a later one by the previous pass's last receipt, and every pass
-// above by its own first receipt.
 func identifierReconcilePassesOf(start identifierClockReading, passes [][]identifierStandInRequest) []identifierReconcilePass {
 	out := make([]identifierReconcilePass, len(passes))
 	extremes := func(requests []identifierStandInRequest) (first, last identifierStandInRequest) {
@@ -741,26 +635,16 @@ func identifierReconcilePassesOf(start identifierClockReading, passes [][]identi
 	return out
 }
 
-// identifierPassOutput is a line the process of a reconcile pass wrote to its output pipe, with the
-// harness reading taken as the line reached the harness (logtest.Buffer.Observe).
 type identifierPassOutput struct {
 	Line    string
 	Receipt identifierClockReading
 }
 
-// identifierPassFailureLine is a line (*Reconcile).runOnce logs only after a step it runs after its
-// clock sample (delivery/reconcile.go:236 at W, :187 at B and H) has returned: record's
-// "dispatch delivery: <step>" for a step that reads GitHub, logEarlyFailures' for the head refresh
-// and the close, and the permission check's, each with the step's error. Nothing else logs these
-// messages; the two recorded steps whose names other files use as well are left out.
 var identifierPassFailureLine = regexp.MustCompile(`^time=\S+ level=ERROR msg="dispatch delivery: (` +
 	`reconcile merged pull requests|reconcile partial pull requests|reconcile pull request heads|close pull requests|` +
 	`reconcile deploy workflow runs|reconcile PR-checks workflow runs|read attribution inputs of stored pull requests|` +
 	`attribute merged pull requests to deploys|GitHub App permission check)" error=`)
 
-// identifierPassWarningLine is a line (*Reconcile).runOnce logs at ERROR or WARN with the messages
-// only delivery/reconcile.go and delivery/reconcile_backfill.go give: the pass's own failures, and
-// the warning of one pull request, run or backfill window a step went past.
 var identifierPassWarningLine = regexp.MustCompile(`^time=\S+ level=(ERROR|WARN) msg="dispatch delivery: (` +
 	`prune the applied deliveries|read settings for reconcile|deploy_repo setting|record reconcile success|record reconcile error|` +
 	`record issue\.deployed events|merged-PR search result|reconcile pull request|re-read a pull request head|read attribution inputs|` +
@@ -769,18 +653,10 @@ var identifierPassWarningLine = regexp.MustCompile(`^time=\S+ level=(ERROR|WARN)
 	`stopped completing partial pull requests?: rate limit|complete partial pull request(; it stays partial for the next pass)?|` +
 	`reconcile run|mark run jobs unfetchable|backfill runs: [^"]*)" `)
 
-// identifierPassLogged reports whether line is one a reconcile pass logs with a diagnostic: a
-// step's failure (identifierPassFailureLine) or identifierPassWarningLine's.
 func identifierPassLogged(line string) bool {
 	return identifierPassFailureLine.MatchString(line) || identifierPassWarningLine.MatchString(line)
 }
 
-// identifierOnePassOf is the witness of a process's one reconcile pass from the stand-in's receipts
-// of its requests (identifierReconcilePassesOf) and the lines the process wrote. Where the pass sent
-// the stand-in no request, or one of its failure lines reached the harness before its first request,
-// the harness's receipt of that line bounds the sample above instead. With one pass in the process,
-// each such line is the pass's. The line's own time attribute is the process's clock and witnesses
-// nothing.
 func identifierOnePassOf(start identifierClockReading, requests []identifierStandInRequest, outputs []identifierPassOutput) identifierReconcilePass {
 	pass := identifierReconcilePassesOf(start, [][]identifierStandInRequest{requests})[0]
 	var first *identifierPassOutput
@@ -808,7 +684,6 @@ func identifierOnePassOf(start identifierClockReading, requests []identifierStan
 	return pass
 }
 
-// identifierSampleInterval is a closed interval of pass samples, empty where From is after To.
 type identifierSampleInterval struct{ From, To time.Time }
 
 type identifierSampleSet []identifierSampleInterval
@@ -843,14 +718,8 @@ func (s identifierSampleSet) String() string {
 	return strings.Join(parts, " ∪ ")
 }
 
-// identifierWindowFragmentPattern is walkWindowed's two spellings of a window
-// (delivery/windowed.go): "<scope> in [<a>, <b>]" for a fetch error and "<scope>: <n> results in
-// the window [<a>, <b>]" for a result cap, each bound formatWindowBound's UTC RFC3339 seconds.
 var identifierWindowFragmentPattern = regexp.MustCompile(`( in |: \d+ results in the window )\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ), (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\]`)
 
-// identifierWindowFragment is one window a diagnostic prints: the text before its spelling, which
-// ends with the step's scope, its two printed bounds and where they start, and the halvings
-// walkWindowed made from the step's top-level window to it, true for a second half.
 type identifierWindowFragment struct {
 	Before       string
 	From, To     string
@@ -869,8 +738,6 @@ func identifierWindowFragments(text string) []identifierWindowFragment {
 	return out
 }
 
-// identifierStepSince is stepSince's since for sample s (delivery/reconcile.go): the stored through
-// less reconcileOverlap where that is after s less BackfillWindow, else s less BackfillWindow.
 func identifierStepSince(step identifierReconcileStep, s time.Time) time.Time {
 	floor := s.Add(-identifierReconcileBackfill)
 	if step.Through != nil {
@@ -881,12 +748,6 @@ func identifierStepSince(step identifierReconcileStep, s time.Time) time.Time {
 	return floor
 }
 
-// identifierWindowAt is the window walkWindowed (delivery/windowed.go) reaches by halves for sample
-// s, from step's since to s: each halving takes mid = lo + (hi - lo) / 2 in Go's integer duration
-// arithmetic, the first half [lo, mid] and the second [mid + 1s, hi]. made is false where a window
-// along the way is under two seconds wide, which walkWindowed does not halve; the bounds still
-// follow the arithmetic, so each is non-decreasing in s, as since and s are, and so is each
-// window's width, so the samples that make every halving are those from one sample on.
 func identifierWindowAt(step identifierReconcileStep, s time.Time, halves []bool) (lo, hi time.Time, made bool) {
 	lo, hi, made = identifierStepSince(step, s), s, true
 	for _, second := range halves {
@@ -903,8 +764,6 @@ func identifierWindowAt(step identifierReconcileStep, s time.Time, halves []bool
 	return lo, hi, made
 }
 
-// identifierFirstSample is the earliest sample in within for which holds is true, where holds turns
-// true once as the sample grows and stays true; within.To plus 1ns where it never holds.
 func identifierFirstSample(within identifierSampleInterval, holds func(time.Time) bool) time.Time {
 	if !holds(within.To) {
 		return within.To.Add(time.Nanosecond)
@@ -924,10 +783,6 @@ func identifierFirstSample(within identifierSampleInterval, holds func(time.Time
 	return high
 }
 
-// identifierFragmentSamples is every sample s in within for which step's window, halved as f.Halves
-// says (identifierWindowAt), prints f's bounds, each truncated to whole UTC seconds
-// (formatWindowBound). Each bound is non-decreasing in s, so each printed bound's preimage is one
-// interval, found exactly by search.
 func identifierFragmentSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) (identifierSampleSet, error) {
 	a, err := identifierWindowBound(f.From)
 	if err != nil {
@@ -967,10 +822,6 @@ func identifierWindowBound(printed string) (time.Time, error) {
 	return at, nil
 }
 
-// identifierFragmentHalvings is every halving of step's window that walkWindowed makes for some
-// sample in within and whose window could print f's bounds. Over the samples that make a window,
-// its bounds run between their values at the first such sample and at within.To, and each later
-// halving's window lies inside it.
 func identifierFragmentHalvings(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) ([][]bool, error) {
 	a, err := identifierWindowBound(f.From)
 	if err != nil {
@@ -1008,8 +859,6 @@ func identifierFragmentHalvings(f identifierWindowFragment, step identifierRecon
 	return out, nil
 }
 
-// identifierRegularSamples is identifierFragmentSamples over every halving that could print f's
-// window, where f names none.
 func identifierRegularSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) (identifierSampleSet, error) {
 	feasible, err := identifierFragmentSamples(f, step, within)
 	if err != nil || f.Halves != nil {
@@ -1031,15 +880,6 @@ func identifierRegularSamples(f identifierWindowFragment, step identifierReconci
 	return feasible, nil
 }
 
-// identifierBackfillWindows is every window a runs backfill step's pass asked for, oldest first,
-// the one it stopped at, nil where it stopped at none, and every sample in within that leaves the
-// row the pass left (delivery/reconcile_backfill.go backfillRuns). A pass that found a row walks
-// on from its through and keeps its began_at; one that found none starts the row with began_at its
-// sample, which the database keeps to the microsecond, and through that sample less
-// BackfillWindow to the second. Each window runs an hour from the through it starts at, cut at
-// began_at, and the pass walks at most backfillWindowsPerPass of them, moving through to each
-// one's end, so it stopped at the window its through starts unless it walked them all or reached
-// began_at.
 func identifierBackfillWindows(step identifierReconcileStep, within identifierSampleInterval) ([]identifierSampleInterval, *identifierSampleInterval, identifierSampleSet, error) {
 	rows := step.Backfill
 	if rows == nil || rows.After == nil {
@@ -1080,11 +920,6 @@ func identifierBackfillWindows(step identifierReconcileStep, within identifierSa
 	return windows, stopped, samples, nil
 }
 
-// identifierStepSamples is every sample in within for which step asks for f's window: for a
-// regular step, the window from stepSince's since to the sample, halved however a window of f's
-// bounds could be; for a runs backfill, the window it stopped at, or, where walked, any window it
-// asked for, which walkWindowed reads as [since, until - 1s] (backfillWindow), whole or halved
-// (identifierBackfillPrints).
 func identifierStepSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval, walked bool) (identifierSampleSet, error) {
 	if step.Backfill == nil {
 		return identifierRegularSamples(f, step, within)
@@ -1107,12 +942,6 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 	return nil, nil
 }
 
-// identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
-// until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
-// halves down to once the window's total passes githubResultCap (delivery/windowed.go
-// walkWindowed, :71 and :75 at W 6cece6d2, :37 and :41 at B d00d0711 and H): mid = lo +
-// (hi - lo) / 2 in Go's integer duration arithmetic, the first half [lo, mid] and the second
-// [mid + 1s, hi], and a window under two seconds wide halved no further.
 func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {
 	printed := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var walk func(lo, hi time.Time) bool
@@ -1129,8 +958,6 @@ func identifierBackfillPrints(window identifierSampleInterval, f identifierWindo
 	return walk(window.From, window.To.Add(-time.Second))
 }
 
-// identifierPassWithin is the interval pass's witness bounds its sample to, once that witness
-// holds; what names the value that asks for it.
 func identifierPassWithin(pass *identifierReconcilePass, what string) (identifierSampleInterval, error) {
 	if pass == nil {
 		return identifierSampleInterval{}, fmt.Errorf("its %s has no pass witness", what)
@@ -1145,17 +972,11 @@ func identifierPassWithin(pass *identifierReconcilePass, what string) (identifie
 	return identifierSampleInterval{pass.Lower.Wall, pass.Upper.Wall}, nil
 }
 
-// identifierPassPrints is the windows one text prints: its walkWindowed window fragments and the
-// created windows of the runs requests it names.
 type identifierPassPrints struct {
 	Fragments []identifierWindowFragment
 	Created   []identifierTargetCreated
 }
 
-// identifierPassSamples is every sample of pass that explains each window text prints: a window
-// fragment by every step that writes the longest scope ending the text before it (a workflow's
-// listing and its backfills write one, identifierPassSteps), and a created window by the steps that
-// read its workflow. One sample must give every bound.
 func identifierPassSamples(text string, pass *identifierReconcilePass) (identifierPassPrints, identifierSampleSet, error) {
 	fragments := identifierWindowFragments(text)
 	created, err := identifierTargetWindows(text)
@@ -1202,8 +1023,6 @@ func identifierPassSamples(text string, pass *identifierReconcilePass) (identifi
 	return identifierPassPrints{fragments, created}, feasible, nil
 }
 
-// identifierFragmentSteps is every step of steps that writes the longest scope ending the text
-// before fragment: a workflow's listing and its backfills write one (identifierPassSteps).
 func identifierFragmentSteps(fragment identifierWindowFragment, steps []identifierReconcileStep) []identifierReconcileStep {
 	var out []identifierReconcileStep
 	for _, candidate := range steps {
@@ -1218,11 +1037,6 @@ func identifierFragmentSteps(fragment identifierWindowFragment, steps []identifi
 	return out
 }
 
-// identifierFragmentWalk is how one step of a pass reaches a window fragment a text prints: for a
-// regular step, the halvings walkWindowed made from the step's top-level window, true for a second
-// half, and each window the walk asked for from that one down; for a runs backfill, the window it
-// stopped at as walkWindowed reads it. The windows are those of the earliest sample that explains
-// the text, and Samples is every such sample.
 type identifierFragmentWalk struct {
 	Fragment identifierWindowFragment
 	Step     string
@@ -1232,11 +1046,6 @@ type identifierFragmentWalk struct {
 	Samples  identifierSampleSet
 }
 
-// identifierFragmentWalks is every walk of a step of pass that reaches a window fragment text
-// prints for a sample that explains every window the text prints (identifierPassSamples): a
-// regular step's window from stepSince's since to the sample, whole or halved as walkWindowed halves
-// it (identifierFragmentHalvings), and the window a runs backfill stopped at, which walkWindowed
-// reads as [since, until - 1s] (backfillWindow). A fragment no walk reaches is an error.
 func identifierFragmentWalks(text string, pass *identifierReconcilePass) ([]identifierFragmentWalk, error) {
 	prints, feasible, err := identifierPassSamples(text, pass)
 	if err != nil {
@@ -1294,14 +1103,8 @@ func identifierFragmentWalks(text string, pass *identifierReconcilePass) ([]iden
 	return walks, nil
 }
 
-// identifierRunsTargetPattern is a workflow runs listing's request target, alone or inside a
-// diagnostic's URL, as W's fetchWorkflowRunsPage (delivery/github_runs.go) and B's and H's githubapp
-// Client.ListWorkflowRuns (githubapp/pages.go) write it: the workflow path PathEscape wrote and the
-// raw created value, which QueryEscape leaves with no colon.
 var identifierRunsTargetPattern = regexp.MustCompile(`/repos/[^/\s?"]+/[^/\s?"]+/actions/workflows/([^/\s?"]+)/runs\?(?:[^\s&"]+&)*created=([^&\s:"]+)`)
 
-// identifierTargetCreated is one created qualifier of a workflow runs request target: the
-// workflow path the target asks for, its window, and where its raw value starts and ends.
 type identifierTargetCreated struct {
 	WorkflowPath string
 	Window       identifierWindowFragment
@@ -1328,14 +1131,10 @@ func identifierTargetWindows(text string) ([]identifierTargetCreated, error) {
 	return out, nil
 }
 
-// identifierPrintsPassValue reports whether text prints a value its pass derives or stores: a
-// reconcile window, a created window or a held limit's recorded time.
 func identifierPrintsPassValue(text string) bool {
 	return len(identifierWindowFragments(text)) > 0 || identifierRunsTargetPattern.MatchString(text) || identifierHeldLimitPattern.MatchString(text)
 }
 
-// identifierFragmentPaths adds to found the path of every string under value that prints a
-// reconcile window or names a runs request's created window.
 func identifierFragmentPaths(path string, value any, found map[string]bool) {
 	switch node := value.(type) {
 	case string:
@@ -1353,13 +1152,8 @@ func identifierFragmentPaths(path string, value any, found map[string]bool) {
 	}
 }
 
-// identifierHeldLimitPattern is the text of a request the client held behind a rate limit
-// (githubapp/deliveries.go:185): the limit's scope and its github_rate_limits.updated_at as the
-// client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
 var identifierHeldLimitPattern = regexp.MustCompile(`GitHub rate limit on (\S+) recorded at (\S+) is in force; the request was not sent`)
 
-// identifierHeldLimit is one held request in a text: its limit's scope, and its recorded time and
-// where that starts and ends.
 type identifierHeldLimit struct {
 	Scope, Recorded string
 	At, End         int
@@ -1373,9 +1167,6 @@ func identifierHeldLimits(text string) []identifierHeldLimit {
 	return out
 }
 
-// identifierHeldLimitsError checks that each held limit names the row its pass wrote: the scope's
-// github_rate_limits.updated_at as the harness read it after the process exited, which a write
-// while the process ran set (identifierLimitRows).
 func identifierHeldLimitsError(limits []identifierHeldLimit, pass *identifierReconcilePass) error {
 	if len(limits) > 0 && pass == nil {
 		return fmt.Errorf("its held limit has no pass")
@@ -1395,8 +1186,6 @@ func identifierHeldLimitsError(limits []identifierHeldLimit, pass *identifierRec
 	return nil
 }
 
-// identifierCreatedSamples is every sample in within for which, for each created window, a step
-// of pass that reads its workflow asks for it: one sample for them all.
 func identifierCreatedSamples(windows []identifierTargetCreated, pass *identifierReconcilePass, within identifierSampleInterval) (identifierSampleSet, error) {
 	feasible := identifierSampleSet{within}
 	for _, created := range windows {
@@ -1421,10 +1210,6 @@ func identifierCreatedSamples(windows []identifierTargetCreated, pass *identifie
 	return feasible, nil
 }
 
-// identifierBackfillBoundBinding binds a runs backfill warning's window_start, or its window_end
-// where until, on each side to the window step's pass stopped at, from the row it left
-// (identifierBackfillWindows): backfillRuns logs both bounds of that window as formatWindowBound
-// writes them.
 func identifierBackfillBoundBinding(lp, rp *identifierReconcilePass, step string, until bool) identifierTimestampBinding {
 	explain := func(value any, pass *identifierReconcilePass) (string, error) {
 		text, ok := value.(string)
@@ -1473,8 +1258,6 @@ func identifierBackfillBoundBinding(lp, rp *identifierReconcilePass, step string
 	}}
 }
 
-// summary is the pass's witness as a binding audit keeps it, with the samples that explain the
-// bound value where one was bound.
 func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	row := func(row *identifierBackfillRow) string {
 		if row == nil {
@@ -1520,11 +1303,6 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	return text
 }
 
-// sinceSource names the product code each window p's steps walk starts from, at the build p's
-// process ran (the since and from summary gives each step): a regular step's since
-// (identifierStepSince), the 28-day floor wherever the step read no stored progress, and a runs
-// backfill's first row (identifierBackfillWindows), each from the sample (*Reconcile).runOnce
-// takes.
 func (p *identifierReconcilePass) sinceSource() string {
 	text := "since from delivery/reconcile.go (*Reconcile).stepSince: floor := now.Add(-BackfillWindow) with BackfillWindow = 28 * 24 * time.Hour, " +
 		"the since of a step with no delivery_reconcile_progress row, else through.Add(-reconcileOverlap) where that is after floor; " +
@@ -1536,13 +1314,6 @@ func (p *identifierReconcilePass) sinceSource() string {
 	return text
 }
 
-// identifierFragmentBound binds the same diagnostic or request target of two programs, each
-// written by its own pass: every window fragment and created window of each must be explained by
-// one sample of that side's pass, every held limit must name the github_rate_limits row that side's
-// pass wrote (identifierHeldLimitsError), and left is answered with each printed bound, created
-// window and recorded time replaced by right's, so that every other byte compares exactly. A side
-// that names runs requests the other does not keeps its own created windows, for the R4 rule to
-// judge.
 func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass) (string, string, error) {
 	lprints, lset, err := identifierPassSamples(left, lp)
 	if err != nil {
@@ -1582,10 +1353,6 @@ func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass
 		strings.Join(sources, "; ") + "; left " + lp.summary(lset) + "; right " + rp.summary(rset), nil
 }
 
-// identifierFragmentBinding binds a diagnostic on each side through its own pass's witness, then
-// holds left, with right's printed bounds in place of its own, to right under the R4 rule at the
-// same path where one applies, and exactly where none does. The bytes outside the windows are held
-// so even where a window binds on neither side, and that rule is then still judged.
 func identifierFragmentBinding(lp, rp *identifierReconcilePass) identifierTimestampBinding {
 	return identifierTimestampBinding{Derived: func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
 		fail := func(kind, detail string) {
@@ -1621,8 +1388,6 @@ func identifierFragmentBinding(lp, rp *identifierReconcilePass) identifierTimest
 	}}
 }
 
-// identifierUniquePermissions is permissions with each location permitted once, by its first
-// permission.
 func identifierUniquePermissions(permissions []r4PermittedTransform) []r4PermittedTransform {
 	seen := map[string]bool{}
 	var out []r4PermittedTransform
@@ -1635,8 +1400,6 @@ func identifierUniquePermissions(permissions []r4PermittedTransform) []r4Permitt
 	return out
 }
 
-// identifierFragmentLogCheck is identifierFragmentBinding for a log attribute, which no R4 rule
-// covers.
 func identifierFragmentLogCheck(lp, rp *identifierReconcilePass) func(left, right string) error {
 	return func(left, right string) error {
 		bound, _, err := identifierFragmentBound(left, right, lp, rp)
@@ -1650,8 +1413,6 @@ func identifierFragmentLogCheck(lp, rp *identifierReconcilePass) func(left, righ
 	}
 }
 
-// identifierBackfillBoundLogCheck is identifierBackfillBoundBinding for the window_start, or the
-// window_end where until, of a runs backfill's warning line of step.
 func identifierBackfillBoundLogCheck(lp, rp *identifierReconcilePass, step string, until bool) func(left, right string) error {
 	binding := identifierBackfillBoundBinding(lp, rp, step, until)
 	return func(left, right string) error {
@@ -1664,8 +1425,6 @@ func identifierBackfillBoundLogCheck(lp, rp *identifierReconcilePass, step strin
 	}
 }
 
-// identifierFragmentBoundsReplaced is text with each window bound, created window and held limit's
-// recorded time it prints replaced, in order, by the one from prints at the same place.
 func identifierFragmentBoundsReplaced(text, from string) (string, error) {
 	tf, ff := identifierWindowFragments(text), identifierWindowFragments(from)
 	if len(tf) != len(ff) {
@@ -1686,9 +1445,6 @@ func identifierFragmentBoundsReplaced(text, from string) (string, error) {
 	return identifierWindowsReplaced(text, from, tf, ff, tc, fc, th, fh), nil
 }
 
-// identifierWindowsReplaced is text, which prints the window fragments tf, created windows tc and
-// held limits th, with each replaced by the one from prints at the same place (ff, fc, fh): every
-// fragment and held limit's recorded time, and the created windows where the two print as many.
 func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragment, tc, fc []identifierTargetCreated, th, fh []identifierHeldLimit) string {
 	type replacement struct {
 		at, end int
@@ -1715,20 +1471,12 @@ func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragm
 	return text
 }
 
-// r4PreparedLastErrorLimit is the most bytes of a reconcile failure message that P10 keeps in
-// last_error before a cut's marker.
 const r4PreparedLastErrorLimit = 4000
 
-// r4PreparedStorable reports whether Postgres stores value in a text column: valid UTF-8 without NUL.
 func r4PreparedStorable(value string) bool {
 	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
 }
 
-// r4PreparedStoredBounds is how P10 keeps raw, a reconcile failure message: repaired by
-// text.StorableReplacement where its legacy cut, its first r4PreparedLastErrorLimit bytes, is not
-// storable, and the bytes of raw, or of its repair, that the value holds before a cut's marker:
-// all of them within the budget, otherwise the budget's worth, cut back to whole characters where
-// repaired.
 func r4PreparedStoredBounds(raw string) (repaired bool, kept int) {
 	if r4PreparedStorable(raw[:min(len(raw), r4PreparedLastErrorLimit)]) {
 		return false, min(len(raw), r4PreparedLastErrorLimit)
@@ -1741,12 +1489,8 @@ func r4PreparedStoredBounds(raw string) (repaired bool, kept int) {
 	return true, kept
 }
 
-// r4PreparedStepFailure is one entry of a reconcile pass's raw failure message: a failed step and
-// the error record logs on the step's ERROR line and joins into the message as "<step>: <error>"
-// (delivery/reconcile.go runOnce).
 type r4PreparedStepFailure struct{ Step, Error string }
 
-// r4PreparedJoinFailures is the raw failure message of failures: their entries joined by "; ".
 func r4PreparedJoinFailures(failures []r4PreparedStepFailure) string {
 	entries := make([]string, len(failures))
 	for index, failure := range failures {
@@ -1755,14 +1499,6 @@ func r4PreparedJoinFailures(failures []r4PreparedStepFailure) string {
 	return strings.Join(entries, "; ")
 }
 
-// r4PreparedStoredEntryError checks that stored, the last_error of the pass whose raw failure
-// message failures join, holds failures[index]'s entry with the error as the step's log line
-// carries it, and names how P10 kept the entry. A whole entry's bytes are compared directly. Where
-// P10 repairs the message, stored holds the entry's repair, since text.StorableReplacement repairs
-// each entry alone between the ASCII joins. Where P10 cuts the message inside the entry, stored
-// holds the entry's bytes up to the cut, with a CR the cut parts from its LF written as LF by the
-// conversion after the cut. No other byte may differ: a lone CR the log line keeps where stored
-// holds an LF fails.
 func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure, index int) (string, error) {
 	repaired, kept := r4PreparedStoredBounds(r4PreparedJoinFailures(failures))
 	prefix := r4PreparedJoinFailures(failures[:index])
@@ -1803,31 +1539,6 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 	return relation, nil
 }
 
-// r4PreparedContributionError is an error the delivery package's reconciliation logs that is, or
-// wraps with fixed text, a named contribution's prepared view of a page GitHub answered. W words a
-// page as its own page reads do; B and H word it as githubapp's listActionsPages does
-// (githubapp/pages.go), "list <what> (page <n>): ", and name no attempts.
-//   - A workflow's page, "list <kind> workflow runs: <scope> in [<a>, <b>]: " and then W's
-//     "page <n> (after <k> attempts): " (delivery/github_runs.go fetchWorkflowRunsPage) or B's and
-//     H's "list workflow runs (page <n>): ", which H's listViewedWorkflowRuns keeps before
-//     reconciledView's text of the failure, as reconcileWorkflow and backfillWindow wrap it
-//     (delivery/reconcile.go, delivery/reconcile_backfill.go).
-//   - A run's jobs page, "list jobs: list jobs of <repo> run <id> (page <n>[, after <k> attempts]): "
-//     from W's readRunPages, or B's and H's "list jobs: list jobs of <repo> run <id> (page <n>): "
-//     from githubapp's ListWorkflowRunJobs, with ErrRunRefused's words before "list jobs of" where
-//     GitHub refused the page with a 403 (delivery/github_runs.go readActionsItems), at H through
-//     githubapp.PreparedError: as reconcileRun returns it (the reconcile run line), as
-//     backfillWindow wraps it, and as reconcileWorkflow joins it as the pass's one run failure
-//     (delivery/reconcile.go, delivery/reconcile_backfill.go).
-//
-// The repository token's view (delivery/github_runs.go listViewedWorkflowRuns at H) is
-// githubapp.PreparedError too. Of the failures RepositoryToken returns, an installation lookup's
-// (githubapp/client.go installationID) holds GitHub's answer, a *githubapp.StatusError, which
-// PreparedError prepares, so the line of a workflow's page whose token that lookup failed carries
-// a view too: "list <kind> workflow runs: <scope> in [<a>, <b>]: " and then B's and H's "mint
-// installation token for workflow runs (page <n>): GET <base>/repos/<repo>/installation: ". A
-// mint's (Client.token) is text that holds no answer, which PreparedError leaves as it is
-// (githubapp/diagnostic_view.go PreparedError), so a line that carries one keeps B's bytes.
 var r4PreparedContributionError = regexp.MustCompile(`^(` +
 	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: ` +
 	`(page \d+ \(after \d+ attempts\)|list workflow runs \(page \d+\)|mint installation token for workflow runs \(page \d+\): GET \S+/repos/\S+/installation): |` +
@@ -1835,8 +1546,6 @@ var r4PreparedContributionError = regexp.MustCompile(`^(` +
 	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: ` +
 	`list jobs: (GitHub refused the read of the workflow run: )?list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): )`)
 
-// r4PreparedContributionLine names entry where the delivery package's reconciliation logs it with a
-// contribution's prepared view as its error (r4PreparedContributionError).
 func r4PreparedContributionLine(entry r4LogEntry) (string, bool) {
 	msg, _ := entry.Attrs["msg"].(string)
 	step, _ := entry.Attrs["step"].(string)
@@ -1844,10 +1553,6 @@ func r4PreparedContributionLine(entry r4LogEntry) (string, bool) {
 	return msg + "|" + step, strings.HasPrefix(msg, "dispatch delivery: ") && r4PreparedContributionError.MatchString(failure)
 }
 
-// r4PreparedPermitContributionLines lets the error attribute of each line of stream that B and H
-// both log as the same contribution line (r4PreparedContributionLine) differ only by the
-// lone-CR-to-LF conversion of B's value, which the view gives GitHub's text on H: the window and
-// held-limit bindings and every other check of the attribute read B's value converted.
 func r4PreparedPermitContributionLines(cfg *r4ComparisonConfig, b, h *r4Observation, stream string) {
 	for index := range min(len(b.Logs[stream]), len(h.Logs[stream])) {
 		bLine, bView := r4PreparedContributionLine(b.Logs[stream][index])
@@ -2041,13 +1746,9 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}
 	})
 
-	// The reconcile window fragment. The pass of each side samples inside its bracket, and the
-	// merged-pull-request step either resumes from its stored progress or backfills 28 days.
 	scope := "search merged PRs for acme/deploy"
 	leftSample, rightSample := start.Add(1500*time.Millisecond), start.Add(time.Hour+2700*time.Millisecond)
 	through := start.Add(-30 * time.Minute).Truncate(time.Microsecond)
-	// pass is the last pass of a process started at the harness reading started, whose passes'
-	// requests the stand-in received as requests says.
 	pass := func(pid int, started time.Time, requests [][]identifierStandInRequest, steps []identifierReconcileStep) *identifierReconcilePass {
 		passes := identifierReconcilePassesOf(harness(started), requests)
 		last := passes[len(passes)-1]
@@ -2062,9 +1763,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	text := func(since, until time.Time, tail string) string {
 		return "reconcile merged pull requests: " + scope + " in [" + since.UTC().Format(time.RFC3339) + ", " + until.UTC().Format(time.RFC3339) + "]: " + tail
 	}
-	// compareText compares B's diagnostic left with H's right as a stored column, which H writes
-	// with each lone CR as LF under its R4 rule where permitted, and as the failing step's log
-	// attribute, which carries the returned error as it is.
 	compareText := func(left, right string, lp, rp *identifierReconcilePass, permitted bool) identifierComparisonResult {
 		cfg := r4ComparisonConfig{
 			TableTimestamps:   map[string]identifierTimestampBinding{"table:delivery_settings[singleton=true].last_error": identifierFragmentBinding(lp, rp)},
@@ -2092,8 +1790,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	}
 	resumedText := func(until time.Time) string { return text(through.Add(-time.Hour), until, "R4A\rB") }
 	failureLine := `time=2026-12-14T06:00:01.623Z level=ERROR msg="dispatch delivery: reconcile merged pull requests" error="x"`
-	// outputPass is the one pass of a process launched at started that sent the stand-in requests
-	// and wrote line, which reached the harness at received.
 	outputPass := func(started time.Time, requests []identifierStandInRequest, received time.Time, line string) *identifierReconcilePass {
 		one := identifierOnePassOf(harness(started), requests, []identifierPassOutput{{Line: line, Receipt: harness(received)}})
 		one.Steps, one.DispatchPID, one.Alignment = resumed, leftPID, alignment(leftPID)
@@ -2136,8 +1832,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("a second half of the backfill window explained no sample: %v %s", err, samples)
 		}
 	})
-	// The straddling pass's bracket crosses a second, so each bound alone has a sample that prints
-	// it, and no one sample prints both.
 	second := time.Date(2026, 12, 14, 6, 0, 1, 0, time.UTC)
 	straddling := pass(leftPID, second.Add(-50*time.Millisecond), [][]identifierStandInRequest{{{"install", harness(second.Add(50 * time.Millisecond))}}}, backfill)
 	otherProcess := *leftPass
@@ -2197,9 +1891,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("bounds replaced to %q (%v)", got, err)
 		}
 	})
-	// One pass writes last_error and the cause, so a cause with the stored text is copied at the
-	// same places as the stored value: each place takes one R4 permission, which the window
-	// binding then applies outside the windows.
 	t.Run("copies-of-one-pass-two-values-bind-once", func(t *testing.T) {
 		var permitted []r4PermittedTransform
 		for _, rule := range []string{"P10-last-error", "P09-cause"} {
@@ -2231,8 +1922,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}
 	})
 
-	// The workflow runs requests and the runs backfill's warning, each bound to its own pass: the
-	// regular step's window from the pass sample, and the backfill's from the row the pass left.
 	const runsPath = ".github/workflows/deploy.yml"
 	runsScope := runsPath + " workflow runs for acme/r4widgets"
 	bound := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
@@ -2254,8 +1943,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		return "/repos/acme/r4widgets/actions/workflows/" + url.PathEscape(runsPath) + "/runs?created=" +
 			url.QueryEscape(bound(since)+".."+bound(until)) + "&page=" + strconv.Itoa(page) + "&per_page=10"
 	}
-	// diagnostic is the failing page's step error as runOnce records it: reconcileWorkflow's wrap of
-	// the walk's failure, which names its request's URL beside its window.
 	diagnostic := func(sample, requested time.Time) string {
 		return "reconcile deploy workflow runs: list deploy workflow runs: " + runsScope + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
 			"]: list workflow runs (page 1): GET http://github-stand-in" + target(requested.Add(-28*24*time.Hour), requested, 1) + ": status 404: x"
@@ -2325,8 +2012,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			})
 		}
 	})
-	// The halvings walkWindowed makes of the window the pass stopped at, which a listing past
-	// githubResultCap asks for: [since, mid] and [mid + 1s, until - 1s], and so on down.
 	halfSince := leftRows.After.Through
 	halfTo := halfSince.Add(time.Hour - time.Second)
 	halfMid := halfSince.Add(halfTo.Sub(halfSince) / 2)
@@ -2406,9 +2091,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			}
 		})
 	}
-	// The runs backfill's warning as its pass logs it: the listing's failure through reconciledView,
-	// GitHub's answer or a request the client held behind the limit the pass recorded, whose text
-	// names the limit's stored updated_at.
 	const limitScope, backfillStream = "installation:1", "backfill-log|backfill/runs/deploy"
 	leftWrote, rightWrote := leftSample.Add(40*time.Millisecond).Truncate(time.Microsecond), rightSample.Add(40*time.Millisecond).Truncate(time.Microsecond)
 	otherWrote := leftWrote.Add(-time.Hour)
@@ -2433,8 +2115,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			"error":        "list deploy workflow runs: " + runsScope + " in [" + bound(since) + ", " + bound(until.Add(-time.Second)) + "]: list workflow runs (page 1): " + failure,
 			"window_start": bound(since), "window_end": bound(until)}}
 	}
-	// unlisted is the backfill's warning for a window whose runs listed and whose next read failed
-	// (delivery/reconcile_backfill.go:76), no contribution's view.
 	unlisted := func(rows *identifierBackfillRows, failure string) r4LogEntry {
 		line := backfillLine(rows, "")
 		line.Attrs["error"] = "list deploy runs whose jobs the backfill skips: " + failure
@@ -2500,8 +2180,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			}
 		})
 	}
-	// Every reconciliation line whose error is, or wraps with fixed text, a contribution's prepared
-	// view takes the conversion, and no other line does.
 	compareLines := func(left, right map[string]any) identifierComparisonResult {
 		const stream = "pass-log"
 		observe := func(role string, attrs map[string]any) *r4Observation {
@@ -2520,21 +2198,13 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		return map[string]any{"level": "ERROR", "msg": "dispatch delivery: reconcile deploy workflow runs", "error": failure}
 	}
 	const jobs = "list jobs: list jobs of acme/r4widgets run 7001 (page 1): status 422: "
-	// refusedJobs is a jobs page GitHub refused with a 403, whose ErrRunRefused words B and H put
-	// before the listing's (delivery/github_runs.go readActionsItems).
 	const refusedJobs = "list jobs: GitHub refused the read of the workflow run: list jobs of acme/r4widgets run 7001 (page 1): status 403: "
-	// runsFailure is the deploy step's failure of its listing's page 1: the page's words, then the
-	// failure.
 	runsFailure := func(page string) string {
 		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) + "]: " + page
 	}
-	// tokenFailure is a listing's failure to mint its repository token at the mint, whose text holds
-	// no answer for the view to prepare (githubapp/client.go:1227 at W, Client.token at B and H).
 	tokenFailure := func(failure string) string {
 		return runsFailure("mint installation token for workflow runs (page 1): POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure)
 	}
-	// lookupFailure is the same listing's failure at the installation lookup, whose refusal at B and
-	// H is GitHub's answer (githubapp/client.go installationID), which the view prepares.
 	lookupFailure := func(failure string) string {
 		return runsFailure("mint installation token for workflow runs (page 1): GET http://github-stand-in/repos/acme/r4widgets/installation: status 422: " + failure)
 	}
@@ -2548,8 +2218,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			{"repository-token-failure-keeps-its-bytes", stepLine(tokenFailure("R4A\rB")), stepLine(tokenFailure("R4A\rB"))},
 			{"workflow-page-on-its-step-line", stepLine(runsFailure("list workflow runs (page 1): status 422: R4A\rB")), stepLine(runsFailure("list workflow runs (page 1): status 422: R4A\nB"))},
 			{"per-run-read-refused-on-its-run-line", runLine(refusedJobs + "R4A\rB"), runLine(refusedJobs + "R4A\nB")},
-			// W words a workflow's page as its fetchWorkflowRunsPage does, and production mode, which
-			// runs no B, compares H with W.
 			{"w-workflow-page-on-its-step-line", stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\rB")), stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\nB"))},
 			{"installation-lookup-failure-on-its-step-line", stepLine(lookupFailure("R4A\rB")), stepLine(lookupFailure("R4A\nB"))},
 		} {
@@ -2581,8 +2249,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			}
 		})
 	}
-	// A result cap halves the window to its leftmost second (delivery/windowed.go walkWindowed),
-	// whose bounds name no halving: the walk is found from them.
 	lo, hi := time.Duration(0), 28*24*time.Hour
 	for hi-lo >= 2*time.Second {
 		hi = lo + (hi-lo)/2
@@ -2603,8 +2269,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("a halved window one second off gave %v", err)
 		}
 	})
-	// A window resumed from stored progress runs from through less an hour to the sample, so its
-	// halvings' bounds move with the sample (walkWindowed's mid = lo + (hi - lo) / 2).
 	resumedRuns := pass(leftPID, leftSample.Add(-100*time.Millisecond), firstPass(leftSample), []identifierReconcileStep{
 		{Scope: runsScope, Step: "runs/deploy", WorkflowPath: runsPath, Through: &through},
 	})
@@ -2635,8 +2299,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("a halved resumed window one second off gave %v", err)
 		}
 	})
-	// The walk of a halved window names each window walkWindowed asked for, from the step's
-	// top-level window down to the one the text prints, at the earliest sample that prints it.
 	t.Run("halved-window-walks-name-each-window", func(t *testing.T) {
 		for _, form := range []struct {
 			name        string
@@ -2679,8 +2341,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			t.Fatalf("a halved window one second off gave walk error %v", err)
 		}
 	})
-	// Each request a stand-in received from a pass's launch until the next launch is listed with
-	// its step key, the steps that send it, the pass it is attributed to and its receipt.
 	t.Run("pass-requests-list-key-steps-pass-and-receipt", func(t *testing.T) {
 		const otherPath = ".github/workflows/other.yml"
 		steps := runsPass(leftPID, leftSample, leftRows).Steps
@@ -2740,9 +2400,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}
 	})
 
-	// A named contribution's step-failure line: on H the step's view writes each lone CR of
-	// GitHub's text as LF in the one error record logs and joins into last_error
-	// (delivery/reconcile.go runOnce).
 	const prPath = ".github/workflows/pr.yml"
 	prScope := prPath + " workflow runs for acme/r4widgets"
 	stepsPass := func(pid int, sample time.Time) *identifierReconcilePass {
@@ -2754,7 +2411,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	}
 	leftSteps, rightSteps := stepsPass(leftPID, leftSample), stepsPass(rightPID, rightSample)
 	const searchStep, deployStep, prStep = "reconcile merged pull requests", "reconcile deploy workflow runs", "reconcile PR-checks workflow runs"
-	// stepError is the error step's line logs for a pass sampled at sample, ending in GitHub's text.
 	stepError := func(step string, sample time.Time, github string) string {
 		runs := func(kind, listed string) string {
 			return "list " + kind + " workflow runs: " + listed + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
@@ -2768,8 +2424,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}
 		return scope + " in [" + bound(through.Add(-time.Hour)) + ", " + bound(sample) + "]: status 422: " + github
 	}
-	// stepForm is one failed step's line: the GitHub text of its error on B and on H, and of a
-	// cause attribute where one is set.
 	type stepForm struct{ step, left, right, leftCause, rightCause string }
 	const stepStream = "sub|error-log"
 	stepLogs := func(forms ...stepForm) (*r4Observation, *r4Observation) {
@@ -2843,11 +2497,8 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}
 	})
 
-	// H's line must carry its own last_error entry: whole, repaired or cut as P10 keeps it.
 	const searchEntry, deployEntry = searchStep + ": ", "; " + deployStep + ": "
 	marker := func(length int) string { return fmt.Sprintf(" ... (truncated from %d bytes)", length) }
-	// padTo is the deploy error "status 422: " and as many a's as put the message's next byte at
-	// at, after a search entry of search.
 	padTo := func(at int, search string) string {
 		head := "status 422: "
 		return head + strings.Repeat("a", at-len(searchEntry+search+deployEntry+head))
@@ -2860,8 +2511,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	cutLoneCRRaw := searchEntry + "s" + deployEntry + cutLoneCR
 	pastSearch := strings.Repeat("s", r4PreparedLastErrorLimit)
 	pastRaw := searchEntry + pastSearch + deployEntry + "status 422: A\nB"
-	// differsAt is the refusal of an entry, kept as relation, whose bytes first differ after the
-	// deploy step's entry begins with head.
 	differsAt := func(relation, head string) string {
 		return fmt.Sprintf("differ from the entry (%s) first at its byte %d", relation, len(deployStep+": "+head))
 	}
@@ -2905,9 +2554,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		})
 	}
 
-	// A reconcile pass's window prints that pass's times in its calls and its rows' images after it,
-	// and the earlier pass's in their images before it; each binds through that pass on each side,
-	// as the observed rows' texts do.
 	t.Run("a-window's-rows-and-calls-bind-their-times-through-its-own-pass", func(t *testing.T) {
 		const workflow = ".github/workflows/deploy.yml"
 		runsScope, progressScope := workflow+" workflow runs for acme/deploy", "acme/deploy "+workflow
@@ -2929,9 +2575,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			return side{pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), steps), pass(pid, priorSample.Add(-100*time.Millisecond), firstPass(priorSample), resumed),
 				sample, from, priorSample}
 		}
-		// printed is the times one window prints: the stored diagnostic's, the runs listing's and
-		// the merged search's window ends, the backfill listing's window start, the progress row's
-		// through and the window end of the diagnostic the row held before the window.
 		type printed struct{ text, created, merged, backfill, through, prior time.Time }
 		own := func(s side) printed {
 			return printed{s.sample, s.sample, s.sample, s.from, s.from.Add(24 * time.Hour), s.priorSample}
@@ -3018,8 +2661,6 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 				t.Errorf("%s: compared equal", name)
 			}
 		}
-		// A table the case names an earlier pass of its own for, as where the window's pass's write
-		// of it was refused, binds its before image through that pass in place of the one "" names.
 		if result := compareNamed(left, right, own(left), own(right), func(s side) map[string]*identifierReconcilePass {
 			return map[string]*identifierReconcilePass{"": s.pass, "delivery_settings": s.prior}
 		}); !result.Equal {

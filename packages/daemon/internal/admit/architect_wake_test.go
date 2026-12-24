@@ -201,19 +201,6 @@ func assertArchitectWakes(t *testing.T, pool *pgxpool.Pool, root string, arms []
 	}
 }
 
-// Each of the three arms wakes the project's controller once for a root and a run, however many
-// passes read it. The pass runs again and again (the pass rule, Admission.Apply) and on the
-// sweep's own minute, so a wake decided by the reading alone would reach the controller again on
-// each of them; the mark the arm writes is what keeps it to one
-// (record.Store.TellArchitectsStalled).
-//
-// Each root is the base fixture — the one the reading raises nothing for — with the fields its
-// own arm is about changed, so each wake turns on the thing its case names and on nothing else.
-//
-// The root with no architect claim at all is one the first pass also writes the start of its
-// architect for, before it reads the arms: the wake stands, since a root with no claim that long
-// is stalled whatever that pass writes, and its reason says the start was written in the same
-// transaction rather than that no start waits in the queue, which after that pass is false.
 func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -292,10 +279,6 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 	}
 }
 
-// A root two arms read raises both, each once: its architect's claim failed, and that same claim
-// holds the task of its entry queued past the bound with no turn confirming it. The two arms are
-// marked apart (the arm is part of the mark's key), so neither case hides the other, and a
-// second pass adds nothing.
 func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -318,28 +301,6 @@ func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
 	}
 }
 
-// A claim that still holds a task its root's own record has superseded raises no took-nothing
-// wake, and the pass that reads it writes the start of the entry the architect's row names
-// (dispatch://INFRA-2614 R4, R5, R7). Such a task is of a run before the root's generation, or of
-// the root's run at an entry below the row's: the work of a run re-admission ended, or of an entry
-// the row has moved past. It is no start on its way, so the sweep passes over it
-// (workflow.ArchitectStartPending) and the start it writes takes the task's place in the claim's
-// hands (supervise.Delivery.SupersededBy). Nor is it the task of the row's entry, R7's "its
-// entry's task", so the first arm reads nothing of it. The arms are read after the pass's sends,
-// so an arm that read the task the claim was given would tell the controller, in the pass that
-// writes the start, that the daemon writes no second start. Each task here was queued past the
-// bound and no turn confirmed it:
-//
-//   - a root at admitted, re-admitted at generation 2, its row at the entry the re-admission's
-//     promotion raised, whose claim was given the entry before and still holds that entry's task
-//     of generation 1: the start of the row's entry is written, derived again from the record;
-//   - a root in planning whose row stands at an entry a resume raised, whose claim still holds
-//     the task of the entry before, of the same run: the start of the resume's entry is written,
-//     the resume's own start built from the wait the row keeps, whose send names the answer;
-//   - the control, a root whose claim holds the task of the row's own entry, which it was given:
-//     the sweep writes nothing for it, and the arm names it;
-//   - a root in planning whose row stands at an entry the derivation raised: the reach leaves it
-//     out past admitted, so nothing is written and nothing is named.
 func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *testing.T) {
 	t.Parallel()
 	const resumed = "A person answered your ask ask-q; read it."
@@ -430,11 +391,6 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 	}
 }
 
-// A root whose architect cannot hear raises the first arm not at all: nothing a controller does
-// reaches a root a person has moved out of the workflow, so the wake would ask for an act with
-// nowhere to land (workflow.ArchitectHears). Its claim holds exactly the shape the arm reads —
-// the task of its entry, queued past the bound, unconfirmed — so the status is the whole of what
-// quiets it.
 func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -459,10 +415,6 @@ func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) 
 		"this root differs from the quiet one in its Dispatch status alone, so the status is what the first arm reads")
 }
 
-// The roots the reading leaves alone: one whose architect confirmed the task of its entry inside
-// the bound, and one whose architect registered its design gate. Each is the base fixture with
-// the one field its case names, so a root that went quiet because its fixture never stood up
-// would prove nothing.
 func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -505,19 +457,6 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 	}
 }
 
-// The first arm counts a task a let-go took back from a turn (supervise.Delivery.Interrupted) only
-// while the claim's agent can take a prompt, and from the later of the task's queueing and that
-// agent's last ready (record.RoleClaim.LastReady). Every relaunch takes the claim's task back so:
-// the task keeps the moment it was queued, loses its confirmation and waits for the relaunched
-// agent. Each case is a root whose architect's claim holds the task of the entry it was given,
-// queued forty minutes ago, unconfirmed and taken back:
-//   - the claim launching: the relaunch has brought up no agent that could take the task, and a
-//     turn of the architect did confirm it before the let-go, so no arm holds and the pass writes
-//     no wake and no mark;
-//   - the claim ready, its agent ready eleven minutes ago: the relaunched agent has been able to
-//     take the task for more than the bound and no turn has confirmed it, so the arm holds and
-//     the controller is woken;
-//   - the claim ready, its agent ready nine minutes ago: that is inside the bound, so no arm holds.
 func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsReady(t *testing.T) {
 	t.Parallel()
 	queued := fixedNow.Add(-40 * time.Minute)
@@ -574,17 +513,6 @@ func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsR
 	}
 }
 
-// The first arm counts the task of an entry from when a task of that entry was first queued to the
-// claim, as R7 says ("its entry's task was first queued more than 10 minutes ago",
-// dispatch://INFRA-2614), which the claim's own handshake keeps (supervise.Claim.Handshake,
-// record.RoleClaim.Handshake), and not from the queueing of the delivery the claim holds now. A
-// task retired unconfirmed puts its entry back, and the sweep sends that entry again as a new
-// delivery queued at that send, while the handshake keeps the first queueing through it. Each case
-// is a root whose claim holds such a task of the entry its row names, queued again five minutes
-// ago and confirmed by no turn, beside the handshake of that entry:
-//   - first queued fifteen minutes ago: past the bound, so the arm names it, and its reason gives
-//     that first moment;
-//   - first queued nine minutes ago: inside the bound, so nothing is named.
 func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.T) {
 	t.Parallel()
 	resent := fixedNow.Add(-5 * time.Minute)
@@ -633,37 +561,6 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 	}
 }
 
-// The second arm wakes the controller for a failed or a retired architect claim only while no
-// start of the root's run is the daemon's next move for it (workflow.ArchitectRelaunchOf): a start
-// a lane holds under a live lease is, and so is a start queued in the last ten minutes unless it
-// has already run against the claim and a run of it ended without success. A lapsed lease, which a
-// lane that died mid-run leaves on the row until the outbox's sweep runs the row again, holds
-// nothing, as the store's own due predicate reads it (record.QueuedSupervise.Running). A queued
-// start is the daemon's own next move: the outbox's start of a failed or a retired claim
-// relaunches it, on its kept session, or a new one once supervise's Machine.forgetSession has
-// dropped that (an architect's start asks for no new session), and a controller woken now would
-// take `fresh_session`, which discards that session. Every re-admission of a closed tree makes this
-// shape: the linger's end retires the architect's claim, and the promotion queues the architect's
-// start in the same pass that reads the arms. A start in its run against the claim is still the
-// next move: the outbox records the start on the claim (claims.last_start_row) before it
-// relaunches the claim, so a pass that reads the record in that moment reads the claim failed or
-// retired beside the start that is relaunching it, whatever an earlier run of that start that
-// waited added to its attempts.
-//
-// workflow.Stranded is asked here too, of the claims the store holds for the very fixture the
-// pass then reads, and the two readings answer different questions. Stranded asks whether nothing
-// will start the claim again, and a start that has run against it and left it failed will, since
-// the outbox runs it again on its backoff. The arm asks whether a start can still cure the claim,
-// and that start cannot. So on these cases the two agree on every one but the failed claims whose
-// own start has run against them and left them failed, under no lease or a lapsed one, which the
-// arm wakes the controller for and Stranded leaves out. A start of an earlier run reaches no claim
-// of this one, so it quiets neither.
-//
-// A root waiting on a person is in the workflow, so a failed or a retired claim of it with no
-// start queued is a claim the arm names, and the reason says the root waits: the daemon queues
-// the next start of its architect only when that wait is answered
-// (workflow.Engine.ResumeAwaitedRoot). Stranded leaves such a root out, which is a different
-// question again: the answer will start the claim, so something will.
 func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -811,16 +708,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 	}
 }
 
-// A queued start no lane holds that has not run against the claim is the daemon's next move only
-// for the bound the second arm reads (workflow.StrandedReleaseWake, ten minutes): a start of the
-// run that has stood owed longer than that is no next move, and the arm names the failed claim,
-// once (the architect's reading of R7 at dispatch://INFRA-2614). The control is the same start
-// queued inside the bound, which the arm waits for. Each row is dated by its age in the store's own
-// clock, the clock the arm reads it in (record.QueuedSupervise.Age), a minute either side of ten
-// minutes, so a bound read wrong in either direction fails one of the two cases. The age is read
-// from the outbox row's created_at, which the outbox keeps when it runs a row again in place; the
-// start that has already run against the claim and left it failed is
-// TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch's case.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThatNeverRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -877,10 +764,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 }
 
 // If this test fails because it is brittle, delete it.
-// A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
-// generation, so the run that was told says nothing about the run after it; the bound the gate
-// arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
-// until it has stood its own 90 minutes.
 func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -921,10 +804,6 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	}
 }
 
-// A root a hand-over carried in raises the gate arm not at all. It stands in a phase of the run
-// that carried it, where its tree's work already runs under a phase worker, and that arm reads a
-// root standing at admitted. The sweep's architect reach does serve such a root, so the quiet is
-// the arm's own reading and not a root the pass never looked at.
 func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -951,11 +830,6 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	})
 }
 
-// A root a person answered after a six hour wait raises the gate arm not at all within 90
-// minutes of its resume, and once after that. Its admission is six hours old — the root keeps
-// the slot it holds through the whole wait (record.KeepsSlot) — so a bound read from the
-// admission alone would wake the controller the moment the answer landed. The bound runs from
-// the later of the admission and the entry the resume raised, which is the issue's own decision.
 func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -980,13 +854,6 @@ func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *tes
 		"the root has now stood its own 90 minutes since the work came back to it, and the wake is told once")
 }
 
-// The entry sweep's gate opens for an arm no wake has told yet, and the wake the sweep's pass
-// then sends is what closes it. A root whose architect took nothing is owed nothing the pass
-// sends — its claim was given the entry its row names and holds that entry's task unconfirmed, so
-// the pass writes no second start (workflow.OwedEntry) — so a gate that asked only whether a role
-// is owed its entry's work would answer no, and in a quiet project the controller would hear of
-// the stall only at the next fact. A root beside it that is moving along raises nothing, so it
-// holds the gate open neither before the wake nor after it.
 func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1012,14 +879,6 @@ func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	}
 }
 
-// An arm read while no controller is registered is marked for nobody and queued for nobody, as
-// every wake of the daemon that keeps a mark is (admit's wakeController, tellStalledTrees). A
-// controller that registers later reads the project's state at its start (`legion state` and
-// Dispatch), so a wake queued before it would wait in the outbox and repeat what it reads, and
-// the mark written beside it would keep the arm from being told again in that run. So the pass
-// leaves the stall as it found it, and the sweep's gate answers no for a stall alone while nobody
-// would hear of it: a gate that answered yes would apply an entry sweep's fact every minute for
-// as long as no controller runs. The first pass after a controller registers tells it, once.
 func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

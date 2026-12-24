@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An unscoped credential does not grant access to every project.
-// Both routes must use the person's access and the credential's complete project list.
 func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

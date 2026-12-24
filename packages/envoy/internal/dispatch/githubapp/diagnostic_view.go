@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// A view is the text a named caller's diagnostics show for a request's failure (delivery's
-// reconciliation: its last_error, its read's cause and its log lines). The error a view shows
-// keeps its type, its unwrapping and its own text, so every other reader of the same error, and
-// every caller that names no view, reads the failure as the client made it.
-
-// answer is an answer GitHub gave that a view words: a *StatusError, a *RateLimitError, or an
-// answer the client noted as a failure.
 type answer interface {
 	error
 	preparedText() string
@@ -55,7 +48,6 @@ func PathFailure(method string, err error) error {
 	return &shownError{err: err, text: text}
 }
 
-// preparedWithBody is withBody with body shown for a view (PreparedError).
 func preparedWithBody[Body string | []byte](head string, body Body) string {
 	if len(body) == 0 {
 		return head

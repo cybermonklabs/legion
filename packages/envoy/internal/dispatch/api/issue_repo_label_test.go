@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An import through the default project labelled its issue repo:<owner>/<repo>, Dispatch's record
-// of the repository the issue came from, beside its GitHub issue link, until those imports ended.
-// The issue an earlier import made keeps that label, and it is no label of the caller's
-// (R14): an issue stored as such an import left it, with its own repo: label of 43 characters and
-// 20 other labels, takes a labels replacement that sends its repo: label back unchanged with
-// another label in place of one of the 20, and refuses one that also sends a new label of 41
-// characters 400 LABELS_INPUT; the issue lists answer it for ?label= its repo: label, and refuse
-// a repo: filter of 146 characters and a filter of 41 characters that names no repository 400.
-// Each version is a subtest of its own.
 func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 	t.Parallel()
 	repo := "o/" + strings.Repeat("r", 36)

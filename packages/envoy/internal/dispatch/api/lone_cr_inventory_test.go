@@ -11,11 +11,8 @@ import (
 	"testing"
 )
 
-// identifierInventoryPath is the one list of every route, method, version, field and branch that
-// reads an identifier, which the api tests and the process test each read.
 const identifierInventoryPath = "testdata/identifier-inventory.json"
 
-// identifierInventory is the part of identifierInventoryPath the api tests read.
 type identifierInventory struct {
 	Entries          []identifierEntry          `json:"entries"`
 	Boundaries       map[string]json.RawMessage `json:"boundaries"`
@@ -24,7 +21,6 @@ type identifierInventory struct {
 	NotInventoried   []identifierRoute          `json:"notInventoried"`
 }
 
-// identifierEntry is one entry of identifierInventoryPath.
 type identifierEntry struct {
 	ID           string   `json:"id"`
 	Row          int      `json:"row"`
@@ -47,28 +43,18 @@ type identifierEntry struct {
 		WarningCode   string   `json:"warningCode"`
 		NeedsCapture  bool     `json:"needsCapture"`
 	} `json:"control"`
-	NoControl string `json:"noControl"`
-	// AnsweredBy maps a lone-CR form to the entry on the same route whose refusal answers that form
-	// first.
-	AnsweredBy map[string]string `json:"answeredBy"`
-	// Compat is each lone-CR form the route still answers with the refusal it gave before the
-	// lone-CR refusals.
-	Compat   []identifierCompat `json:"compat"`
-	Ordinary struct {
+	NoControl  string             `json:"noControl"`
+	AnsweredBy map[string]string  `json:"answeredBy"`
+	Compat     []identifierCompat `json:"compat"`
+	Ordinary   struct {
 		Status int    `json:"status"`
 		Code   string `json:"code"`
 	} `json:"ordinary"`
-	Boundary string `json:"boundary"`
-	// Unreachable is whether no credential of the entry's branch reaches its field's read on the
-	// mounted route; NoControl names the evidence.
-	Unreachable bool `json:"unreachable"`
-	// Via is, for an entry of row 1 or 2, the shared boundary functions its request passes through
-	// on its branch, in call order; nil where the inventory names none.
-	Via []string `json:"via"`
+	Boundary    string   `json:"boundary"`
+	Unreachable bool     `json:"unreachable"`
+	Via         []string `json:"via"`
 }
 
-// identifierCompat is a compatibility form of an entry and what its answer stores: the effects it
-// names, and its key's row where the key keeps the answer (KeyStoresAnswer).
 type identifierCompat struct {
 	Form            string   `json:"form"`
 	Effects         []string `json:"effects"`
@@ -89,12 +75,10 @@ type identifierReader struct {
 	Pattern string `json:"pattern"`
 }
 
-// named is how a failure names the entry: its route, field and branch.
 func (entry identifierEntry) named() string {
 	return fmt.Sprintf("%s %s field %s branch %s (%s)", entry.Method, entry.Pattern, entry.Field, entry.Branch, entry.ID)
 }
 
-// The classes of an entry, which the inventory's provenanceLegend defines.
 const (
 	classRefuses      = "refuses"
 	classCompat       = "compat"
@@ -102,8 +86,6 @@ const (
 	classUnreadAtBase = "unread-at-base"
 )
 
-// classRules is, for each class, what an entry of the class holds, as each rule an entry breaks.
-// A class it does not name is one no api test knows how to read, so the inventory is refused.
 var classRules = map[string]func(entry identifierEntry) []string{
 	classRefuses: func(entry identifierEntry) []string {
 		var broken []string
@@ -172,7 +154,6 @@ func isReadMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
 
-// unknownClasses names each entry of entries whose class classRules does not name.
 func unknownClasses(entries []identifierEntry) []string {
 	var unknown []string
 	for _, entry := range entries {

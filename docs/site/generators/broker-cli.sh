@@ -8,8 +8,6 @@ out="$content_dir/broker/reference/cli.md"
 mkdir -p "$(dirname "$out")"
 trap 'rm -f "$out.tmp"' EXIT
 
-# Help never depends on the caller's environment: keygen's --out default, for one, is
-# AGENT_SECRETS_KEY_DIR, so each binary runs with PATH alone.
 clean() { env -i PATH="$PATH" "$@" 2>&1; }
 
 help() {
@@ -51,8 +49,6 @@ the per-user daemon that signs for a host's agent sessions. This page is their o
 
 EOF
   fenced "$usage"
-  # Each "  agent-secrets <form>" line of the usage names a form: one or two lowercase words
-  # (machine login), or NAME... for the form that runs a command with secrets.
   while IFS= read -r line; do
     if [[ "$line" =~ ^\ \ agent-secrets\ ([a-z][a-z-]*)(\ [a-z][a-z-]*)?(\ |$) ]]; then
       form="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"

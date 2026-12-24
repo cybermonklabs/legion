@@ -108,8 +108,8 @@ func startWorkingCopy(ctx context.Context, stderr io.Writer, ws workspaceProcess
 		fmt.Fprintf(stderr, "The working copy %s is already on %s, at commit %s.\n", dir, branch, at.At)
 	}
 	if at.BehindBase {
-		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold. Merge %s into %s before you start this task.\n",
-			base, branch, base, branch)
+		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold.\n",
+			base, branch)
 	}
 	return nil
 }

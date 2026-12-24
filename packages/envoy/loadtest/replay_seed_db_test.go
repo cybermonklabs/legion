@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// Give unqualified replay queries valid, empty tables, so a wrong schema returns no rows rather
-// than a missing-table error.
 const replayShadowTestSchema = `
 create table %[1]s.loadtest_replay_ids (
   kind text not null, logged_id text not null, local_id text not null, primary key (kind, logged_id));
@@ -95,8 +93,6 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Errorf("the resumed replay mapped c1 to %q (found %t), want local-c1", local, ok)
 	}
 
-	// Give both schemas a valid tuple log. An unqualified read would return a
-	// different answer, not a missing-table error.
 	seedTestExec(t, pool, fmt.Sprintf(`
 		create table public.asks (
 			id text, state text, answer jsonb, node_kind text, block_artifact_id text, block_id text);

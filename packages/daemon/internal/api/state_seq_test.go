@@ -29,9 +29,6 @@ func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bo
 	return raw, carried
 }
 
-// A project whose daemon has committed no state event yet is served `stateSeq: 0`, never an
-// absent key: the pointer keeps the sequence 0 apart from the body served down, which a reader at
-// this contract takes as a daemon that serves no sequence at all.
 func TestAStateSeqOfZeroIsServedAtItsContract(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)

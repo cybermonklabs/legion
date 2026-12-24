@@ -8,25 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// 20261217002142 drops the key head:<task> from the joined inputs of each task that is not done.
-// A release before this one added an ancestry read's answer to the inputs a task's pass carried, so
-// a row can hold head:<task> at its joined head beside an input that read did not find, and this
-// release counts coverage at that head only where head:<task> stands. Without the marker the daemon
-// reads the head once more and keeps that read's answer alone. A done task's row, every other key
-// and the marker of another task stay.
-//
-// Its way back drops the key read:<task>, the digest of a read's compared inputs this release
-// writes, which the release before would take for an input head, and deletes its version row, so a
-// roll forward drops again the markers the release before wrote in between; the markers it dropped
-// are not written back. Each run of it forgets the read facts this release applied (outbox events
-// keyed task-head-read:), so the same read asked again after a roll forward is applied, not dropped
-// as a duplicate; every other processed event stays.
-//
-// The faults it catches are a migration that leaves head:<task> on a task that is not done, one
-// that drops another key, a done task's marker or the marker of another task, a way back that
-// leaves read:<task> or drops another key, a way back that keeps its version row, under which a
-// roll forward leaves the markers the release before wrote, and a roll forward that keeps a read
-// fact, or forgets another event.
 func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing.T) {
 	t.Parallel()
 	const version = 20261217002142
@@ -74,7 +55,6 @@ func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing
 		}
 	}
 
-	// This release's reads write read:<task> beside their answers, on tasks done and not.
 	exec(`update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('read:' || task, 'digest-' || task) where issue = 'LEGION-2'`)
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {

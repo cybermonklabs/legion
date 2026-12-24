@@ -403,11 +403,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		var refused legionclaim.Refusal
-		if status == http.StatusBadRequest && json.Unmarshal(body, &refused) == nil &&
-			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
-			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
-		}
 		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse

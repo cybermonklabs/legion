@@ -16,17 +16,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// A held approval after a request for changes during the rejoin's join. C, joined again at its
-// reviewer (rejoinedAtItsReviewer, A passing again at its same head), waits for that join. A
-// maintainer requests changes again before the join ends, which returns A and puts C in its
-// attestation wait over its join wait; then a maintainer approves C's head while C waits
-// (approveAttestation holds a person's approval while any wait stands, so the decision stays on C's
-// reviewer's row); then A's implementer passes A again at head-a. C's reviewer's row then holds only
-// the completion the rejoin kept, no report on this join, so the settle joins C again, whatever the
-// person decided, the held approval staying on the row; Z, which needs C, waits. C's join ends, its
-// reviewer reports on the new join at head-c, and the held approval decides the round on that
-// report: C passes at head-c. A settle that does not rejoin on such a row leaves C waiting for its
-// attestation with nothing to start its reviewer.
 func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *testing.T) {
 	t.Parallel()
 	r := rejoinedAtItsReviewer(t, "head-a", "head-c")
@@ -134,12 +123,6 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 	}
 }
 
-// C waits for its attestation after the maintainer's request for changes 2 returned A, and GitHub
-// dismisses request 2, which the row keeps for the reviewer's handoff while C waits. C then leaves
-// that wait other than at its join's end: the owner stops C; the owner stops C and A and a person's
-// todo releases the stop; or A's repair passes while the issue's merged change verifies. GitHub then
-// holds no standing review of the maintainer's, so the row no longer holds request 2. With no
-// dismissal it still does.
 func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 	t.Parallel()
 	for _, exit := range []string{"stop", "stop and release", "verifying"} {
@@ -208,9 +191,6 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 	}
 }
 
-// C's step joins its tester and its reviewer, the tester's step first. The reviewer's row holds a
-// request for changes (review 42) when the join ends: it stays while it stands on GitHub, and goes
-// once GitHub dismissed it, as at a join whose ending step is the reviewer's.
 func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 	t.Parallel()
 	for _, dismissed := range []bool{false, true} {
@@ -252,12 +232,6 @@ func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 	}
 }
 
-// GitHub dismisses the held approval of
-// TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges (review 3) while C waits
-// for its attestation, its submission delivered before or after the dismissal. The dismissal takes
-// the approval off the row, and a submission delivered after it writes none, so in either order C's
-// reviewer reports on its next join with no decision, C does not pass, and both orders end the same.
-// With no dismissal C passes at head-c.
 func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	t.Parallel()
 	type end struct {
@@ -352,9 +326,6 @@ func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) r
 	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 }
 
-// GitHub dismisses the approval M waits at its merge's gate on, before or after M's reviewer
-// reports. An approval leaves the row at once, also during the wait, so M does not go on to its
-// merge on it: it stays at its reviewer's step with no decision. With no dismissal M goes on.
 func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []string{"held", "dismissed before the report", "dismissed at the gate"} {
@@ -389,11 +360,6 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 	}
 }
 
-// While M waits at its merge's gate on review 3, the same maintainer submits review 5, and GitHub
-// dismisses it. GitHub then counts no review of that maintainer's: its newest is the dismissed one
-// (latestOpinionatedReviews holds none of theirs, reviewDecision is REVIEW_REQUIRED). So in each
-// delivery order M neither goes back with a pass counted nor goes on to its merge on review 3: it
-// stays at its reviewer's step with no decision, as after a dismissal of review 3 itself.
 func TestADismissedSubmissionDeliveredLateDecidesNothingAtTheGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, state, order string }{

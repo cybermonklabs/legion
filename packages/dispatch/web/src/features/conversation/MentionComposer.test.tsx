@@ -14,6 +14,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -22,6 +23,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   COMPOSING,
@@ -56,6 +58,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -231,6 +234,54 @@ function renderComposer(options: ComposerOptions = {}) {
   const view = render(composer(options));
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
+
+test("Ctrl+Enter in a mention composer hands the focus on once its send lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const sent = Promise.withResolvers<Comment>();
+  const create = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const client = new QueryClient();
+  function Host() {
+    const [show, setShow] = useState(true);
+    return (
+      <main>
+        <button type="button">Compose</button>
+        {show && (
+          <MentionComposer
+            box="margin-composer"
+            onClose={() => setShow(false)}
+            onSent={() => {}}
+            owner={{ issueKey: "CORE-1", kind: "issue" }}
+          />
+        )}
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.type(field, "A comment");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(field);
+    await act(async () => sent.resolve(createdComment));
+    expect(field).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Compose" }));
+  } finally {
+    sent.resolve(createdComment);
+    view.unmount();
+    create.mockRestore();
+    stopFocusFixup();
+  }
+});
 
 function composerHeld(): boolean {
   const controls = screen.getByRole("form", { name: "Comment composer" }).querySelector("fieldset");
@@ -1537,6 +1588,54 @@ test.each([
     }
   }
 );
+
+test("guard: a press the reader makes while Send reads its mention's state is not kept live by the send that goes out after that read", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const answer = Promise.withResolvers<AgentStateRow[]>();
+  const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const out = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(out.promise);
+  const page = (elsewhere: boolean) => (
+    <main>
+      <button type="button">Before</button>
+      {elsewhere ? (
+        <button type="button" {...heldPress(false, () => {})}>
+          Elsewhere
+        </button>
+      ) : null}
+    </main>
+  );
+  const { rerender, view } = renderComposer({ beside: page(true) });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("[@Planner](dispatch://agent/A) has the numbers.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(createComment).not.toHaveBeenCalled();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      answer.resolve(await statesOf([{ ...planner, capabilities: ["aside"] }])(["A"], []));
+    });
+    await tick(200);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    await tick(2_000);
+    expect(elsewhere).toHaveFocus();
+    rerender({ beside: page(false) });
+    await tick(200);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    await act(async () => out.resolve(createdComment));
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
 
 test("a failed capability read keeps an immediately sent mention as a draft and writes nothing", async () => {
   const user = userEvent.setup();
@@ -3344,6 +3443,61 @@ test("offline, the box a send went from keeps the focus while the send is out pa
     createComment.mockRestore();
   }
 });
+
+test.each([
+  ["offline", "is refused"],
+  ["offline", "lands"],
+  ["online", "is refused"],
+  ["online", "lands"],
+] as const)(
+  "%s, Stop trying pressed from the keyboard hands the focus on once its last attempt %s past the write deadline after the press",
+  async (network, end) => {
+    const online = onlineManager.isOnline();
+    const answer = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
+    const restoreFocus = emulateChromiumFocusFixup();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { queryClient, view } = renderComposer({ inMain: true });
+
+    try {
+      if (network === "offline") act(() => onlineManager.setOnline(false));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste("Sent on a slow line");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await tick(SEND_DEADLINE_MS + 5_000);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await tick(20);
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(stop).toHaveFocus();
+
+      await tick(SEND_DEADLINE_MS + 5_000);
+      expect(stop).toHaveFocus();
+      if (end === "is refused") {
+        await act(async () => {
+          answer.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
+          await answer.promise.catch(() => {});
+        });
+      } else {
+        await act(async () => answer.resolve(createdComment));
+      }
+      await tick(20);
+      expect(stop).not.toBeInTheDocument();
+      expect(focusedName()).toBe("Send");
+    } finally {
+      disarm();
+      view.unmount();
+      queryClient.clear();
+      onlineManager.setOnline(online);
+      realClock();
+      restoreFocus();
+      createComment.mockRestore();
+    }
+  }
+);
 
 test("a file pasted or dropped into the box while a send is out uploads nothing", async () => {
   const answer = Promise.withResolvers<Comment>();

@@ -1,14 +1,3 @@
-// Package servetest holds the regression of the Dispatch front door's Tailscale image: requests
-// through Tailscale Serve's HTTP proxy, the code tailscaled runs for the front door, must reach the
-// client with the representation the backend chose and that representation's own validator.
-//
-// The front door is the tailscaled binary that SERVETEST_TAILSCALED names, run as its own process
-// in userspace networking, as the image runs it. Through upstream v1.104.7's tailscaled the test
-// fails: the proxy asks the backend for gzip on behalf of a client that sent no Accept-Encoding,
-// decodes the answer and keeps the gzip coding's ETag.
-//
-// The backend is an in-process model of Dispatch's document route. Each read through the proxy
-// must answer what the same read answers from that backend directly.
 package servetest
 
 import (

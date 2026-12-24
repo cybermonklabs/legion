@@ -266,10 +266,6 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 	return docID
 }
 
-// TestAQuestionMapPollAnswers304UntilAnInputChanges verifies the conditional-read state table:
-// every source shape answers 304 from one statement touching the three revision tables alone,
-// every input change invalidates to match a tagless read, every non-input write stays 304,
-// and every ineligible shape answers 200 (or 404) with no ETag.
 func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{buildCommit: "build-v1"})
@@ -849,10 +845,6 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	})
 }
 
-// TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody proves that every multi-statement map read runs
-// in one repeatable-read snapshot so a write committed between statements never produces a tag
-// certifying a newer revision over an older body (or vice versa), including cold documents with
-// copies and concurrent markdown rewrites at the same version number on a shared cache.
 func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	t.Parallel()
 	cache := refs.NewQuestionBlocksCache()
@@ -1120,8 +1112,6 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	})
 }
 
-// TestAForgedQuestionMapTagIsNotAnswered304 checks key/ciphertext/AAD forgery resistance, two-key
-// rotation, and RFC 9110 §13.1.2 If-None-Match list forms, weak comparison, bound of 8, and *.
 func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 	t.Parallel()
 	key1 := auth.SingleSigningKey("signing-key-1")
@@ -1321,8 +1311,6 @@ func runTwoConnsInBothOrders(
 	}
 }
 
-// TestACopysTagMovesWithItsSourceWhicheverCommitsFirst proves that creating a copy and renaming/
-// reserving its source document & ask invalidate the copy's tag in either commit order.
 func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1367,9 +1355,6 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	})
 }
 
-// TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder proves that renaming the
-// copying document (raw SQL) and retracting its copy tuple at the block's stored address
-// invalidate the copying document's tag in either commit order.
 func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1408,9 +1393,6 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 	})
 }
 
-// TestACopyBetweenTwoProjectDocumentsMovesItsTag checks two unlinked project documents A and B
-// where B copies an ask of A: B's tag opens to A and owner B, hides A's uuid in ciphertext,
-// moves on ask reservation/reveal, A's new version, and new copy tuple on B, while A stays 304.
 func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1465,9 +1447,6 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	require304(t, srv, "alice", "artifact", docA.ID, tagA, "A stays 304 through B's copy")
 }
 
-// TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder proves that moving a block ask
-// from document A to document B and reserving it for its author invalidate both A's and B's tags
-// in either commit order.
 func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1505,9 +1484,6 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 	})
 }
 
-// TestAMapOfManyCopiesTakesATag proves a document with 17 copies of asks from 17 other documents
-// answers 200 with a tag opening to all 17 documents, answers 304 from one revision statement, and
-// invalidates when one source ask is answered.
 func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1559,8 +1535,6 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", copyDoc, tag, "17 copies after source ask #9 answered")
 }
 
-// TestADocumentsRenameAndVisibilityInvalidateItsTag proves that raw SQL slug rename and reserving
-// the document's node for its author invalidate a non-author reader's tag in either sequential order.
 func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1598,17 +1572,6 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	}
 }
 
-// TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes holds the map route to its rule for a
-// document the reader may not see, here one reserved for its author. Read as a document
-// (kind=artifact) by its whole id, it answers as a document no row holds does, 200 with its id, no
-// question and no ETag, so no validator tells the two apart. Read through an ask on one of its
-// blocks, a comment anchored to it or a message of the issue whose spec it is, it answers 404
-// NOT_FOUND with no ETag and no cache header, as a source whose text belongs to no document does.
-// Either way, writes that move the hidden document's revision leave that answer as it was; a tag
-// the reader took while it could see the document answers no 304 once the document is hidden, nor
-// after those writes; the author reads the map with a tag all along; and once the reader may see
-// the document again, the map answers with its questions and a tag that answers 304, where the tag
-// from before it was hidden still answers none.
 func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})

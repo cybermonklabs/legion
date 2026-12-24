@@ -22,24 +22,15 @@ import (
 	"testing"
 )
 
-// One process cannot run every case of TestIdentifierRefusalsLive inside a build Job's limit, so
-// the proof runs it as fixed, disjoint shards, each in a Job of its own at the same head and
-// inputs, and TestIdentifierRefusalsShardUnion checks the shards' records together. A shard is
-// not a development selector: it runs every unit the rules below give it, and the union fails
-// unless every required unit ran in exactly one shard.
-
 const (
 	idRefUnionDirsEnv            = "IDENTIFIER_REFUSALS_E2E_UNION_DIRS"
 	idRefUnionHeadEnv            = "IDENTIFIER_REFUSALS_E2E_UNION_HEAD"
 	idRefUnionRecoveryRecordEnv  = "IDENTIFIER_REFUSALS_E2E_UNION_RECOVERY_RECORD"
 	idRefUnionSelectionRecordEnv = "IDENTIFIER_REFUSALS_E2E_UNION_SELECTION_RECORD"
 
-	identifierShardRecordName   = "identifier-refusals-shard-record.json"
-	identifierShardRecordSchema = "identifier-refusals-shard-record@v1"
-	identifierShardCatchAll     = "main-control"
-	// identifierProtectedTokensName is the private file beside a run's record that holds every
-	// token pair the run protected (identifierSharedRig.protectTokens); its "private-" prefix keeps
-	// it out of every scan of public evidence.
+	identifierShardRecordName     = "identifier-refusals-shard-record.json"
+	identifierShardRecordSchema   = "identifier-refusals-shard-record@v1"
+	identifierShardCatchAll       = "main-control"
 	identifierProtectedTokensName = "private-protected-tokens.json"
 
 	identifierUnitEntry  = "entry"
@@ -52,17 +43,10 @@ const (
 	identifierPhaseNotApplicable = "warning-build/not-applicable"
 	identifierPhaseRefusal       = "refusal-build"
 
-	// identifierR4Family runs its cases one by one, so its cases are units of their own.
-	identifierR4Family = "r4"
-	// identifierReadsFamily reads more entries than one shard can run inside its limit, so each
-	// entry it reads is a unit of its own (actRowIsReadEntry); its family unit stands for the
-	// readers it runs outside those entries (actRowRunLegacyReaders).
+	identifierR4Family    = "r4"
 	identifierReadsFamily = "reads"
 )
 
-// identifierShardUnit is one unit of work a shard runs: one form of an inventory entry in one
-// phase, one registered family other than r4, one entry the reads family reads, one entry
-// mixed-build runs, or one R4 case.
 type identifierShardUnit struct {
 	Kind  string `json:"kind"`
 	Phase string `json:"phase,omitempty"`
@@ -111,13 +95,6 @@ type identifierShardRoute struct {
 	Branch  string `json:"branch"`
 }
 
-// identifierShardRule gives a shard every entry whose ID entries matches, every entry the reads
-// family reads whose ID reads matches, every entry mixed-build runs whose ID mixed matches, every
-// family it names and every R4 case whose group (the first segment of its name) it names. An entry
-// rule names resources, so an entry of a resource no rule names runs in the catch-all. The logs
-// family protects the values the keyed, structured-member and stored-identifier families seed,
-// which each enforcement build's stop scans its stderr for, so those four share a shard
-// (TestIdentifierRefusalsShardAssignment holds it).
 type identifierShardRule struct {
 	shard    string
 	entries  *regexp.Regexp
@@ -127,9 +104,6 @@ type identifierShardRule struct {
 	r4Groups []string
 }
 
-// Each shard's units take about 6000 s or less of a run's test time, measured by census, so its Job
-// ends inside about 2 h with its build. A family that needs the upgraded database
-// (identifierFamilyHook.NeedsUpgradedDB) costs its shard about 1800 s more, once, before any family.
 var identifierShardRules = []identifierShardRule{
 	{shard: "r01-post-1", entries: regexp.MustCompile(`^r01-post-api-v1-issues-`)},
 	{shard: "r01-post-2", entries: regexp.MustCompile(`^r01-post-api-v1-(agents|artifacts|asks|comments|delivery|messages|priorities|results)-`)},
@@ -149,7 +123,6 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "r02-put-1", entries: regexp.MustCompile(`^r02-put-api-v1-(asks|comments|projects)-`), r4Groups: []string{"copies", "last-error", "cause"}},
 	{shard: "r02-put-2", entries: regexp.MustCompile(`^r02-put-api-(v1-me|v2-credential)-`)},
 	{shard: "r02-put-3", entries: regexp.MustCompile(`^r02-put-api-v2-asks-`)},
-	// The steps and commit-set rows of the issues resource take most of these two shards.
 	{shard: "r02-put-4", entries: regexp.MustCompile(`^r02-put-api-(v1-issues|v2-comments)-`)},
 	{shard: "r02-put-5", entries: regexp.MustCompile(`^r02-put-api-v2-issues-`)},
 	{shard: "r02-delete-patch-1", entries: regexp.MustCompile(`^r02-delete-api-v1-(artifacts|asks|comments)-`)},
@@ -165,8 +138,6 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "mixed-build-3", mixed: regexp.MustCompile(`^r02-(patch|post)-`)},
 	{shard: "mixed-build-4", mixed: regexp.MustCompile(`^r02-put-`)},
 	{shard: "r4-native-1", r4Groups: []string{"native", "claim-title", "scalars", "listener-reason"}},
-	// The group refusal holds the R4 cases whose processes peak at up to 14 GiB, so it shares its
-	// shard with no group that needs memory of its own.
 	{shard: "r4-native-2", r4Groups: []string{"refusal", "target-read"}},
 	{shard: "main-control", families: []string{identifierMainControlFamily}, r4Groups: []string{"historical"}},
 	{shard: "main-control-r01-post-v1", families: []string{"main-control-r01-post-v1"}},
@@ -181,8 +152,6 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "after-w", families: []string{"after-w-controls", "after-w-b-control", "after-w-outages"}},
 }
 
-// identifierShards is the fixed list of shards, in the order of their rules;
-// scripts/e2e/dispatch-identifier-refusals.sh refuses any other name.
 var identifierShards = func() []string {
 	names := make([]string, 0, len(identifierShardRules))
 	for _, r := range identifierShardRules {
@@ -208,10 +177,6 @@ func (r identifierShardRule) matches(u identifierShardUnit) bool {
 	return false
 }
 
-// identifierShardOf is the one shard that runs u: the first rule that matches it, or the catch-all,
-// so a new entry, read entry, mixed-build entry, family or case always lands in a shard. An entry's
-// phases are not looked at, so every phase of an entry shares a shard: refusal-build compares each
-// form with the answer warning-build recorded in the same process.
 func identifierShardOf(u identifierShardUnit) string {
 	for _, r := range identifierShardRules {
 		if r.matches(u) {
@@ -225,9 +190,6 @@ func (in *identifierRefusalsInputs) holds(u identifierShardUnit) bool {
 	return in.Shard == "" || identifierShardOf(u) == in.Shard
 }
 
-// holdsFamily reports whether the run starts family name: r4 wherever it holds one of its cases,
-// reads and mixed-build wherever it holds the family's unit or one of the entries of inv the family
-// runs as units of their own, and any other family where it holds the family's unit.
 func (in *identifierRefusalsInputs) holdsFamily(name string, inv identifierInventoryFile) bool {
 	family := in.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: name})
 	switch name {
@@ -247,36 +209,26 @@ func (in *identifierRefusalsInputs) holdsFamily(name string, inv identifierInven
 	return family
 }
 
-// identifierShardRecord is what one run of TestIdentifierRefusalsLive ran, and with what. Manifest
-// holds every field of the wrapper's manifest.json; every shard of one proof shares each of them
-// but the ones identifierManifestStamp names, once identifierManifestNormal has taken the Job's own
-// stamps out of it. ManifestSHA256 is the digest of the manifest file, which holds those stamps.
 type identifierShardRecord struct {
-	Schema          string                          `json:"schema"`
-	Shard           string                          `json:"shard"`
-	Mode            string                          `json:"mode"`
-	HeadCommit      string                          `json:"head_commit"`
-	TestedMain      string                          `json:"tested_main"`
-	WarningCommit   string                          `json:"warning_commit"`
-	InventorySHA256 string                          `json:"inventory_sha256"`
-	RequiredSHA256  string                          `json:"required_sha256"`
-	Manifest        map[string]string               `json:"manifest"`
-	ManifestSHA256  string                          `json:"manifest_sha256"`
-	StaticFailures  []string                        `json:"static_failures"`
-	Routes          map[string]identifierShardRoute `json:"routes"`
-	Required        []identifierShardUnit           `json:"required"`
-	Ran             []identifierShardUnit           `json:"ran"`
-	TestPassed      bool                            `json:"test_passed"`
-	// WrapperVerdict is "pass" only where the wrapper's own checks of the run passed: the wrapper
-	// writes it after the test, and a record without it is a failed shard.
-	WrapperVerdict string `json:"wrapper_verdict,omitempty"`
-	// DifferenceInventorySummarySHA256 is the digest of the summary.json the run's difference
-	// inventory wrote, so the union takes no other run's inventory at the same commits for it.
-	DifferenceInventorySummarySHA256 string `json:"difference_inventory_summary_sha256,omitempty"`
+	Schema                           string                          `json:"schema"`
+	Shard                            string                          `json:"shard"`
+	Mode                             string                          `json:"mode"`
+	HeadCommit                       string                          `json:"head_commit"`
+	TestedMain                       string                          `json:"tested_main"`
+	WarningCommit                    string                          `json:"warning_commit"`
+	InventorySHA256                  string                          `json:"inventory_sha256"`
+	RequiredSHA256                   string                          `json:"required_sha256"`
+	Manifest                         map[string]string               `json:"manifest"`
+	ManifestSHA256                   string                          `json:"manifest_sha256"`
+	StaticFailures                   []string                        `json:"static_failures"`
+	Routes                           map[string]identifierShardRoute `json:"routes"`
+	Required                         []identifierShardUnit           `json:"required"`
+	Ran                              []identifierShardUnit           `json:"ran"`
+	TestPassed                       bool                            `json:"test_passed"`
+	WrapperVerdict                   string                          `json:"wrapper_verdict,omitempty"`
+	DifferenceInventorySummarySHA256 string                          `json:"difference_inventory_summary_sha256,omitempty"`
 }
 
-// identifierManifestFields flattens the wrapper's manifest.json into one value per dotted path. A
-// null keeps its path, as "null", so a role or seeder that one shard lacks still compares.
 func identifierManifestFields(doc map[string]any) map[string]string {
 	out := map[string]string{}
 	var walk func(path string, v any)
@@ -303,9 +255,6 @@ func identifierManifestFields(doc map[string]any) map[string]string {
 	return out
 }
 
-// identifierManifestStamp names why a manifest field may differ between the Jobs of one proof, and
-// is "" for a field that every shard must share once identifierManifestNormal has taken the Job's
-// own work directory and merge commit out of it.
 func identifierManifestStamp(path string) string {
 	switch path {
 	case "checkout_head":
@@ -326,9 +275,6 @@ func identifierManifestStamp(path string) string {
 	return ""
 }
 
-// identifierManifestNormal is value with the Job's own work directory and merge commit replaced:
-// the stamps that a build path, H's commit, archive source and harness label, and a go version -m
-// line carry.
 func identifierManifestNormal(fields map[string]string, value string) string {
 	if dir := fields["work_dir"]; dir != "" {
 		value = strings.ReplaceAll(value, dir, "<work_dir>")
@@ -344,9 +290,6 @@ func identifierShardUnitsSHA256(units []identifierShardUnit) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// writeIdentifierShardRecord writes the run's record into its evidence directory. It is a cleanup
-// of TestIdentifierRefusalsLive registered before every cleanup that can fail, so it runs after
-// them and the record holds the test's whole verdict.
 func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, inventorySHA256 string, rule *identifierEntryRule, coverage *identifierCoverageTracker) {
 	rec := identifierShardRecord{
 		Schema:          identifierShardRecordSchema,
@@ -448,9 +391,6 @@ func loadIdentifierShardRecords(dirs []string) ([]identifierShardRecordFile, []s
 	return records, problems
 }
 
-// writeIdentifierProtectedTokens writes tokens, every token pair the run protected, to its private
-// file in dir, beside the run's record, for the union's scan of every shard's evidence
-// (identifierShardEvidenceLeaks).
 func writeIdentifierProtectedTokens(t testing.TB, dir string, tokens []identifierSideTokenPair) {
 	data, err := json.Marshal(tokens)
 	if err != nil {
@@ -468,8 +408,6 @@ func writeIdentifierProtectedTokens(t testing.TB, dir string, tokens []identifie
 	t.Logf("kept %d protected token pair(s) in %s", len(tokens), identifierProtectedTokensName)
 }
 
-// scanIdentifierEvidence scans every file under dir for tokens, but the private ones, whose
-// "private-" names mark the fixture values they hold by design, and answers how many files it read.
 func scanIdentifierEvidence(dir string, tokens []identifierSideTokenPair) (int, []identifierLeakFinding, error) {
 	files := 0
 	var findings []identifierLeakFinding
@@ -498,11 +436,6 @@ func scanIdentifierEvidence(dir string, tokens []identifierSideTokenPair) (int, 
 	return files, findings, err
 }
 
-// identifierShardEvidenceLeaks scans every file each record's evidence directory keeps (the
-// directory holding the record), but the private ones, for every token pair any shard protected,
-// read from each run's private file: a token one shard seeded must reach no shard's public output.
-// A record whose directory holds no readable token file is a problem, since its tokens would go
-// unscanned.
 func identifierShardEvidenceLeaks(records []identifierShardRecordFile) (report, problems []string) {
 	var tokens []identifierSideTokenPair
 	seen := map[[2]string]bool{}
@@ -540,8 +473,6 @@ func identifierShardEvidenceLeaks(records []identifierShardRecordFile) (report, 
 	return report, problems
 }
 
-// identifierShardInventoryDir is the directory beside a shard's record where the wrapper copies the
-// run's difference inventory.
 const identifierShardInventoryDir = "difference-inventory"
 
 type identifierShardInventory struct {
@@ -552,9 +483,6 @@ type identifierShardInventory struct {
 	cases         []identifierInventoryCaseRecord
 }
 
-// readIdentifierShardInventory reads the difference inventory in dir: its summary, and each JSONL
-// file whole, which must be the file the summary names by its digest, so a copy cut short, grown or
-// changed after the run wrote its summary is no inventory of that run.
 func readIdentifierShardInventory(dir string) (identifierShardInventory, error) {
 	var inv identifierShardInventory
 	raw, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile))
@@ -600,13 +528,6 @@ func readIdentifierInventoryRecords[T any](dir, name string, digests map[string]
 	return nil
 }
 
-// identifierCollectFailingReasons are the not-compared reasons of a case record whose case fails
-// outside collect mode, each with where it fails. Every other reason the inventory records names a
-// case that passes in either mode: no-w-to-b-comparison-in-case, unreachable-entry, no-b-in-mode,
-// w-route-absent, shadowed-by-entry and unreachable-for-credential name a comparison the case makes
-// no attempt at by design; w-to-b-comparisons-compared-no-area leaves each difference its
-// comparisons found to differences.jsonl; ran-only-in-warning-build is recorded in collect mode
-// alone, and outside it no check reads those forms.
 var identifierCollectFailingReasons = map[string]string{
 	"w-answer-not-observed":                    "compareWarningAnswer fails the case, since its comparison with W's stored answer cannot run",
 	"did-not-run":                              "inventory/every-entry-ran fails each required form that did not run",
@@ -615,21 +536,6 @@ var identifierCollectFailingReasons = map[string]string{
 	"skipped":                                  "the wrapper fails a run with a skipped case",
 }
 
-// identifierShardInventories is the union's gate on a collect census. In collect mode each
-// comparison with W's stored answer (refusal-build, reads, reply-controls,
-// keyed/legacy-refusal-replay, keyed/w-created-replays) records its W-to-B differences in
-// differences.jsonl and counts its W-to-H differences in cases.jsonl in place of failing its case,
-// and a refusal-build form with no W answer is recorded as not compared, so the shard passes with
-// them; an R4 case's W-to-B differences are recorded too, and still fail it. Once any record's
-// manifest names a difference inventory, every shard must keep its whole inventory beside its
-// record (readIdentifierShardInventory), whose summary.json is the one its record names by digest
-// and whose run is the record's mode, H commit, tested main and W commit: a shard that recorded
-// nothing must not pass for one that found no difference. Each group of W-to-B difference records
-// fails the union, and so does each case family's W-to-H count and each case recorded for a reason
-// in identifierCollectFailingReasons. A difference a rule explained is no record, only a compat
-// binding of its comparison that names the rule's entry. coverage counts the records read and, for
-// each list entry, the comparisons whose bindings name it; it is "", and the gate adds no problem,
-// for a census with no inventory.
 func identifierShardInventories(records []identifierShardRecordFile) (coverage string, report, problems []string) {
 	named := func(r identifierShardRecord) bool {
 		v := r.Manifest["difference_inventory"]
@@ -651,8 +557,6 @@ func identifierShardInventories(records []identifierShardRecordFile) (coverage s
 		return "", nil, nil
 	}
 
-	// A W-to-B group is keyed as the inventory's own difference groups are (groupLocked); a W-to-H
-	// group by its cases' family alone.
 	type groupKey struct {
 		family, comparator, area, kind, location, detail string
 		left, right                                      identifierInventorySideShape
@@ -799,12 +703,6 @@ func identifierShardInventories(records []identifierShardRecordFile) (coverage s
 	return coverage, report, problems
 }
 
-// identifierShardUnion is the union check: exactly one passed record per shard and no other; one
-// head, tested main (the one the proof pinned), warning commit, inventory, required-unit list and
-// value of every manifest field but each Job's own stamps; no static finding of
-// inventory/every-entry-ran; and every unit that rule requires run in exactly one shard. Each
-// problem names its unit by route and field, family or case. The report shows every compared field
-// with its one value, and every stamped field with each shard's value.
 func identifierShardUnion(records []identifierShardRecordFile, head string) (report, problems []string) {
 	if len(records) == 0 {
 		return nil, []string{"no shard record found"}
@@ -982,10 +880,6 @@ func identifierShardUnitKeys(units []identifierShardUnit) []string {
 	return keys
 }
 
-// identifierRecoveryRecord is what the union reads of the recovery exercise's record, the
-// inputs.json that dispatch-identifier-refusals-recovery.sh writes into its evidence: the run's
-// role and fill pass, the kind of recovery image R it ran, signed or unsigned candidate, that R and
-// the head it ran at.
 type identifierRecoveryRecord struct {
 	Role        string `json:"recovery_role"`
 	FillPass    string `json:"fill_pass"`
@@ -995,10 +889,6 @@ type identifierRecoveryRecord struct {
 	HeadCommit  string `json:"head_commit"`
 }
 
-// identifierRecoverySelection is what the union reads of the record that selected R: R's kind
-// ("" for a signed R, as the launcher reads it), and the digest of R's linux/amd64 platform
-// manifest and of its index ("" for an image with none), the two fields the recovery exercise's
-// launcher holds its --recovery-image and --recovery-index-digest to.
 type identifierRecoverySelection struct {
 	Selected struct {
 		Kind           string `json:"kind"`
@@ -1007,13 +897,6 @@ type identifierRecoverySelection struct {
 	} `json:"selected"`
 }
 
-// identifierRecoveryRecordCheck holds the recovery exercise's record at recordPath to the recovery
-// image R that the selection record at selectionPath selects. No shard runs R, so the proof
-// reaches R only through that exercise: its record must be of a recovery run, since a rehearsal
-// labels its target rehearsal and never R, and of a fill pass a proof takes, since the negative
-// control never passes; and it must name the kind of R as its recovery_kind, R's platform digest as
-// the digest of its recovery_image, R's index digest as its recovery_index_digest, and head, the
-// head of the shards and of the union, as its head_commit.
 func identifierRecoveryRecordCheck(recordPath, selectionPath, head string) (report, problems []string) {
 	read := func(what, env, path string, into any) bool {
 		if path == "" {
@@ -1065,13 +948,6 @@ func identifierRecoveryRecordCheck(recordPath, selectionPath, head string) (repo
 	return report, problems
 }
 
-// identifierShardUnionCheck is the union over the shard records under dirs at head and the
-// recovery exercise's record at recoveryRecord, held to the R the selection record at
-// selectionRecord selects: its report lines and problems (identifierShardUnion,
-// identifierRecoveryRecordCheck, identifierShardEvidenceLeaks and identifierShardInventories), the
-// inventories' coverage, and, where there is no problem, its verdict line, which ends with that
-// coverage in a collect census. The wrapper's PASS line takes the coverage from the verdict line at
-// the head the union runs at.
 func identifierShardUnionCheck(dirs []string, head, recoveryRecord, selectionRecord string) (report, problems []string, coverage, verdict string) {
 	records, problems := loadIdentifierShardRecords(dirs)
 	unionReport, unionProblems := identifierShardUnion(records, head)
@@ -1256,11 +1132,6 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	t.Run("mixed-build entries", identifierShardMixedEntriesHold)
 }
 
-// identifierShardReadEntriesHold holds the reads family's split to the shard rules: each entry the
-// family reads is a read unit in reads-get or reads-head by its method, while the same entry's
-// phases stay in r02-get or r02-head; the family's own unit is reads-get's; a read entry no rule
-// names falls to the catch-all; and a shard starts the family only where it holds one of the
-// family's units.
 func identifierShardReadEntriesHold(t *testing.T) {
 	const (
 		get   = "r02-get-api-v1-inbox-q-session-person-token"
@@ -1332,11 +1203,6 @@ func identifierShardReadEntriesHold(t *testing.T) {
 	}
 }
 
-// identifierShardMixedEntriesHold holds mixed-build's split to the shard rules: each entry the
-// family runs (famMiscIsMixedEntry) is a mixed-build unit in a mixed-build shard by its ID, while the
-// same entry's phases stay in the shard of its entry rule; the family's own unit is mixed-build-1's;
-// an entry no rule names falls to the catch-all; and a shard starts the family only where it holds
-// one of the family's units.
 func identifierShardMixedEntriesHold(t *testing.T) {
 	const (
 		post      = "r01-post-api-v1-issues-key-comments-actor-id"
@@ -1626,11 +1492,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		})
 	}
 
-	// recoveryRecord writes the record of a recovery exercise that ran the signed R (rPlatform,
-	// rIndex) at head, as dispatch-identifier-refusals-recovery.sh writes the inputs.json of its
-	// evidence, with edit's changes, and answers its path; recoverySelection writes a record that
-	// selects the image whose platform digest is platform, with rIndex, and with edit's changes to
-	// its selected object.
 	rPlatform, rIndex := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	writeJSON := func(t *testing.T, path string, v any) string {
 		data, err := json.Marshal(v)
@@ -1768,10 +1629,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 
 	t.Run("difference inventories", func(t *testing.T) {
 		const explainedCase = "TestIdentifierRefusalsLive/refusal-build/r01-post-api-v1-things-title/lf"
-		// inventory is one shard's difference inventory as its run writes it, beside its record unless
-		// keep is false. before changes its JSONL files before the summary takes their digests, after
-		// once it has; recordedSummary, where set, is the summary the record names by digest in place
-		// of the one written.
 		type inventory struct {
 			keep            bool
 			run             map[string]string
@@ -1781,7 +1638,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			before, after   func(files map[string][]byte)
 			recordedSummary string
 		}
-		// write writes inv into dir and answers the digest of the summary.json it wrote.
 		write := func(t *testing.T, dir string, inv inventory) string {
 			files := map[string][]byte{idRefInventoryDifferencesFile: nil, idRefInventoryComparisonsFile: nil, idRefInventoryCasesFile: nil}
 			add := func(name string, v any) {
@@ -1825,12 +1681,7 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			}
 			return sha256HexString(string(raw))
 		}
-		// passingReasons are the not-compared reasons whose cases pass outside collect mode too.
 		passingReasons := []string{idRefInventoryNoWToBReason, idRefInventoryNoAreaReason, "unreachable-entry", "no-b-in-mode", "ran-only-in-warning-build", "w-route-absent", "shadowed-by-entry", "unreachable-for-credential"}
-		// census writes under root a collect census's records, each with an empty protected-token
-		// file, and each shard's inventory in its own directory: a W-to-B comparison two WB-1 bindings
-		// explained, a W-to-H comparison a WB-12a pattern explained, a comparator control, a B-to-H
-		// notification record and a case of each of passingReasons, then edit's changes.
 		census := func(t *testing.T, root string, edit func(r *identifierShardRecord, inv *inventory)) []identifierShardRecordFile {
 			var out []identifierShardRecordFile
 			for _, f := range records(nil) {

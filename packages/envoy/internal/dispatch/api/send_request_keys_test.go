@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
-// given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
-// history through the shadowed messages joined to that table.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
 	requireSendRequestKeysKept(t, storetest.Open(t))

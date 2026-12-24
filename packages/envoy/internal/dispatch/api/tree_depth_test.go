@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// A live tree as deep as the schema allows is a document every read serves, and one level deeper
-// is outside the schema for every read alike. At the bound, a crafted browser client writes the
-// tree through the room's CRDT, below pmdoc.Update's own validation, and the last peer's
-// settlement stamps the chain's blocks and versions it: GET /text answers 200 with its markdown and
-// token, and GET /blocks 200 with a token for every block, each of which hashes the subtree below
-// it. One level deeper, the room refuses a page's update that inserts such a tree and closes the
-// page, so no browser can write it; the tree is written into the document's stored history below
-// that check instead, as a document an earlier build stored can hold it. The settlement an issue's
-// close runs writes no version of it and leaves the document owing its settlement, and both reads
-// answer 409 DOC_SCHEMA naming the repair: the stored tree is outside the schema, and a replacement
-// from markdown repairs it.
 func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

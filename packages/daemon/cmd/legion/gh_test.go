@@ -131,21 +131,6 @@ func runLegionCommand(t *testing.T, cmd *exec.Cmd, stdin string) (code int, stdo
 	return 0, out.String(), errb.String()
 }
 
-// `legion gh` execs the real gh (LEGION_GH_PATH) as `gh`, with its arguments untouched and
-// LEGION_GH_ROUTED_DIR pointed at the directory of the owner the command names — one naming one of
-// that owner's repositories, two of them, and one where a selector named the owner alone run
-// with that one directory alike — and at the issue's owner's (the GH_CONFIG_DIR it was
-// given) when the command names no owner, reading --help=false as no help. It
-// reads each command from the real gh's own help. The real gh runs with GH_PATH naming the `gh`
-// wrapper first on PATH, so the git gh runs asks `legion gh auth git-credential`, which answers by
-// the path's owner as `legion git-credential` does; with useHttpPath on for github.com, and gh's
-// update check and prompts off. A read naming only an owner the bundle holds no directory for
-// runs with GH_CONFIG_DIR's directory (R4 of dispatch://INFRA-3399); a write naming one is
-// refused, exit 2, naming the owner, and so are one it cannot read, a gh alias, and any command
-// when PATH's first gh is the real gh; the real gh never runs. In a clone of an owner's
-// repository, a command naming none runs as that repository's. Each of the three variables it needs is
-// required, and an unset one is named with exit 2; --help with no real gh to hand it to is
-// legion's usage.
 func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -275,11 +260,6 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 }
 
-// The git gh runs makes pushes of its own (`gh repo create --source=. --push`), and git runs the
-// pre-push hook for each, `legion leak-check pre-push`, under the environment gh was handed. So
-// gh keeps every variable of its caller's that the hook's guard reads, each with its value: the
-// shared check, both private-name rule file paths, and the git wrapper's loop guard. Without
-// the paths, a git push started by gh cannot use the rules its deployment names.
 func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -309,40 +289,6 @@ func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 	}
 }
 
-// `legion gh` never runs itself as the real gh. A LEGION_GH_PATH that is not an absolute path,
-// which exec would look up on PATH, whose first gh is the wrapper, is refused, exit 2, before
-// anything runs, and so is one that is the wrapper first on PATH, or another script of the
-// wrapper's form. One that leads back to `legion gh` only when it runs — a machine's own gh shim
-// that hands every call to the next gh on PATH, which is the wrapper, as the operator's knives
-// shim did — reaches `legion gh` once more, under the variable every real gh this command runs is
-// given (leakguard.RunByRealGhVar), and that run refuses, exit 2, so the help read fails and
-// nothing runs again. gh's own git credential helper still answers under that variable, and the
-// real gh a call runs is given it. The `legion` the wrappers here run counts its starts and stops
-// a chain at five, so code that loops fails this test rather than running away; before the
-// refusals, each case below started `legion gh` five times.
-//
-// The bound holds under a caller's GH_TOKEN, with which the guard's own visibility reads skip the
-// help reads (ghVisibilityRead): the read's real gh, the shim, leads back once and that run
-// refuses. It holds through the leak guard too, which blanks the variable for its children. The
-// guard's own read for a push a real gh makes, whose `legion leak-check pre-push` runs under the
-// variable, is one `legion gh` start deep: the hook's guard runs the read's real gh, the shim,
-// itself (ghGuardRead), under the variable again, and the `legion gh` the shim leads back to
-// refuses. The shared check's own read, which the check makes itself, is two deep: the `legion gh`
-// that answers it (answerVisibilityRead), whose guard runs the read's real gh, the shim, itself
-// (ghGuardRead), under the variable again, and the `legion gh` the shim leads back to, which
-// refuses. A refusal that let the guard's reads through under the variable loops under the token
-// until the cap stops it.
-//
-// The shared check's fork-parent lookup, which `legion gh` answers with one run of the real gh
-// handed the call's own argv (answerParentLookup), stands after that refusal. The lookup made
-// with the variable already set, as when a hook runs the shared check itself during a real gh's
-// own push, outside the guard, which blanks the variable for every child, is refused, exit 2, and
-// starts no gh; the check reads that as a failed lookup. A shim that runs the wrapper again from
-// the lookup, with the lookup's arguments and the environment `legion gh` gave it, which holds no
-// GH_HOST (ghChildEnviron), starts once, and its `legion gh` takes the ordinary path and is
-// refused, exit 2, which the outer `legion gh` exits with. So is the same shim that sets
-// GH_HOST=github.com again first, whose call is the lookup in every word and variable but the one
-// that refuses it: a lookup answered before the refusal fails this row at the cap.
 func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -535,9 +481,6 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}
 }
 
-// The `gh` each runtime puts first on PATH, the image's packages/daemon/docker/gh and the script a
-// tmux pane's launcher directory holds (workerbin), is one `legion gh` accepts as its wrapper
-// (ghWrapperScript), so the git gh runs names it as its helper; a machine's own wrapper is not.
 func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
 	t.Parallel()
 	image, err := os.ReadFile(filepath.Join("..", "..", "docker", "gh"))
@@ -600,9 +543,6 @@ func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
 	}
 }
 
-// The git gh runs reads credential.useHttpPath from GIT_CONFIG_COUNT's entries, added after any
-// the environment already holds and in place of a stale entry at the next index; a count that is
-// no number is refused.
 func TestWithGitHubUseHTTPPathAddsToGitsConfiguration(t *testing.T) {
 	t.Parallel()
 	got, err := withGitHubUseHTTPPath([]string{"A=1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.x", "GIT_CONFIG_VALUE_0=y", "GIT_CONFIG_KEY_1=stale", "GIT_CONFIG_VALUE_1=stale"})
@@ -661,34 +601,6 @@ func readRecord(t *testing.T, path string) string {
 	return string(recorded)
 }
 
-// `legion gh` hands every call to the leak guard before it runs gh, and runs gh not at all for a
-// call the guard refuses: a title, a body and a body on standard input that the shared check
-// refuses are each exit 2 with the check's own report, and gh is never started. A call the check
-// clears reaches gh with its arguments untouched, and gh's own exit status comes back through
-// `legion gh` — the stand-in exits 7 and `legion gh` exits 7 — with the standard input the guard
-// buffered handed to gh in this process's place. A call that writes nothing runs the check too,
-// with no visibility read (TestLegionGhChecksAReadAndReadsNoVisibility).
-//
-// Two calls pass unchecked. `legion gh auth git-credential` answers git as it always did, with
-// no check run at all, since reading its standard input would break git's protocol. And a
-// visibility read of the shared check's or of the guard's own (the GraphQL read the guard makes
-// when GitHub refuses its REST read for a spent rate limit) passes when it is exactly that read
-// for exactly the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names — without it a pod's gh,
-// which is this command, would call the check, whose own read would call it again, without end —
-// and is not logged, since the call it reads for logs it. The variable makes no other call one
-// of those reads: a write under it, another read under it, and the same read under a variable
-// naming no repository are each checked like anything else. The shared check's own read this
-// command answers itself, through the guard's REST read, which reaches gh. The shared check's
-// fork-parent lookup passes unchecked too, answered with one run of gh
-// (TestLegionGhAnswersTheSharedChecksParentLookup).
-//
-// A push made with the caller's own token carries GH_TOKEN or GITHUB_TOKEN into the guard, and so
-// into each of those reads. Each read runs under that token, for a repository of an owner the
-// bundle holds no directory for too. The token widens nothing else. Under it, this command runs
-// the guard's two visibility reads, the shared check's own read and its fork-parent lookup, the
-// exact `gh api rate_limit` and `gh auth git-credential`, and refuses every other call before gh
-// runs, naming the token. So another read under the variable, the guard's read under no variable,
-// and the guard's read of another repository than the variable names are each refused.
 func TestLegionGhChecksTheCallWithTheLeakGuard(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -927,12 +839,6 @@ func TestLegionGhChecksTheCallWithTheLeakGuard(t *testing.T) {
 	}
 }
 
-// With the deployment's rule file named, `legion gh` refuses a call whose body file names the
-// fixture's host, exit 2, and gh never runs the call: the guard reads the destination's
-// visibility, which the stand-in gh answers public, then the file, and the fixture's host rule
-// matches. Standard error shows what matched, as `legion leak-check` does: the record, which is
-// the file as the call names it; the rule's description; the host and the space after it; and the
-// line of the file it stands on, the second, whole. The refusal is the whole of what it prints.
 func TestGhRefusalShowsMatch(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
@@ -956,13 +862,6 @@ func TestGhRefusalShowsMatch(t *testing.T) {
 	}
 }
 
-// `legion gh` hands the guard the use the call makes of standard input, read out of its parse
-// from the option that named that input (leakguard.GhRequest.Sent), so the guard reads that
-// input as what it is. A JSON request body on `gh api --input -` whose one field holds the fixture
-// pair's name and another field its word is read one string at a time and cleared, and gh runs it
-// with the input the guard read; read raw as well, as it is where no use is known, the two would
-// stand on one line and the pair rule would refuse it. The same text on `--body-file -` is a body
-// GitHub stores as it stands, read whole, and refused.
 func TestLegionGhHandsTheGuardTheOptionThatNamedStandardInput(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
@@ -985,14 +884,6 @@ func TestLegionGhHandsTheGuardTheOptionThatNamedStandardInput(t *testing.T) {
 	}
 }
 
-// `gh workflow run <workflow> --json` reads the run's inputs from standard input as one JSON
-// object (testdata/gh-help/workflow_run.txt: "--json  Read workflow inputs as JSON via STDIN", and
-// its example `echo '{"name":"scully", "greeting":"hello"}' | gh workflow run triage.yml --json`),
-// and GitHub keeps each input as a value of its own. So that input is read one string at a time,
-// as a JSON request body is: inputs whose one value holds the fixture pair's name and another the
-// word are cleared, and gh runs the call with the input the guard read; one value holding both is
-// refused, the report naming the input by its JSON path. Read raw as well, as an input of no known
-// use is, the two values would stand on one line and the pair rule would refuse the first call.
 func TestLegionGhReadsAWorkflowRunsJSONInputsOneFieldAtATime(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
@@ -1021,19 +912,6 @@ func graphQLOf(query string) []string {
 
 const inventedMutation = "mutation($owner: String!, $name: String!) { createIssue(input: {repositoryId: $owner, title: $name}) { issue { id } } }"
 
-// runGh decides five calls by their exact argv before it reads the command, and this is their
-// inventory: the exact `gh api rate_limit` (ghRateLimitRead), the guard's own REST and GraphQL
-// visibility reads (ghVisibilityRead) and the shared check's fork-parent lookup
-// (sharedCheckParentLookup), which it passes to gh with no guard, and the shared check's
-// visibility callback (sharedCheckVisibilityRead), which it answers itself with the guard's REST
-// read (answerVisibilityRead). The guard's reads and the callback are each for exactly the
-// repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, and the lookup is under GH_HOST=github.com.
-// Each of them is taken by exactly one of the four matchers, and no matcher takes the callback or
-// the GraphQL read of another repository, another query, a mutation, the read with a field added,
-// the read with no variable, a variable naming no repository, or the lookup under the visibility
-// read's variable. `legion gh auth git-credential` is no row: runGh answers it by its first two
-// words, before any argv is matched. The lookup's own near misses are
-// TestSharedCheckParentLookupTakesOnlyTheExactLookup's.
 func TestGhVisibilityReadLetsThroughOnlyTheExactReads(t *testing.T) {
 	t.Parallel()
 	const slug = "sjawhar/legion"
@@ -1105,13 +983,6 @@ func TestGhVisibilityReadLetsThroughOnlyTheExactReads(t *testing.T) {
 	}
 }
 
-// sharedCheckParentLookup takes the shared check's fork-parent lookup and nothing else: exactly
-// leakguard.ParentLookupArgs of a repository GitHub could serve, a managed user's owner among
-// them, under GH_HOST=github.com and with none of GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and
-// PUBLIC_LEAK_CHECK_VISIBILITY_READ set. It refuses each of the six words changed, a word added, a
-// word removed and two words swapped, another jq program, an endpoint that names no repository
-// ghrepo.Parse takes or is no `repos/` endpoint, a GH_HOST absent, empty or other than exactly
-// github.com, and each of the three variables set, to the empty string as to a value.
 func TestSharedCheckParentLookupTakesOnlyTheExactLookup(t *testing.T) {
 	t.Parallel()
 	const slug = "acme/widgets"
@@ -1172,24 +1043,6 @@ func TestSharedCheckParentLookupTakesOnlyTheExactLookup(t *testing.T) {
 	}
 }
 
-// The guard's own visibility reads run with the token of the directory the repository they read
-// ROUTES to, the REST read and the GraphQL read alike. The REST read names its repository in its
-// endpoint; the GraphQL read names it only in variables, which the resolver reads as an owner
-// alone, so its directory comes from the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names,
-// which ghVisibilityRead has matched to the read's exact argv.
-//
-// A bundle holds one directory per owner and none per repository since INFRA-2543, so what tells
-// the two halves apart is a configured rename rather than a repository directory: with the pair
-// sjawhar/legion -> cybermonklabs/legion and the App installed on both owners, both reads of
-// sjawhar/legion take cybermonklabs', the owner whose installation holds the repository GitHub
-// serves under that name, and both reads of sjawhar/legion-smoke, which the pair does not move,
-// take sjawhar's. Were the GraphQL read resolved by its owner alone, the sjawhar/legion half
-// would take sjawhar's and this row would fail.
-//
-// Under the caller's own GH_TOKEN or GITHUB_TOKEN both reads run with that token, which gh sends
-// in place of any directory's: they keep the GH_CONFIG_DIR they were given and are routed by
-// nothing, for octo/elsewhere, whose owner the bundle holds no directory for, as much as for a
-// repository it does hold one for (#4219).
 func TestLegionGhRunsTheGuardsVisibilityReadsWithTheRepositorysOrTheCallersToken(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)
@@ -1243,18 +1096,6 @@ func TestLegionGhRunsTheGuardsVisibilityReadsWithTheRepositorysOrTheCallersToken
 	}
 }
 
-// The other half of the octo/elsewhere row above: a visibility read runs under the caller's token
-// for an owner the bundle holds no directory for, and the SAME read with no caller token is
-// refused, exit 2, naming that owner. That is what makes the caller-token arm worth having rather
-// than a widening of what any read may reach: without a token of its own the read is still routed
-// through the bundle (ghroute.DirFor), which holds nothing for octo, and #4219's second reason —
-// that a read with the bundle's directory would be refused for a repository the caller's token
-// writes — is this refusal.
-//
-// One gate holds it: the routing of ghVisibilityReadChild, which the ghVisibilityCall mode and the
-// guard of `legion gh` (ghGuardRead) both run, and which refuses the unheld owner from the read's
-// own repository. ghroute.TargetOf never reads these reads, which read no gh help
-// (TestLegionGhReadsNoHelpForTheGuardsVisibilityReads).
 func TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)
@@ -1290,23 +1131,6 @@ func TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerTok
 	}
 }
 
-// `legion gh` answers the shared check's own visibility read itself, by the guard's rule, and
-// prints what `gh api ... --jq .visibility` prints: the word and a newline, exit 0; or, where no
-// read answers, nothing on standard output and exit 1, which the check reads as an unknown
-// visibility and refuses. The guard runs its reads through gh with the stand-in real gh itself
-// (ghGuardRead): the REST read, then, with the installation's REST limit spent, the GraphQL read,
-// then a stand-in git's ls-remote, which can answer only public. Where gh's REST read fails on its
-// connection to GitHub, the read through curl comes next, and it is a stand-in curl's
-// (testCurlEnv) that records itself beside them: the system's curl would carry a token of the
-// bundle to api.github.com, and the row's verdict would be the network's. Neither stream carries
-// the shared check's own refusal, which only the check prints.
-//
-// The read is fresh: the check reads another remote of a push with it, and counts the commits of
-// one it reads public as held, which it does not scan, so a public the guard kept for a
-// repository made private since must not answer it. A kept public, which the guard's own
-// Visibility does answer with, is passed over for the read, and no answer is kept. For a
-// repository of an owner the bundle holds no directory for, `legion gh` refuses the guard's REST
-// read before any gh runs, and ls-remote alone answers: public, or nothing.
 func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -1468,37 +1292,6 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 	}
 }
 
-// `legion gh` answers the shared check's fork-parent lookup itself, with one run of the real gh
-// handed the call's own argv: no shared check, no visibility read and no private-name pass. The
-// stand-in gh answers gh's help from the saved walk, records the guard's `--include` visibility
-// reads apart, and records each other call with the gh directory it was routed to
-// (LEGION_GH_ROUTED_DIR, beside the relay's GH_CONFIG_DIR), the pager and the tokens it ran with
-// and the names of its environment, answering with the bytes and the status the row names;
-// the stand-in check records each of its runs in the same record, so the record reads in the order
-// the two ran. Every run names the fixture rules (leakguardtest.WriteRules). The exact lookups of
-// an acme and an octo repository name the repository leakguardtest.Word, which the fixture's word
-// rule matches, so a private-name pass, had one run, would refuse them; each near miss that should
-// reach gh names acme/widgets, which no fixture rule matches, so the guard clears it. Each run has
-// a state directory of its own, so no kept visibility answers it.
-//
-// The exact lookup exits 0 with gh's line byte for byte; the check never runs; gh runs once, under
-// the owner's directory, with no GH_HOST and GH_PAGER=cat; and the call log holds no line. gh's
-// output passes as gh wrote it, with gh's status: fields all empty, two lines, no final newline,
-// and an exit 4 with text on both streams. Where the configured check cannot run
-// (its manifest digest is not the one the role is told), the lookup still answers, and its near
-// miss `--jq .fork` is refused, exit 2, with the guard's setup failure. gh's directory is the one
-// the bundle routes the repository to — a configured rename's `to` owner's for the repository it
-// moved, and its own owner's for a sibling — or the caller's GH_CONFIG_DIR under a GH_TOKEN or a
-// GITHUB_TOKEN; a repository whose owner the bundle holds no directory for, with no caller token,
-// is refused, exit 1, with ghroute.DirFor's refusal, and no gh runs.
-//
-// Each near miss takes the path a call takes with no lookup to answer, never the answer: `--jq
-// .fork`, no GH_HOST, and each of the three variables the check takes out, set empty or to a
-// value, are run by the check, then read by the guard's visibility read of the repository, then
-// run by gh once; `--jq .fork` of the repository the word names is run by the check, then refused
-// by the private-name pass with the word rule's class, and gh never runs it;
-// GH_HOST=api.github.com and an owner that is no GitHub login are refused by ghroute.TargetOf
-// before the guard, and gh runs no lookup.
 func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 	t.Parallel()
 	help, err := filepath.Abs(ghHelpDir)
@@ -1753,11 +1546,6 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 	}
 }
 
-// Two wrapped calls to one repository reuse its kept visibility answer — public from
-// $XDG_STATE_HOME, private from the role's own state volume inside the 2-minute bound — and their
-// audit entries identify the call without preserving the text that the command would send. The
-// deployment names a rule file (the fixture's), without which the guard reads no visibility at all
-// (TestLegionGhRunsAWriteWithNoRuleFile).
 func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -1831,10 +1619,6 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	}
 }
 
-// A call whose environment names no XDG_STATE_HOME writes its line under the home's own state
-// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than writing none: a tmux pane
-// inherits the operator's environment, which need name no state home, and a pane that wrote
-// nothing would leave no record of what its agent asked GitHub for.
 func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -1854,15 +1638,6 @@ func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {
 	}
 }
 
-// Concurrent processes share one log and rotate it as one operation, so no appended line that
-// fits after the oversized prior content is lost.
-//
-// The 128 processes are copies of this test binary, each run on one P (GOMAXPROCS=1). A copy left
-// to size GOMAXPROCS to the host starts a thread for each P its garbage collector's idle mark
-// workers take: about 80 threads a copy on a 288-CPU host against 5 on one P, so on such a host
-// the 128 together held up to 6,800 tasks and fork failed under a 4096-task cgroup limit. Each copy
-// appends one line, which one P does as well as many. Every copy is waited for before the test
-// reports, so a failure leaves none running into the next test.
 func TestAppendGhCallLogKeepsConcurrentLinesThatFit(t *testing.T) {
 	t.Parallel()
 	if repository := os.Getenv("LEGION_TEST_GH_CALL_LOG_REPOSITORY"); repository != "" {
@@ -1914,12 +1689,6 @@ func TestAppendGhCallLogKeepsConcurrentLinesThatFit(t *testing.T) {
 	}
 }
 
-// The rate-limit endpoint is a read with no repository content, so it bypasses the guard: no
-// check runs and no visibility is read. A GET of another endpoint writes nothing, so it runs the
-// check, and a check that refuses it refuses it, but it reads no visibility: where the visibility
-// read fails, as it does in an hour whose REST limit is spent, the GET still reaches gh. A write
-// to the same repository still reads its visibility where the deployment names a rule file, as
-// every case here does, and is refused when that read fails.
 func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -1982,16 +1751,6 @@ func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 	}
 }
 
-// A SIGTERM or a SIGHUP sent to `legion gh`'s own pid reaches the gh it is waiting for, which is
-// what an exec'd gh — the shape this replaced — ended on. Neither signal reaches gh by itself:
-// the child is given no process group of its own on purpose, so a terminal's SIGINT reaches it
-// with the rest of the group, but a signal sent to one pid reaches that pid alone. Without the
-// forwarding a SIGTERM would end at main's own signal.NotifyContext, whose cancellation the
-// child's context has taken off, and gh would run on with nobody waiting for it, while a SIGHUP
-// would kill `legion gh` where it stood and leave gh running.
-//
-// The stand-in gh records the signal it caught and exits with a status of its own, so what this
-// reads is both halves: gh ended on the signal, and its status came back through `legion gh`.
 func TestLegionGhForwardsATerminatingSignalToGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2056,30 +1815,6 @@ func TestLegionGhForwardsATerminatingSignalToGh(t *testing.T) {
 	}
 }
 
-// A `legion gh` started with SIGHUP ignored leaves it ignored for gh. That is how `nohup gh …`
-// runs: nohup ignores the signal and execs the wrapper, which execs this command, and SIG_IGN
-// is kept across both. Arming the forwarding for it would install a handler — the signal "will
-// no longer be ignored", as os/signal's doc puts it — and execve resets a caught signal to its
-// default action, so gh would start with the hangup set to kill and die of the first one, which
-// is the whole of what nohup was asked to prevent.
-//
-// The run is under a shell that ignores the signal, as nohup does, and no clock decides the row.
-// gh's own disposition is read by behaviour, which every kernel shows: before it traps the hangup,
-// the stand-in gh starts a child shell, which inherits gh's disposition of SIGHUP, and the child
-// sends itself the hangup; it survives only if gh was started ignoring it, and dies of it
-// otherwise (requireGhStartedIgnoringHangup). `legion gh`'s own disposition is read from
-// /proc/<pid>/status, the only place a kernel reports another process's: a process that ignores a
-// signal has it discarded as it is sent, so a hangup sent to such a `legion gh` can never end it,
-// or reach gh, later; one with a handler for it (a signal.Notify) takes the hangup, and may end on
-// it or forward it to gh at any later moment, which no wait of this row could outlast. So the row
-// reads that gh was started ignoring SIGHUP, and that `legion gh` ignores it and has no handler
-// for it, before the hangup and after it; then it releases gh and reads that gh ended on its own
-// and `legion gh` came back with gh's status. A gVisor may report no signal masks in
-// /proc/<pid>/status (release-20260803.0 reports none, release-20261116.0 does), and its
-// /proc/<pid>/stat gives 0 for them even for a signal ignored, so there `legion gh`'s two reads
-// have no source (requireHangupIgnored). The stand-in gh sets a trap of its own, which a shell
-// started ignoring the signal cannot set, so a gh that records catching the hangup is one whose
-// hangup the arming un-ignored.
 func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2251,36 +1986,6 @@ func statusSignalMask(t *testing.T, status []byte, name string) (uint64, bool) {
 	return 0, false
 }
 
-// A signal that reaches `legion gh` before it has armed its own forwarding stops the guard's read
-// of the repository's visibility, whose real gh this test starts on purpose, before that read
-// answers, and ends the command there, with the status a shell reads a death by that signal as,
-// 128+<signal>.
-// Until that arming the signal's reader is main's own signal.NotifyContext for a SIGINT or a
-// SIGTERM, and hangupCancels for a SIGHUP: each cancels the command's context with a cause naming
-// the signal and raises it no further, and the context the child is given has that cancellation
-// taken off. Without the read of that cause gh would start and run to the end as if nothing had
-// been sent, and `legion gh` would answer with gh's own status.
-//
-// The window is everything this command does before the child, and here it is held open in the
-// guard's read of the repository's visibility, which this command makes before it answers: its
-// guard runs that read with the real gh itself (ghGuardRead), and the stand-in real gh records
-// that it is holding and waits for GH_STANDIN_RELEASE, up to ten seconds, and then two seconds
-// more before it answers the read and records it. That read reads no gh help of its own
-// (TestLegionGhReadsNoHelpForTheGuardsVisibilityReads), so the hold is in the read itself rather
-// than in a help the stand-in answers. The signal lands inside the hold rather than in a race,
-// and stops the read's gh with the guard's other children. The release comes after the signal: a
-// run that took the signal stops the stand-in in far less than those two seconds, which cost such
-// a run nothing, while a run that did not take it still has the read answered and recorded and
-// exits 0 on the visibility it read, and both fail it. The call is the shared check's own
-// visibility read, the one call the guard never sees, so the whole of the held work is this
-// command's own: the check of these runs refuses everything, and a run that reached it would exit
-// 2 rather than on the signal.
-//
-// Each `legion gh` here is this test binary run as `legion`, through main and its cobra command
-// line (run, passThrough), so the context runGh is handed is the one main's signal.NotifyContext
-// cancels, which endedBySignal reads the cause of. A command line that handed runGh another
-// context fails the SIGINT and the SIGTERM rows: they answer the visibility, exit 0, with gh run
-// for the read.
 func TestLegionGhStopsTheGuardsReadAndEndsOnASignalThatCameBeforeTheForwarding(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2348,12 +2053,6 @@ func TestLegionGhStopsTheGuardsReadAndEndsOnASignalThatCameBeforeTheForwarding(t
 	}
 }
 
-// A SIGTERM or a SIGHUP that reaches `legion gh` while the gh of the shared check's fork-parent
-// lookup runs stops that gh's process group, which none of the terminal's signals reach
-// (answerParentLookup), and ends `legion gh` with 128+<signal>: 143 and 129. The signal goes to
-// `legion gh`'s own group, as a terminal sends it (signalWhileHeld). The stand-in gh holds the
-// lookup alone, after it starts a helper that records its pid, and records its own; neither is
-// running afterwards, and `legion gh` printed nothing.
 func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2392,20 +2091,6 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 	}
 }
 
-// The gh of the shared check's fork-parent lookup is stopped at visibilityAnswerBound, counted from
-// the start of the call. The product's bound is 15 s, under the 20 s the check gives each try of
-// its lookup; each row then sets it to 1 s, long enough that a stand-in gh on a loaded machine has
-// written its output and its pid before the stop. A call whose setup took the whole bound starts no
-// gh, and exits 1 naming the bound with nothing on standard output. Where the bound passes while
-// gh runs, gh's process group is stopped: what gh wrote before the stop reaches the caller as gh
-// wrote it, the line naming the bound comes after it on standard error, nothing is added to
-// standard output, and the answer is exit 1, no sooner than the bound and within 10 s, since the
-// stand-ins end on the stop's SIGTERM and procgroup's grace is not spent; neither gh nor the
-// process it started is running afterwards. answerParentLookup runs in this process so that each
-// row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
-// (legionWithTheProductsBounds) or the test binary's span and deadline (boundByTheEnvironment), and
-// a row can shorten neither.
-//
 //nolint:paralleltest // it sets the package variable visibilityAnswerBound.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
 	if visibilityAnswerBound != 15*time.Second {
@@ -2513,19 +2198,6 @@ func ghHelpStandIn(t *testing.T) string {
 	return stub
 }
 
-// A call that only prints gh's help of a command sends nothing, so `legion gh` hands the guard
-// the zero GhSent of it (ghroute's printsOnly), and the guard opens no file its options name.
-// With the fixture's rule file named, each help call below passes the whole guard, and gh runs it
-// with its arguments untouched and prints its help: `gh release upload` and `gh release create`
-// with a tag, and with an asset whose text names the fixture's word as well, and `gh pr comment`
-// whose --body-file names a file that is not there, under `--help` and under a `-h` no option of
-// the leaf takes. Handed no parse (a nil GhRequest.Sent), the guard reads the argv with tables of
-// its own, which open the --body-file and refuse the `gh pr comment` rows as a file they could
-// not open. At bd51cbc1 those tables refused the release rows too, as calls that may upload an
-// asset no bare argv shows; they no longer refuse a release call, so for the four release rows
-// only the check of ghroute.TargetOf's Sent holds a help call to the zero GhSent. The rows stay:
-// they are the help rows of c-public-upload. Every command is read from gh 2.98.0's saved walk,
-// whose help names `gh release upload`.
 func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2570,14 +2242,6 @@ func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 	}
 }
 
-// A help call of `run watch`, by `--help` or by a `-h` no option of the leaf takes, reaches gh with
-// its arguments as given and prints no polling notice, an interval under the floor among them,
-// since gh only prints for it (ghroute.Target.PrintsOnly), although ghroute.TargetOf names its
-// command `run watch` as it names a call of that leaf: `legion gh run watch 42 --help`, `run watch
-// 42 -h` and `run watch 42 -i 3 --help` run gh with those words alone, print gh's help and leave
-// standard error empty. `legion gh run watch 42` still runs gh with `--interval 60` added and
-// prints the one notice line (ghRunWatchArgs, ghRunWatchNotice). Each call's guard reads the
-// caller's own argv. Every command is read from gh 2.98.0's saved walk (ghHelpStandIn).
 func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2614,12 +2278,6 @@ func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
 	}
 }
 
-// A -h before the command's name with words after it is refused before gh runs, and the call
-// sends nothing (the walk's -h case in ghroute.TargetOf says how gh reads it): `legion gh -h
-// status config set -h github.com editor x`, which gh runs as `gh config set --host github.com
-// editor x`, exits 2 naming the -h. The stand-in gh (ghHelpStandIn) records no run, so gh ran
-// nothing but the resolver's help reads and never `config set`, and the shared check runs
-// nothing.
 func TestLegionGhRefusesAHelpFlagBeforeTheCommandAndRunsNothing(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -2642,13 +2300,6 @@ func TestLegionGhRefusesAHelpFlagBeforeTheCommandAndRunsNothing(t *testing.T) {
 	}
 }
 
-// A release asset is handled as on main: the private-name rule pass opens no positional asset
-// file of `gh release upload` or `gh release create`, and reads each argument as written. With
-// the fixture's rule file named, the guard, handed the parse `legion gh` hands it of each call
-// (ghroute.TargetOf, at gh 2.98.0, as leakguard.GhRequest.Sent), passes an upload and a create
-// to a public repository of a file whose text names the fixture's word and whose argument holds
-// no label. The same upload of a clean file with a `#label` naming the word is refused, the
-// report naming the argument that holds the label.
 func TestGhGuardHandlesAReleaseAssetAsMainDoes(t *testing.T) {
 	t.Parallel()
 	help := savedGhHelpOf(t, "2.98.0")
@@ -2691,16 +2342,6 @@ func TestGhGuardHandlesAReleaseAssetAsMainDoes(t *testing.T) {
 	})
 }
 
-// A gh directory whose hosts.yml or config.yml sends gh's requests elsewhere is refused, naming
-// the file and the key and never the value: api_host in a host's block, http_unix_socket at the
-// top of config.yml or in a host's block, at any depth and in any shape gh might read it as a key,
-// a list's even-indexed items among them (go-gh's FindEntry reads a list as pairs). So is a
-// config.yml holding any other hosts block or an alias named `help`, and a file that is no regular
-// file (a named pipe, a symbolic link, a directory) or is larger than any the daemon writes, which
-// is refused without being read, so a named pipe stalls nothing. The files the daemon renders, a
-// config.yml holding aliases, one naming an alias after a command `legion gh` refuses (which gh
-// never expands), a routing key's name as a value, and a directory holding neither file pass; one
-// that does not parse is refused.
 func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 	t.Parallel()
 	hosts := ghconfig.Hosts("ghs_acme_write")
@@ -2798,12 +2439,6 @@ func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 	}
 }
 
-// The git gh runs for a push makes the pre-push hook, whose guard resolves the check from
-// PUBLIC_LEAK_CHECK and holds it to the deployment's checker (leakguard.CheckerVar) and to the
-// bytecode pair the pod's launcher built (leakguard.BytecodeCheckerVar), so gh's environment keeps
-// all three of its caller's: without the checker, that guard would run a check whose program
-// hashes otherwise, which the role's own guard refuses, and without the pair it would run the
-// module from source where the role's own guard runs the pair it verified.
 func TestGhsChildEnvironmentKeepsTheLeakCheckAndItsChecker(t *testing.T) {
 	t.Parallel()
 	checker := strings.Repeat("5e", 32)

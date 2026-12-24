@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// dispatchEventJSON is one Dispatch event of LEGION-7, built from its fields, as Dispatch writes
-// it.
 func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{
@@ -25,8 +23,6 @@ func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string
 	return event
 }
 
-// decodeEvent decodes one Dispatch event of LEGION-7, built from its fields (dispatchEventJSON),
-// as the consumer would: the fact, and the fields the decoder could not read.
 func decodeEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	event := dispatchEventJSON(t, eventType, actor, payload)
@@ -39,9 +35,6 @@ func decodeEvent(t *testing.T, eventType string, actor, payload map[string]any) 
 
 var askEventMark = record.EventMark{Seq: 12, At: time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)}
 
-// A session's reply sent through a delivery's callback arrives as comment.answered, with the
-// thread's ask, its state and whose turn it leaves, as a comment.created reply does: both decode to
-// the same reply, and a reply on a closed ask decodes with no turn. A comment on no ask is no fact.
 func TestACallbackReplyDecodesAsTheReplyItIs(t *testing.T) {
 	t.Parallel()
 	architect := map[string]any{"kind": "session", "id": "session-architect"}
@@ -62,11 +55,6 @@ func TestACallbackReplyDecodesAsTheReplyItIs(t *testing.T) {
 	}
 }
 
-// The answer loop posts its answer on an ask's thread in a stopped agent's name, closed with its
-// own marker (AnswerMarker). That comment is nobody's act on the ask, so it decodes to no fact at
-// all, whichever turn it leaves the ask on and whichever of the two comment events carries it:
-// nothing of the loop's own posting moves the ask's mirror row or the root's wait. The same
-// comment without the marker is the agent's reply, which does.
 func TestTheAnswerLoopsOwnReplyIsNoFact(t *testing.T) {
 	t.Parallel()
 	tester := map[string]any{"kind": "session", "id": "ses_tester"}
@@ -89,11 +77,6 @@ func TestTheAnswerLoopsOwnReplyIsNoFact(t *testing.T) {
 	}
 }
 
-// The marker is the loop's only where a session wrote the comment, as the loop's own thread read
-// holds it (answerloop's holdsAnswer): the loop posts in a stopped agent's session and in no one
-// else's name. A person's reply that holds the marker, such as one that quotes the loop's reply,
-// is that person's reply on the ask, on the live stream and from the event log alike, and moves
-// the ask's turn as their reply does; a session's reply that holds it is still no fact.
 func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -120,9 +103,6 @@ func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
 	}
 }
 
-// decodeLoggedEvent decodes one Dispatch event of LEGION-7, built from its fields
-// (dispatchEventJSON), as the boot catch-up does: as Dispatch's issue event log serves it
-// (DecodeDispatchEvent), which is where a deleted post's events are read masked.
 func decodeLoggedEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	fact, unread, err := DecodeDispatchEvent("LEGION", "LEGION-7", dispatchEventJSON(t, eventType, actor, payload))
@@ -132,12 +112,6 @@ func decodeLoggedEvent(t *testing.T, eventType string, actor, payload map[string
 	return decodedMessage{Fact: fact, Unread: unread}
 }
 
-// A reply its author deleted is read from Dispatch's event log masked: its comment.created
-// carries deleted_at and deleted_by in place of its body (Dispatch's attachPostMarks). A deleted
-// reply still decides the ask's turn on Dispatch, so it decodes to the reply the live event was,
-// on the live stream and from the log alike. The corrections an author makes - comment.edited and
-// comment.deleted, which carry the reply's ask_id, and message.edited and message.deleted - move
-// no turn: each decodes to no fact, and none is poison.
 func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -166,9 +140,6 @@ func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 				"deleted_at": deletedAt, "deleted_by": deletedBy, "thread_root_id": "comment-root"}},
 			{"message.edited", map[string]any{"id": "message-1", "body": "The staging run is green again.", "edited_at": deletedAt}},
 			{"message.deleted", map[string]any{"id": "message-1", "body": "", "deleted_at": deletedAt, "deleted_by": deletedBy}},
-			// A deleted message's message.created, as every read of the log serves it: its marks and
-			// no body. The intake reads no message's body, so it is no fact and no failure, and never
-			// a message the intake gives up on (main's #4590).
 			{"message.created", map[string]any{"id": "message-1", "deleted_at": deletedAt, "deleted_by": deletedBy}},
 		} {
 			if decoded := decode(t, correction.eventType, person, correction.payload); decoded.Fact != nil || len(decoded.Unread) != 0 {
@@ -178,10 +149,6 @@ func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 	}
 }
 
-// Settlement restoring an ask block it retracted appends the ask's event again — ask.answered
-// with the answer given before the retraction, or ask.opened with the block's original author —
-// marked restored: nobody asked or answered anything, so each decodes to the ask's state alone,
-// never the act the same event without the mark decodes as.
 func TestARestoredAskEventIsNobodysAct(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -220,9 +187,6 @@ func TestARestoredAskEventIsNobodysAct(t *testing.T) {
 	}
 }
 
-// An approval request its asker hands back to the person is Dispatch's ask.handed_back, whose
-// payload is the ask: decoded as a reply that leaves the turn with the human, from the actor who
-// handed it back.
 func TestADispatchAskHandedBackIsAHumanTurnReplyFromItsActor(t *testing.T) {
 	t.Parallel()
 	decoded := decodeEvent(t, "ask.handed_back", map[string]any{"kind": "session", "id": "session-architect"},
@@ -234,8 +198,6 @@ func TestADispatchAskHandedBackIsAHumanTurnReplyFromItsActor(t *testing.T) {
 	}
 }
 
-// Every ask.* event of an approval request carries the document it asks a person to approve, and
-// each decodes with it; a question's events carry none.
 func TestAnApprovalRequestsEventsCarryItsDocument(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -261,10 +223,6 @@ func TestAnApprovalRequestsEventsCarryItsDocument(t *testing.T) {
 	}
 }
 
-// Dispatch appends ask.edited for the document's open approval request in a version's own
-// transaction: an edit that leaves requested_version below the version it names moved the request,
-// which Dispatch then shows waiting on its agent, and decodes as that move. Any other edit, of a
-// request still at the version handed to the person or of a question, is no fact.
 func TestAnEditThatMovesAnApprovalRequestDecodesAsItsMove(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -281,7 +239,6 @@ func TestAnEditThatMovesAnApprovalRequestDecodesAsItsMove(t *testing.T) {
 			t.Fatalf("an edit of %s decoded to %#v, want no fact", name, decoded.Fact)
 		}
 	}
-	// A request edit that does not say both versions cannot say whether it moved: no fact, reported.
 	for name, approval := range map[string]map[string]any{
 		"no requested_version": {"artifact_id": "artifact-7", "version": 4},
 		"no version":           {"artifact_id": "artifact-7", "requested_version": 3},
@@ -293,9 +250,6 @@ func TestAnEditThatMovesAnApprovalRequestDecodesAsItsMove(t *testing.T) {
 	}
 }
 
-// An ask opened by a session that names no id is still an opening: the mirror cannot match the
-// session to the tree, so it records none, and the decoder reports the author instead of making
-// the event poison.
 func TestAnAskOpenedByASessionWithNoIDIsStillAnOpening(t *testing.T) {
 	t.Parallel()
 	decoded := decodeEvent(t, "ask.opened", map[string]any{"kind": "user", "id": "alice"}, map[string]any{"id": "ask-q", "kind": "question",
@@ -305,9 +259,6 @@ func TestAnAskOpenedByASessionWithNoIDIsStillAnOpening(t *testing.T) {
 	}
 }
 
-// An ask kind the daemon does not know — an event Dispatch recorded before it had questions and
-// approvals, whose kind is `action` — decodes with no kind and names the kind as unread: the ask's
-// event is not poison, and nothing it carries is lost but the kind.
 func TestAnUnknownAskKindDecodesWithNoKindAndIsReported(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -335,19 +286,11 @@ func TestAnUnknownAskKindDecodesWithNoKindAndIsReported(t *testing.T) {
 	}
 }
 
-// declineDispatchWords is what Dispatch writes beside a person's note when they decline to answer
-// (its model.DeclineDispatchWords), as the daemon's fixtures carry it: the daemon keeps no
-// constant of its own, so the words reach the architect only by travelling as data.
 const declineDispatchWords = "The person chose not to answer this question. " +
 	"Decide the next step without an answer. " +
 	"Do not ask this question again unless the facts change. " +
 	"Write in your work what you assumed."
 
-// A person who declines an ask closes it as ask.resolved with a resolution of kind `declined`,
-// which carries their own note apart from the sentences Dispatch wrote for the asking agent. The
-// close decodes as the decline it is, with both kept apart, and a decline the person wrote no note
-// with carries the sentences and an empty note. A close whose payload has no resolution, and one
-// whose resolution kind this daemon does not know, decode as a close carrying no decline at all.
 func TestADeclinedResolutionDecodesAsADecline(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -387,10 +330,6 @@ func TestADeclinedResolutionDecodesAsADecline(t *testing.T) {
 	}
 }
 
-// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
-// document_deleted, and its restore rewrites each back to withdrawn, each with an ask.resolved
-// marked quiet: the ask was closed before the event and stays closed, so the event decodes as no
-// fact, and nothing in it is unread. The same event not marked quiet is the close of an open ask.
 func TestAQuietResolutionDecodesAsNoFact(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
@@ -412,9 +351,6 @@ func TestAQuietResolutionDecodesAsNoFact(t *testing.T) {
 	}
 }
 
-// An issue event carries the issue's claim: a holder, null for none, or nothing at all from a
-// Dispatch that predates claims, which says nothing of the claim. A claim that names no actor is
-// unknown and reported, never poison: the issue event is one the workflow acts on.
 func TestADispatchIssueEventCarriesItsClaimHolder(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))
@@ -448,8 +384,6 @@ func TestADispatchIssueEventCarriesItsClaimHolder(t *testing.T) {
 	}
 }
 
-// A claim event whose claim cannot be named — issue.claimed with no claim, or a claim naming no
-// actor — records nothing and is reported, as a reply whose turn the daemon cannot read is.
 func TestAnUnreadableClaimOrTurnIsNoFact(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}

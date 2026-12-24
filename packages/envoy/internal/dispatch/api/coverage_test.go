@@ -45,8 +45,6 @@ func requirementOf(t *testing.T, coverage displaymodel.IssueCoverage, blockID st
 	return displaymodel.RequirementCoverage{}
 }
 
-// A requirement the spec marks is flagged until some check serves it, and the read names each
-// requirement in document order with its reference and its words.
 func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -79,8 +77,6 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	}
 }
 
-// A check of a descendant issue, at any status, covers the root's requirement, and deleting that
-// check brings the flag back.
 func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -117,8 +113,6 @@ func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.
 	}
 }
 
-// A spec that marks no requirement answers the one line that says so, and so does an issue
-// created without a spec.
 func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -134,8 +128,6 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	}
 }
 
-// A missing plan task is no gap until the issue has a plan document; once plan.md is there, a
-// requirement no plan task serves is flagged for it.
 func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -179,9 +171,6 @@ func requestSpecApproval(t *testing.T, handler http.Handler, artifactID string) 
 	return decodeBody[approvalAnswer](t, response)
 }
 
-// An approval request's answer names each requirement with no check, never a missing plan task,
-// and the request is recorded as it always was. A spec that marks no requirements says so, and a
-// spec every requirement of which has a check gets no gap line.
 func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -209,7 +198,6 @@ func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 	}
 }
 
-// An approval request on a spec that marks no requirements says so, and still opens the request.
 func TestApprovalRequestSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -257,9 +245,6 @@ func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (strin
 	return d.API.Text(ctx, artifactID)
 }
 
-// A coverage read that fails refuses nothing: the request is recorded as it always was — it
-// never read the live spec before the answer carried coverage — and the answer says the
-// coverage was not read rather than naming gaps it could not count.
 func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})

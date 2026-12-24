@@ -27,12 +27,6 @@ func createWithNoContent(t *testing.T, handler http.Handler, key string, body ma
 	return refusal
 }
 
-// A person makes a document by typing a title: a JSON body carrying a name and no content, and
-// one whose content is blank, each make a new document holding nothing, which he then writes in
-// Dispatch. Under the name or the slug of a document the owner already holds, such a body is
-// refused and writes nothing, so a title typed a second time never empties the document that
-// holds it. The refusals a write already read - a closed issue, an artifact of another kind -
-// stand ahead of it, and a multipart body still needs its file.
 func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -148,10 +142,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	}
 }
 
-// The documents Dispatch makes itself are its own: a create with no content whose minted slug is
-// one of them is refused, however the title is spelled, because the slug decides and not the
-// title. A title that gives another slug makes a document that plays no role, and the role
-// document written with content is still the issue's.
 func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -196,9 +186,6 @@ func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 	}
 }
 
-// A document made with no content is a document from the moment it is made: a node of the graph
-// attached to its issue, on the issue's document list, with the row and the event an uploaded
-// document has. Only its content differs, and a person writes that in Dispatch.
 func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

@@ -12,45 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A settlement of the wake rig's head (LEGION-208 implementing, its pull request #42 at head1, its
-// implementer released), weighed against the one standing before it, in every row of three things
-// (dispatch://INFRA-6293 R6):
-//
-//   - the word the settlement standing before gives unit: success, failure, cancelled, skipped, or
-//     none, unit being a name new to the head;
-//   - the change to unit: the same run; a newer run with the same word; a newer run with another
-//     word, the next one of success, failure, cancelled, skipped, success; and, for a name new to
-//     the head, a run of each of the four words;
-//   - the skipped run of approval beside it: none; a run of approval, a skipped name new to the
-//     head; or a newer run of approval, which the settlement standing before named skipped.
-//
-// Beside them stands build, the same run concluded success in both settlements. Each row says, as
-// R6 gives it and not as the code under test computes it, whether the roles are told (tellChecks
-// queues a CI-settled role message) and whether the released implementer is woken
-// (wakeOnSettlement queues its start row and records its resume). A settlement whose only change
-// is skipped runs, each new to the head or a newer run of its name, beside newer runs that stay
-// success, tells nobody and wakes nobody. A newer run of a check told failed or cancelled is a
-// change whatever skipped runs stand beside it, and wakes the implementer, as does a settlement
-// whose only change is newer runs that keep their word, with no skipped run among them, and one in
-// which no run changed. A change of unit's word, or a name new to the head that is not skipped, is
-// told and wakes. A newer run of unit that GitHub skipped changes no word of a unit told failed or
-// cancelled: a skipped run says nothing of its check, so unit stays as told (classify's
-// ranNothing), and the newer run of a check told cancelled still wakes. A row marked "line
-// unchanged" keeps every word and adds no name, so its line is the one told already and
-// tellChecks queues nothing, whatever its wake.
-//
-// In each row the settlement standing before is applied first, and wakes the implementer; the pod
-// then comes back and is released again, as in TestWakeOnSettlementOfAnOldHeadWakesNobody, which
-// says why, so the row's settlement meets a released implementer.
-//
-// Negative controls: with a rule that takes a newer run of a told check as no change whatever its
-// word, the four rows in which unit stays failure or cancelled under a newer run beside a skipped
-// run of approval fail, told and woken by nobody beside a name new to the head and woken by nobody
-// beside a newer run; without the rule's turning away of a run of a check new to the head that is
-// not skipped, the two rows of a new run concluded success beside a skipped run of approval fail,
-// told and woken by nobody (a new run concluded failure or cancelled is still turned away, its
-// word being no success); and with a newer run that stays success counted as a skipped change, the
-// row of a newer run of unit that stays success with no skipped run beside wakes nobody.
 func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) {
 	t.Parallel()
 	const (

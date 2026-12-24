@@ -17,15 +17,6 @@ var defaultTransport = http.DefaultTransport.(*http.Transport)
 
 const testTLSHandshakeEnv = "LEGION_CMD_TEST_TLS_HANDSHAKE"
 
-// The reads `legion` makes of a daemon's API: `legion state` (get) and `legion claims list`
-// (operator.do), against a LEGION_DAEMON_URL whose https daemon takes the connection and never
-// answers TLS, each exit 1 after http.DefaultTransport's TLS handshake timeout, cut in that process
-// from its 10 s to 100 ms (testTLSHandshakeEnv), with the refusal the same read through a client of
-// that transport's kind with the same timeout, which records nothing, names; and before it the
-// record under them (daemonClient) writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with neither the operator's bearer nor the route. Each runs in a
-// process of its own (legionIn), which reads the daemon's address from its own environment, and is
-// handed a stamps directory and a bound of its own (tlsRecordEnv).
 func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	silent := tlstimeouttest.Silent(t)

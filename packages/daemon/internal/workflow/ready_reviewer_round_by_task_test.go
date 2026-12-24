@@ -70,17 +70,6 @@ func oneQueuedStart(t *testing.T, rows []record.OutboxRow) record.SuperviseReque
 	return start
 }
 
-// The ready of a reviewer level with its entry is given its phase's resume task naming the round
-// of its stored run's task (readyWorkerTask): at that task's own phase and reviewer's report row,
-// as a reviewer's start queued without its round names it (RoundTask); never at the issue's
-// aggregate phase or another task's round. On roundKey's plan (roundIssue), a's reviewer reviewed
-// head-a at entry 1, which its claim was given, and b's reviewer-2 head-b at entry 2. With both
-// tasks at their reviewer's step, a's ready names head-a and entry 1, and it still does with b back
-// at its tester's step, where the issue stands in testing. A plan of one task names that task's
-// own round too.
-//
-// Reading the round at the issue's phase instead of the reviewer's task would name no round for
-// a's ready while b tests.
 func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	token := agentClaim(t, roundKey, "reviewer")

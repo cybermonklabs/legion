@@ -74,12 +74,6 @@ func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
 	return v, ws, branch, task, head
 }
 
-// A task on a branch of its own offers `legion working-copy --branch legion/<KEY>.<part>`, which
-// the role runs in its own turn: it makes the task's working copy beside the issue's workspace,
-// where every role of the task works, on the branch as origin has it, and prints its directory
-// alone. A second run, the task's next role's, finds the copy whole, changes nothing jj records
-// and prints the same directory. Outside an issue pod (no shimwire.WarmCodegraphEnv) it starts no
-// CodeGraph build.
 func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
 	t.Parallel()
 	v, ws, branch, task, head := taskVolume(t)
@@ -113,11 +107,6 @@ func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
 	}
 }
 
-// Every role of a task runs the task's `legion working-copy --branch legion/<KEY>.<part>` in its
-// own turn, and each is given the one working copy of the task, a workspace of the issue's shared
-// clone: the tester and the reviewer reuse the copy the implementer made, and an edit the
-// implementer left in it, unpushed and not yet recorded by any jj command, is there for them after
-// their runs, as it was written.
 func TestEveryRoleOfATaskReusesItsOneWorkingCopy(t *testing.T) {
 	t.Parallel()
 	v, _, branch, task, _ := taskVolume(t)
@@ -146,20 +135,6 @@ func TestEveryRoleOfATaskReusesItsOneWorkingCopy(t *testing.T) {
 	}
 }
 
-// A task's working copy registered in the shared clone with no file and no checkout marker (its
-// workspace added with no sparse pattern, `jj workspace add --sparse-patterns empty`, as
-// workspace.ProvisionTask adds one before its checkout, by a release that wrote no marker or by
-// hand, and its checkout never run) is checked out where it stands by the task's `legion
-// working-copy --branch legion/<KEY>.<part>`: its files are there, it stands on the branch's head,
-// and its working-copy commit is the one it was registered with, not one of a workspace added
-// again. A second run finds it whole and changes nothing jj records. A copy that carries the marker
-// is reset and added again instead, which internal/workspace's
-// TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout holds.
-//
-// The fault it catches: a ProvisionTask that checks out only a copy it added or one it found
-// marked (prepareCheckoutMarker answering `marked` rather than true for an existing copy with no
-// pattern, or finishCheckout run under `!exists` rather than `unfinished`) leaves the copy with
-// no file, and the first run's read of task.txt fails.
 func TestWorkingCopyChecksOutATaskCopyWhoseCheckoutDidNotRun(t *testing.T) {
 	t.Parallel()
 	v, _, branch, task, head := taskVolume(t)
@@ -201,14 +176,6 @@ func TestWorkingCopyChecksOutATaskCopyWhoseCheckoutDidNotRun(t *testing.T) {
 	}
 }
 
-// In an issue pod the role's shim builds its workspace's CodeGraph index and says so in the
-// agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv); there the command
-// starts the same build of the task's working copy it makes, detached (`legion worker-shim host
-// warm-codegraph-pod-run`), with its log in the role's TMPDIR, and prints the directory without
-// waiting for it.
-//
-// The command runs as the built `legion`: the build it starts runs the binary it runs in, which
-// inside this test process would be the test binary.
 func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
@@ -239,8 +206,6 @@ func (v *issueVolume) awaitCodegraphBuild(t *testing.T, dir string, round int) {
 	})
 }
 
-// `legion working-copy --branch legion/<KEY>` names the issue's own branch, whose working copy is
-// the issue's workspace: it prints that directory and changes nothing.
 func TestWorkingCopyOfTheIssuesOwnBranchIsTheIssuesWorkspace(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -272,20 +237,6 @@ func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 	return v, ws, head
 }
 
-// A next change's task names `legion working-copy --branch legion/<KEY> --base <base>
-// --merged-head <head>`, which the role runs in its own turn: run in the issue's workspace, which
-// stands on the head before the merge moved the branch on origin, it starts that workspace on the
-// branch's new head (workspace.StartAtBranch), prints the workspace's directory, and says the move
-// on stderr. The daemon moves nothing.
-//
-// Where origin's base holds a commit the branch does not, one merged into the base after the pull
-// request, stderr says so after the move, naming the base and the branch, so the role merges the
-// base before it starts (StartedAt.BehindBase); where the base is level with the branch, as the
-// squash merge alone leaves it, stderr says the move and nothing more. The faults they catch:
-// startWorkingCopy dropping its BehindBase line, or StartAtBranch fetching the branch alone and so
-// reading the base where provisioning left it, fails the row with the base ahead; the line printed
-// whatever BehindBase holds, or StartAtBranch's read of the base dropping its `~ ::<head>`, fails
-// the row with the base level.
 func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -301,7 +252,7 @@ func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T)
 			from := v.commitAt(t, ws, "@")
 			merged := v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
 			moved := fmt.Sprintf("The working copy %s moved from commit %s to %s, the head of legion/%s after the merge.\n", ws, from, merged, workingCopyIssue)
-			behind := fmt.Sprintf("Branch main on origin holds commits that legion/%s does not hold. Merge main into legion/%s before you start this task.\n", workingCopyIssue, workingCopyIssue)
+			behind := fmt.Sprintf("Branch main on origin holds commits that legion/%s does not hold.\n", workingCopyIssue)
 			if tc.ahead {
 				v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "later.txt", "merged after the change\n")
 			}
@@ -318,8 +269,6 @@ func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T)
 	}
 }
 
-// Work in the issue's workspace that no bookmark holds would be lost once a move left it behind, so
-// the start refuses, naming that work and the jj command that saves it, and moves nothing.
 func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	t.Parallel()
 	v, ws, head := mergedIssue(t)
@@ -342,18 +291,6 @@ func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	}
 }
 
-// The way out the refusal names works: a role whose workspace holds work no bookmark holds runs
-// the next change's start, which refuses and leaves the work where it was; it then runs the
-// `jj bookmark create` the refusal printed, as printed but for the name it chooses in place of
-// `<name>`, in its workspace with its own environment; and it runs the same start again, which
-// exits 0 and stands the workspace on the branch's head after the merge. The bookmark holds the
-// work: the file reads as it was written, and its commit's parent is the head the workspace stood
-// on before. A third run changes neither.
-//
-// The fault it catches is a refusal whose command does not save the work: a bookmark on another
-// revision (`-r @-` in place of `-r @`) leaves the work unheld, so the second start refuses
-// again; a command that runs in another repository, or names no bookmark, leaves the work unheld
-// too, or reads back no left.txt at the saved revision.
 func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 	t.Parallel()
 	v, ws, head := mergedIssue(t)
@@ -408,9 +345,6 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 	}
 }
 
-// Each call the command cannot act on is refused before any jj runs: no --branch, --base without
-// --merged-head, --base with a task's branch, a branch of another issue, and a role with no
-// LEGION_WORKSPACE. The first two are usage refusals.
 func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)

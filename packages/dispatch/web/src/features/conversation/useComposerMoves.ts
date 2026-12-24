@@ -18,7 +18,7 @@ interface ComposerMovesInput extends SentDraft {
   readonly keepNothing: () => void;
   readonly lastFocusedFieldRef: RefObject<HTMLElement | null>;
   readonly onCancelReply: ((draft: SentDraft) => void) | undefined;
-  readonly onClose: () => void;
+  readonly onClose: (byReader: boolean) => void;
   readonly outline: { readonly target?: ReactNode; readonly end: () => void } | undefined;
   readonly sendingNow: () => boolean;
   readonly setConfirmingDiscard: (confirming: boolean) => void;
@@ -59,7 +59,7 @@ export function useComposerMoves({
     }
     const draft = host === undefined ? body : withoutOpeningSeeds(body, hostSeedsRef.current);
     if ((!hasUnsavedInput(draft, replacement, askOptions) && !hasOffer()) || confirmingDiscard) {
-      onClose();
+      onClose(true);
       return;
     }
     const active = document.activeElement;
@@ -79,7 +79,7 @@ interface DiscardInput {
   readonly dropChanged: () => void;
   readonly dropOffered: () => void;
   readonly dismissDiscardPrompt: () => void;
-  readonly onClose: () => void;
+  readonly onClose: (byReader: boolean) => void;
   readonly sendingNow: () => boolean;
 }
 
@@ -105,6 +105,6 @@ export function createDiscard({
     dropChanged();
     dropOffered();
     dismissDiscardPrompt();
-    onClose();
+    onClose(true);
   };
 }

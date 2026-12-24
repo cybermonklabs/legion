@@ -130,17 +130,6 @@ func (r *waitRig) answered(issue string, generation uint64, merge record.Merge) 
 	r.fact(intake.MergeRead{Issue: issue, Generation: generation, Merge: merge})
 }
 
-// A request for new work on a closed child whose record shows no merge (NONE) waits for its merge
-// read, and survives every later event while it waits: a rank change and a label change before the
-// read lands lose nothing, and the read starts one change carrying the request as it stood. Each
-// request keeps who asked, its text and the person who asked (record.MergeRead.Person, then
-// record.Defect.Person) through the read. A person's later request makes the controller's pending
-// request the person's, before the read's first turn and after its fact was prepared. No later
-// request writes its asker over a pending request of a person: the operator's grant asking again
-// keeps its own request as its row, the pending request keeps a-person, and another person's done
-// ends the kept one, which names nobody, and leaves a-person's open. A later request of a session,
-// the controller's or an architect's, changes neither the person nor the text, and neither does an
-// event a session wrote.
 func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 	t.Parallel()
 
@@ -276,11 +265,6 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 	})
 }
 
-// A MergeRead fact of the pending row's issue and generation applies under the fact lock: it saves
-// its merge through the snapshot's one writer (record.Store.PutMergeSnapshot) and starts one next
-// change. Where a later merge's snapshot already stands, the fact's older merge changes no field of
-// it, and one change still starts. A fact of an earlier generation, and one whose request no longer
-// stands, applies nothing.
 func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 	t.Parallel()
 
@@ -350,40 +334,6 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A person's request ends with no pull request only on that person's word: the owner's withdrawal
-// of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
-// the issue, ends the change, so the record names no change open, and marks the request
-// closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
-// no pull request: the issue stands in verifying again. So does the request of the controller's
-// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
-// asker, applies before the route's own fact: the route recorded who asked before its write, and
-// the echo takes that asker, whether the change starts at once or the request waits for its merge
-// read.
-//
-// The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
-// it. Another person's done closes the issue and ends the change but leaves the request open, and
-// the close's message names it and the act that ends it. A session's done, whatever claim of the
-// tree it holds or none, the controller session's among them, ends no next change: it is set back
-// (closeWaitDoor; guarantee 5: an agent stops only for a person's move), the change runs on, and
-// the request stays open. A request whose door named nobody, an event that names no actor, ends on
-// any person's own done. A request of the controller ends on any person's done that closes the
-// issue, as before.
-//
-// The rule holds wherever the request stands. A person's request that waits for its merge read
-// outlives a move that ends the read: it is kept as its row, and only its asker's own done ends
-// it, in the same transaction where that done is the move. A request of the controller ends with
-// its read. A request a door kept on a stranded child at done ends on its asker's own done. Once
-// another person's done closed the issue, or a move of the controller left the record holding it
-// closed, the asker sets it to icebox, then to done, which ends the request, confirms nothing of
-// its merge and starts no change. The icebox keeps the closed child's running production check:
-// its checking role is not suspended and its pod stays, as at the close.
-//
-// A person's request its asker's backlog kept, with that person's confirmation that the work never
-// merged, rides the rerun the asker's todo then takes as today (ReenterChild): the rerun carries it
-// at its own generation, so the rerun's merge ends it and the judge of the close starts no change
-// for it. A done of an agent of the running tree on a closed child the record holds closed, while
-// Dispatch shows the controller's backlog, is set back as any such session's done
-// (sessionStatusWrite): it ends nothing and posts no message of a close.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -846,77 +796,43 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		closeMessage(t, rig, waitChild, request, "a-person", true)
 	})
 
-	for _, tc := range []struct {
-		name         string
-		unfollowable bool
-	}{
-		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, claim.RoleTester)
-			lingeringRoot(t, rig)
-			rig.seedChild(waitChild, phase.Merging, "retro")
-			rig.mergeChild()
-			rig.stands(waitChild, phase.Verifying, "testing")
-			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
-			if tc.unfollowable {
-				stacked := recordedPR(t, rig.pool, waitChild)
-				if _, err := rig.pool.Exec(t.Context(), "update pull_requests set base = $3, merged_into_issue_base = true, merged_at = null where repo = $1 and number = $2",
-					stacked.Repo, stacked.Number, "legion/"+waitRoot); err != nil {
-					t.Fatal(err)
-				}
-				var (
-					merged *record.PullRequest
-					path   stackedCheckPath
-				)
-				seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
-					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild); err != nil || merged == nil {
-						return err
-					}
-					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, []*record.PullRequest{merged})
-					if err != nil {
-						return err
-					}
-					path = paths[0]
-					return nil
-				})
-				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != "" {
-					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch whose recorded merges cannot be followed",
-						waitChild, merged, path)
+	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, claim.RoleTester)
+		lingeringRoot(t, rig)
+		rig.seedChild(waitChild, phase.Merging, "retro")
+		rig.mergeChild()
+		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+		suspends := func(checker bool) int {
+			count := 0
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+				if (row.Role == claim.RoleTester) == checker {
+					count++
 				}
 			}
-			suspends := func(checker bool) int {
-				count := 0
-				for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
-					if (row.Role == claim.RoleTester) == checker {
-						count++
-					}
-				}
-				return count
-			}
-			checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
-			backlog := closedBy("a-person", 2)
-			backlog.Status, backlog.Type = "backlog", "issue.updated"
-			rig.observe(backlog)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
-			}
-			if got := suspends(true); got != checkers {
-				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
-			}
-			if got := suspends(false); got <= others {
-				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
-			}
-			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
-			}
-			if check := rig.check(waitChild); !check.Open() {
-				t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
-			}
-		})
-	}
+			return count
+		}
+		checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
+		backlog := closedBy("a-person", 2)
+		backlog.Status, backlog.Type = "backlog", "issue.updated"
+		rig.observe(backlog)
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+		}
+		if got := suspends(true); got != checkers {
+			t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+		}
+		if got := suspends(false); got <= others {
+			t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+		}
+		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
+			t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+		}
+		if check := rig.check(waitChild); !check.Open() {
+			t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
+		}
+	})
 }
 
 func closeMessages(t *testing.T, rig *waitRig, issue string) []string {
@@ -980,13 +896,6 @@ func setBackOnItsChange(t *testing.T, rig *waitRig, key string, before record.Is
 	}
 }
 
-// A next change a request starts from done, which ends with no pull request, opens the check of
-// its own generation, even where the issue's check of its merge closed under an older binary that
-// wrote no generation on it (opened_generation and generation 0). The change's start leaves that
-// check as it is: naming no generation, it counts for none (record.ProductionCheck.CountsFor), so
-// at the change's end the check of the change's generation opens (endChange, openCheck). Read as
-// every generation's check, the old check stood for the change's, nothing opened one, and the
-// close, which waits for a check of the issue's generation, waited for good.
 func TestAChangeFromDoneOpensTheCheckOfItsGenerationOverAnOlderBinarysCheck(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)

@@ -13,26 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Repositories is what the daemon holds in memory of the repositories of its project, which the
-// workflow reads, without I/O, when it first records an issue: whether Legion serves the
-// repository an issue resolves to, and if so as GitHub names it and at which default branch. The
-// daemon reads both before the fact that records the issue is applied (its PrepareRepository), so
-// an answer it has not read yet is an error, and the fact is applied again once it has.
 type Repositories interface {
 	ResolveRepository(resolved string) (Resolution, error)
 }
 
-// Resolution is the repository an issue is recorded on: Repo and DefaultBranch when Legion serves
-// it, with GitHubRepo, GitHub's spelling of Repo that Envoy's event subjects carry, or Refusal, why
-// it does not, and RefusalKind, what refused it (intake.RepositoryRefusalKind): GitHub's answer
-// for a repository name, or a resolution that names no <owner>/<name>, none at all included,
-// which only setting a repository answers. LeftOut is a refusal the fact's own preparation carries
-// (intake.DispatchIssue.RepositoryRefusal, ResolveIssueRepository): a role App GitHub answered is
-// not installed on the repository, as on one GitHub does not have, or a name that is no
-// <owner>/<name>; Refusal names which.
-// Unread is a repository GitHub has not been read for yet (the daemon's ResolveRepository), which
-// is not refused but left: RefuseRecording says nothing on it, and the daemon takes it from
-// Dispatch's listing once GitHub answers for the repository (its recovery).
 type Resolution struct {
 	Repo          string
 	DefaultBranch string
@@ -45,8 +29,6 @@ type Resolution struct {
 
 const resolvesToNone = "its repository resolves to none"
 
-// ResolveRepository is the repository an issue resolving to resolved is recorded on, or why it is
-// not recorded. Admission records roots and orphans with it, as the engine records children.
 func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 	if resolved == "" {
 		return Resolution{Refusal: resolvesToNone, RefusalKind: intake.RefusedName}, nil
@@ -57,15 +39,6 @@ func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 	return e.cfg.Repositories.ResolveRepository(resolved)
 }
 
-// ResolveIssueRepository is the repository fact's issue is recorded on, or why it is not: the
-// refusal fact's own preparation read from GitHub when it carries one
-// (intake.DispatchIssue.RepositoryRefusal), and otherwise what the daemon holds in memory
-// (ResolveRepository). A preparation carries its refusal on the fact because nothing of it is
-// kept: an issue on a repository GitHub refused is read from GitHub again at each preparation, so
-// a role App installed since is taken at the next one, with no wait and no restart. It is the one
-// resolution that records an issue: admission's roots and orphans (putNewRoot) and the engine's
-// children (recordChild). A recorded issue's record following Dispatch onto another repository
-// reads the refusal the same way and nothing the daemon holds (correctionResolution).
 func (e *Engine) ResolveIssueRepository(fact intake.DispatchIssue) (Resolution, error) {
 	if fact.RepositoryRefusal != "" {
 		return Resolution{Refusal: fact.RepositoryRefusal, RefusalKind: fact.RepositoryRefusalKind, LeftOut: true}, nil
@@ -85,16 +58,6 @@ func (e *Engine) correctionResolution(fact intake.DispatchIssue) (Resolution, er
 	return Resolution{Repo: name, DefaultBranch: read.DefaultBranch, GitHubRepo: name}, nil
 }
 
-// SettleRetainedRepository is fact with a retained event's missing repository
-// (intake.DispatchIssue.ResolvedRepoMissing) settled from the issue's record, recorded: an issue's
-// repository is its record's, so the event is applied with it, keeping its own actor and sequence.
-// A fact the consumer's preparation did not fill for an issue not yet recorded is refused, so the
-// event is retried: nothing records an issue on a repository nobody read.
-//
-// This settles no repository change and corrects nothing, although the record's repository does
-// follow Dispatch's (ApplyRepositoryChange): an event that carries no repository is no statement
-// by Dispatch about which repository the issue is on, so there is nothing for the record to
-// follow and the record stands.
 func SettleRetainedRepository(fact intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
 	if !fact.ResolvedRepoMissing {
 		return fact, nil
@@ -109,24 +72,6 @@ func SettleRetainedRepository(fact intake.DispatchIssue, recorded *record.Issue)
 
 const setRepositoryHint = "the issue header's Repository picker, or dispatch issue-update --repo owner/name"
 
-// RefuseRecording says on the Dispatch issue key why Legion did not record it: its repository,
-// resolved, resolves to none, or GitHub does not answer for it as one a role App reaches
-// (refused). It says it once per resolution (record.RepoNote), so a repeated event of the issue
-// says nothing again, and reports whether it said it now. A child's refusal is also told to the
-// architect that owns its parent (refuseChild). An Unread resolution says nothing, to the issue
-// or to an architect: the daemon recovers the issue from Dispatch's listing once GitHub answers for its
-// repository, with nothing for anyone to move, and it is noted for that recovery
-// (Config.NoteUnread), so an issue whose resolution moves off the repository meanwhile (its
-// parent's repository, or the project's default, changed) is still recovered.
-//
-// The two notes are the two refusals that stay. An issue whose repository resolves to none is
-// asked for one: its own, or the default repository of its project (Config.Project), in
-// Dispatch, which resolves the issue to either. An issue whose repository a role App does not
-// reach is told which App and that GitHub answers for the repository neither as installed nor as
-// present, since one answer covers a repository that does not exist and one the App is not
-// installed on, and nothing of that refusal is kept: installing the App, or correcting the name,
-// admits the issue at its next preparation, which is why the note asks for either and for a move
-// back to todo.
 func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved string, refused Resolution) (bool, error) {
 	if refused.Unread {
 		if note := e.cfg.NoteUnread; note != nil {
@@ -143,87 +88,6 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }
 
-// ApplyRepositoryChange makes a recorded issue's repository follow Dispatch's: fact is the issue
-// as the pass read it, whose ResolvedRepo is what Dispatch resolves the issue to now, and the
-// repository is Dispatch's own fact, so the daemon moves the record onto it rather than keeping
-// what it has. Every pass that reads a recorded issue's resolution calls it, once per issue,
-// inside the transaction that pass applies in: a live Dispatch event (Engine.dispatchIssue), the
-// listing admission reconciles at boot (its applySummary; the recovery listing takes no recorded
-// issue), admission's outbox hand-over (its consumeHandover), and the daemon's follow over
-// Dispatch's listing (its followRecorded), which reads an issue again wherever a pass can leave
-// its record on another repository than Dispatch resolves (its requestFollow and requestFollowOf
-// say who asks for one; this asks for one below). The correction is one statement in that
-// transaction (record.Store.CorrectIssueRepository, whose one caller this is): no move to the backlog, no rerun
-// and no new generation, so an issue keeps its phase, its generation and whatever is running for
-// it while its repository moves.
-//
-// A fact is applied only to the record it was prepared against. Its preparation stamps it with
-// the repository the record held then (intake.DispatchIssue.PreparedAgainst), and while the record
-// holds another — compared as every repository name is (sameRepository), so a configured rename's
-// other name or a spelling in another case is no move — this writes nothing and says nothing. Two
-// reads of Dispatch at one sequence cannot be ordered, and a correction moves no sequence
-// (record.Store.CorrectIssueRepository writes none), so a fact prepared before another correction
-// moved the record — a hand-over's read against a follow's at the same sequence, or a late event
-// against a follow that read Dispatch after the event — would otherwise put the record back on an
-// older resolution, and nothing would read the issue again before its next event or the next
-// boot. The issue is owed a follow instead, which reads Dispatch and GitHub fresh
-// (Config.FollowIssue): it is asked from this transaction's commit hook, so a skip that commits is
-// never lost and one rolled back asks nothing, and Config.FollowIssue says what covers a process
-// that stops in between. A follow pass's own rows are checked here alike, each prepared against
-// the record the pass read before its write.
-//
-// A fact no preparation stamped against a record's repository (PreparedAgainst empty) was
-// prepared while the issue had no record — an event whose issue a listing recorded between the
-// event's preparation and this apply — or while its record held no repository
-// (record.Issue.Unfilled) — an event whose record the refresher's backfill filled between the
-// event's preparation and this apply (the daemon's backfillLater) — or by no preparation at all,
-// the decode's own. None of them reads GitHub for a correction
-// (intake.DispatchIssue.RepositoryRead) or asks a follow, so where its resolution moves the record
-// this writes nothing (Resolution.Unread) and owes the issue a follow from this transaction's
-// commit hook, as above: without it the record would keep the repository that listing or that
-// backfill wrote until the issue's next event or the next boot. A stamped fact that made no read
-// asks no follow here, since the preparation that stamped it asked one already where one is owed
-// (the daemon's prepareRecorded and prepareHandover).
-//
-// The repository is resolved from the fact alone (correctionResolution): the refusal the fact's
-// preparation read from GitHub — a role App not installed on it, a repository GitHub does not
-// have, a name that is no <owner>/<name> — is the refusal the change waits for, and the record is
-// moved onto the name and default branch GitHub answered the fact's own preparation
-// (intake.DispatchIssue.RepositoryRead), never at a read the daemon kept from an earlier one; a
-// fact whose preparation made no such read writes nothing. A record a correction moves onto a
-// repository has GitHub intake hear it and the runtime keep a repository cache of it from the
-// correction's commit (Config.HearRepository), as a record that first names it at its recording
-// does: without it the issue's own GitHub events on the repository it works now would reach no
-// one until the next read of the records. A record a correction brings back to a repository it
-// worked on before sets open again, and reads, each of its pull requests there whose close or
-// merge was written on the row alone while it worked elsewhere (reopenEndsWhileLeft), so the end
-// applies in full.
-//
-// The record follows Dispatch as far as Legion can take it. A repository Legion cannot work is
-// not written onto the record: the record keeps the repository it has, the issue is told once
-// why and what a person can do (noteRepositoryChangeWaits), and the change waits on the record
-// (record.Store.NoteIssueRepositoryChange) for the issue's next event or the next boot, whose
-// preparation reads GitHub again and applies it. Before dispatch://INFRA-4401 (#4493) a mapped
-// repository waited for less: the read of Dispatch's repository mapping read both Apps'
-// installations again and asked for a pass over every recorded issue once it served the
-// repository. That read is gone, and nothing reads a repository no record names again, so every
-// waiting change now waits for the issue's next event or the next boot. A resolution that names
-// no repository at all is told the same way, and leaves no change waiting: there is no
-// repository to change to, so the record's waiting pair is cleared. A resolution GitHub has not
-// answered the reads of (Resolution.Unread) is nothing Dispatch has said that the daemon can act
-// on, so this writes and says nothing at all, and the daemon's follow reads the repository again
-// until GitHub answers.
-//
-// A record that holds no repository (record.Issue.Unfilled) is the backfill's to fill, and this
-// writes nothing on it and says nothing: a correction would fill it without the checks the
-// backfill makes, and the stamp of the record a fact was prepared against could fence nothing,
-// since a preparation against such a record stamps it empty (PreparedAgainst). The preparations
-// read GitHub for no such record (the daemon's correctionMoves). A change this leaves unwritten
-// is not lost: an event applied to such a record cannot commit, since the observation it writes
-// refuses a record with no repository (record.Store.PutStanding), and it is prepared again; and a
-// fact prepared against such a record and applied once the backfill has filled it is a fact no
-// preparation stamped, which this follows as the paragraph on such facts says (the daemon's
-// backfillLater).
 func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if issue.Unfilled() {
 		return nil

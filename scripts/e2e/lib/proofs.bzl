@@ -21,23 +21,19 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
-load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
 
-# testbuild's variable for each Envoy command a driver starts (packages/daemon/internal/testbuild).
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }
 
-# The Envoy commands each proof's driver starts (keys of _ENVOY_COMMANDS); a proof not listed starts none.
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
     "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
@@ -110,11 +106,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         **kwargs
     )
 
-# The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
-# fake runtime, with GitHub and every agent the driver's own stand-ins. Each is medium, under a
-# 280 s deadline, but for the four whose uncached runs on the build cluster's 7-CPU pod took over
-# 120 s (retro-after-close 124 s, parent-waits 181 to 207 s, left-issue-reads 213 s,
-# production-check-look-id 257 to 310 s), which are large, under an 840 s deadline.
 DAEMON_PROOFS = {
     "behind-entry-fence.sh": "medium",
     "child-adoption.sh": "medium",
@@ -133,7 +124,6 @@ DAEMON_PROOFS = {
     "task-copies.sh": "medium",
 }
 
-# The hard deadline of each size a proof takes, within its Bazel timeout.
 _DEADLINES = {"large": 840, "medium": 280}
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
@@ -190,13 +180,8 @@ def live_proofs():
         size = "small",
         deadline = 60,
     )
-    dispatch_release_source(
-        name = "owner_previous_source",
-        commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
-        floor = PINS["FLOOR_COMMIT"],
-        include_pi_shared = True,
-        remote = "https://github.com/cybermonklabs/legion.git",
-    )
+    owner_archive = "@dispatch_owner_source//:source.tar"
+    owner_install = "@dispatch_owner_source//:node_modules.tar"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",
@@ -205,13 +190,17 @@ def live_proofs():
         driver = "//packages/daemon/internal/daemon:owner_client_binary",
         tools = ["gh", "git", "jq", "tmux"],
         data = [
-            ":owner_previous_source",
+            owner_archive,
+            owner_install,
             "e2e/owner-steps-client.ts",
             "//packages/claude-envoy:owner_client",
             "//packages/contracts:daemon_api_fixtures",
             "//packages/pi-legion:owner_client",
             "//packages/pi-shared:srcs",
         ],
-        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_previous_source")},
+        env = {
+            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+        },
         cli = True,
     )

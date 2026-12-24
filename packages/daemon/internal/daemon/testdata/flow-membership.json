@@ -1,0 +1,1083 @@
+[
+  {
+    "name": "pr-1-opened",
+    "body": {
+      "action": "opened",
+      "number": 1,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-1",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000001"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/1",
+        "merged": false,
+        "number": 1,
+        "state": "open",
+        "title": "pr-1-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-1-opened",
+      "source": "github",
+      "source_event_id": "pr-1-opened",
+      "topic": "notifications.github.acme.widgets.pr.1",
+      "dedupe_key": "github.pr-1-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#1 pr-1-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-1\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000001\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"1\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-1-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/1\"}",
+      "trace_id": "pr-1-opened"
+    }
+  },
+  {
+    "name": "pr-1-closed",
+    "body": {
+      "action": "closed",
+      "number": 1,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-1",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000001"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/1",
+        "merge_commit_sha": "00000000000000000000000000000000000003e9",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 1,
+        "state": "closed",
+        "title": "pr-1-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-1-closed",
+      "source": "github",
+      "source_event_id": "pr-1-closed",
+      "topic": "notifications.github.acme.widgets.pr.1",
+      "dedupe_key": "github.pr-1-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#1 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-1\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000001\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003e9\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"1\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-1-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/1\"}",
+      "trace_id": "pr-1-closed"
+    }
+  },
+  {
+    "name": "pr-2-opened",
+    "body": {
+      "action": "opened",
+      "number": 2,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-2",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000002"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/2",
+        "merged": false,
+        "number": 2,
+        "state": "open",
+        "title": "pr-2-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-2-opened",
+      "source": "github",
+      "source_event_id": "pr-2-opened",
+      "topic": "notifications.github.acme.widgets.pr.2",
+      "dedupe_key": "github.pr-2-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#2 pr-2-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-2\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000002\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"2\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-2-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/2\"}",
+      "trace_id": "pr-2-opened"
+    }
+  },
+  {
+    "name": "pr-2-closed",
+    "body": {
+      "action": "closed",
+      "number": 2,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-2",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000002"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/2",
+        "merge_commit_sha": "00000000000000000000000000000000000003ea",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 2,
+        "state": "closed",
+        "title": "pr-2-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-2-closed",
+      "source": "github",
+      "source_event_id": "pr-2-closed",
+      "topic": "notifications.github.acme.widgets.pr.2",
+      "dedupe_key": "github.pr-2-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#2 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-2\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000002\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003ea\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"2\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-2-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/2\"}",
+      "trace_id": "pr-2-closed"
+    }
+  },
+  {
+    "name": "pr-3-opened",
+    "body": {
+      "action": "opened",
+      "number": 3,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-3",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000003"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/3",
+        "merged": false,
+        "number": 3,
+        "state": "open",
+        "title": "pr-3-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-3-opened",
+      "source": "github",
+      "source_event_id": "pr-3-opened",
+      "topic": "notifications.github.acme.widgets.pr.3",
+      "dedupe_key": "github.pr-3-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#3 pr-3-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-3\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000003\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"3\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-3-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/3\"}",
+      "trace_id": "pr-3-opened"
+    }
+  },
+  {
+    "name": "pr-3-closed",
+    "body": {
+      "action": "closed",
+      "number": 3,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-3",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000003"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/3",
+        "merge_commit_sha": "00000000000000000000000000000000000003eb",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 3,
+        "state": "closed",
+        "title": "pr-3-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-3-closed",
+      "source": "github",
+      "source_event_id": "pr-3-closed",
+      "topic": "notifications.github.acme.widgets.pr.3",
+      "dedupe_key": "github.pr-3-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#3 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-3\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000003\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003eb\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"3\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-3-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/3\"}",
+      "trace_id": "pr-3-closed"
+    }
+  },
+  {
+    "name": "pr-4-opened",
+    "body": {
+      "action": "opened",
+      "number": 4,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-4",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000004"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/4",
+        "merged": false,
+        "number": 4,
+        "state": "open",
+        "title": "pr-4-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-4-opened",
+      "source": "github",
+      "source_event_id": "pr-4-opened",
+      "topic": "notifications.github.acme.widgets.pr.4",
+      "dedupe_key": "github.pr-4-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#4 pr-4-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-4\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000004\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"4\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-4-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/4\"}",
+      "trace_id": "pr-4-opened"
+    }
+  },
+  {
+    "name": "pr-4-closed",
+    "body": {
+      "action": "closed",
+      "number": 4,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-4",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000004"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/4",
+        "merge_commit_sha": "00000000000000000000000000000000000003ec",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 4,
+        "state": "closed",
+        "title": "pr-4-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-4-closed",
+      "source": "github",
+      "source_event_id": "pr-4-closed",
+      "topic": "notifications.github.acme.widgets.pr.4",
+      "dedupe_key": "github.pr-4-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#4 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-4\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000004\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003ec\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"4\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-4-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/4\"}",
+      "trace_id": "pr-4-closed"
+    }
+  },
+  {
+    "name": "pr-5-opened",
+    "body": {
+      "action": "opened",
+      "number": 5,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-5",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000005"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/5",
+        "merged": false,
+        "number": 5,
+        "state": "open",
+        "title": "pr-5-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-5-opened",
+      "source": "github",
+      "source_event_id": "pr-5-opened",
+      "topic": "notifications.github.acme.widgets.pr.5",
+      "dedupe_key": "github.pr-5-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#5 pr-5-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-5\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000005\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"5\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-5-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/5\"}",
+      "trace_id": "pr-5-opened"
+    }
+  },
+  {
+    "name": "pr-5-closed",
+    "body": {
+      "action": "closed",
+      "number": 5,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-5",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000005"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/5",
+        "merge_commit_sha": "00000000000000000000000000000000000003ed",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 5,
+        "state": "closed",
+        "title": "pr-5-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-5-closed",
+      "source": "github",
+      "source_event_id": "pr-5-closed",
+      "topic": "notifications.github.acme.widgets.pr.5",
+      "dedupe_key": "github.pr-5-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#5 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-5\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000005\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003ed\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"5\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-5-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/5\"}",
+      "trace_id": "pr-5-closed"
+    }
+  },
+  {
+    "name": "pr-6-opened",
+    "body": {
+      "action": "opened",
+      "number": 6,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-6",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000006"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/6",
+        "merged": false,
+        "number": 6,
+        "state": "open",
+        "title": "pr-6-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-6-opened",
+      "source": "github",
+      "source_event_id": "pr-6-opened",
+      "topic": "notifications.github.acme.widgets.pr.6",
+      "dedupe_key": "github.pr-6-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#6 pr-6-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-6\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000006\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"6\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-6-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/6\"}",
+      "trace_id": "pr-6-opened"
+    }
+  },
+  {
+    "name": "pr-6-closed",
+    "body": {
+      "action": "closed",
+      "number": 6,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-6",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000006"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/6",
+        "merge_commit_sha": "00000000000000000000000000000000000003ee",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 6,
+        "state": "closed",
+        "title": "pr-6-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-6-closed",
+      "source": "github",
+      "source_event_id": "pr-6-closed",
+      "topic": "notifications.github.acme.widgets.pr.6",
+      "dedupe_key": "github.pr-6-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#6 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-6\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000006\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003ee\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"6\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-6-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/6\"}",
+      "trace_id": "pr-6-closed"
+    }
+  },
+  {
+    "name": "pr-11-opened",
+    "body": {
+      "action": "opened",
+      "number": 11,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-11",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000000b"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/11",
+        "merged": false,
+        "number": 11,
+        "state": "open",
+        "title": "pr-11-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-11-opened",
+      "source": "github",
+      "source_event_id": "pr-11-opened",
+      "topic": "notifications.github.acme.widgets.pr.11",
+      "dedupe_key": "github.pr-11-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#11 pr-11-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-11\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000000b\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"11\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-11-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/11\"}",
+      "trace_id": "pr-11-opened"
+    }
+  },
+  {
+    "name": "pr-12-opened",
+    "body": {
+      "action": "opened",
+      "number": 12,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-12",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000000c"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/12",
+        "merged": false,
+        "number": 12,
+        "state": "open",
+        "title": "pr-12-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-12-opened",
+      "source": "github",
+      "source_event_id": "pr-12-opened",
+      "topic": "notifications.github.acme.widgets.pr.12",
+      "dedupe_key": "github.pr-12-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#12 pr-12-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-12\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000000c\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"12\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-12-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/12\"}",
+      "trace_id": "pr-12-opened"
+    }
+  },
+  {
+    "name": "pr-12-closed",
+    "body": {
+      "action": "closed",
+      "number": 12,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-12",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000000c"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/12",
+        "merged": false,
+        "number": 12,
+        "state": "closed",
+        "title": "pr-12-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-12-closed",
+      "source": "github",
+      "source_event_id": "pr-12-closed",
+      "topic": "notifications.github.acme.widgets.pr.12",
+      "dedupe_key": "github.pr-12-closed",
+      "issued_at": 1,
+      "payload_summary": "pr closed: acme/widgets#12 pr-12-closed",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-12\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000000c\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"12\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-12-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/12\"}",
+      "trace_id": "pr-12-closed"
+    }
+  },
+  {
+    "name": "pr-112-opened",
+    "body": {
+      "action": "opened",
+      "number": 112,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-12",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000070"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/112",
+        "merged": false,
+        "number": 112,
+        "state": "open",
+        "title": "pr-112-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "sjawhar-agent"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-112-opened",
+      "source": "github",
+      "source_event_id": "pr-112-opened",
+      "topic": "notifications.github.acme.widgets.pr.112",
+      "dedupe_key": "github.pr-112-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#112 pr-112-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"sjawhar-agent\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-12\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000070\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"112\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-112-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/112\"}",
+      "trace_id": "pr-112-opened"
+    }
+  },
+  {
+    "name": "pr-11-closed",
+    "body": {
+      "action": "closed",
+      "number": 11,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-11",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000000b"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/11",
+        "merge_commit_sha": "00000000000000000000000000000000000003f3",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 11,
+        "state": "closed",
+        "title": "pr-11-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-11-closed",
+      "source": "github",
+      "source_event_id": "pr-11-closed",
+      "topic": "notifications.github.acme.widgets.pr.11",
+      "dedupe_key": "github.pr-11-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#11 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-11\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000000b\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003f3\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"11\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-11-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/11\"}",
+      "trace_id": "pr-11-closed"
+    }
+  },
+  {
+    "name": "pr-42-opened",
+    "body": {
+      "action": "opened",
+      "number": 42,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "draft": false,
+        "head": {
+          "ref": "unrelated-work",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000002a"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/42",
+        "merged": false,
+        "number": 42,
+        "state": "open",
+        "title": "pr-42-opened",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-42-opened",
+      "source": "github",
+      "source_event_id": "pr-42-opened",
+      "topic": "notifications.github.acme.widgets.pr.42",
+      "dedupe_key": "github.pr-42-opened",
+      "issued_at": 1,
+      "payload_summary": "pr opened: acme/widgets#42 pr-42-opened",
+      "payload": "{\"action\":\"opened\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"unrelated-work\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000002a\",\"kind\":\"pr\",\"merged\":\"false\",\"number\":\"42\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"open\",\"title\":\"pr-42-opened\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/42\"}",
+      "trace_id": "pr-42-opened"
+    }
+  },
+  {
+    "name": "pr-42-closed",
+    "body": {
+      "action": "closed",
+      "number": 42,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "unrelated-work",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "000000000000000000000000000000000000002a"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/42",
+        "merge_commit_sha": "0000000000000000000000000000000000000412",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 42,
+        "state": "closed",
+        "title": "pr-42-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-42-closed",
+      "source": "github",
+      "source_event_id": "pr-42-closed",
+      "topic": "notifications.github.acme.widgets.pr.42",
+      "dedupe_key": "github.pr-42-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#42 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"unrelated-work\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"000000000000000000000000000000000000002a\",\"kind\":\"pr\",\"merge_commit_sha\":\"0000000000000000000000000000000000000412\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"42\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-42-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/42\"}",
+      "trace_id": "pr-42-closed"
+    }
+  },
+  {
+    "name": "pr-14-closed",
+    "body": {
+      "action": "closed",
+      "number": 14,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-14",
+          "repo": {
+            "full_name": "fork/widgets"
+          },
+          "sha": "000000000000000000000000000000000000000e"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/14",
+        "merge_commit_sha": "00000000000000000000000000000000000003f6",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 14,
+        "state": "closed",
+        "title": "pr-14-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "legion-implementer"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-14-closed",
+      "source": "github",
+      "source_event_id": "pr-14-closed",
+      "topic": "notifications.github.acme.widgets.pr.14",
+      "dedupe_key": "github.pr-14-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#14 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"legion-implementer\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-14\",\"head_repo\":\"fork/widgets\",\"head_sha\":\"000000000000000000000000000000000000000e\",\"kind\":\"pr\",\"merge_commit_sha\":\"00000000000000000000000000000000000003f6\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"14\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-14-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/14\"}",
+      "trace_id": "pr-14-closed"
+    }
+  },
+  {
+    "name": "pr-112-closed",
+    "body": {
+      "action": "closed",
+      "number": 112,
+      "pull_request": {
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "acme/widgets"
+          }
+        },
+        "closed_at": "2026-12-23T06:38:23Z",
+        "draft": false,
+        "head": {
+          "ref": "legion/FP-12",
+          "repo": {
+            "full_name": "acme/widgets"
+          },
+          "sha": "0000000000000000000000000000000000000070"
+        },
+        "html_url": "https://github.com/acme/widgets/pull/112",
+        "merge_commit_sha": "0000000000000000000000000000000000000458",
+        "merged": true,
+        "merged_at": "2026-12-23T06:38:23Z",
+        "number": 112,
+        "state": "closed",
+        "title": "pr-112-closed",
+        "updated_at": "2026-12-23T06:38:23Z",
+        "user": {
+          "login": "sjawhar-agent"
+        }
+      },
+      "repository": {
+        "full_name": "acme/widgets",
+        "name": "widgets",
+        "owner": {
+          "login": "acme"
+        }
+      }
+    },
+    "envelope": {
+      "event_id": "pr-112-closed",
+      "source": "github",
+      "source_event_id": "pr-112-closed",
+      "topic": "notifications.github.acme.widgets.pr.112",
+      "dedupe_key": "github.pr-112-closed",
+      "issued_at": 1,
+      "payload_summary": "pr merged: acme/widgets#112 by  → 0000000",
+      "payload": "{\"action\":\"closed\",\"author\":\"sjawhar-agent\",\"base_ref\":\"main\",\"draft\":\"false\",\"head_ref\":\"legion/FP-12\",\"head_repo\":\"acme/widgets\",\"head_sha\":\"0000000000000000000000000000000000000070\",\"kind\":\"pr\",\"merge_commit_sha\":\"0000000000000000000000000000000000000458\",\"merged\":\"true\",\"merged_at\":\"2026-12-23T06:38:23Z\",\"number\":\"112\",\"repo\":\"acme/widgets\",\"stack_read\":\"true\",\"state\":\"closed\",\"title\":\"pr-112-closed\",\"updated_at\":\"2026-12-23T06:38:23Z\",\"url\":\"https://github.com/acme/widgets/pull/112\"}",
+      "trace_id": "pr-112-closed"
+    }
+  }
+]

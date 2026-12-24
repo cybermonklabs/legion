@@ -722,7 +722,7 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordGreenSettlement(t, ctx, pool, number, head)
+	recordGreenChecks(t, ctx, pool, number, head)
 }
 
 func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
@@ -748,7 +748,6 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	return verdicts
 }
 
-// windowEvaluationBy is the evaluation windowVerdictsBy reads, whole.
 func windowEvaluationBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) mergewindow.Evaluation {
 	t.Helper()
 	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))

@@ -527,23 +527,6 @@ func mnwPlacements() []mnwPlacement {
 	}
 }
 
-// Each placement of D17's table, with and without other member work, under each earlier production
-// check: the request raises the issue's own generation once, starts one next change carrying one
-// request, and keeps the placement, the gate's identity, the approved version, the branch and its
-// origin. Other members' work and the tree's run stand as they stood, and the owning architect is
-// told (next-change). The earlier open check closes not_run, and a closed one stands as it closed.
-// Twelve more rows: a root and a child in verifying of a live tree take one change each in place,
-// and a labelled child in verifying of a tree that is not live takes its change as a root of its
-// own. An architect's release_children of a merged child parked in backlog starts the child's
-// change in place, carrying the architect's request, and a person's approval of the spec of a merged
-// root parked in backlog queues the person's handover, whose echo starts the root's change carrying
-// a person's request that names no person. A request read twice starts one change, and so does an
-// architect's rerun_child with its echo. The boot listing that reads a closed root's todo first
-// starts its change through the listing's own door. A person moves a never-merged root and a
-// never-merged child through backlog, then todo, and each runs as today. A lingering root's
-// hand-over of its member at done, by the hand-over's event alone or by its consumption alone,
-// starts the member's change as a root of its own, with the old root's gate carried and the old
-// tree's run as it stood.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	t.Parallel()
 	for _, place := range mnwPlacements() {
@@ -848,13 +831,6 @@ func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key strin
 	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, Cause: "no candidate answered"})
 }
 
-// A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
-// with no rename configured and no row that bears on their merge: their class is NONE. A todo on
-// each queues the merge read and starts nothing: no generation rises, nothing of the tree clears,
-// and the gate stands. A read that ends with no answering candidate tells the controller
-// (merge-unread), once. A closed root whose design gate never opened, lingering or not, waits the
-// same way with a slot free: the waiting line offers no root a slot while its request waits for
-// its merge read, so no promotion opens its tree at done.
 func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	t.Run("a root", func(t *testing.T) {
@@ -924,17 +900,6 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	})
 }
 
-// Only a person confirms that closed work with no proof of its merge (PARTIAL or NONE) never merged:
-// a person's backlog in Dispatch, then a todo, runs the child again as today and takes the
-// confirmation. The operator's, the controller's, an architect's, a boot listing's whose log names
-// no person's change, and an event of no actor cannot: their backlog, then todo, waits for the merge
-// read, and the record keeps the issue closed meanwhile. The operator's grant proves no person,
-// since under `controller: operator` the controller's agent holds the operator token too: a request
-// through it is still a person's, and its backlog confirms nothing. A rank or label edit at backlog
-// confirms nothing. A confirmation allows one rerun: the child closed again waits at its next
-// request. A merge that comes before the todo wins, a merge snapshot or a merged pull request row:
-// it starts one next change, and the confirmation is gone. The class never moves for a
-// confirmation. A child the controller parked while it ran, and which never closed, runs as today.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {
@@ -1047,15 +1012,6 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A closed child whose one evidence of its merge is a production check of #11, which holds no base
-// and no final head (ANSWERED, its metadata missing), waits on a todo for one read of #11. Where
-// GitHub cannot confirm that merge, the outbox's executor ends the read unread (a 404, or #11 names
-// another issue), and the controller is told which pull request lacks what. A person's backlog in
-// Dispatch, then a todo, confirms that the work never merged, and the child runs again as today,
-// once, as v-merge-unread requires. A controller's backlog confirms nothing: the record keeps the
-// child closed, and its next todo waits for the read again. Without the rule (workflow's
-// unconfirmedMerge, and RouteRequest's take of a confirmation on such a merge), a backlog of any
-// actor leaves the record as today, and the person's todo waits again.
 func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 	t.Parallel()
 	waitsUnread := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -1114,13 +1070,6 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 	})
 }
 
-// Without positive evidence of its merge, no repository fact decides that a closed issue's work
-// never merged: an issue whose GitHub spelling differs from the repository its record and its merge
-// history name, one whose record names another repository than Dispatch resolves it to, and one
-// whose names match with no rename configured each wait for the merge read. So do a retained pull
-// request that never merged (PARTIAL), and an issue whose one cleared clock a rename gave to another
-// issue (NONE). Each read that ends with no answering candidate names the issue to the controller
-// (merge-unread).
 func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1180,11 +1129,6 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	}
 }
 
-// A lingering root whose tree holds an unfinished member and whose architect stands mid-task: the
-// member's queued idle release, its suspension and its design-news credit, the architect's phase
-// entry and its pending task, and a gate request in flight. A request starts the root's next change
-// in place of today's re-admission, and each stays valid under its own fence: the tree's run does
-// not rise, the architect's entry stands, and no start supersedes its task.
 func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1281,13 +1225,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	}
 }
 
-// A lingering root whose linger suspended its architect after that architect was given all its work
-// (its phases row's entry), its tree's lifecycle still open: the linger runs, or its expiry applied
-// and queued the tree's close before any tree_close row reserved the cleanup. A person's todo starts
-// the root's next change, and that change's promotion starts the suspended architect with the
-// request's task. The design gate the change keeps says nothing of the change's own generation
-// (record's ran), so the root waits in the line for its promotion: without it nothing starts the
-// architect, and the slot sweep has no entry left to send.
 func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 	t.Parallel()
 	for _, expired := range []bool{false, true} {
@@ -1326,10 +1263,6 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 	}
 }
 
-// A stranded merged child, closed in a tree that is not live and set todo without the label, enters
-// once whichever comes first: its own todo and then its root's, its root's and then its own, or a
-// boot listing that alone shows its todo. It takes one next change carrying one request, never a
-// re-entry.
 func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, pool *pgxpool.Pool) {
@@ -1382,14 +1315,6 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	})
 }
 
-// A stranded child's change carries the request its door took, with who asked: the controller's
-// todo without the label on a merged child at done of a tree that is not live is kept as the
-// controller's request, whether the record knew the merge at the todo or the merge read found it
-// after. The root's promotion starts the child's change in place carrying that request, and the
-// owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
-// todo without the label on a child in verifying of a lingering tree is kept the same way and
-// starts nothing, and once the root's todo clears the linger the judge's read starts the change in
-// place carrying it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	t.Parallel()
 	kept := func(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
@@ -1474,14 +1399,6 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	})
 }
 
-// A stranded child's controller request that waits for its merge read keeps its asker where the
-// record learns the merge outside the read: a late GitHub merge event writes the child's pull
-// request row merged, which ends no merge_read row, and the root's promotion then reaches the
-// child's todo with the request its record shows (workflow.RecordedRequest). The change the
-// promotion starts carries the controller's request, which the end of its read kept, and the
-// owner's withdrawal of it is taken. Without the keep (workflow's endPendingRead for a request that
-// reaches a todo the record took), the controller's request ends with the read, and the change
-// carries a person's request that names no person, which the owner cannot withdraw.
 func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1523,10 +1440,6 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	}
 }
 
-// Every next change's branch row carries where it starts from: the ordinary root's at its
-// promotion, the orphan's at its promotion as a root of its own, the handed root's, and the
-// stranded child's at its first phase. A member that stands on its own next change when its tree
-// comes back carries it too, in the promotion's member loop.
 func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	t.Parallel()
 	branched := func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -1604,12 +1517,6 @@ func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return task
 }
 
-// A closed root's linger hands over its member that a person set back to todo at done, and a
-// person sets the root itself todo: the hand-over's event, its direct consumption and the root's
-// request, in each order, end in one placement of the member, one next change of it, and no
-// adoption back into the old tree. A member in verifying that the hand-over takes, its event
-// applied before the outbox's fact, carries its run into a root of its own once and starts no
-// change. A consumption that names another linger's generation moves nothing.
 func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	t.Parallel()
 	event, consume := mnwHandoverEvent(), mnwHandoverConsume
@@ -1778,9 +1685,6 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	}
 }
 
-// A closed root whose linger still runs takes a request: its next change ends the linger, and the
-// linger's close at the old generation tears nothing of the resumed tree down, neither now nor in a
-// later linger of the same tree run. The later linger's own close still acts.
 func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1820,15 +1724,6 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A request on a merged issue at done whose record still names its own generation as an open
-// change starts one next change. A person's done on an issue whose next change was open left that
-// record where the done ended no change, and a person's backlog during a change leaves it still:
-// no leave ends a change. StartNextChange's one guard would read the record as a change still open
-// and start nothing, while the door had already taken the request, so the issue would stand at done
-// with the status todo and its linger ended, and no change would start. Each door starts the
-// change on such a record: a person's todo and the boot listing's todo on a closed root, and a
-// person's todo on a closed child of a live tree, which is the engine's door. Through the doors, a
-// person's done or backlog on a root's open change and a later todo start the root's second change.
 func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	t.Parallel()
 	openChange := func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -1887,24 +1782,6 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	}
 }
 
-// A request after a park of the run an earlier request started leaves no request behind. In the
-// first row a person's todo on a closed root whose work merged starts its change 2, carrying that
-// person's request. The person parks the root during that change (backlog), and the person's later
-// todo starts change 3. A park ends no request: only the person's done ends a person's request with
-// no pull request (R1). So change 3 must answer the parked change's request too, and its merge with
-// its check passing ends both requests and starts no third change. Carried by the parked change 2
-// alone, which never merges, the first request would be a reason again once change 3 merged
-// (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
-// owner cannot withdraw a person's request, so only another pull request or the person's done would
-// end it. A controller's park also keeps all carried reasons.
-//
-// The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
-// with no proof of its merge waits for the merge read; the person's backlog keeps the request and
-// confirms that the work never merged, and the todo after it reruns the work at generation 2, which
-// carries the request. That rerun is parked and asked again, so the second rerun at generation 3
-// must carry the request too, whatever earlier run carried it: its merge then ends the request and
-// starts no change. Carried by the parked rerun alone, the request would be a reason again once
-// the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	t.Parallel()
 	t.Run("parked by the person", func(t *testing.T) {
@@ -1998,14 +1875,6 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	})
 }
 
-// A person's request that waits for its merge read outlives a door that finds the merge on the
-// record. a-person's todo on a closed root with no proof of its merge waits for the read; then the
-// record learns the merge (a merge snapshot, as a merge event leaves it), and a later todo reaches
-// the door, which answers that the work merged (RouteRequest) and ends the read. The door keeps
-// a-person's request as its row before it ends the read, as a move out of todo does
-// (closedHistoryMove), so the change it starts carries it beside the later request, each once.
-// Dropped with the read, a-person's request would exist nowhere: no change would carry it and no
-// message would name it.
 func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2048,12 +1917,6 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 	}
 }
 
-// A person's request another person's done left open ends on the asker's icebox, then done, as
-// the close's message says, with the admission recording each move after the engine as the daemon
-// does. Another person's done leaves it open in two places: the change a person's request started
-// on a closed child of a running tree, and a person's request that waits for its merge read, which
-// that done keeps as its row. The asker's icebox ends nothing, and the asker's done ends the
-// request: no change starts, no merge read stands, and nothing confirms that the work never merged.
 func TestTheAskersIceboxThenDoneEndsARequestLeftOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

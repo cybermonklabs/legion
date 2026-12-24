@@ -55,8 +55,6 @@ func readAt(fact intake.DispatchIssue, name, branch string) intake.DispatchIssue
 	return fact
 }
 
-// A child is recorded on the repository its event resolves to, at that repository's default
-// branch, whatever the branch is named.
 func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -71,9 +69,6 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	}
 }
 
-// A child whose repository resolves to none, or to one GitHub does not answer for as a repository
-// a role App reaches, is not recorded: the daemon says why on the child and tells the architect that
-// owns its parent, once for one resolution, so a repeated event says nothing again.
 func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -109,14 +104,6 @@ func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing
 	}
 }
 
-// A recorded issue's repository follows the one Dispatch resolves it to: an event naming another
-// repository, which the daemon's preparation read both Apps installed on and GitHub's name and
-// default branch of, corrects the record onto that read, keeps the repository the issue left with
-// the moment of the correction, and says nothing on the issue, since there is nothing for anyone
-// to do. A child set back to todo re-enters its tree on the corrected repository: its re-entry
-// writes the record from a copy read before the correction and moves no repository back
-// (record.Store.PutStanding). The read the daemon keeps for admissions (fixedRepositories, at main)
-// is not what the correction writes: the preparation's read, at trunk, is.
 func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -141,15 +128,6 @@ func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *te
 	}
 }
 
-// A recorded issue whose Dispatch resolution is now its repository's rename partner is told
-// nothing and corrected in nothing: the record keeps sjawhar/legion, Dispatch resolves the issue
-// to cybermonklabs/legion, and a configured rename makes the two one repository, so re-pointing
-// every open issue at the repository a transfer moved to — the step the transfer takes in
-// Dispatch — writes nothing on any of them. With no pair configured the same resolution is a
-// repository change like any other, onto a repository no mapping of this project names, which the
-// daemon's preparation reads from GitHub and refuses here for a role App not installed on it
-// (intake.DispatchIssue.RepositoryRefusal): the record keeps sjawhar/legion, the issue is told
-// once, and the change waits on the record with that refusal.
 func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing.T) {
 	t.Parallel()
 	const refusal = "the review App is not installed on cybermonklabs/legion"
@@ -205,10 +183,6 @@ func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing
 	}
 }
 
-// A recorded issue Dispatch resolves to no repository at all is told so, and leaves no change
-// waiting on the record: there is no repository to change to, so the change a refused resolution
-// wrote is cleared rather than written again with an empty repository beside a reason
-// (record.Issue.RepoChange). The record keeps the repository it has.
 func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -240,14 +214,6 @@ func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *t
 	}
 }
 
-// A record written before records carried their repository holds none (record.Issue.Unfilled),
-// and the backfill fills it (the daemon's fillRepositories), with checks a correction makes none
-// of. A correction is no fill: an event resolving such a record to a repository writes nothing on
-// the record — no repository, no repository it left, no moment of a correction, no change
-// waiting — and says nothing on the issue, whether its preparation carries GitHub's read of the
-// repository or GitHub's refusal of it. The backfill's own write still fills the record. Control:
-// with ApplyRepositoryChange correcting such a record, the first event fills it onto acme/widgets
-// through the correction.
 func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -289,13 +255,6 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	}
 }
 
-// A recorded issue whose change waits on a repository Legion cannot work is told what a person
-// can do and when Legion moves it, which differ with what Dispatch named. An App can be installed
-// on a repository, so the note asks for that or another repository. A name that is no
-// <owner>/<name> (the preparation's parse refusal, which it carries as intake.RefusedName beside
-// its reason) is no repository any App can be installed on, so the note asks only for a
-// repository. Either ends with the passes that apply the change, the issue's next event or the
-// next boot: since dispatch://INFRA-4401 nothing else reads the repository again.
 func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -331,11 +290,6 @@ func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 	}
 }
 
-// A note stored under a configured pair's `to` is the note said for its `from`: the daemon's
-// one-time rename pass writes the `to` over the `from` a note was stored under
-// (record.RenameIssueRepository), while Dispatch still resolves the issue to the `from`, so the
-// next event resolving it there says nothing again on the issue. Control: with noteOnce comparing
-// the stored resolution exactly, the second event posts the note again.
 func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -367,15 +321,6 @@ func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 	}
 }
 
-// The rename pass and the correction are two writers of a record's repository, and they cannot
-// undo each other. Once the pass has written a configured pair's `to` over the `from` a record
-// held (record.RenameIssueRepository), Dispatch can still resolve the issue to the `from`, which
-// it does until its own repository moves (dispatch://INFRA-4412): the issue's next event, even one
-// whose preparation read GitHub for the `from`, reads the pair as one repository
-// (sameRepository) and writes nothing. The record stays on the `to`, no correction is recorded,
-// so no task names a repository the issue left and no pod is replaced for it, nothing waits, and
-// nothing is said. Control: with no pair configured, the same event moves the record back onto
-// the `from`.
 func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -422,10 +367,6 @@ func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) 
 	}
 }
 
-// A retained event names no repository (ResolvedRepoMissing). A recorded issue's is applied with
-// its record's repository, so it says nothing of a repository change; an unrecorded issue's is
-// refused, so the event is retried until its repository is read, and nothing is recorded on a
-// repository nobody read.
 func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

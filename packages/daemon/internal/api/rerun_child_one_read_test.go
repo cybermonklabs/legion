@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// rerun_child on a child the record still holds in the workflow is refused CHILD_RUNNING, and the
-// refusal says what the architect does next (dispatch://INFRA-3178/spec R1). The restart of a
-// running child is the owning architect's backlog, then rerun_child, and the daemon takes that
-// backlog from its Dispatch event, which the event consumer can deliver late. So the refusal reads
-// the child from Dispatch once. Where Dispatch already shows a status that takes the child out of
-// the workflow, the architect wrote its move and the daemon has not taken it yet, so the architect
-// calls again once read_record shows the child at phase done. That reason also says which writes
-// the daemon sets back, and that the architect writes backlog first when dispatch read no longer
-// shows its move. Where Dispatch shows the child running, the architect writes backlog first. A
-// failed read gives that second reason, and the refusal stands rather than failing 502. A rerun
-// the record takes writes todo at the sequence of its own reading of the child. No reason names an
-// operation the daemon no longer serves.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	t.Parallel()
 	wait := func(status string) string {

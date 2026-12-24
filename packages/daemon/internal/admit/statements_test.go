@@ -67,31 +67,6 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	})
 }
 
-// Every pass the pass rule runs (Admission.Apply) runs under the one fact lock (intake.ApplyFact),
-// the facts of the Dispatch and GitHub consumers, the API and the boot's replay alike, so what
-// admission asks the database is paid by each of them. It asks the same number of statements
-// however many slots the project holds: a statement per slotted issue cost a project running
-// hundreds of trees hundreds of round trips on each fact, and the Dispatch consumer, whose events
-// are mostly facts of recorded issues, fell behind. Each fact counted here writes a record — the
-// document version writes the first root's registered gate — and is held to having run the pass,
-// so its count is a pass's. Finished trees' slots are still released in slot order, by the next
-// pass — the tick's here, since the records below are seeded without a fact — whatever order the
-// records come in, and another project's slot in the shared table is neither released nor
-// counted.
-//
-// The count holds as well where every slotted root is stalled: each has stood at admitted past
-// the gate arm's bound with no step of its design gate registered, and an earlier fact has told
-// the project's controller so. The pass reads that arm over every root on every pass (the pass
-// rule, Admission.Apply), asks once whether a controller is registered to be told, and marks what
-// it reads in one statement for the whole pass (record.Store.TellArchitectsStalled), so a root
-// that stays stalled costs no statement of its own. The first root's spec is registered after it
-// was told, for the document version, so the smaller of the two stalled runs holds two roots: one
-// that stays stalled beside it.
-//
-// It holds too where beside each root a slotted issue works the step of a plan
-// (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
-// runs (readSlotHolders, over record.Store.OpenRuns), so a slotted issue at work costs no statement
-// of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	t.Parallel()
 	facts := []struct {

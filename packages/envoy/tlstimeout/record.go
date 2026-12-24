@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// Recorder writes the record of a TLS handshake timeout, or of the stall the Legion leak guard's
-// own bound meets before it (Event), at the moment it is met (RecordContext). Client, Stderr, Start
-// and ChildCPU are a caller's own (`legion` sets ChildCPU for the real gh `legion gh` ran); every
-// other field is a seam a test fills and the binaries leave zero.
 type Recorder struct {
 	Client     string
 	Stderr     io.Writer
@@ -36,22 +32,8 @@ type Recorder struct {
 	ChildCPU   func() (user, sys time.Duration, ok bool)
 }
 
-// Record is RecordContext of a TLS handshake timeout (HandshakeTimeout) under a context that never
-// ends, for a caller with no end of its own to stop the probes at: the HTTP transports
-// (Transport).
 func (r *Recorder) Record(host string) { r.RecordContext(context.Background(), host, HandshakeTimeout) }
 
-// Event is what a record is made for, one of two events, which the record's line names in the key
-// after the host (event=):
-//
-//   - HandshakeTimeout, `handshake_timeout`, the zero Event: a Go client's own `net/http: TLS
-//     handshake timeout`, as the HTTP transports meet it (Transport) and as `legion gh` reads it
-//     off the line gh prints for it (HostInLine).
-//   - GuardBound, `guard_bound`: the Legion leak guard's own bound (8 s, and not one a caller's
-//     deadline shortened) stopping its gh read of a repository's visibility before GitHub sent
-//     any answer. It is the same fault met sooner: gh prints its timeout only once net/http's 10 s
-//     have run out, so the guard, which then reads with curl, stops gh before gh could print it,
-//     and a push, whose only Go TLS client is that read, would otherwise record nothing.
 type Event int
 
 const (

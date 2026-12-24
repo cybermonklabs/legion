@@ -60,11 +60,6 @@ func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }
 
-// A kind names the rows the search ranks, counts and pages: results, total, reachable, limit and
-// offset are that kind's rows alone, and the four rows of other kinds the same query matches are
-// absent. With no kind the route answers what it always has, every kind and the same counts,
-// which is this test's negative control. This is the degraded keyword path (no embedder is
-// configured); TestSearchKindHoldsInTheMeaningPath is the meaning one.
 func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -94,8 +89,6 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	}
 }
 
-// A repeated kind names a set: both kinds' rows are ranked, counted and paged, and no other
-// kind's are.
 func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -113,10 +106,6 @@ func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	}
 }
 
-// The project, limit and offset rules are the ones the route has always had: a kind narrows what
-// is ranked and nothing else. Two projects hold an issue matching the query, so the kind alone
-// answers both, the project one, and limit and offset page the two in one order while total and
-// reachable still count both.
 func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -159,11 +148,6 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	}
 }
 
-// The kind filter holds in the meaning path as it does in the degraded keyword path: the query
-// shares no word with anything, so every hit here comes from a meaning leg, and a kind still
-// leaves out the item of another kind the same query matches. The item beside the issue is a
-// message, a kind whose meaning arm the present's meaning statement runs: it leaves the comment
-// and document arms out (searchMeaningUnindexedKinds).
 func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -200,9 +184,6 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	}
 }
 
-// A kind the index does not hold is refused by name, as a project that is not a project key is,
-// rather than answering an empty page; a party and a component are read from their own routes. A
-// query under two characters is refused for the query whatever the kind says.
 // If this test fails because it is brittle, delete it.
 func TestSearchRefusesAKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()

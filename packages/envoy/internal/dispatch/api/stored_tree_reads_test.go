@@ -78,17 +78,6 @@ func commentingIssue(t *testing.T, handler http.Handler, project, body string) s
 	return issue.Key
 }
 
-// A comment list read after a restart makes no display tree: every tree it answers is the bytes
-// the write stored, copied out of text_trees by the request's display tree reader and into the
-// process's display cache, and pmdoc.DisplayTreeBuilds - which counts readings of markdown and
-// nothing else - does not move.
-//
-// The restart is the cache's state for this text and not the process's age: the cache is keyed by
-// the text itself (its SHA-256 and the mode), so a text no reader of this process has been shown
-// stands in exactly the state a restart leaves every text in. The body below is written by this
-// test alone and made unshown (unshownText), and the write that stored its tree read it through
-// pmdoc.DisplayTreeToStore, which fills no cache.
-//
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
@@ -106,13 +95,7 @@ func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 	requireAnsweredTree(t, response, "0.body_tree", commentBody)
 }
 
-// A text the table holds no tree for is read for display as it always was, answered, and stored
-// by the request that answered it; the next read of that text builds nothing. The rows are
-// dropped after the write to stand for a text written before there was a table, which is what
-// every text on the server is until the backfill reaches it.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
@@ -148,10 +131,6 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	}
 }
 
-// A tree stored at another display parser version is never served: the reading the stored bytes
-// hold is not the reading this build makes, so the read builds its own and stores it beside the
-// row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
-//
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest) and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -189,9 +168,6 @@ func countedTreesRead(t *testing.T, handler http.Handler, target string) *httpte
 	return response
 }
 
-// A comment list reads the stored trees of its whole page in one statement, however many comments
-// it answers, and stores nothing when the table held every one of them: the cost of the trees on
-// a cold list is one round trip, not one per comment and not one markdown parse per comment.
 // If this test fails because it is brittle, delete it.
 func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	t.Parallel()
@@ -241,12 +217,6 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	}
 }
 
-// A read inside a read-only transaction stores nothing and reads nothing: it holds a pooled
-// connection already, and a second one taken while one is held is the deadlock
-// poolguard.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
-// transaction). Every text is read where it stands, and the shaping answers its trees as it
-// always did. Outside the transaction the same store writes, which is what makes the skip the
-// held connection's doing and not the text's.
 func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -279,14 +249,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	}
 }
 
-// A broadcast read is one of the routes that draw a stored text, and it reads that text's tree
-// the way every other route does: from the table where the table holds it, and from the
-// markdown where it does not, storing what it read. The two arms are two sends, because the
-// first read leaves its body's tree in this process's display cache, which stands in front of
-// the table for every later read of that text.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
@@ -335,8 +298,6 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	requireAnsweredTree(t, answered, "recipients.0.message.body_tree", unstoredBody)
 }
 
-// A past version is read in the version mode, which keeps the attributes the server wrote, and
-// no write stores that mode: the first read of a version is where its tree reaches the table.
 // If this test fails because it is brittle, delete it.
 func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
@@ -361,11 +322,6 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	}
 }
 
-// A cut a read answers carries its tree and stores none: a backlink's excerpt - here the head of
-// the ask an outgoing edge reaches, cut at 240 runes - and an Inbox row's subject - the thread
-// root's first line, cut at 160 - are read where they stand (graphEdgeReads, listMyReplies), so
-// the reads answer both trees under the header and write no text_trees row, where the request's
-// reader would have asked the table for each and stored one row for every distinct cut.
 func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

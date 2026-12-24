@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A GitHub fact applies to an issue only when it names the issue's repository: every fact kind
-// from another repository leaves the issue, its pull request record and the outbox as they were,
-// whether the other repository's pull request is on the issue's branch or a record names the other
-// repository for the issue (one written before the record carried the issue's repository).
 func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
@@ -55,9 +51,6 @@ func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub owner and repository names are case-insensitive, so a pull request GitHub spells
-// Acme/Widgets is the pull request of an issue whose record keeps acme/widgets, the spelling the
-// backfill kept from its clone.
 func TestAPullRequestInAnotherSpellingOfTheIssuesRepositoryIsItsOwn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -106,16 +99,6 @@ var renamedUpdated = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 
 const renamedReviewer claim.Token = "legion-legion-legion-209-reviewer"
 
-// A tree recorded under the repository a transfer moved takes the GitHub facts naming the one it
-// moved to: the issue's record keeps sjawhar/legion (only the daemon's one-time rename pass writes the new name), GitHub's events name
-// cybermonklabs/legion, and a configured rename (Config.RepositoryRenames) makes the two one
-// repository wherever the engine compares them — issueForBranch for a pull request opened on the
-// issue's branch, and ownPullRequest for the settlement, the review and the merge of the pull
-// request that opened under the new name. Each fact is driven three ways: under the pair, where it
-// applies; under no pair against the repository the records name, which is what it does today and
-// what the first case is held to; and under no pair against the repository it moved to, the
-// negative control, where it changes nothing at all, as any other repository's fact does
-// (TestAGitHubFactFromAnotherRepositoryChangesNothing).
 func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -213,17 +196,6 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 	}
 }
 
-// A pull request already open when its repository was transferred takes the GitHub facts naming
-// the repository it moved to: its row keeps the name it opened under (sjawhar/legion) until the
-// daemon's one-time rename pass, while every event after the transfer names cybermonklabs/legion, so the row is
-// found only when the read is tried under both names of the configured pair
-// (ghrepo.Under, read by pullRequest and pullRequestByBranch). This is the tree the
-// parent issue holds Legion to: one whose pull request was open at the transfer pushes a commit,
-// gets that commit's CI result, a review and its merge, with no restart of the tree. Each fact is
-// driven the three ways its sibling above drives them — under the pair, where it applies; under
-// no pair against the name the row keeps, which holds the assertion to what the engine does
-// today; and under no pair against the name it moved to, the negative control, where it changes
-// nothing at all.
 func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

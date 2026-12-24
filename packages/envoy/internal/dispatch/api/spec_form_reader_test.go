@@ -44,9 +44,6 @@ func requireFormRows(t *testing.T, tree specFormTree, rows []formRow) {
 	}
 }
 
-// The red team's requirement in a block quote, and the review's three stored texts: a space at the
-// end of a statement, two sentences of 16 and 15 words with a hard break between them, and three
-// sentences that hard breaks join. The other rows are the review's other places of a stored space.
 func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -76,8 +73,6 @@ func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 	})
 }
 
-// The pinned ste-lint program reports a hard finding on each statement, and the sentences that the
-// form counts are both short: each is refused, by the rule of ste-lint.
 func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -97,8 +92,6 @@ func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 	})
 }
 
-// A person's name is the name of one signed-in person: the pieces of that person's email, in
-// order, each with a capital letter. An e-mail address has a domain whose last label is letters.
 func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -119,9 +112,6 @@ func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 	})
 }
 
-// A term's name is a text of The Spec: a name that links to a record of Dispatch, or that names a
-// person, is refused. A name that holds a character other than the letters a to z, the digits,
-// spaces and hyphens also breaks the rule term-name of R50, on the definition.
 func TestTheReferenceRulesJudgeTheNameOfATerm(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -178,17 +168,6 @@ var formContainers = []struct {
 	}, false},
 }
 
-// For each place a typed block can stand, the set of requirements that the coverage read lists is
-// the set of statements that the form judges, and the set of checks that the results read lists is
-// the set of claims that the form judges. Each document also holds a block at the top level, which
-// both read, so an empty set on both sides cannot pass for a match; in a code fence or a table cell
-// the block is no block for both. Each block holds a link and code font. The words that the
-// reference rules judge are the text that the page shows: the words of the block in the tree that
-// the page is drawn from (pmdoc.ReadForDisplay), as the application reads them (pmdoc.TextContent).
-// The words that the rules of a sentence judge, a finding's excerpt, are that text with its code in
-// code font. The address is no part of either, and it breaks no rule as words: a stop in it, or a
-// number sign. Code font hides no number sign from the reference rules (the claim's one finding),
-// and a stop in code font breaks no rule of a sentence (the statement's one finding).
 func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

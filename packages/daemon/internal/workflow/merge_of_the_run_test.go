@@ -25,19 +25,6 @@ func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequ
 	return read
 }
 
-// The merge snapshot an issue's move into verifying takes is the merge of its set that GitHub made
-// last, by GitHub's merge time (merged_at), whatever order the daemon heard the merges in: the
-// order in which webhooks and reads arrive is chance. Each merge of the run then opens a check of
-// its own. LEGION-208, in merging, links acme/deploy#6990, which GitHub merged at 09:00, and its
-// own #42 merges at 10:00. #42's merge event comes first, and #6990 holds the close; #6990's merge
-// reaches the daemon after it, once as its merge event and once as the read of its link, owed
-// until then, whose answer GitHub last changed at 10:30. The close happens at #6990's merge, its
-// snapshot is #42's, made last, and a check of each merge stands.
-//
-// The fault it catches: a move that takes the merge the close happens at, the one the daemon
-// applied last, ahead of GitHub's merge times (newestMergeOfRun's tie-break taken first), under
-// which the snapshot is #6990, which GitHub merged an hour before #42; and a link read that drops
-// GitHub's merge time (intake.LinkRead), under which #6990 is weighed by its updated_at of 10:30.
 func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -94,22 +81,6 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 	}
 }
 
-// A merge that GitHub made before the run began counts for no leave of that run
-// (dispatch://INFRA-5910 D6, v16), as on main, where a rerun closes the old run's check as not run
-// and opens nothing. LEGION-209, a child of the running LEGION-208, starts its run and links
-// acme/deploy#6990, which GitHub merges during that run; the first read of the link records the
-// merge. A person moves LEGION-209 to the backlog, which opens no check, and back to todo: its next
-// run clears the merged row. This test applies an ordinary read before the clear's queued read
-// marks the link, and that read records nothing of the old merge either: GitHub made it before the
-// next run began, and a run not yet at its first phase counts no merge of a linked pull request
-// (decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). A later read of
-// a marked link leaves that merge unrecorded too; TestABootReadBringsBackNoClearedMerge covers that
-// case. A person then sets LEGION-209 done with no merge in the new run, once after the new run
-// started its first phase and once before it did: no check opens.
-//
-// The faults it catches: a read of the link after the re-entry that is not the clear's and records
-// the merge of the run before, and a leave that counts each merge of the set the record holds,
-// under which that merge is handed to the leave, and its check opens.
 func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -171,27 +142,6 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	}
 }
 
-// A run with no plan rows takes the pull request on its issue's own branch in the issue's
-// repository as its own, linked or not (dispatch://INFRA-5910 D2, which holds in every run): its
-// merge is the run's own merge, and the issue, in merging with nothing else holding its close,
-// closes at it. The root is written as the release before the step runs leaves it, in that
-// release's columns (storeBeforeTheStepRuns, legacyRoot): in merging, with no plan rows, and its own
-// #42 open on its own branch. The deploy's migrate then upgrades the store, and its fill gives a
-// run with no plan rows its plan of one task, default, on the issue's own branch
-// (step_runs_unplanned). The root then links its own #42. In the second row an open pull request
-// of an earlier run, #41 on legion/<KEY>.a, a branch no task holds now and the issue does not
-// link, stands beside it, at a lower number and onto main.
-//
-// The faults it catches: an upgrade whose fill passes over a run that stands in a working phase
-// with no plan rows (its control: step_runs_unplanned's
-// `or i.phase not in ('admitted', 'awaiting_person', 'verifying', 'done'))` read as `or false)`),
-// under which the root holds no plan rows after the upgrade and stands at admitted, so #42's
-// merge does not close it; a run whose own pull request is chosen among each unlinked pull request
-// of its repository, whatever its branch, beside those on its own branch (record's
-// ownPullRequest), under which #41 is the run's own, #42's merge is handled as the merge of a
-// linked pull request that is not the run's own, and the root waits in merging for #41; and a run
-// that takes only unlinked pull requests as its own, under which #42 is the run's own in neither
-// row.
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -236,30 +186,6 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	}
 }
 
-// Each path that opens an issue's production checks at its leave, beside the ones the tests above
-// and TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast drive, opens the check of
-// each merge of the issue's run, and takes as the merge snapshot the merge of its set that GitHub
-// made last, by its merged_at, and no merge opens a check while the issue runs. In each row two
-// merges are in hand at the leave, and the one GitHub made last is not the one the daemon heard
-// last, or is the issue's own beside a linked merge whose read GitHub last changed after it. Each
-// of the first five paths moves the issue into verifying and writes that merge as its snapshot
-// (keepMergeOfRun), and the read of its checks then opens the check of each merge of the run
-// (readTheChecks, openCheckAtRead):
-//
-//   - the close at the branch read that follows the close without a merge of the last pull
-//     request that held it (lastClosed);
-//   - the entry into merging on the issue's own pull request, merged already (transition,
-//     closeMerged at no merge);
-//   - the boot's sweep (sweepMerged);
-//   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
-//     opens no check of its own, though GitHub made it last;
-//   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
-//   - a person's done, after the issue's own merge in reviewing, which opens no check.
-//
-// The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read
-// that drops GitHub's merge time (under which a linked merge is weighed by the read's updated_at,
-// later than the own merge), a merge into another issue's branch counted as a merge of the run,
-// and a merge that opens a check while the issue runs.
 func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 	t.Parallel()
 	eight := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
@@ -337,7 +263,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42, merges: []int{42},
+			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: deployLink.Number, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedAt(t, r.pool, root, phase.Merging)

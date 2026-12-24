@@ -98,10 +98,6 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A workflow root whose key names a tree the operator opened (an operator root spawn, or the
-// lifecycle migration's operator tree) cannot be admitted while that lifecycle is open. That is
-// the one root's wait: the fact goes on and admits the next root in rank order, and intake keeps
-// flowing.
 func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -137,9 +133,6 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
-// issue under a parent of another project is no orphan: it is the top of a tree of its own, which
-// its own project's daemon runs, so it is admitted as a root and logs no orphan line.
 func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -205,10 +198,6 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 	})
 }
 
-// A lingering or closed root set back to todo is re-admitted as a new generation. It runs through
-// the real workflow engine, which applies every Dispatch issue fact before admission sees it: an
-// engine that records the todo itself leaves admission nothing to re-admit, and the old tree's
-// linger deadline then stops the new architect.
 func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,22 +234,6 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	assertEffects(t, pool, readmittedEffects)
 }
 
-// A tree that closed retired every member's claim, so a re-admitted root's children sit mid-phase
-// with nothing running: the architect cannot release a child already in the workflow, and only a
-// worker's own handoff moves it. Admission starts each mid-phase child's role with its architect,
-// whichever mid-phase that is — retro included, whose role is the implementer's (record.PlaceRole)
-// — and tells it to carry that phase on: the run whose handoff began the phase is over, and a start
-// with no task leaves the resumed agent holding its old transcript with nothing asked of it.
-//
-// A child in accepting waits on the architect that owns it, here the tree's, which the promotion
-// starts, so no task is queued for it; its branch row is, because every member past admitted gets
-// one. No child here holds a claim row, the durable record that a role has run, so no role of any
-// of them is brought back by a task-less start — and such a start, which these effects leave out,
-// would not be counted here anyway.
-//
-// The testing child's start waits for its issue's admission slot. The retro child has no live
-// binding, so workflow.StartOrOwe leaves its start unmarked for a slot and the row is
-// claimable at once.
 func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -303,10 +276,6 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	})
 }
 
-// A re-admitted tree's merging child is resumed with no approved head: the re-admission clears the
-// generation, which empties the review round's decision with the rest of the tree's handoffs
-// (workflow.Engine.ClearTreeGeneration), so the merger refuses for want of one and the round is
-// reviewed again rather than merged on the last generation's approval.
 func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -355,11 +324,6 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	})
 }
 
-// A tree's linger disarms every member's open pull request, and its re-admission clears the old
-// generation's handoffs, the merger's READY among them. A child the tree left awaiting its merge
-// would then wait with nothing armed and no READY to arm, and nothing would move it, so
-// re-admission sends it back to merging and starts its merger there, to build a READY for the new
-// run.
 func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -400,12 +364,6 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	})
 }
 
-// A merge is the one fact GitHub never sends again, and a child whose READY was posted can be
-// merged after its root closed. The lingering tree starts no phase worker, and the merge stands
-// the child in verifying, where it waits for the checks of its goal: it is not done, no worker or
-// look starts, and it retires nobody. Re-admission, which clears the tree's generation (merged
-// pull requests, gates, handoffs) and starts a role only for a phase one works, starts nobody for
-// the child, since no role works verifying.
 func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -465,12 +423,6 @@ func superviseOps(t *testing.T, pool *pgxpool.Pool, issue, op string) int {
 	return count
 }
 
-// A re-admitted root that waits for a slot no longer lingers, so a fact in that window can move a
-// child and start its worker. The root's promotion then starts its mid-phase children: a child's
-// worker is started unless the newest of its role's operations that will still act is a start.
-// Each row is the child tester's outbox and claim when the root is promoted, and how many starts
-// the promotion adds: a second start would give the same task twice, and a missing one leaves the
-// child mid-phase with nobody working it once a queued stop suspends its worker.
 func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 	t.Parallel()
 	type seed struct {
@@ -666,10 +618,6 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 	}
 }
 
-// Every newer Dispatch observation is recorded, not only a status change: re-ranking a waiting
-// root, renaming it, or re-parenting it arrives as an issue.updated at the same status, and the
-// waiting line has to follow Dispatch rank order at once, not after the next boot's read. It runs
-// through the real engine, which sees every fact before admission.
 func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -687,11 +635,6 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 	assertWaiting(t, pool, []string{"LEGION-3", "LEGION-2"})
 }
 
-// A title is a person's own text, so it can hold a NUL, which the store keeps as U+FFFD. The boot
-// listing shows the title as Dispatch holds it, at the sequence the record has already applied, and
-// the record keeps what the store made of it: the two are the same title, so the listing writes
-// nothing, as it writes nothing of any title the record already holds. Compared as listed, the
-// title would differ from its own stored copy, and the record would be written again at every boot.
 func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -736,13 +679,6 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 	}
 }
 
-// A generation owns its facts. Generation 1 left an approved pull request that closed unmerged, an
-// implementer two review rounds in, a READY pending, and an approved design gate; the re-admitted
-// generation 2 starts with none of them. Its architect registers the spec again, the approval
-// opens the gate, and planning moves it to implementing, where the implementer's first handoff
-// waits for its own pull request instead of starting the tester on generation 1's. A child's READY
-// the old gate refused goes with the rest: its packet is cleared with the handoffs, so the new
-// gate's approval neither posts a READY with no packet nor moves the child on.
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -822,18 +758,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}
 }
 
-// A signed-off child reopened to todo belongs to its tree while the tree is live: it runs in that
-// tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
-// re-enters it, and the waiting line starts the child's next generation under the open gate once
-// a slot of its own is free, and with it the child's own architect, which every child's first
-// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a
-// lingering tree the child is an orphan, and admission admits it as a root of its own, as the
-// shipped daemon does — handed to Legion by its label, as every root is.
-//
-// The tree's architect hears twice about the live-tree re-entry, and the two sentences are
-// different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
-// and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
-// events now that a child starts at its slot rather than at its re-entry, and each is told once.
 func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -905,12 +829,6 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 	}
 }
 
-// Re-entering a child creates a new generation, so a completion from the generation it left cannot
-// apply to the new run. A production check report still can: the check stays open at its look
-// through the re-entry (workflow's ReenterChild), the route takes a report that gives that look's
-// id (api's checkReport), and the engine records a report of the check's current look whatever the
-// generation (workflow's checkReported). Its live claims stay live: re-entry queues no suspension
-// for the interrupted phase worker or for an open production-check look.
 func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -957,8 +875,6 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	}
 }
 
-// The boot read re-admits only a root: a signed-off child the human reopened while the daemon was
-// down keeps its tree and takes no slot.
 func TestReconcileNeverReadmitsAChildAsARoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -977,8 +893,6 @@ func TestReconcileNeverReadmitsAChildAsARoot(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The boot read re-admits a lingering root the human set back to todo while the daemon was down,
-// exactly as the live event does: a new generation, admitted, its linger cleared.
 func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -995,10 +909,6 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LINGER", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A root set back to todo during a next change starts a new generation, and the change it leaves
-// was of the generation before: the re-admission takes NextChange and MergerCompletionOwed with
-// that generation, as it takes the hold and the wait on a person. Left set, the record named a
-// change no merge of the new generation could end, so the close waited on it for good.
 func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1017,9 +927,6 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 	}
 }
 
-// A root set back to todo is a new generation of the whole tree. Only the root's own generation
-// facts were cleared, so a child re-entered at the new generation still carried the last one's
-// design gate and recorded handoff — and read them as its own.
 func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1120,10 +1027,6 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// A status change applies through Reconcile only when the summary's own sequence is genuinely
-// newer than the record's, and the consumer has caught up to it — otherwise it is either deferred
-// (behind) or, level with what is already recorded, left alone (see hold_test.go's
-// TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor and applySummary).
 func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

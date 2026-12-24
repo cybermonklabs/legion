@@ -261,11 +261,6 @@ func fieldsOf(lines map[string][][]string, kind, key string) [][]string {
 	return of
 }
 
-// `legion reopened-report` reads each issue through the controller's Dispatch credential and
-// prints its row by field: the category, the interval's start and end, the change, each version
-// in the interval with the check blocks it changed, what it could not read, and each category's
-// count with its keys. It exits 1 when a row could not be read, 0 otherwise. A call it cannot run
-// as written is a usage error, and a file that names no credential reads nothing and says so.
 func TestReopenedReportPrintsEachRowByField(t *testing.T) {
 	t.Parallel()
 	const token = "dispatch-token-7c1e"

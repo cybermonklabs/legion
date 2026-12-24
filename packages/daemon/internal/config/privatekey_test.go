@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// A stored App key is the base64 of its PEM text, written however the store's writer wrapped and
-// padded it; every spelling Node's Buffer.from accepts decodes to the same key, and anything that
-// is not a PEM block is refused.
 func TestDecodePrivateKey(t *testing.T) {
 	pem := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("MIIEv?gIBADANBgkqhkiG9w0BAQEFAASC>", 3) + "\n-----END PRIVATE KEY-----"
 	standard := base64.StdEncoding.EncodeToString([]byte(pem))

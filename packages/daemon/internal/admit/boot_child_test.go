@@ -74,19 +74,6 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 
-// A child its architect released to todo that no event of it ever recorded — the event never
-// reached the daemon, or reached it while the child's parent had no record — is
-// recorded into its running tree by the boot read, from the parent the listing shows, exactly as
-// that event would have recorded it; so is its own todo child, whichever the listing shows first.
-// The boot read holds both while the Dispatch consumer is behind and records them on the release.
-// A labelled child of a running tree is recorded into it too, as its event would, not admitted as a
-// tree of its own.
-//
-// What the two must agree on is the record and the outbox, not the phase either reaches: a child
-// now stands at admitted until the waiting line gives it a slot, so with the root holding one of
-// the two slots only the first child starts. The guard below therefore pins the tree each child
-// lands in, which is the thing the boot read could get wrong, and leaves the phase to the
-// comparison with the live events, which is the subject.
 func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -140,8 +127,6 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 	}
 }
 
-// A labelled todo child whose parent is in no running tree is still an orphan at boot: the
-// workflow records nothing of it, and admission records it as a root of its own, as before.
 func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,9 +141,6 @@ func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: bootChild, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child whose parent is recorded but whose tree is not live is no member of it at boot either:
-// the workflow records nothing of it, so one without the label stays unrecorded and a labelled one
-// is admitted as a root of its own, as its live event leaves it.
 func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -195,9 +177,6 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 	}
 }
 
-// A child the boot read records that waits on an unfinished Dispatch issue is recorded admitted and
-// not started, as its own todo event records it: what it waits on is read from the mirror the boot
-// writes before admission decides anything (daemon's reconcile, blockers.Reconcile).
 func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

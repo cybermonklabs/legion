@@ -75,12 +75,6 @@ func (h *harness) abandon(token claim.Token, session string) string {
 	return h.bootToken(token)
 }
 
-// A claim that never forgot a session replaces none, and its registration carries no `replaces`.
-// Once it forgets ses_first, the registration of its new session names ses_first, and so does
-// each later registration of the claim, a relaunch resuming the new session among them, since the
-// claim keeps the record until its next forget. An operator's release then frees ses_first's
-// names, and another claim registers ses_first, whose messages are now that claim's: neither that
-// claim's registration nor the next one of the first claim names it.
 func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -124,9 +118,6 @@ func TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt(t *te
 	wantReplaces(t, "the registration of a relaunch after the release", keys, "")
 }
 
-// A claim that abandoned ses_first and whose next agent registers ses_first again replaces no
-// session: the session it abandoned is the one registering, so the registration carries no
-// `replaces`.
 func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -139,10 +130,6 @@ func TestARegistrationOfTheAbandonedSessionItselfReplacesNone(t *testing.T) {
 	wantReplaces(t, "the registration of the abandoned session itself", keys, "")
 }
 
-// A plugin below replacesContract did not ask for the session a registration replaces, so a
-// caller that states such a contract is served the registration without `replaces`, while one at
-// replacesContract is served it. The harness relaunches no claim for its contract, so the older
-// plugin's registration is answered rather than refused.
 func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
@@ -166,10 +153,6 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 	}
 }
 
-// A registration that carries no key a band moves is the same body at every contract, so
-// writeAnswer reads no claims to place its caller; one that carries `replaces`, a role's or the
-// controller's, or a controller's that carries `watchedWorkflows` or its default repository's
-// skills, is placed by its pod, as every answer a band moves is.
 func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -190,9 +173,6 @@ func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 	}
 }
 
-// The daemon's own controller (`controller: daemon`) holds a claim, which forgets a session as
-// any claim does: its first registration replaces none, and the registration of the session
-// that follows a forget names the one it forgot.
 func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *testing.T) {
 	t.Parallel()
 	h := newControllerHarness(t, true)
@@ -208,9 +188,6 @@ func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *tes
 	}
 }
 
-// The operator's controller (`controller: operator`) registers on no claim, so no forget records
-// a session it left behind: a later `legion controller start`'s registration of a new session is
-// answered no `replaces`, as the first one is.
 func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 	t.Parallel()
 	h := newControllerHarness(t, false)
@@ -223,10 +200,6 @@ func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 	}
 }
 
-// replacedSession hands the registering session the session the claim left behind only where that
-// session was the claim's own agent's. A session another agent held before this start is left as
-// its own (AbandonedSession.OfAnotherAgent): the agent registering is new on its step, and the
-// earlier agent's unread direct and targeted messages are not its own to take.
 func TestReplacedSessionLeavesAnotherAgentsSessionUnhanded(t *testing.T) {
 	t.Parallel()
 	const left = "ses_before"

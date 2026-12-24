@@ -39,11 +39,6 @@ func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseR
 	return rows
 }
 
-// A new generation keeps an open pull request but none of the old generation's reading of its CI:
-// the settlement it recorded is of a head nobody has judged since, with the commit statuses it
-// named, and its head run would replay the old generation's judgement. The old run's ask to merge
-// the base forward goes with it, and a first conflicting read still waiting for its second stays:
-// that is GitHub's answer about the head and the base, which the new generation does not change.
 func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -110,9 +105,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	}
 }
 
-// A new generation's phase row keeps its pass. The pass is what tells one
-// pass through a phase from the last in the handoff completion key, so the new run's completion at
-// a commit the old run already reported has to take a key of its own.
 func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,11 +119,6 @@ func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
 	}
 }
 
-// A new generation clears each role's handoff of its current phase — the commit it reported and the
-// Dispatch handoff record it named — so no role of the new generation reads as having completed,
-// and keeps the record each role last named, which a completion naming it again is refused against.
-// It clears the implementer's counts of the moves back as well, and the cap value the row told
-// for, so the new generation counts and tells from its own first crossing.
 func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,17 +143,6 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	}
 }
 
-// A re-admission clears the work a role's phase entry named and leaves the number where it
-// stands. The task goes because it is the old generation's, cleared with that generation's
-// handoffs (ClearGeneration): the tree runs again, and what the role is owed is whatever its
-// promotion hands it, not the task of a run that ended. The number stays because it counts the
-// entries the role has been handed on this issue and nothing of a re-admission unhands one: the
-// promotion raises it again (StartPromotedWorker), so the entry the new work is sent under is
-// above every entry a completion still in flight could name. A phase worker's entry is its run's
-// (record.RunEntry), so the clear reads and writes the run. The task the role was last given for
-// the entry (record.RunEntry.Given, record.Run.GivenFor) is read back as it was written, and goes
-// with the entry's task: it was the old run's. The generation alone would not retire it on a
-// member of a re-admitted tree, which keeps its own generation.
 func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -202,11 +178,6 @@ func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	}
 }
 
-// A root architect's row that keeps the wait a resume answered (record.PhaseRow.EntryAwaiting,
-// which only the resume of an answered root writes) loses it with the task when a re-admission
-// clears the generation, since the promotion that follows raises a new entry with work of its own.
-// Both clears a re-admission makes are read: of one issue (ClearGeneration) and of a whole tree
-// (ClearTreeGeneration). The entry and the moment it was raised stay, as they do for every role.
 func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -243,14 +214,6 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 	}
 }
 
-// A clear of a generation forgets exactly the kept decisions a start forgets, because both run the
-// one forget (ForgetSuperseded): the engine hands it to the record's clear (forgetSuperseded,
-// record.KeptForget), and the start task's read runs it before it names anything
-// (ParkedDecisionTask). The same decisions, kept on two issues of one tree, go through each path
-// on a record of their own: a changes request on the root that the root's gate's later approval
-// superseded, and one on the child made after the child's gate's approval, which is still the
-// person's word. The start, the clear of the tree and the clear of each issue in turn all forget
-// the first and keep the second, so a clear that asked another rule, or none, would differ.
 func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC)

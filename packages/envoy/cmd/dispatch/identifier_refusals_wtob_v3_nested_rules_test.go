@@ -5,23 +5,12 @@ import (
 	"testing"
 )
 
-// wtobV3TestWB1NestedReads holds WB-1's take-out of a nested request's interest reads to
-// r4/delivery-title/receipt/<form>/answered as R4Predict's diagnostic run recorded it
-// (20261221T201730Z-f209fcd05475-c1ec): the case holds the create's send until the session replies,
-// so the reply's request runs inside the create's window, and B's create window holds, beside the
-// reads of the create's message.created and message.delivery, the two reads of the reply's
-// message.answered. The reply's reads come from the reply's own prediction (Fixture.Nested), bound
-// to B's window rows. A third read fails, and so do a nested answer with no prediction and a
-// nested kind B's window did not append, each by name.
 func wtobV3TestWB1NestedReads(t *testing.T) {
 	const issue, project = "IDRF-1", "IDRF"
 	subjects := func(kind string) []string {
 		return []string{"notifications.dispatch.issue." + issue + "." + kind, "notifications.dispatch.issue." + project + "." + issue + "." + kind}
 	}
 	create := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/messages", "/api/v1/issues/"+issue+"/messages")
-	// build is the create's case: both windows append events, and B's makes one interest read of each
-	// of reads, where W's reads none; the case names the reply as sent inside the create's window,
-	// predicted by predicted.
 	build := func(events []r4TableRow, reads []string, predicted map[string]identifierWToBPrediction) identifierWToBCase {
 		calls := make([]map[string]any, len(reads))
 		for i, subject := range reads {

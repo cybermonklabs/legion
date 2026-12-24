@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// compared is whether the scenario's run is compared whole with a run of another build: a merge
-// GitHub refuses (Refuse) or a stack merge it fails (StackFailure). Such a run holds every
-// background pass it does not need, so what the two runs differ in is what their builds do.
 func (s runtimeScenario) compared() bool {
 	return len(s.Refuse) != 0 || s.StackFailure != ""
 }
 
-// holdDuties takes each duty lease of names on a connection of its own, as duty.Exclusive takes
-// it, so a pass that tries the lease skips; the answer releases them all.
 func (h *mergeBotRuntime) holdDuties(names []string) func() {
 	h.t.Helper()
 	conn, err := pgx.Connect(h.t.Context(), h.database.Pool.Config().ConnString())
@@ -52,20 +47,10 @@ func (h *mergeBotRuntime) holdDuties(names []string) func() {
 	return release
 }
 
-// runtimeIdleHolds are the duty_holds rows a compared run places before Dispatch starts, each the
-// hold of a loop that takes it before it does anything and retries while another holder holds it
-// live: the CI intake's, which it takes before it binds its durable (duty.TryHold,
-// delivery/ci_event_intake.go:150-162 and held_durable.go:34 at d00d0711). Held so, the intake
-// never binds, so it writes no ci_event_positions or ci_event_projections row, and each tree's
-// dump compares those tables empty.
 var runtimeIdleHolds = []string{"delivery-intake-" + bus.DispatchCIDurable}
 
-// runtimeIdleHolder holds runtimeIdleHolds: a holder no process draws, the same in every run, so the
-// rows compare equal across trees.
 var runtimeIdleHolder = uuid.MustParse("6d657267-6542-4f74-8000-0000000000c1")
 
-// placeIdleHolds inserts each of runtimeIdleHolds, held by runtimeIdleHolder with no expiry, so no
-// take finds it lapsed.
 func placeIdleHolds(ctx context.Context, db duty.Holds) error {
 	for _, name := range runtimeIdleHolds {
 		if _, err := db.Exec(ctx, `insert into duty_holds(name,holder,expires_at) values($1,$2,'infinity')`, name, runtimeIdleHolder); err != nil {
@@ -75,10 +60,6 @@ func placeIdleHolds(ctx context.Context, db duty.Holds) error {
 	return nil
 }
 
-// holdStagingClaim moves the bot's staging claim a day ahead from inside the stand-in's answer to
-// the run's final merge request: the step that reads the answer still ends the landing, and no
-// later step stages the same heads again. It keeps the claim's earlier value, which must not be
-// later than the staging's end.
 func (h *mergeBotRuntime) holdStagingClaim() error {
 	if !h.heldStagingClaim.IsZero() {
 		return fmt.Errorf("the final merge answer repeated after the staging claim was held at %s", h.heldStagingClaim)
@@ -89,16 +70,8 @@ func (h *mergeBotRuntime) holdStagingClaim() error {
 	from prior where c.repo=$1 returning prior.claimed_at`, runtimeRepo).Scan(&h.heldStagingClaim)
 }
 
-// runtimeHorizonBound bounds runtimeAwaitHorizon. The server's horizon writes its row at the first
-// observation a second past its last try (horizonPersistEvery, events/horizon.go) and gives that
-// write up to horizonPersistTimeout (2 s); a wake each r4EventLogResetPoll brings the observation
-// within a poll of the earliest it can write. So one try ends within 1 s + 2 s + a poll of the
-// wait's start, and the bound allows a second try after one that fails.
 const runtimeHorizonBound = 2 * (time.Second + 2*time.Second + r4EventLogResetPoll)
 
-// runtimeHorizonOwed names the events of the run's log that the persisted event horizon does not
-// cover, and "" once it stands at the newest. The row stands at an event only while that event
-// still carries the row's safe_at (persistedHorizonSQL, events/horizon.go).
 func runtimeHorizonOwed(ctx context.Context, db r4FactReader) (string, error) {
 	var safe int64
 	if err := db.QueryRow(ctx, `select coalesce((select h.safe from event_horizon h
@@ -124,13 +97,6 @@ func runtimeHorizonOwed(ctx context.Context, db r4FactReader) (string, error) {
 	return fmt.Sprintf("event_horizon stands at safe %d, short of events %s", safe, strings.Join(lacked, ", ")), nil
 }
 
-// runtimeAwaitHorizon waits until the persisted event horizon covers every event of db's log, and
-// fails naming the events it lacks once bound has passed. The horizon writes its row only from an
-// observation, and a run's last event can come within a second of the write before it, so with no
-// later event the row would stay short in some runs and not others. Each poll that finds events
-// lacked sends the notification an event's insert sends (api.EventsChannel; the events_notify
-// trigger, migration 0107, fires on insert alone), which wakes the event log's readers and with
-// them an observation of the horizon.
 func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll time.Duration) error {
 	start := time.Now()
 	for {
@@ -155,16 +121,8 @@ func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll 
 	}
 }
 
-// runtimePublishBound bounds runtimeAwaitPublished. Each event's insert wakes the outbox (the
-// events_notify trigger of migration 0107 notifies dispatch_events, which the outbox listens on,
-// outbox/lease.go:26 at B d00d0711 and H), whose batch waits for an undecided mention at most
-// mentionPendingDelay, 2 s, and records what it published within recordTimeout, 5 s
-// (outbox/publisher.go:49,55 at B d00d0711, :50,56 at H); the bound allows a second batch after one
-// that fails, and a poll.
 const runtimePublishBound = 2*(2*time.Second+5*time.Second) + r4EventLogResetPoll
 
-// runtimeUnpublished names each event of db's log the outbox has not published (events.published_at
-// null), with its type and the time it backs off until, or "" where it published them all.
 func runtimeUnpublished(ctx context.Context, db r4FactReader) (string, error) {
 	rows, err := db.Query(ctx, `select id, type, coalesce(next_attempt_at::text, '') from events where published_at is null order by id`)
 	if err != nil {
@@ -188,9 +146,6 @@ func runtimeUnpublished(ctx context.Context, db r4FactReader) (string, error) {
 	return "the outbox has not published events " + strings.Join(owed, ", "), nil
 }
 
-// runtimeAwaitPublished waits until the outbox has published every event of db's log, the end of a
-// compared run's span, and fails naming each event it has not once bound has passed. It wakes
-// nothing: each event's own insert woke the outbox.
 func runtimeAwaitPublished(ctx context.Context, db r4FactReader, bound, poll time.Duration) error {
 	start := time.Now()
 	for {
@@ -212,10 +167,6 @@ func runtimeAwaitPublished(ctx context.Context, db r4FactReader, bound, poll tim
 	}
 }
 
-// captureRefusal keeps a compared run for runtimeComparison: every table of the database, and the
-// run's generated values by role, which the comparison binds to the other build's. The persisted
-// event horizon must still cover the run's log, and the outbox must have published each of its
-// events, as the dump is read.
 func (h *mergeBotRuntime) captureRefusal(name string, staging mergebot.Staging) {
 	h.t.Helper()
 	for _, owedOf := range []func(context.Context, r4FactReader) (string, error){runtimeHorizonOwed, runtimeUnpublished} {

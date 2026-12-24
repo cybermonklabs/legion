@@ -64,8 +64,6 @@ func replayRequestBundle(t *testing.T, text string, versions []int, payloads ...
 }
 
 func TestRequestBodiesBundle(t *testing.T) {
-	// Each section fits by itself. Restoring both in one edit exceeds the JSON budget after
-	// encoding the ampersands. The first stored version leaves less room than either section.
 	first := "# First\n\n" + strings.Repeat("&", 170_000) + "\n\n"
 	second := "# Second\n\n" + strings.Repeat("p", 70_000) + "\n"
 	text := first + second

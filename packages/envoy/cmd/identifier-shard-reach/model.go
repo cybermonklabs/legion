@@ -18,13 +18,8 @@ import (
 	"strings"
 )
 
-// shardSet is a set of shards: bit i is the model's shard i.
 type shardSet uint64
 
-// model is the proof's shards as a head's harness declares them: identifierShardRules and
-// identifierShardCatchAll (cmd/dispatch/identifier_refusals_shards_e2e_test.go), the families that
-// send the forms of entries to B (identifierMainControlParts, identifier_refusals_r4_e2e_test.go),
-// and the inventory's entries.
 type model struct {
 	shards      []string
 	rules       []shardRule
@@ -34,9 +29,6 @@ type model struct {
 	entries     []inventoryEntry
 }
 
-// shardRule is one of identifierShardRules: its shard; by unit kind (the field's name: entries,
-// reads, mixed), the pattern of the IDs of the inventory entries whose units of that kind it holds;
-// its families; and its R4 groups.
 type shardRule struct {
 	shard              string
 	selectors          map[string]*regexp.Regexp
@@ -64,8 +56,6 @@ const (
 
 var wrapperShardsRE = regexp.MustCompile(`(?m)^identifier_shards=\(([^)]*)\)`)
 
-// readModel reads the shards from the harness of the head tree at dir, and holds the wrapper's
-// list of shards to the rules' (TestIdentifierRefusalsShardAssignment holds the same).
 func readModel(dir string) (*model, error) {
 	consts := map[string]string{}
 	files, err := filepath.Glob(filepath.Join(dir, harnessDir, "identifier_refusals_*_test.go"))
@@ -187,7 +177,6 @@ func readModel(dir string) (*model, error) {
 	return m, nil
 }
 
-// varValue is the composite literal the package-level variable name of f is initialized to.
 func varValue(f *ast.File, name string) *ast.CompositeLit {
 	if f == nil {
 		return nil
@@ -210,8 +199,6 @@ func varValue(f *ast.File, name string) *ast.CompositeLit {
 	return nil
 }
 
-// reader reads the literal values of the shard rules: strings, the harness's string constants,
-// regexp.MustCompile of a string, and lists of strings. Its first failure is err.
 type reader struct {
 	consts map[string]string
 	err    error
@@ -285,7 +272,6 @@ func (m *model) names(s shardSet) []string {
 	return out
 }
 
-// shardOf is the shard of the first rule match accepts, or the catch-all.
 func (m *model) shardOf(match func(shardRule) bool) string {
 	for _, r := range m.rules {
 		if match(r) {
@@ -304,10 +290,6 @@ func (m *model) r4Shard(name string) string {
 	return m.shardOf(func(r shardRule) bool { return slices.Contains(r.r4Groups, group) })
 }
 
-// entryRoutes is, by shard, the route ("METHOD /pattern") of each inventory entry a unit of the
-// shard sends: for each kind of entry unit (entries, reads, mixed), the first rule whose pattern of
-// that kind holds the entry, and the catch-all for an entry's phases no rule holds; and the shard
-// of the main-control family that sends its forms to B.
 func (m *model) entryRoutes() map[int][]string {
 	out := map[int][]string{}
 	add := func(shard string, e inventoryEntry) {
@@ -342,11 +324,6 @@ func (m *model) entryRoutes() map[int][]string {
 	return out
 }
 
-// registrations is the shards of the cases a harness file registers: each family's shard
-// (registerIdentifierFamily) and each R4 case's (registerR4Case). It answers false, every shard's,
-// for a file that registers neither, one whose case is named by a value other than a constant, and
-// one that registers an entry builder, a warning seeder or anything else the driver runs for every
-// shard or several.
 func (m *model) registrations(info *types.Info, f *ast.File) (shardSet, bool) {
 	var owners shardSet
 	owned := true
@@ -382,8 +359,6 @@ func (m *model) registrations(info *types.Info, f *ast.File) (shardSet, bool) {
 	return owners, owned && owners != 0
 }
 
-// literalField is the constant string value of field name of the composite literal call passes as
-// its one argument.
 func literalField(info *types.Info, call *ast.CallExpr, name string) (string, bool) {
 	if len(call.Args) != 1 {
 		return "", false

@@ -402,11 +402,7 @@ func (c *actorRowCase) buildIssueClaimRelease(prefix string) identifierBuiltRequ
 		c.seedSQL(`UPDATE issues SET claimed_by = jsonb_set(claimed_by, '{actor}', $1::jsonb) WHERE key = $2`,
 			actorRowMarshal(c.t, c.actorMap()), issue.Key)
 	}
-	// issue.released carries the claim it clears, its time included, as previous_claim.
 	c.recordSeedTime("issues.claimed_at", c.seedRowTime(`SELECT claimed_at FROM issues WHERE key = $1`, issue.Key))
-	// The claim's actor is claimed_by itself (outbox/write_recipients.go:21 at d00d0711 reads its
-	// kind and id), so the rewrite's nested actor key leaves it naming the seed's session, which
-	// the release's previous_claim carries (api/issue_claim.go:537, claimEvent :281-295).
 	seeds := c.recipientSeeds(true, "issue.released")
 	seeds.PreviousClaimant = c.seedActorID()
 	return c.built(actorRowReq{
@@ -494,9 +490,6 @@ func (c *actorRowCase) buildIssueDesignGatesV1() identifierBuiltRequest {
 	})
 }
 
-// daemonActor returns the issue's Legion daemon session for the ordinary form (which admits
-// the write on the shared token), and this form's actor id otherwise (every other spelling
-// takes the compat 403 refusal after the warning).
 func (c *actorRowCase) daemonActor(issueKey string) map[string]string {
 	if c.form == "ordinary" {
 		proj, _, _ := strings.Cut(issueKey, "-")
@@ -548,9 +541,6 @@ func (c *actorRowCase) buildNodeState() identifierBuiltRequest {
 
 func (c *actorRowCase) buildNodeSettle() identifierBuiltRequest {
 	issue := c.seedIssue()
-	// Settle requires a credential holding person or proving the proposal's author (maySettle); a
-	// personal token with no scopes proves no person scope (reaching requireActor) while still
-	// proving its owner as the lens's author.
 	tok := c.mintNoScopeToken()
 	lens := c.seedLensAs(issue.Key, "trade-off", tok)
 	c.seedCall(http.MethodPost, "/api/v1/issues/"+issue.Key+"/nodes/"+url.PathEscape("lens/"+lens.ID)+"/state", map[string]any{
@@ -565,8 +555,6 @@ func (c *actorRowCase) buildNodeSettle() identifierBuiltRequest {
 	})
 }
 
-// runID is the uuid of this case's plan or step run: plan and step records are addressed by the
-// uuid the daemon derives, and B and H build one case with one Seq, so both name the same run.
 func (c *actorRowCase) runID(label string) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", c.entry.ID, c.form, c.env.Seq, label)))
 	sum[6] = sum[6]&0x0f | 0x40
@@ -626,8 +614,6 @@ func (c *actorRowCase) buildIssueStep(prefix string) identifierBuiltRequest {
 	})
 }
 
-// buildIssueStepRating rates a retro run: only a retro's record takes a rating, a retro carries no
-// type and its place is 0, and the rating route makes that record where start/end have not landed.
 func (c *actorRowCase) buildIssueStepRating(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	body := c.stepBase(issue.Key)
@@ -670,8 +656,6 @@ func (c *actorRowCase) buildIssueStepCommitSet(prefix string) identifierBuiltReq
 	})
 }
 
-// buildIssueAttestation is the daemon's attestation of task t1 by place 1 of attester t1 in
-// generation 1: the ordinary form names the issue's daemon (daemonActor), whose write B and H take.
 func (c *actorRowCase) buildIssueAttestation(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	return c.built(actorRowReq{
@@ -793,8 +777,6 @@ func (c *actorRowCase) buildPremortemConvert() identifierBuiltRequest {
 	issue := c.seedIssue()
 	md, nRisks := actorRowLoadPremortemFixture(c.t)
 	doc := c.seedDoc("/api/v1/issues/"+issue.Key, "graph-premortem.md", md)
-	// The conversion retires the document, and the retirement states the document's node gone
-	// dated at the node's made_at (graphstore's moved-state tuple), a time the seed wrote.
 	c.recordSeedTime("graph_nodes.made_at", c.seedRowTime(
 		`SELECT made_at FROM graph_nodes WHERE kind = 'artifact' AND id = (SELECT ref_key FROM artifacts WHERE id = $1::uuid)`, doc.ID))
 	entries := make([]map[string]any, 0, nRisks)

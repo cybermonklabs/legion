@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// CIStamp is the verification stamp of one pull-request head's record in the listener's CI
-// record bucket: the newest revision of the head's verify request that Dispatch's CI reconcile
-// answered, and the identity of the bucket's stream that revision is of. Both are zero on a record
-// no answer stamped.
 type CIStamp struct {
 	VerifiedRev    uint64
 	VerifiedStream int64
 }
 
-// CIStamps is the read of the listener's CI record bucket that the CI verification read asks
-// (Deps.CIStamps): one head's stamp, whether the bucket holds a record of the head, and an error
-// for a read that failed. cmd/dispatch builds it on the process's NATS client.
 type CIStamps interface {
 	Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error)
 }

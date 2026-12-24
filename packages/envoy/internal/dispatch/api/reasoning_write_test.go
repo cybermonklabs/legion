@@ -17,22 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestTheReasoningWriteStatesTheWriterItsRecordNames holds the one write path of a lens, a
-// finding, a risk and a constraint (writeReasoningNodes) to what it states of who wrote each node
-// (spec requirements r-author and r-node-visibility): a project node is made by the
-// recorded actor and holds its authored_by tuple to the writer graphstore.AuthorOf names of that
-// actor, whose own node the write makes, on a cookie, a personal token and the shared bearer
-// alike; an author-only node is made by the credential that proved the caller; `author` on the
-// shared bearer is refused 403 AUTHOR_NAMES_NOBODY with nothing stored; and a project node on the
-// shared bearer holds its authored_by to the session its body names, whose node the write makes,
-// while its made_by proves nobody (spec v46 R12: attribution is no proof). Every node is live, in
-// the project of the issue the write names, and no write appends an event. A pointer the request
-// states is held to its type rule by the store, so a lens of a kind that is no lens_kind is 400
-// INVALID_POINTER and a lens of two kinds 409 POINTER_ALREADY_ASSERTED, each with nothing stored.
-// Each attribute a node's row carries - a lens's verdict, a risk's heading, early warning and
-// prevention, a constraint's standard and reference or measurement, value and where it was taken
-// - is also one value tuple of the node, its whole history, as a finding's text is; and an append
-// of a pointer the node holds already writes nothing, under a run as under none.
 // If this test fails because it is brittle, delete it.
 func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Parallel()

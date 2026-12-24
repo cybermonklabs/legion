@@ -15,19 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The entries of the W-to-B list for main's tip ccd91893fa34555c182f7d76a900ce083359971d (B'), WB-54
-// to WB-66, and WB-70. Each cite "at B d00d0711" is a line of main d00d0711.
-
-// wtobFxPersonLogin is the person each stack signs in and mints its personal tokens for, and
-// wtobFxBrokerSession the session the harness's broker person token proves (idRefPersonEmail and
-// idRefBrokerSession of the e2e build), which a builder compiled without it names.
 const (
 	wtobFxPersonLogin   = "ada@example.test"
 	wtobFxBrokerSession = "0195d1a0-3242-7000-8000-00000000e2e2"
 )
 
-// wtobFxRowPaths adds a path rule of entry for each form B's rows of table take: before and after
-// images of a request-effect delta's rows, and the columns of an R4 snapshot's rows.
 func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4TableRow, image func(left, right any) (any, any, bool, error)) {
 	for _, name := range []string{"before", "after"} {
 		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, name) != nil }) {
@@ -39,15 +31,8 @@ func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4Tabl
 	}
 }
 
-// ---- WB-54: B' names a personal token's expiry on each answer to it ----
-
-// wtobWB54Header is the header B' names a personal token's expiry in (tokenExpiresHeader,
-// api/agent_tokens.go:647 at B d00d0711).
 const wtobWB54Header = "Dispatch-Token-Expires"
 
-// wtobFxPresentedToken is B's window's row of the personal token the request presented, the one
-// the stack minted for its credential: idref-person or idref-settings of agent_tokens for a
-// personal token, and idref-read of agent_read_tokens for a read token.
 func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
 	name, readOnly := "", false
 	switch c.Request.Credential {
@@ -73,20 +58,6 @@ func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
 	return tokens[i], true
 }
 
-// wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request that presented a
-// personal token, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of
-// B's row of that token, which the limited-token gate names before any answer, a refusal's too
-// (nameTokenExpiry, api/agent_tokens.go:655-659, called at api/server.go:2826 at B d00d0711). The
-// token is the one the request's Authorization presented, whatever credential kind the harness
-// sent it under (an approval's personal token rides in the request's own headers), and its expiry
-// is B's row of it, read by the token's hash as the request was sent (identifierSentRequest.Token).
-// A replay of a key W kept carries it too, since W's kept headers hold none to copy over the
-// gate's (api/request_keys.go:1006 at B d00d0711). B's request_keys row of the case's key keeps the
-// same line with the answer (wtobWB54StoredRule), except a refused write's, which WB-11b and
-// wtobKeptAnswerRow judge whole (wtobWB54StoredLine). The header on W, two lines or another time
-// fails naming WB-54, and so does a token whose row was not read; on an answer to a request whose
-// Authorization presents no personal token the header and its kept copy stay a difference no entry
-// names.
 func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	_, named := c.B.Header[wtobWB54Header]
 	key, _, b, keyed := wtobKeyRows(c)
@@ -116,11 +87,6 @@ func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB54StoredRule holds the Dispatch-Token-Expires that B's request_keys row at at keeps with
-// its answer to one line, expires, where W's row keeps none, and hands on B's headers without it.
-// The keyed layer keeps a clone of the writer's headers, which the gate named the expiry on before
-// the keyed layer ran (keyedAnswer.Header and settleRequestKey, api/request_keys.go:1376-1381,1199,
-// 1215-1218; the gate outside the keyed layer, api/server.go:1724 and :1607 at B d00d0711).
 func wtobWB54StoredRule(at, expires string) identifierWToBPathRule {
 	rule := wtobRule("WB-54")
 	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -130,8 +96,6 @@ func wtobWB54StoredRule(at, expires string) identifierWToBPathRule {
 	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
-// wtobWB54StoredLine holds value, the Dispatch-Token-Expires a kept row stores, to one line: the
-// expiry of B's row of the token the request presented (identifierSentRequest.Token).
 func wtobWB54StoredLine(value any, token identifierSentToken) error {
 	if token.Unread != "" {
 		return fmt.Errorf("WB-54: a kept row stores a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
@@ -142,8 +106,6 @@ func wtobWB54StoredLine(value any, token identifierSentToken) error {
 	return nil
 }
 
-// wtobWB54Rule holds B's Dispatch-Token-Expires to want, written wantText, where W's answer has
-// none.
 func wtobWB54Rule(want time.Time, wantText string) identifierCompatibilityRule {
 	rule := wtobRule("WB-54")
 	rule.HeaderChecks[wtobWB54Header] = func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
@@ -166,12 +128,6 @@ func wtobWB54Rule(want time.Time, wantText string) identifierCompatibilityRule {
 	return rule
 }
 
-// wtobWB54Observation holds the Dispatch-Token-Expires each request_keys row of B's R4 tables keeps
-// to the expiry of B's row of the token presented by the request that wrote the row: the answer of
-// B's observation sent under the row's idempotency key (identifierSentRequest.Token). A row whose
-// key no answer of B's sent, or under which two tokens were presented, or whose token's row was not
-// read, fails naming WB-54; a row whose request presented no personal token keeps the header a
-// difference.
 func wtobWB54Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return wtobR4KeyRows(c, func(table string, _, bRow r4TableRow) error {
 		headers, _ := bRow.Columns["headers"].(map[string]any)
@@ -198,24 +154,14 @@ func wtobWB54Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	})
 }
 
-// ---- WB-55: B' token answers and rows carry expires_at ----
-
-// wtobWB55Days is how long after its mint a token whose mint named no expiry works on B': the
-// column's default, now() + interval '90 days', taken in the insert that takes created_at's default
-// now() (store/migrations/20261222114300_agent_token_expiry.up.sql:27-30 at B d00d0711).
 const wtobWB55Days = 90
 
-// wtobWB55Prefixes are the agent-token routes, each with the routes below it, whose answers carry a
-// token (model.AgentToken, model/model.go:476-486 at B d00d0711).
 var wtobWB55Prefixes = []string{"/api/v1/me/agent-tokens", "/api/v2/me/agent-tokens"}
 
 func wtobWB55Route(pattern string) bool {
 	return slices.ContainsFunc(wtobWB55Prefixes, func(prefix string) bool { return pattern == prefix || strings.HasPrefix(pattern, prefix+"/") })
 }
 
-// wtobWB55Named is the expires_at the request's mint body names, nil where the request is no mint
-// (POST /api/v{1,2}/me/agent-tokens) or names none (createAgentTokenInput, api/agent_tokens.go:136-152
-// at B d00d0711).
 func wtobWB55Named(c *identifierWToBCase) *time.Time {
 	if !strings.EqualFold(c.Request.Method, http.MethodPost) || !slices.Contains(wtobWB55Prefixes, c.Request.Pattern) {
 		return nil
@@ -229,9 +175,6 @@ func wtobWB55Named(c *identifierWToBCase) *time.Time {
 	return body.ExpiresAt
 }
 
-// wtobWB55Expiry holds the expires_at of a token object or row image to B's mechanism: 90 days
-// after its created_at, or, where named, the time the mint's body named, which Postgres keeps to
-// the microsecond.
 func wtobWB55Expiry(object map[string]any, named *time.Time) error {
 	text := wtobFxText(object["expires_at"])
 	at, err := time.Parse(time.RFC3339Nano, text)
@@ -254,9 +197,6 @@ func wtobWB55Expiry(object map[string]any, named *time.Time) error {
 	return nil
 }
 
-// wtobWB55Body takes expires_at out of each token of B's agent-token answer, an object with a
-// prefix, where W's object at the same place lacks it, held to wtobWB55Expiry: the answer's root
-// to the expiry the mint's body named where it named one, every other token to its created_at.
 func wtobWB55Body(named *time.Time) func(left, right any) (any, any, bool, error) {
 	var strip func(l, r any, root bool) (any, error)
 	strip = func(l, r any, root bool) (any, error) {
@@ -318,10 +258,6 @@ func wtobWB55Body(named *time.Time) func(left, right any) (any, any, bool, error
 	}
 }
 
-// wtobWB55Image takes expires_at out of B's image of a row of table, where W's image lacks it,
-// held to wtobWB55Expiry: 90 days after the row's created_at, or the time the window's mint named;
-// or, for a row the database held before B's migrations ran on it, to wtobWB55Migrated with
-// migrated, the span of the process that ran them (identifierRequestEffectDelta.MigratedAt).
 func wtobWB55Image(table string, named *time.Time, migrated identifierTimeWindow) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -355,10 +291,6 @@ func wtobWB55Image(table string, named *time.Time, migrated identifierTimeWindow
 	}
 }
 
-// wtobWB55ComparedRows is B's rows of a token table that the comparison holds to W's: a row whose
-// only change is its last use leaves the comparison where W's window changed no row of the same
-// token, one owner's token of one name (dropOneSidedTokenUses, bindFixtureTokens), so no rule
-// judges its images.
 func wtobWB55ComparedRows(w, b []r4TableRow) []r4TableRow {
 	token := func(row r4TableRow) [2]string {
 		image := wtobFxImage(row, "before")
@@ -375,11 +307,6 @@ func wtobWB55ComparedRows(w, b []r4TableRow) []r4TableRow {
 	})
 }
 
-// wtobWB55Migrated holds the expires_at of a token row the database held before B's migration
-// 20261222114300 ran on it to the column's default as the migration took it: its own now() + 90
-// days, the same instant for every row (store/migrations/20261222114300_agent_token_expiry.up.sql:28,30
-// at B d00d0711). That instant lies inside migrated, from the launch of the process that ran the
-// migration to its first healthy answer, and after the row's created_at.
 func wtobWB55Migrated(object map[string]any, migrated identifierTimeWindow) error {
 	if migrated.Start.IsZero() || migrated.End.IsZero() {
 		return errors.New("no process is recorded migrating the database")
@@ -404,11 +331,6 @@ func wtobWB55Migrated(object map[string]any, migrated identifierTimeWindow) erro
 	return nil
 }
 
-// wtobWB55Stored takes expires_at out of the token B's keyed agent-token write stored in its key's
-// row, {raw, json}, where W's stored token lacks it, held as the answer's is (wtobWB55Body): from
-// the JSON and from the raw bytes. settleRequestKey stores the answer the handler wrote
-// (api/request_keys.go:1171-1206 at B d00d0711), the token with its expires_at (agentTokenColumns,
-// api/agent_tokens.go:35).
 func wtobWB55Stored(named *time.Time) func(left, right any) (any, any, bool, error) {
 	body := wtobWB55Body(named)
 	return func(left, right any) (any, any, bool, error) {
@@ -436,15 +358,8 @@ func wtobWB55Stored(named *time.Time) func(left, right any) (any, any, bool, err
 	}
 }
 
-// wtobWB55Answer permits B's expires_at in its agent-token answers (wtobWB55Body) and in its
-// window's agent_tokens and agent_read_tokens images (wtobWB55Image), which W's answers and schema
-// lack: B's migration adds the column, its mint takes the default or the named expiry
-// (api/agent_tokens.go:63-66,198-215 at B d00d0711), and its token answers carry it
-// (agentTokenColumns, :38; model.AgentToken.ExpiresAt, model/model.go:485).
 func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	named := wtobWB55Named(c)
-	// A HEAD's tokens are in its paired GET, which the comparison compares under these rules
-	// (verifyPairedGETs); WB-23 then derives the HEAD's length and ETag from the GETs so compared.
 	answer := c.B
 	if strings.EqualFold(c.Request.Method, http.MethodHead) && answer.PairedGET != nil {
 		answer = *answer.PairedGET
@@ -463,7 +378,6 @@ func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB55Observation permits B's expires_at in an R4 observation's own token rows.
 func wtobWB55Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, table := range identifierTokenTables {
 		wtobFxRowPaths(out, "WB-55", table, c.B.Tables[table], wtobWB55Image(table, nil, identifierTimeWindow{}))
@@ -471,25 +385,16 @@ func wtobWB55Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-56: B' times authentication on /metrics ----
-
-// wtobWB56Families is the histogram B' times each request's authentication in (authSecondsMetric,
-// api/auth_series.go:18 at B d00d0711), labelled by the kind of credential it presented (:24-33).
 var wtobWB56Families = []wtobFxMetricFamily{
 	{name: "envoy_dispatch_auth_duration_seconds", histogram: true, labels: map[string]func(string) bool{
 		"credential": wtobFxOneOf("cookie", "iap", "header", "personal_token", "broker_token", "shared_token", "service_token", "none"),
 	}},
 }
 
-// wtobWB56Bounds are the histogram's bucket bounds as B' writes them (authSecondsBuckets,
-// api/auth_series.go:20 at B d00d0711, with the +Inf bucket), sorted as text.
 var wtobWB56Bounds = slices.Sorted(slices.Values([]string{"0.0025", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "+Inf"}))
 
 func wtobWB56Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB56Observation takes B's authentication histogram out of a W-to-B comparison of a metrics
-// scrape, where W's holds none of it, once it holds WB-40's histogram shape, its one label and
-// exactly B's ten buckets for each credential.
 func wtobWB56Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	shape := wtobFxMetricShape(wtobWB56Families)
 	return wtobFxMetricTakeOut(c, out, "WB-56", "the series of B's time on authentication", wtobWB56Families, func(samples map[string]wtobFxMetricSample) error {
@@ -511,18 +416,8 @@ func wtobWB56Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	})
 }
 
-// ---- WB-57: B' ties a broker-token session to its person ----
-
-// wtobWB57Columns are the columns of a session_owners row, sorted
-// (store/migrations/20261121130000_session_owners.up.sql at B d00d0711).
 var wtobWB57Columns = []string{"first_at", "login", "session_id"}
 
-// wtobWB57Rows judges B's session_owners rows of a window against proved, by session the person of
-// each broker token of the window's requests that names one: each row is one TieSession inserted
-// for such a session and its token's person, at most one for a pair, first_at inside B's window
-// (recordSessionToken, api/broker_token.go:181,263-286; access.TieSession, access/store.go:712-729
-// at B d00d0711), and W's window holds none, since nothing outside W's tests calls
-// TieSession. It answers the keys of the rows to take out.
 func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTimeWindow, proved map[string]string) ([]string, error) {
 	if rows := wTables["session_owners"]; len(rows) > 0 {
 		return nil, fmt.Errorf("W's window changed session_owners row %s, which nothing at W writes", rows[0].Key)
@@ -554,17 +449,12 @@ func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTim
 	return keys, nil
 }
 
-// wtobWB57Prove adds to proved the session of the broker token request presented, with the
-// canonical login of the person it names; a token that names no person, or a results token, ties
-// nothing (identifierBrokerTie).
 func wtobWB57Prove(proved map[string]string, request identifierWToBRequest) {
 	if tie := request.BrokerTie; tie.Session != "" && tie.Login != "" {
 		proved[tie.Session] = tie.Login
 	}
 }
 
-// wtobWB57Answer takes out of B's window the tie of the session the request's broker token proved
-// to the token's person (wtobWB57Rows).
 func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok || len(b.Tables["session_owners"]) == 0 {
@@ -580,9 +470,6 @@ func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB57Observation takes out of an R4 observation's own tables the ties of the sessions the
-// broker tokens of its requests proved (wtobWB57Rows): each answer's request, as the case gives it
-// and B's answer sent it.
 func wtobWB57Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	if len(c.B.Tables["session_owners"]) == 0 {
 		return nil
@@ -602,11 +489,6 @@ func wtobWB57Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-58: B' logs each scheduled architecture pass ----
-
-// The two lines B's scheduled architecture pass logs on the importer's scheduled log
-// (architecture/ticker.go:129-130,133 at B d00d0711), each with exactly its attributes, sorted, as
-// the JSON handler writes them (cmd/dispatch/startup_github_loops.go:243).
 const (
 	wtobWB58Source   = "dispatch architecture: scheduled source"
 	wtobWB58Finished = "dispatch architecture: scheduled pass finished"
@@ -619,20 +501,10 @@ var (
 
 func wtobWB58Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB58Scheduled reports whether e is one of the two lines of a scheduled architecture pass.
 func wtobWB58Scheduled(e r4LogEntry) bool {
 	return e.Attrs["msg"] == wtobWB58Source || e.Attrs["msg"] == wtobWB58Finished
 }
 
-// wtobWB58Observation takes B's scheduled-pass lines out of each of an R4 observation's streams that
-// holds one, wherever they stand, where W's stream holds none: each an INFO line with exactly its
-// attributes, its pass_at not after the line's own time and inside the life of the process that
-// logged it, from that process's first line of output to its read (the line's window,
-// identifierSplitScheduledPasses), a source line's due a boolean and github_requests a
-// non-negative integer, and each pass_at exactly one finished line, which a pass logs once
-// (architecture/ticker.go:132-134 at B d00d0711), naming as sources the number of the stream's
-// source lines of its pass_at. A pass starts before the lines its sync logs, so no line of the
-// observation's own streams bounds it. Any other such line fails by name.
 func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	scheduled := wtobWB58Scheduled
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
@@ -710,11 +582,6 @@ func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-59: B' appends step.recorded or plan.recorded for a step or plan write that sets a field ----
-
-// wtobWB59Types is, by route, the event a write of it that sets a field of its record appends at
-// B' (commitRecordWrite, api/steps.go:271,276-293 and api/plans.go:97 at B d00d0711;
-// model.StepRecordedEventType and PlanRecordedEventType, model/model.go:4649-4650).
 var wtobWB59Types = func() map[identifierWToBRouteKey]string {
 	out := map[identifierWToBRouteKey]string{}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -726,22 +593,8 @@ var wtobWB59Types = func() map[identifierWToBRouteKey]string {
 	return out
 }()
 
-// wtobWB59Owners are the owner columns of an events row, null on a record event, which no issue,
-// document or project owns (events/broker.go:409-412,435-440 at B d00d0711).
 var wtobWB59Owners = []string{"issue_key", "artifact_id", "project_key"}
 
-// wtobWB59Answer takes out of B's window the one record event a step or plan write B answered 2xx
-// appends, and its one publish, which W's window lacks: an events row of the route's type with no
-// owner, seq 0 (events/broker.go:234-235 at B d00d0711), notify false, since both types are quiet
-// (:594,661-664), bound to the write's own transaction (wtobWB59Written), its actor the
-// maker of the record's node where the window holds that node, and its payload B's answer record,
-// write_recipients aside, beside changed, a non-empty list of the record's members
-// (model.StepRecordedEventPayload, model/model.go:4666-4680); its publish is one copy on the record
-// subject of its issue (contracts.DispatchRecordSubject; outbox/publisher.go:2174-2178), whose
-// envelope carries the event with its issue, project and quiet set (wtobWB59Envelope), and whose
-// stream message goes with it, B's stream head one past W's. A write that set no field appends
-// none (api/steps.go:277-279), and nothing is taken out. The id in B's write_recipients is WB-1's:
-// the refusal-build class predicts the event (identifierRefusalBuildKinds).
 func wtobWB59Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	typ := wtobWB59Types[identifierWToBRouteKey{strings.ToUpper(c.Request.Method), c.Request.Pattern}]
 	w, b, ok := wtobFxObserved(c)
@@ -811,10 +664,6 @@ func wtobWB59Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB59Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB59Envelope holds the envelope of a record event's publish to the event the outbox carries
-// on its record subject (envelope, outbox/publisher.go:2161-2169 at B d00d0711): its payload the
-// event, of id and typ, naming the record's issue as issue_key and its project, which the row
-// leaves null, and quiet true.
 func wtobWB59Envelope(call map[string]any, id, typ, key, project string) error {
 	text, _ := identifierPublishEnvelope(call)["payload"].(string)
 	decoded, err := decodeStrictJSON([]byte(text))
@@ -832,8 +681,6 @@ func wtobWB59Envelope(call map[string]any, id, typ, key, project string) error {
 	return nil
 }
 
-// wtobWB59Payload holds a record event's payload to B's answer: the answer's record, its
-// write_recipients aside, beside changed, a non-empty list of members of that record.
 func wtobWB59Payload(c *identifierWToBCase, event map[string]any) error {
 	record, ok := identifierDecodedBody(c.B).(map[string]any)
 	if !ok {
@@ -859,15 +706,6 @@ func wtobWB59Payload(c *identifierWToBCase, event map[string]any) error {
 	return nil
 }
 
-// wtobWB59Written holds a record event to the write's own transaction and its actor to the record's
-// maker. B's outbox records the event's publish in a statement of its own after the write commits,
-// which writes the row again (recordBatch's update events, outbox/publisher.go:1058-1069 at B
-// d00d0711), so the row's xmin is the write's only until then: an unpublished row's xmin is one of
-// the workflow_nodes or workflow_tuples rows B's window wrote; a published row's is the outbox
-// statement's, which every row of B's window holding it shares, each an events row whose publish it
-// recorded, and no workflow row. Where the window holds the node of the record the request names,
-// the event's actor is that node's maker (workflow_nodes.made_by, workflowstore/write.go:346-358 at
-// B d00d0711) by kind and id.
 func wtobWB59Written(c *identifierWToBCase, b *identifierRequestEffectDelta, row r4TableRow, event map[string]any) error {
 	xmin := b.XMins["events"][row.Key]["after"]
 	if xmin == "" {
@@ -912,26 +750,11 @@ func wtobWB59Written(c *identifierWToBCase, b *identifierRequestEffectDelta, row
 	return nil
 }
 
-// ---- WB-60: B' lists in its build announcement the events it emits ----
-
-// wtobWB60Emits and wtobWB60Fields are the lists B's announcer writes in its own build's row
-// (startup/started.go:381-384 at B d00d0711; model.RecordEventTypes, model/model.go:4657 at
-// d00d0711; RecordEventFields, model/model.go:4664 at B d00d0711: handoff.recorded's waits_for,
-// which 05bd599272 (#12195) adds).
 var (
 	wtobWB60Emits  = []any{model.StepRecordedEventType, model.PlanRecordedEventType}
 	wtobWB60Fields = []any{"handoff.recorded:waits_for"}
 )
 
-// wtobWB60WTupleKinds and wtobWB60BTupleKinds are the tuple_kinds each build's announcer writes in
-// its own build's row (startup/started.go:206-207 at W 6cece6d2, :383-384 at B d00d0711):
-// refs.TupleKinds sorted (refs/backlink_counts.go:365-372 at both), the eight kinds it names
-// (:367-368), storeArmPointers' changed_by_run and graphstore.PointerKinds' has_kind,
-// triggered_by, constrained_by and prevented_by (refs/graph.go:324 at W, :365 at B;
-// graphstore/reasoning.go:200-210 at both), storeArmPlacements' part_of (refs/graph.go:334 at W,
-// :374 at B), and pmdoc.LinkKinds, the names of the block schema's block[] attributes
-// (pmdoc/schema/blocks.json: needs, parent, serves and shaped at both, and attests at :136-142 at
-// B, which 2ed241cca3 (#11524) adds).
 var (
 	wtobWB60WTupleKinds = []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask",
 		"has_kind", "in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
@@ -940,8 +763,6 @@ var (
 		"triggered_by"}
 )
 
-// wtobWB60Image permits in a pair of images of a server_build_announcements row B's lists
-// (wtobWB60Lists) and each side's own build's tuple_kinds (wtobWB60TupleKinds).
 func wtobWB60Image(wOwn, bOwn string) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -960,11 +781,6 @@ func wtobWB60Image(wOwn, bOwn string) func(left, right any) (any, any, bool, err
 	}
 }
 
-// wtobWB60Lists takes emits and emits_fields out of B's image r, where W's image l lacks both, a
-// column B's migration adds (store/migrations/20261222051742_server_build_announcements_emits.up.sql:33
-// at B d00d0711): on a row of B's own build, own, exactly B's two lists; on a row of another build,
-// null. The server.started payload's lists are each side's own row's, which the comparator binds
-// (bindAnnouncement).
 func wtobWB60Lists(l, r map[string]any, own string) (map[string]any, error) {
 	_, emits := r["emits"]
 	_, fields := r["emits_fields"]
@@ -995,10 +811,6 @@ func wtobWB60Lists(l, r map[string]any, own string) (map[string]any, error) {
 	return o, nil
 }
 
-// wtobWB60TupleKinds takes tuple_kinds out of a pair of images whose lists differ where each is
-// its own side's build's row, W's row of wOwn and B's of bOwn, and each lists exactly its build's
-// kinds (wtobWB60WTupleKinds, wtobWB60BTupleKinds). A pair of rows of any other builds keeps its
-// lists compared.
 func wtobWB60TupleKinds(l, r map[string]any, wOwn, bOwn string) (map[string]any, map[string]any, error) {
 	if jsonEqualExact(l["tuple_kinds"], r["tuple_kinds"]) || wOwn == "" || bOwn == "" ||
 		wtobFxText(l["commit"]) != wOwn || wtobFxText(r["commit"]) != bOwn {
@@ -1019,8 +831,6 @@ func wtobWB60TupleKinds(l, r map[string]any, wOwn, bOwn string) (map[string]any,
 	return l, r, nil
 }
 
-// wtobWB60Answer permits B's lists and each side's own tuple_kinds in the window's announcement
-// rows (wtobWB60Image).
 func wtobWB60Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -1031,8 +841,6 @@ func wtobWB60Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB60Observation permits the same in an R4 observation's announcement rows, each side's own
-// build being the first of its answers that names one.
 func wtobWB60Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	own := func(answers map[string]identifierObservedAnswer) string {
 		for _, name := range slices.Sorted(maps.Keys(answers)) {
@@ -1046,16 +854,8 @@ func wtobWB60Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-61: B' listener answers a stored registration with subagent_direct ----
-
-// wtobWB61Pattern is the listener's registration route (packages/envoy/cmd/listener/api.go:3334 at
-// B d00d0711).
 const wtobWB61Pattern = "/v1/interests/subscribe"
 
-// wtobWB61Answer takes subagent_direct out of B's 200 to a registration, where W's answer lacks it:
-// B' answers every registration it stores with it, true (subscribeHandler,
-// packages/envoy/cmd/listener/api.go:2926; listenerwire.SubscribeResponse,
-// packages/envoy/listenerwire/listenerwire.go:552-568 at B d00d0711).
 func wtobWB61Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPost, wtobWB61Pattern) || c.B.Status != http.StatusOK {
 		return nil
@@ -1085,14 +885,8 @@ func wtobWB61Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB61Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-62: B' project controller carries status_session ----
-
-// wtobWB62Patterns are the controller routes (api/route_api_v{1,2}_projects_{key}_controller+put.go
-// at B d00d0711).
 var wtobWB62Patterns = []string{"/api/v1/projects/{key}/controller", "/api/v2/projects/{key}/controller"}
 
-// wtobWB62Pair takes each member of pairs, [member, partner], out of B's object where W's lacks
-// it: null or its partner's value, or, strict, its partner's value alone.
 func wtobWB62Pair(where string, pairs [][2]string, strict bool) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -1119,12 +913,8 @@ func wtobWB62Pair(where string, pairs [][2]string, strict bool) func(left, right
 	}
 }
 
-// wtobWB62Rows are the members B's project_controllers rows add beside W's, each with its partner
-// (api/project_controller.go:249-265 at B d00d0711).
 var wtobWB62Rows = [][2]string{{"status_session", "session"}, {"published_status_session", "published_session"}}
 
-// wtobWB62Images adds WB-62's rules on B's project_controllers rows: an after image, a row the
-// window wrote, holds each member at its partner's value, and any other image null or that value.
 func wtobWB62Images(out *identifierWToBRules, rows []r4TableRow) {
 	for _, name := range []string{"before", "after"} {
 		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, name) != nil }) {
@@ -1137,13 +927,6 @@ func wtobWB62Images(out *identifierWToBRules, rows []r4TableRow) {
 	}
 }
 
-// wtobWB62Legacy judges at, a place of a project_controllers row W wrote before B's migration
-// 20261221234500 ran, by the row as W left it (w) and as the migrated build holds it (h), each by
-// place as JSON text: at must be one of WB-62's members, absent from W's row, holding its partner's
-// value in h's row, as the migration adds both members to the rows that stand when it runs and
-// copies session and published_session into them
-// (store/migrations/20261221234500_project_controller_status_binding.up.sql:6-12 at B ccd91893).
-// Any other place, or another value, fails naming the member alone.
 func wtobWB62Legacy(at string, w, h map[string]string) error {
 	row, member, cut := strings.Cut(at, "].")
 	i := slices.IndexFunc(wtobWB62Rows, func(pair [2]string) bool { return pair[0] == member })
@@ -1159,7 +942,6 @@ func wtobWB62Legacy(at string, w, h map[string]string) error {
 	return nil
 }
 
-// wtobWB62Names reports whether body names status_session, which takes it out of WB-62's state.
 func wtobWB62Names(body []byte) bool {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(body, &members) != nil {
@@ -1169,10 +951,6 @@ func wtobWB62Names(body []byte) bool {
 	return named
 }
 
-// wtobWB62Answer permits, where the request names no status_session, B's controller answer's
-// status_session at session's value or null, which B' takes from session (api/project_controller.go:23-28,
-// 177-186 at B d00d0711), the same in the answer B's key stored (wtobWB62Stored), and B's window's
-// project_controllers members (wtobWB62Images). A request that names it is wtobWB62Named's.
 func wtobWB62Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wtobWB62Names(c.Request.Body) {
 		return wtobWB62Named(c, out)
@@ -1191,9 +969,6 @@ func wtobWB62Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB62Stored is a rule at an answer a controller write's key stored, {raw, json}: record judges
-// its JSON and takes status_session out of B's, and the same member is cut from B's raw bytes, as
-// settleRequestKey stores the answer the handler wrote (api/request_keys.go:1171-1206 at B d00d0711).
 func wtobWB62Stored(record func(left, right any) (any, any, bool, error)) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, _ := left.(map[string]any)
@@ -1221,8 +996,6 @@ func wtobWB62Stored(record func(left, right any) (any, any, bool, error)) func(l
 	}
 }
 
-// wtobWB62Value takes each member of values out of B's object where W's lacks it, at exactly its
-// value there.
 func wtobWB62Value(where string, values map[string]any) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -1244,24 +1017,11 @@ func wtobWB62Value(where string, values map[string]any) func(left, right any) (a
 	}
 }
 
-// The refusals B' makes of a controller write that names status_session, which W reads as a write
-// of session alone (api/project_controller.go:178-183,192-197 at B d00d0711).
 const (
 	wtobWB62InvalidText = "status_session must be a non-empty session ID or null"
 	wtobWB62DaemonText  = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
 )
 
-// wtobWB62Named judges a controller write W answered 200 whose body names status_session, which W
-// has no member for and reads as a write of session alone (api/project_controller.go:98-143 at W),
-// and which B' validates and stores (api/project_controller.go:172-221 at B d00d0711): a value with
-// surrounding blanks, or blank, is B's 400 INVALID_PROJECT; a session or status_session that names a
-// controller, from a writer that is not the project's daemon, is B's 403 ROLE_HOLDER_FORBIDDEN
-// (wtobWB62Refusal); otherwise B stores the value, so its answer, the after image of the row its
-// write wrote and the answer its key stored hold status_session, and that after image
-// published_status_session too, at the body's value, where W's lack them. The harness sends a
-// daemon's write with the daemon's own broker headers and no credential of its kinds
-// (fieldRowBuildProjectController, credUnauthenticated); every other credential is a writer that is
-// not the project's daemon.
 func wtobWB62Named(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPut, wtobWB62Patterns...) || c.W.Status != http.StatusOK {
 		return nil
@@ -1304,10 +1064,6 @@ func wtobWB62Named(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB62Refusal permits B's exact refusal, status with code and text, of a controller write W
-// answered 200 with its record of a null session: the status, each answer's own Content-Length, the
-// rows of the project's controller W's write wrote (taken out of W's window, where B's refusal wrote
-// none), and the key's row, W's 200 against B's refusal kept, not committed, with no recovery point.
 func wtobWB62Refusal(c *identifierWToBCase, out *identifierWToBRules, project string, status int, code, text string) error {
 	if c.B.Status != status {
 		return fmt.Errorf("WB-62: B answered %d a controller write naming status_session, where B' refuses it %d %s", c.B.Status, status, code)
@@ -1350,8 +1106,6 @@ func wtobWB62Refusal(c *identifierWToBCase, out *identifierWToBRules, project st
 	return nil
 }
 
-// wtobWB62KeyRow is the key's row of a controller write B refused: W's 200 kept, B's refusal kept,
-// not committed, with no recovery point, its stored JSON and bytes the refusal.
 func wtobWB62KeyRow(at string, status int, want map[string]any) identifierWToBPathRule {
 	rule := wtobRule("WB-62")
 	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -1381,16 +1135,11 @@ func wtobWB62KeyRow(at string, status int, want map[string]any) identifierWToBPa
 	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
-// wtobWB62Observation permits B's project_controllers members in an R4 observation's own rows.
 func wtobWB62Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	wtobWB62Images(out, c.B.Tables["project_controllers"])
 	return nil
 }
 
-// ---- WB-63: B' records each document version's form ----
-
-// wtobWB63Answer takes out B's artifact_version_forms rows, each held to its version
-// (wtobFxArtifactVersionForms), where W's schema lacks the table.
 func wtobWB63Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobFxBOnlyAnswer(c, out, "WB-63")
 }
@@ -1399,17 +1148,10 @@ func wtobWB63Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxBOnlyObservation(c, out, "WB-63")
 }
 
-// ---- WB-64: B' declares its document replacement and repair counters at 0 ----
-
-// wtobWB64Series are the two counters B' declares at 0 from start (Counter.Declare;
-// api/unguarded_replacements.go:8,12,16-34 at B d00d0711), each with no label.
 var wtobWB64Series = []string{"envoy_dispatch_document_replacements_unguarded_total", "envoy_dispatch_document_repairs_total"}
 
 func wtobWB64Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB64Observation takes each of B's two declared counters out of a metrics scrape where W's
-// scrape has no sample of it and B's reads 0, the declaration's value. Where W counted too, the two
-// values compare; where W has none and B's is not 0, B counted, which fails naming WB-64.
 func wtobWB64Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	w, b := c.W.Logs[wtobFxMetricsStream], c.B.Logs[wtobFxMetricsStream]
 	if len(w) != 1 || len(b) != 1 {
@@ -1433,16 +1175,8 @@ func wtobWB64Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-65: B' records a person-scoped session's close of another session's ask as the person ----
-
-// wtobWB65Routes are the closes of an ask that askCloser decides the actor of (resolveAsk,
-// api/ask_transitions.go:309-314; putAskStateV2's resolved and retracted, api/v2_asks.go:765-772 at
-// B d00d0711).
 var wtobWB65Routes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/asks/{id}/resolve"}, {http.MethodPut, "/api/v2/asks/{id}/state"}}
 
-// wtobWB65Closes reports whether c is a close WB-65 names: a resolve, or a state write of resolved
-// or retracted, sent with a credential that holds the person scope, a personal token or the
-// broker's person token.
 func wtobWB65Closes(c *identifierWToBCase) bool {
 	if !wtobOnRoutes(c, wtobWB65Routes) || c.Request.Credential != credPersonalPerson && c.Request.Credential != credBrokerPerson {
 		return false
@@ -1456,12 +1190,6 @@ func wtobWB65Closes(c *identifierWToBCase) bool {
 	return json.Unmarshal(c.Request.Body, &body) == nil && (body.State == "resolved" || body.State == "retracted")
 }
 
-// wtobWB65Actor reports whether B's actor b stands for W's a as askCloser records the close of
-// another session's ask (api/ask_transitions.go:322-335 at B d00d0711): W's the session the
-// request acts as, B's the person, a user of the person's canonical login with that session in
-// its act, trimmed (personWithAgent, api/asks.go:557-563; actSessionFromBody, api/server.go:3110).
-// author, where the place shows it, is the ask's author, which must be another than that session.
-// Equal actors are not WB-65's.
 func wtobWB65Actor(a, b, author any) (bool, error) {
 	w, _ := a.(map[string]any)
 	r, _ := b.(map[string]any)
@@ -1482,9 +1210,6 @@ func wtobWB65Actor(a, b, author any) (bool, error) {
 	return true, nil
 }
 
-// wtobWB65At is the path rule that, at path in an object, puts W's actor in B's copy where B's
-// stands for it (wtobWB65Actor): applies, where given, picks the objects it judges, and author
-// reads the ask's author from one, where it holds it.
 func wtobWB65At(path []string, applies func(map[string]any) bool, author func(map[string]any) any) func(left, right any) (any, any, bool, error) {
 	get := func(m map[string]any) any {
 		var v any = m
@@ -1515,7 +1240,6 @@ func wtobWB65At(path []string, applies func(map[string]any) bool, author func(ma
 	}
 }
 
-// wtobWB65Set is m with v at path, each object on the way copied.
 func wtobWB65Set(m map[string]any, path []string, v any) map[string]any {
 	o := maps.Clone(m)
 	if len(path) == 1 {
@@ -1527,9 +1251,6 @@ func wtobWB65Set(m map[string]any, path []string, v any) map[string]any {
 	return o
 }
 
-// wtobWB65Stored is the path rule that puts W's resolution actor in B's stored answer of the close
-// under the request's fresh key, its decoded JSON and its bytes, where B's actor stands for W's
-// (wtobWB65At): the keyed layer stores the answer B sent, so it holds the same actor.
 func wtobWB65Stored(author func(map[string]any) any) func(left, right any) (any, any, bool, error) {
 	actor := wtobWB65At([]string{"resolution", "actor"}, nil, author)
 	return func(left, right any) (any, any, bool, error) {
@@ -1557,8 +1278,6 @@ func wtobWB65Stored(author func(map[string]any) any) func(left, right any) (any,
 	}
 }
 
-// wtobWB65StoredActor is rRaw, B's stored answer's bytes, with W's resolution.actor bytes from
-// lRaw in place of B's, every other byte as B stored it.
 func wtobWB65StoredActor(lRaw, rRaw []byte) ([]byte, error) {
 	lResolution, err := wtobFxMemberBytes(lRaw, "resolution")
 	if err != nil {
@@ -1578,17 +1297,6 @@ func wtobWB65StoredActor(lRaw, rRaw []byte) ([]byte, error) {
 	return wtobFxSetMemberBytes(rRaw, "resolution", rResolution)
 }
 
-// wtobWB65Refusal permits, on a close by a broker-issued token whose session parameter, trimmed,
-// names another session than the one the token proved, B's refusal beside W's close, and reports
-// whether the case is such a close B refused. askCloser reaches the person through
-// personWithAgent, which first calls actingPerson (api/asks.go:577 at B d00d0711), and that refuses
-// a credential acting for a session of its own whose session parameter names another, 403
-// ACTOR_SESSION_MISMATCH (api/server.go:3062-3066), before any write; W closes the ask as the
-// token's proven session (requireActor, api/ask_transitions.go:414 at W 6cece6d2). W's answer must
-// be its close, with one ask.resolved acted by that session, whose rows, publishes and stream
-// messages are taken out of W's side; B's side holds only its request's own key row with the 403
-// it sent, beside the proof and introspection every broker request spends (WB-9c) and the session
-// tie WB-57 judges. Anything else is an error naming it.
 func wtobWB65Refusal(c *identifierWToBCase, out *identifierWToBRules) (bool, error) {
 	named, _ := wtobFxQuery(c.Request, "session")
 	named = strings.TrimSpace(named)
@@ -1666,14 +1374,6 @@ func wtobWB65Refusal(c *identifierWToBCase, out *identifierWToBRules) (bool, err
 	return true, nil
 }
 
-// wtobWB65Answer permits, on a close WB-65 names, B's record of the person where W records the
-// session, at each place the close writes its actor: the answer's resolution and its copy stored
-// under a fresh key (wtobWB65Stored), the ask row's resolution (docs.AskResolution,
-// docs/ask_row.go:133-154 at B d00d0711), the ask node's tuples' who (asks.Resolved's Who,
-// :134-135), and the ask.resolved event with what its actor's kind decides (wtobWB65Event); or,
-// where B refuses a broker token's close whose session parameter names another session, that
-// refusal (wtobWB65Refusal). Any other actor, an own ask's close, or a credential without the
-// person scope stays a difference.
 func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB65Closes(c) {
 		return nil
@@ -1704,23 +1404,10 @@ func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobWB65Event(w, b, out)
 }
 
-// wtobWB65Resolved is each ask.resolved row d's window added.
 func wtobWB65Resolved(d *identifierRequestEffectDelta) []r4TableRow {
 	return slices.DeleteFunc(wtobFxAdded(d, "events"), func(row r4TableRow) bool { return wtobFxImage(row, "after")["type"] != "ask.resolved" })
 }
 
-// wtobWB65Event holds the close's ask.resolved, one on each side, where B's actor stands for W's
-// (wtobWB65Actor), to what the actor's kind decides at B d00d0711: B's event notifies and W's does
-// not (events/broker.go:671); each subject B's event reaches beyond W's but its project-keyed one,
-// which WB-10a takes out (wtobWB10aAnswer), is a routed copy of a notifying event
-// (outbox/publisher.go:1531-1544), a copy of B's owner publish taken out of B's side with its
-// stream message; W's envelope carries the session as source_session and B's none (:2203-2204);
-// and where W's window adds the issue's issue_sessions row of the session, whose trigger takes a
-// session actor's event alone (store/migrations/20261204124951_events_issue_sessions.up.sql:75-84,
-// 130-131), it is exactly that row, at W's event's created_at, taken out of W's side, and B's
-// window adds none. The event's and its envelope's actor, notify and payload.resolution.actor then
-// compare as W's, and its published_destinations as W's once the routed copies' subjects and,
-// through WB-10a, the project-keyed one are out.
 func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
 	wRows, bRows := wtobWB65Resolved(w), wtobWB65Resolved(b)
 	if len(wRows) != 1 || len(bRows) != 1 {
@@ -1835,8 +1522,6 @@ func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules)
 	return nil
 }
 
-// wtobWB65AsW is B's ask.resolved text with W's actor, notify and payload.resolution.actor, every
-// other byte as B wrote it.
 func wtobWB65AsW(lText, rText []byte) ([]byte, error) {
 	text := rText
 	for _, member := range []string{"actor", "notify"} {
@@ -1876,26 +1561,12 @@ func wtobWB65AsW(lText, rText []byte) ([]byte, error) {
 
 func wtobWB65Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-66: B's access line names the caller of a request for an ask its handler refuses ----
-
-// wtobWB66Prefixes are the routes whose path {id} is an ask's, each with the routes below it: B's
-// seen-target layer holds them (seenTargetOf, api/seen_target.go:99-107 at B d00d0711) and runs
-// optionalActor, which notes the caller on the access line, before any other layer (withinSeenTarget,
-// :21-52, the call at :28; its place outside every other layer, api/server.go:1684).
 var wtobWB66Prefixes = []string{"/api/v1/asks/{id}", "/api/v2/asks/{id}"}
 
-// wtobWB66Callers is, by credential, the caller_kind and caller an access line names for a request
-// that credential sent once its caller is noted (accesslog.Note): the person cookie's user and its
-// login.
 var wtobWB66Callers = map[identifierCredentialKind][2]string{credPersonCookie: {"user", wtobFxPersonLogin}}
 
 func wtobWB66Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB66Observation permits, on the access line of a request to a route whose path id is an ask,
-// which both builds refuse with the same 4xx, W's anonymous caller where B names the caller the
-// request's own credential names: W notes no caller before its handler refuses the id
-// (changeAskFollower, api/ask_followers.go:103-121 at W), and B's seen-target layer notes it first.
-// Any other caller on either side, another status or a status pair that differs fails by name.
 func wtobWB66Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
 		name, isAccess := strings.CutPrefix(stream, "access|")
@@ -1930,14 +1601,6 @@ func wtobWB66Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-69: B' names each request's start on its access line where test hooks are on ----
-
-// wtobWB69Observation takes out the request_started_at B's access line carries where Dispatch's
-// test hooks are on (identifierAccessRequestStartedAt; RecordRequestStart and
-// fieldRequestStartedAt, accesslog/accesslog.go:503,1300,1436-1438 at B d00d0711; e97e81d06b,
-// #11900) from each access line of every log stream whose W line, at the same place, lacks it, as
-// WB-25 takes out github_calls. B's value must be an RFC 3339 time inside B's window of its line.
-// W writes no such attribute, so an access line of W's that carries it fails by name.
 func wtobWB69Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
 		w, b := c.W.Logs[stream], c.B.Logs[stream]
@@ -1974,18 +1637,8 @@ func wtobWB69Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 func wtobWB69Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-70: B's handoffs carry step_session ----
-
-// wtobWB70Routes are the handoff writes, the routes of recordHandoffInput (api/handoffs.go:90 at B
-// ccd91893).
 var wtobWB70Routes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/issues/{key}/handoffs/{phase}"}, {http.MethodPost, "/api/v2/issues/{key}/handoffs"}}
 
-// wtobWB70Answer permits, on a handoff write whose body names no step_session, B's
-// handoffs.step_session where W's image lacks it (W's insert has no such column,
-// api/handoffs.go:136 at W 6cece6d2). Migration 20261217042125_handoffs_step_session.up.sql adds it
-// nullable with no default (:28 at B d00d0711), and recordHandoff inserts what handoffStepSession
-// answers, nil where the body names none (api/handoffs.go:98-101,130-133), so the member must be
-// null (wtobWB70Row).
 func wtobWB70Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	var body map[string]any
 	if !wtobOnRoutes(c, wtobWB70Routes) || json.Unmarshal(c.Request.Body, &body) != nil {
@@ -2002,8 +1655,6 @@ func wtobWB70Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB70Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB70Row takes step_session out of each image of B's handoffs row whose paired W image lacks
-// it, where B's value is null; a value, or the member on W, is an error.
 func wtobWB70Row(left, right any) (any, any, bool, error) {
 	l, lok := left.(map[string]any)
 	r, rok := right.(map[string]any)
@@ -2029,24 +1680,10 @@ func wtobWB70Row(left, right any) (any, any, bool, error) {
 	return left, o, false, nil
 }
 
-// ---- WB-79: B' names the session an unkeyed shared-token claim release named ----
-
-// wtobWB79Pattern is the release WB-79 states: the /api/v1 route, which keeps a DELETE unkeyed
-// (keyedMethod, api/request_keys.go:349 at W 6cece6d2).
 const wtobWB79Pattern = "/api/v1/issues/{key}/claim"
 
 func wtobWB79Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB79Observation permits, on the one access line of an unkeyed release the shared agent token
-// sent (DELETE /api/v1/issues/{key}/claim), W's shared-token caller with no caller id and no
-// credential where B's line names the session the request's body named, with credential
-// shared-token. Both builds note that session (bearerSessionActor, api/server.go:1868 at W, :2560 at
-// B d00d0711). W's release then reads the person scope through a second resolution
-// (callerHoldsScope, api/issue_claim.go:866 and api/server.go:2478-2484 at W), whose note of the
-// shared token (:1632) replaces the session's; B's sight gate carries the caller it resolved
-// (holdToSight, api/server.go:1527 and api/sight.go:446-449,504-506 at B; af0b5cf35a, #9626), so
-// no later resolution notes anything. Another caller on either side, a keyed release, another
-// credential and two bodies fail by name; another route is not the entry's.
 func wtobWB79Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
 		name, isAccess := strings.CutPrefix(stream, "access/")

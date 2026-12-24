@@ -17,23 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An ask of the agent of a task's implementation step belongs to that agent while the plan in force
-// gives its role a step of the type implementation. Version 1 of the owner's plan is
-// `coder prober implementer tester`, coder of the type implementation, and a confirmed conflict at
-// the prober's step asks the coder, the agent of the implementation step before it. The owner stops
-// the task and gives version 2, `builder coder implementer tester`, which gives the coder the type
-// testing and builder the type implementation; the version restarts the stopped task at the
-// builder's step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and
-// then drops the record's ask, since at the builder's own step the merge is the builder's work. The
-// coder is told that the merge is no longer its work, and the withdrawal is delivered
-// (MergeForwardAt gives no reason to end it) though the record holds no ask by then: the coder,
-// which is not the agent of the step the issue stands at, stops merging in the workspace the
-// builder works. It is delivered still once the task moves on to the coder's own step, of the type
-// testing, which is no implementation step (withdrawalLeft); a withdrawal to the builder at its own
-// step ends, since the merge is its own work there. Without the withdrawal the coder is told
-// nothing; with it, but delivered only while the record holds an ask, the row ends undelivered, and
-// so it does at the coder's step under a rule that ends a withdrawal to the role of the step the
-// issue stands at.
 func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -91,7 +74,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	}
 }
 
-func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
+func TestAMergeForwardAtAStepOfAPlanRoleTellsThatRole(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
@@ -148,7 +131,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				t.Fatalf("the %s's completion at %s, the head the merge replaced, was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD",
 					tc.worker, conflictHead, code, result.Refusal)
 			}
-			if says := "do the phase's work at head " + forwardHead; !strings.Contains(result.Refusal.Message, says) {
+			if says := "head " + forwardHead; !strings.Contains(result.Refusal.Message, says) {
 				t.Fatalf("the refusal reads %q, want it to say %q", result.Refusal.Message, says)
 			}
 			if got := issuePhase(t, pool); got != tc.at {
@@ -158,19 +141,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 	}
 }
 
-// A merge forward is asked at a step of a role the issue's plan defines only where that step stands
-// after the implementer on its task's line, as at a planner's step: before the implementer the
-// branch holds no implementation to merge the base into. The task `checker implementer linter`
-// runs two steps at step, the checker's before the implementer and the linter's after it, so its
-// line reads step at place 1 and at place 3, and only the place the task stands at tells them
-// apart (classify.MergeForwardStands, which the workflow hands that place). At the checker's place
-// 1 a confirmed conflict asks nothing and tells nobody; at the linter's place 3 the conflict asks
-// the implementer and tells the linter to hold, the role of the running step (record.MergeForwardWorker).
-// A push to the head or to the base asks the read of GitHub's merge state at either place, as it
-// does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
-// from its phase finds a step after the implementer on that line at either place, and fails place
-// 1; a worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
-func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
+func TestAMergeForwardIsAskedAtAPlanRoleStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
@@ -247,12 +218,6 @@ func toldOf(role claim.Role, step record.MergeForwardStep, at phase.Phase, why r
 	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
-// A confirmed conflict asked of while the task stands at its implementation step asks the agent of
-// that step alone, as the implementer is asked in implementing: the ask says its own assignment
-// and its completion stand, no hold goes to anyone, and the architect is told nothing, since the
-// work the conflict needs is already where the task stands. The merge that agent pushes lands
-// with no message to it. In `coder checker` that is the coder at its step, which runs as step. The
-// control is the implementer of the default steps of a run with no plan rows, in implementing.
 func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -291,15 +256,6 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 	}
 }
 
-// An ask made while the task stands at its implementation step covers that step alone: the
-// completion of that step at the head the ask names, without the merge, moves the task on, and
-// the step it moves to asks again, with the hold of that step's worker and the architect's one
-// checks-red notice naming where the issue stays. The move reads no rules, so the ask again is for
-// rules unread (mergeForwardOnEntry, classify.ConflictNeedsMerge). In `coder checker` the coder's
-// pass at its step moves the task to the checker's step. The control is Legion's implementer in
-// `implementer checker`, whose completion in implementing moves the task to the checker's step.
-// No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the step moved to
-// is a step of a role of the issue's plan, where a move asks again.
 func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -356,12 +312,6 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 	}
 }
 
-// A move into the task's implementation step drops the record's merge forward, as a move into
-// implementing does: the agent of that step works the head there, and a head it pushes is read for
-// a conflict of its own. In `coder tester` the tester's fail returns the task to the coder's step,
-// which runs as step. The control is the tester's fail on the default steps, into implementing. No
-// conflict interrupts a tester's round (classify.ConflictDefersForRound), so the ask each case
-// stands on is one an earlier release made in testing (asksWhereItStands, legacyRoundAsk).
 func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

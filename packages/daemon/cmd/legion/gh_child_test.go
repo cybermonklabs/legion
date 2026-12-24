@@ -24,13 +24,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// In the environment `agent-secrets NAME -- git push` gives a command whose NAME the secrets
-// broker's airlock holds back, both HTTPS_PROXY and https_proxy name the airlock's proxy, whose
-// URL's user is cipheraddr.AirlockProxyUser, and SSL_CERT_FILE names the airlock's authority. The
-// gh `legion gh` runs with its directory's token keeps neither proxy variable and no ALL_PROXY or
-// all_proxy, so it connects to GitHub directly; gh under the caller's own GH_TOKEN or GITHUB_TOKEN
-// keeps the airlock's proxy, which alone swaps that placeholder, and the caller's ALL_PROXY. Each
-// keeps the caller's NO_PROXY and no_proxy as they are, and none is given the trust store.
 func TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone(t *testing.T) {
 	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
@@ -73,19 +66,6 @@ func TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone(t *testing.T) {
 
 const airlockPlaceholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret"
 
-// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
-// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
-// https_proxy that name the airlock, gh run with such a directory keeps both, the caller's
-// ALL_PROXY and all_proxy, and SSL_CERT_FILE and GIT_SSL_CAINFO, the airlock's bundle, by which gh
-// and the git it starts verify the airlock; no other trust store reaches it. The directory read is
-// the one gh is handed (GH_CONFIG_DIR of ghChildEnviron's set, as runGh hands it), never the
-// caller's GH_CONFIG_DIR. Every other token (leakguard.TokenChildKeeps): a directory's token that
-// is no placeholder keeps neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE, nor
-// GIT_SSL_CAINFO, as the directory's row of TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone
-// does, and so does such a directory beside a caller's GH_CONFIG_DIR that holds a placeholder; a
-// placeholder under a proxy that is not the airlock keeps the caller's proxies and no trust store;
-// and the caller's own GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY
-// and no trust store. Each keeps NO_PROXY and no_proxy as they are.
 func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testing.T) {
 	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
@@ -149,24 +129,6 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 	}
 }
 
-// Under `agent-secrets NAME=GH_TOKEN -- git push`, HTTPS_PROXY and https_proxy name the secrets
-// broker's airlock, a proxy that reads TLS with a CA of its own (here the capture proxy), every
-// trust-bundle variable names that CA's bundle, and the caller's GH_TOKEN is the airlock's
-// placeholder. The guard's own visibility read of a repository, which the guards of `legion
-// leak-check pre-push` and `legion gh` run through ghGuardRead (ghVisibilityReadChild), then takes
-// no caller's token (leakguard.VisibilityTokenOf): gh is handed neither GH_TOKEN nor GITHUB_TOKEN,
-// its directory is the one ghroute.DirFor picks for the repository, and it keeps neither the
-// airlock's proxy, nor ALL_PROXY or all_proxy, nor a trust store, so the relay that carries its
-// requests connects to GitHub directly and does not trust the airlock's CA. HTTP_PROXY and
-// http_proxy, which name no airlock, are kept. The call's record names the repository, that
-// directory's owner and the app GIT_AUTHOR_NAME names, as a read under no caller's token does. So
-// it is for a placeholder in GITHUB_TOKEN alone, and for one in GH_TOKEN beside a token in
-// GITHUB_TOKEN, since gh sends GH_TOKEN first. A caller's token that is no placeholder, in
-// GH_TOKEN alone or beside a placeholder in GITHUB_TOKEN, keeps the caller's path: gh is handed
-// the caller's variables and GH_CONFIG_DIR, and keeps the airlock's proxy and ALL_PROXY and no
-// trust store, and the record names no repository, no owner and no app. The shared check's
-// fork-parent lookup (answerParentLookup) runs its gh under the caller's placeholder in GH_TOKEN,
-// with GH_CONFIG_DIR and the airlock's proxy.
 func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfACallersPlaceholder(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)

@@ -195,9 +195,6 @@ func newsLine(t *testing.T, text, opening string) string {
 	return ""
 }
 
-// A holder owed the opening reads the gate sentence first: the opened sentence
-// (gateOpenedMessage) of the approval that opened the gate, the spec's version 5, which Dispatch
-// recorded last. A holder that was told the opening already reads no gate sentence.
 func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(rootHolderNews())
@@ -212,10 +209,6 @@ func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) 
 	}
 }
 
-// News composed while the gate stood open and sent after a later version closed it says closed,
-// naming the version with its reviewer, and never the opening that no longer stands: the gate
-// sentence is said of the gate at send. A holder of merging is a merger at work, which the gate
-// does not stop: its gate sentence names the same closed gate and tells it to wait for nothing.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(closedHolderNews())
@@ -237,11 +230,6 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	}
 }
 
-// Each step names its own pair as the version the holder's phase last took, and its own change
-// list: the spec's sections, among them the run of text outside every section named by the section
-// it follows, and its requirements; the Verification document's checks, which are the root's to
-// prove, and none of its other blocks. Each item ends with the command that prints its new version,
-// and the news ends with the rule the holder's prompt carries.
 func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(rootHolderNews())
@@ -282,8 +270,6 @@ func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 	}
 }
 
-// A pair Dispatch could not read names the versions, says the change list could not be read and
-// why, and still names the command that prints the new version.
 func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(unreadHolderNews())
@@ -301,12 +287,6 @@ func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T)
 	}
 }
 
-// An item whose review history could not be read is not a first approval: the history could not
-// say which version the issue took, so the item names no pair. The holder is told the new version
-// since a version the daemon could not read, with the reason the history could not be read, and
-// never that no version was approved before. The architect's summary names the member the same
-// way, and lists the item as an entry of its own beside the first approval of the same version,
-// which another member read from the history, so the one is never folded into the other.
 func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(unreadBaselineHolderNews())
@@ -348,9 +328,6 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 	}
 }
 
-// The architect holding a child in accepting answers its news as its prompt says it answers
-// accepting: by its sign-off, or by a move back. The phases the move back names are
-// MoveBackTargets's (TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance).
 func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(acceptingHolderNews())
@@ -366,9 +343,6 @@ func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T
 	}
 }
 
-// A stale plan is the planner's own work wherever its task places its step, so a planner's news
-// ends with the planner's own answer: a stale plan is revised in place and its plan review run
-// again, and a current one gets a comment. No move back is named.
 func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(plannerHolderNews())
@@ -388,10 +362,6 @@ func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 	}
 }
 
-// A holder's news (record.AudienceHolder) is of one issue of the tree, for the session that holds
-// that issue's phase: the line over its list of changed documents names the tree, the issue and
-// the phase, here a child's, whose key is not the tree's. The words around them are the daemon's,
-// for the holder; this holds the values.
 func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -417,7 +387,6 @@ func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
 	}
 }
 
-// The news to a holder other than the planner does not name the plan document.
 func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 	t.Parallel()
 	for _, held := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting} {
@@ -430,9 +399,6 @@ func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 	}
 }
 
-// A version whose only difference is ask blocks, owed only for its opening, tells the holder
-// the gate opened and that nothing its issue holds changed since the version its phase took: no
-// change list, no command and no rule, since nothing asks for an answer.
 func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(decisionOnlyHolderNews())
@@ -450,11 +416,6 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 	}
 }
 
-// A version that holds the same text as the one before it, owed only for its opening, tells the
-// holder the gate opened, that nothing its issue holds changed since the version its phase took,
-// and why: the new version holds the same text. It names no change list, empty or not, no ask
-// blocks, which did not change either, and no command and no rule, since nothing asks for an
-// answer.
 func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(unchangedHolderNews())
@@ -474,11 +435,6 @@ func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 	}
 }
 
-// An unchanged pair is named as changing nothing, and why, with no change list under it, in each
-// form: in the holder's list beside a pair that changed, and in the root architect's summary,
-// which names the unchanged pair once and a member owed nothing else as told nothing, in words
-// true of a version that holds the same text. The control is the changed pair, whose change list
-// each form still names.
 func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 	t.Parallel()
 	unchangedChecks := NewsChange{Step: record.DesignStepCriteria, Changes: record.DesignChanges{
@@ -519,12 +475,6 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 	}
 }
 
-// Each run of the text outside every `##` section is named where Dispatch says it stands: the run
-// above the first section as the text before the first section, and any other run as the text
-// after the `##` section directly before it, a repeated heading by its place among the sections of
-// that heading and a heading with no words by its place among such headings. A `##` section whose
-// heading has no words is a section, never the text outside every section. Each unit keeps
-// Dispatch's word for how it changed.
 func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Reviewing,
@@ -552,10 +502,6 @@ func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) 
 	}
 }
 
-// The root architect's one summary names every member of the tree with its phase and what it is
-// told: owed and sent now, owed and carried by its next start, or told nothing and why. Each pair
-// of versions it names comes once with its change list, the architect's own marked as what it
-// last took.
 func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(treeSummaryNews())
@@ -592,12 +538,6 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 	}
 }
 
-// The root architect's summary (record.AudienceArchitect), where no opening is owed, is two lists,
-// each under a header line naming the tree: the pairs of versions it tells of, each pair once in
-// the order distinctPairs gives (the architect's own spec and Verification document pairs, then
-// the spec pair only its members took), and then every member of the tree, in the order the send
-// hands them. The words of each line are the daemon's, for the architect; this holds what each
-// line is about.
 func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
 	t.Parallel()
 	news := treeSummaryNews()
@@ -639,11 +579,6 @@ func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
 	}
 }
 
-// A member whose pull request has merged takes no new work, so the summary hands the architect
-// the duty that follows: the work goes to an issue of the tree whose pull request is still open,
-// or to a person. A change to the checks alone still reaches the architect of a merged root, which
-// owes no member anything, and names why each other member is told nothing. Its opening names the
-// approval that opened the gate, the Verification document's, which Dispatch recorded last.
 func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(mergedRootSummaryNews())
@@ -669,8 +604,6 @@ func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
 	}
 }
 
-// A member in accepting that the root architect owns is named as the architect's own to answer:
-// what it is owed, then its sign-off or a move back.
 func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(treeSummaryNews())
@@ -683,9 +616,6 @@ func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T)
 	}
 }
 
-// A summary sent after a later version closed the gate again tells the architect that a member
-// its news was owed to is told nothing yet, and why: no task carries that news and no start will
-// while the gate is closed, so no line says a task or a start carries it.
 func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(closedSummaryNews())
@@ -701,10 +631,6 @@ func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *tes
 	}
 }
 
-// A member whose holder holds a task it has not taken yet, or whose accepting issue a sub-architect
-// owns while it holds one, gets no news-only start until a turn takes that task. The summary says
-// the news waits for that task, naming the role that holds it. It never says that a task tells the
-// member now, that its next start carries the news, or that the root architect answers it.
 func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(waitingSummaryNews())

@@ -41,17 +41,6 @@ func issuesOf(t *testing.T, state []byte) map[string]json.RawMessage {
 	return body.Issues
 }
 
-// The record route answers the very value the whole-project body holds for that issue, field for
-// field, for every issue of the fixture: the two bodies are the same `api.Issue` of the same
-// snapshot, so their bytes are equal, and this compares the marshalled JSON of the two rather
-// than a list of fields someone has to keep. That is what the route is built from the project's
-// own state for: `waitingLine` and `slot` come from the project's admission, `check` from its
-// open production checks, `gatedSteps` from the deployment's steps and the three memory fields
-// from the tree's draw, so a cheaper query of one issue's row would answer a record missing six
-// things, and this case is what stops a later change from writing one.
-//
-// Both answers are read at this daemon's own contract here. The case below reads them at every
-// contract this daemon serves, which is where the shaping of the two could part company.
 func TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
@@ -68,16 +57,6 @@ func TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody(t *testing.T) {
 	}
 }
 
-// The record a caller is served is the issue the state carries for that caller, at every
-// contract this daemon shapes an answer for: one function shapes the per-issue half of both
-// (shapeIssue), so a caller below this contract reads one issue the same whichever route
-// answered it. Served unshaped, the record would carry `issues.<key>.pullRequest.fixAttempts`
-// for no caller and `check.role` for every one, where the state carries the first below 59 and
-// the second from 54 up.
-//
-// The caller states its contract in the header, which places it whatever address it asks from
-// (pluginContractHeader), and both answers of one contract come from one handler, so the two
-// read one state of one moment.
 func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 	t.Parallel()
 	for _, contract := range SupportedContracts() {
@@ -97,11 +76,6 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 	}
 }
 
-// An issue the daemon holds no record for is a 404 carrying RECORD_NOT_FOUND, a code no other
-// refusal of this daemon uses, and the words the plugin's own `read_record` answers for an
-// unknown issue today (`recordFrom` in `packages/pi-shared/src/legion-phase-ops.ts`: "The daemon
-// has no record for <issue>"). A role that asks for the wrong key reads the sentence it has
-// always read, whichever side found the record missing.
 func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 	t.Parallel()
 	const unknown = "LEGION-999"
@@ -127,10 +101,6 @@ func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 	}
 }
 
-// The route is reached with the operator's bearer (asked) from an address no pod of the project
-// claims — the operator's own command, a pane under the tmux runtime, anything else that reaches
-// the API port with a credential of this daemon — and is answered the body this contract writes,
-// as the state route answers such a caller.
 func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
@@ -149,8 +119,6 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	}
 }
 
-// The health body names the daemon's own project, so a caller that reached a daemon reads which
-// project it reached without asking for the whole state for one word.
 func TestHealthNamesTheDaemonsProject(t *testing.T) {
 	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{

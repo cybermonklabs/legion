@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The refusals of the step, plan and attestation writes that print a value the request names
-// (internal/dispatch/workflowstore write.go, plans.go and attestations.go, and the path of the
-// attestation route in api/attestations.go): the head shows a value that holds a lone carriage
-// return as the words that name such a value, and every other value and every other byte as B
-// prints them, on a fresh refusal and on a repeat of a refusal W or B stored under a key.
-
 func init() {
 	registerR4Case(r4Case{
 		Name:  "refusal/write-ids",
@@ -34,9 +28,6 @@ func init() {
 	})
 }
 
-// r4StepInputSite is one refusal: its route, the status and code B and the head answer it with,
-// whether W refuses the value the same way, and the request that sends value v in its slot on
-// issue, with id the record id its path names where the slot is not the id.
 type r4StepInputSite struct {
 	name, pattern string
 	status        int
@@ -47,7 +38,6 @@ type r4StepInputSite struct {
 	body          func(v string) map[string]any
 }
 
-// r4StepInputDaemon is the actor the Legion daemon of the stacks' project writes as.
 var r4StepInputDaemon = map[string]any{"kind": "session", "id": "legion-daemon:" + idRefProjectKey}
 
 func r4StepInputSites() []r4StepInputSite {
@@ -78,8 +68,6 @@ func r4StepInputSites() []r4StepInputSite {
 	steps := func(suffix string) func(issue, id, v string) string {
 		return func(issue, id, _ string) string { return "/api/v2/issues/" + issue + "/steps/" + id + suffix }
 	}
-	// attestAt is the attestation path with v at its segment at (generation, task, attester, place),
-	// or none where at is -1.
 	attestAt := func(at int) func(issue, id, v string) string {
 		return func(issue, _, v string) string {
 			segments := []string{"1", "a", "c", "1"}
@@ -143,8 +131,6 @@ func r4StepInputSites() []r4StepInputSite {
 			credential: credSharedAgent, path: steps("/experiment"), body: func(v string) map[string]any {
 				return identity(map[string]any{"experiment": "trial", "variant": v})
 			}},
-		// The issue's assignee, the person the stacks' project assigns its issues to, records an
-		// acceptance alone.
 		{name: "acceptance-role", pattern: stepRoute, status: http.StatusForbidden, code: "STEP_WRITER",
 			credential: credPersonalPerson, path: steps(""), body: func(v string) map[string]any {
 				return map[string]any{
@@ -182,10 +168,6 @@ type r4StepInputForm struct {
 	loneCR      bool
 }
 
-// r4StepInputForms are the values a site's slot takes, each its own synthetic identifier, named
-// from prefix. A value with no lone carriage return is outside every slot's form too, so each
-// build refuses it: a space beside a literal backslash-r and in an ordinary value keeps each
-// outside an agent's text, which takes either alone.
 func r4StepInputForms(prefix string) []r4StepInputForm {
 	return []r4StepInputForm{
 		{"lone-cr", prefix + "AA\r" + prefix + "BB", true},
@@ -199,9 +181,6 @@ func r4StepInputForms(prefix string) []r4StepInputForm {
 
 var r4StepInputQuoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// r4StepInputShown is B's refusal text bVal as the head writes it: each value it prints with %q
-// that holds a lone carriage return written as the words that name such a value, quoted, and every
-// other byte as B wrote it. A text that prints no such value has no head form of its own.
 func r4StepInputShown(bVal string) (string, error) {
 	changed := false
 	shown := r4StepInputQuoted.ReplaceAllStringFunc(bVal, func(quoted string) string {
@@ -218,9 +197,6 @@ func r4StepInputShown(bVal string) (string, error) {
 	return shown, nil
 }
 
-// r4StepInputHeadConfig is how the head's answer compares with left's under binder: where value
-// holds a lone carriage return, its error, and each copy of that error its key stored, is left's
-// with that value written as the words (r4StepInputShown).
 func r4StepInputHeadConfig(binder *identifierIDBinder, left, head r4Observation, value string) r4ComparisonConfig {
 	cfg := r4ComparisonConfig{IDBinder: binder}
 	if !r4NativeHoldsLoneCR(value) {
@@ -233,9 +209,6 @@ func r4StepInputHeadConfig(binder *identifierIDBinder, left, head r4Observation,
 	return cfg
 }
 
-// r4StepInputExchange is one side's send of a site's request: the request, its answer, the
-// observation a step compares (its answer "ans", with its window), its request log and the lines
-// its process wrote while it ran.
 type r4StepInputExchange struct {
 	req   identifierBuiltRequest
 	ans   httpAnswer
@@ -244,8 +217,6 @@ type r4StepInputExchange struct {
 	logs  map[string]r4OutputsRequestLog
 }
 
-// logObs is the exchange's request log as an observation of its own. The case compares it from B
-// to the head alone: W's process lines are compared with B's by the census's W-to-B comparator.
 func (e r4StepInputExchange) logObs() r4Observation {
 	obs := r4Observation{Role: e.obs.Role}
 	r4OutputsObserveRequestLogs(&obs, e.logs)
@@ -273,7 +244,6 @@ func r4StepInputRequest(t *testing.T, h *identifierRefusalsHarness, role string,
 	}
 }
 
-// r4StepInputCheckRefusal fails unless ans is site's refusal.
 func r4StepInputCheckRefusal(t *testing.T, label string, site r4StepInputSite, ans httpAnswer) bool {
 	t.Helper()
 	if code, _ := r4NativeJSONErrorField(t, ans.body); ans.status != site.status || code != site.code {
@@ -291,14 +261,11 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 		return uuid.NewSHA1(uuid.NameSpaceURL, []byte("r4/refusal/write-ids/"+site.name+"/"+form.name)).String()
 	}
 	prefixOf := func(index int) string { return fmt.Sprintf("SIP%02d", index) }
-	// The head is compared with B and B with W, or in production mode, which runs no B, with W.
 	compareWithHead := func(t *testing.T, caseID string, w *r4Observation, l, hd r4Observation, wb, bh r4ComparisonConfig) {
 		t.Helper()
 		wObs, bObs := r4NotRemovableBeside(base, w, l)
 		r4NativeAssertHead(t, raw, caseID, wObs, bObs, hd, wb, bh)
 	}
-	// compareLogs compares the head's request log with B's. In production mode, which runs no B,
-	// the head's log is held to its own request instead.
 	compareLogs := func(t *testing.T, caseID string, left, head r4StepInputExchange, binder *identifierIDBinder) {
 		t.Helper()
 		if !base {
@@ -346,9 +313,6 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 		return binder
 	}
 
-	// Each side's fresh refusals run on a probe stack of its own, which starts from an empty
-	// database, so every side's issue takes the same key, and every side sends one request, its
-	// record id and its key for each site and form.
 	t.Run("fresh", func(t *testing.T) {
 		hSide, hEph := newSide(t, "H", h.Inputs.Head)
 		defer hEph.stop(t)
@@ -375,7 +339,6 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 					if !r4StepInputCheckRefusal(t, "H "+site.name+"/"+form.name, site, hd.ans) {
 						return
 					}
-					// The left side is B, or in production mode W where W refuses the value.
 					var left *r4StepInputExchange
 					var leftSide *side
 					switch {
@@ -420,9 +383,6 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 		}
 	})
 
-	// A refusal a build before the head stored under a key: W or B stores each lone-CR form and two
-	// controls on a database of its own, repeats each key itself, B repeats the keys W stored, and
-	// then the head, on the same database, repeats each under either Prefer.
 	type stored struct {
 		label   string
 		site    r4StepInputSite
@@ -497,7 +457,6 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 				name := sk.label + "/replay-" + pref.label
 				caseID := "r4/refusal/write-ids/stored-replay/" + name
 				hRep := sk.replays["H/"+pref.label]
-				// A repeat of a stored refusal stores nothing.
 				r4RequireOwnWrites(t, "H replay "+name, hUp.Stack, hRep.req, hRep.ans, hRep.obs.Answers["ans"].RequestEffects, false)
 				code, hErr := r4NativeJSONErrorField(t, hRep.ans.body)
 				_, storedErr := r4NativeJSONErrorField(t, sk.body)

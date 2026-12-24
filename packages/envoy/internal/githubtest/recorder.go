@@ -42,7 +42,6 @@ type exchangeRecorder struct {
 
 var exchangeRecorders sync.Map
 
-// testRecorder joins every stand-in of one test into the file the tree comparison reads.
 func testRecorder(t testing.TB) *exchangeRecorder {
 	dir := os.Getenv("IDENTIFIER_TREE_DUMP_DIR")
 	if dir == "" {

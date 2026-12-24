@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/private_upstream_test.go
-//
-// The rows of the private destination (Options.PrivateUpstream, BROKER_PROXY_PRIVATE_UPSTREAM):
-// the one bound host whose allowed requests go to an address inside the broker's own cluster, in
-// place of the host's public address. The rig is rig_test.go's with no DialAllow: the destination's
-// name resolves to an address the proxy refuses to every other request, and the rig sends a dial of
-// that address to a stand-in of Dispatch on loopback, a plain-HTTP server that checks each write's
-// token and proof with the verifier Dispatch itself runs (ciphertoken.Verifier), for Dispatch's
-// public origin.
 package proxy
 
 import (
@@ -133,7 +124,7 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	broker := ciphertokentest.NewStubBroker(t)
 	broker.Says(mintedToken, ciphertoken.Introspection{
 		Active: true, Session: mintedSession, Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 	})
 	accountFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(accountFile, []byte("dispatchs-own-account-token\n"), 0o600); err != nil {

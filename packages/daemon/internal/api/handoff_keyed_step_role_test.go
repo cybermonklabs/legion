@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A keyed agent works every step of its key in one claim, whatever the step's role: here the key's
-// agent, named tester, works task a's tester step and task b's reviewer step, and its claim is the
-// tester's. With task a at its implementer's step and task b at its reviewer's, that claim runs the
-// reviewer's step, so its completion is of that step's role (completionPosition.stepRole): it is
-// judged by the reviewer's rules — no verdict, which the tester's rule would require — on task b's
-// reviewing, and the fact carries the reviewer's role, task b and its entry 2. The claim first took
-// the tester's entry 4, then took and retired the reviewer's entry 2 through the live machine.
-// After retirement it still owes the reviewing phase, and its completion must use entry 2, not 4.
-//
-// Ignoring the completing run's stored role instead judges this as the claim's tester role:
-// without a verdict it is refused 400 TESTER_VERDICT_REQUIRED, and with one, 409
-// HANDOFF_NOT_CURRENT_PHASE. Reading the claim's own ServedEntry after retirement instead
-// refuses the reviewer completion with 409 HANDOFF_STALE_ENTRY, comparing tester entry 4 with
-// the reviewer's run entry 2. The owed route would wrongly answer owes=false and no work.
 func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
 	t.Parallel()
 	h, facts, keyed := retiredKeyedReviewer(t)
@@ -128,9 +114,6 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	return h, facts, keyed
 }
 
-// The route's stored completion snapshot supplies the entry the workflow core's entry rule reads,
-// and the owed decision, after retirement. The idle reminder and daemon backstop keep the same
-// role-local served entries.
 func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	t.Parallel()
 	h, _, keyed := retiredKeyedReviewer(t)

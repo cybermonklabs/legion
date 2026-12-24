@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The answer-level entries of the W-to-B compatibility list: one Answer and one Observation
-// builder per entry, in the list's order, each holding every clause of its entry. The positive
-// value contract and the shared rule pieces come first.
-
 var (
 	wtobVaryLines        = []string{"Accept-Encoding", "Dispatch-Trees"}
 	wtobVaryMerged       = []string{"Accept-Encoding, Dispatch-Trees"}
@@ -49,7 +45,6 @@ func wtobUnknownAudience() expectedWriteRecipients {
 	return expectedWriteRecipients{Known: false, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 }
 
-// wtobHeader holds header to exact field lines on each side, W first; a nil side must lack it.
 func wtobHeader(id, header string, w, b []string) identifierCompatHeaderCheck {
 	return func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
 		if !wtobLinesHold(lVals, lPresent, w) || !wtobLinesHold(rVals, rPresent, b) {
@@ -78,8 +73,6 @@ func wtobLinesText(want []string) string {
 	return fmt.Sprintf("%q", want)
 }
 
-// wtobLengthAdded is a Content-Length B sends where W sends none; each side's value is held to its
-// own body by verifyContentLength.
 func wtobLengthAdded(id string) identifierCompatHeaderCheck {
 	return func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
 		if lPresent || !rPresent || len(rVals) != 1 {
@@ -107,8 +100,6 @@ func wtobWithout(m map[string]any, drop ...string) map[string]any {
 	return out
 }
 
-// wtobMember is one top-level member of a JSON object's bytes: raw[from:end] is the member with
-// the comma before it, so cutting that range keeps every other byte.
 type wtobMember struct {
 	name      string
 	from, end int
@@ -149,8 +140,6 @@ func wtobMembers(raw []byte) ([]wtobMember, error) {
 
 func wtobHasLF(body []byte) bool { return bytes.HasSuffix(body, []byte{'\n'}) }
 
-// wtobFinalRecipientsWire holds both object answers to a trailing LF and B's write_recipients to its
-// final top-level member.
 func wtobFinalRecipientsWire(id string) func(left, right identifierObservedAnswer, res *identifierComparisonResult) error {
 	return func(left, right identifierObservedAnswer, _ *identifierComparisonResult) error {
 		if !wtobHasLF(left.Body) || !wtobHasLF(right.Body) {
@@ -167,8 +156,6 @@ func wtobFinalRecipientsWire(id string) func(left, right identifierObservedAnswe
 	}
 }
 
-// wtobUnwrapRecipients checks that W's object lacks write_recipients and B's carries want there,
-// and hands both objects on without it.
 func wtobUnwrapRecipients(id string, want expectedWriteRecipients, statusChange bool) func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 	return func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 		if left == nil && right == nil {
@@ -201,8 +188,6 @@ func wtobUnwrapRecipients(id string, want expectedWriteRecipients, statusChange 
 	}
 }
 
-// wtobUnwrapEnvelope checks B's {"value", "write_recipients"} envelope against W's 204 (left nil)
-// or bare array, and hands on W's array and B's value.
 func wtobUnwrapEnvelope(id string, want expectedWriteRecipients) func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 	return func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 		rObj, ok := right.(map[string]any)
@@ -234,8 +219,6 @@ func wtobUnwrapEnvelope(id string, want expectedWriteRecipients) func(left, righ
 	}
 }
 
-// wtobBareWire holds W's and B's 204 or bare array answer to the same status and shape: no body
-// on a 204, an array with its trailing LF otherwise.
 func wtobBareWire(id string) func(left, right identifierObservedAnswer, res *identifierComparisonResult) error {
 	return func(left, right identifierObservedAnswer, _ *identifierComparisonResult) error {
 		if left.Status != right.Status {
@@ -259,7 +242,6 @@ func wtobBareWire(id string) func(left, right identifierObservedAnswer, res *ide
 	}
 }
 
-// wtobEnvelopeWire holds B's preferred answer to 200 and a trailing LF against W's 204 or array.
 func wtobEnvelopeWire(id string) func(left, right identifierObservedAnswer, res *identifierComparisonResult) error {
 	return func(left, right identifierObservedAnswer, _ *identifierComparisonResult) error {
 		if right.Status != http.StatusOK || left.Status != http.StatusNoContent && left.Status != http.StatusOK {
@@ -278,7 +260,6 @@ func wtobEnvelopeWire(id string) func(left, right identifierObservedAnswer, res 
 	}
 }
 
-// wtobEnvelopeRule is B's preferred 204 or array answer, the envelope of WB-3, WB-4c and WB-4d.
 func wtobEnvelopeRule(id string, noContent bool, want expectedWriteRecipients) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.AllowCanonicalEnvelope = true
@@ -298,8 +279,6 @@ func wtobEnvelopeRule(id string, noContent bool, want expectedWriteRecipients) i
 	return rule
 }
 
-// wtobPlainBareRule is B's unpreferred 204 or array answer: W's status, body and Content-Type, and
-// Vary as one merged line with Prefer.
 func wtobPlainBareRule(id string, noContent bool) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.WireCheck = wtobBareWire(id)
@@ -325,7 +304,6 @@ func wtobFixtureRecipients(c *identifierWToBCase) (expectedWriteRecipients, bool
 	return expectedWriteRecipients{}, false
 }
 
-// wtobPathSegment is the decoded segment of the request's path fromEnd segments before its last.
 func wtobPathSegment(c *identifierWToBCase, fromEnd int) string {
 	segments := strings.Split(c.Request.Path, "/")
 	at := len(segments) - 1 - fromEnd
@@ -341,7 +319,6 @@ func wtobPathSegment(c *identifierWToBCase, fromEnd int) string {
 
 func wtobV1(c *identifierWToBCase) bool { return strings.HasPrefix(c.Request.Path, "/api/v1/") }
 
-// wtobBodyActor is the request body's actor, where the body names one.
 func wtobBodyActor(c *identifierWToBCase) (kind, id string, ok bool) {
 	body, isObj := wtobObject(c.Request.Body)
 	if !isObj {
@@ -356,17 +333,11 @@ func wtobBodyActor(c *identifierWToBCase) (kind, id string, ok bool) {
 	return kind, id, ok
 }
 
-// wtobActorEmpty reports whether the body's actor id is empty after trimming, which is the one
-// actor id B refuses as ACTOR_KIND (internal/dispatch/api/server.go:2556-2558).
 func wtobActorEmpty(c *identifierWToBCase) bool {
 	_, id, ok := wtobBodyActor(c)
 	return ok && strings.TrimSpace(id) == ""
 }
 
-// wtobV1Successor is the /api/v1 Link a route served at both versions gives: "</api/v2", the
-// route's pattern with each path value written as url.PathEscape of the value the router decoded
-// (r.PathValue), then the rel (fill and writeParts, api/v1_successor.go:177-212). A value the
-// request spells another way, such as a lowercase %0d, comes out in url.PathEscape's spelling.
 func wtobV1Successor(c *identifierWToBCase) string {
 	pattern := strings.Split(strings.TrimPrefix(c.Request.Pattern, "/api/v1"), "/")
 	path := strings.Split(strings.TrimPrefix(c.Request.Path, "/api/v1"), "/")
@@ -395,7 +366,6 @@ func wtobV1Successor(c *identifierWToBCase) string {
 	return text.String()
 }
 
-// wtobKeyRow is the request_keys row a side's window wrote for the case's key, by its row key.
 func wtobKeyRow(d *identifierRequestEffectDelta, key string) (string, map[string]any, bool) {
 	if d == nil || key == "" {
 		return "", nil, false
@@ -412,8 +382,6 @@ func wtobKeyRow(d *identifierRequestEffectDelta, key string) (string, map[string
 	return "", nil, false
 }
 
-// wtobKeyRows is the request_keys row each side wrote for the case's key, named by W's row key as
-// the comparison names a pair; ok only where both sides wrote one.
 func wtobKeyRows(c *identifierWToBCase) (key string, w, b map[string]any, ok bool) {
 	wKey, w, wOK := wtobKeyRow(c.W.RequestEffects, c.Request.IdempotencyKey)
 	_, b, bOK := wtobKeyRow(c.B.RequestEffects, c.Request.IdempotencyKey)
@@ -424,8 +392,6 @@ func wtobKeyPath(key, column string) string {
 	return r4TableLocation("request_keys", key, "after."+column).canonicalPath()
 }
 
-// wtobStoredRecipientsRule is a stored object answer that carries want as its final
-// write_recipients member where W's does not: as decoded JSON, and as bytes with that member cut.
 func wtobStoredRecipientsRule(id, at string, want expectedWriteRecipients, statusChange bool) identifierWToBPathRule {
 	unwrap := wtobUnwrapRecipients(id, want, statusChange)
 	rule := wtobRule(id)
@@ -455,7 +421,6 @@ func wtobStoredRecipientsRule(id, at string, want expectedWriteRecipients, statu
 	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
-// wtobLines is a stored header's field lines.
 func wtobLines(v any) ([]string, bool) {
 	values, ok := v.([]any)
 	if !ok {
@@ -472,8 +437,6 @@ func wtobLines(v any) ([]string, bool) {
 	return out, true
 }
 
-// wtobStoredHeaders checks that W's stored headers lack each named header and B's hold exactly its
-// lines, and hands on B's without them.
 func wtobStoredHeaders(id string, left, right any, want map[string][]string, res *identifierComparisonResult, at string) (any, any, error) {
 	wHeaders, wOK := left.(map[string]any)
 	bHeaders, bOK := right.(map[string]any)
@@ -509,7 +472,6 @@ type wtobEvent struct {
 	notify       bool
 }
 
-// wtobAppendedEvents is each events row a window appended, in id order.
 func wtobAppendedEvents(d *identifierRequestEffectDelta) ([]wtobEvent, error) {
 	var events []wtobEvent
 	for _, row := range d.Tables["events"] {
@@ -548,14 +510,8 @@ func wtobAddedRows(d *identifierRequestEffectDelta, table string) []map[string]a
 	return rows
 }
 
-// errWtobGap marks a value the list leaves a gap: a builder that meets it gives no rule, so the
-// strict comparison fails it.
 var errWtobGap = errors.New("a recipient the list leaves a gap")
 
-// wtobRootAuthor is the login read (2) names for a session's reply in root's thread, "" where it
-// names none. Since 03c2c5a9f2 (#11330), B names the root's author for a reply by any session,
-// where the root targets a session, unless the root's body starts with '/' or '!' and a delivery
-// of it was accepted as a user turn (myAgentRootFilter, inbox/inboxsql/agents.go:92-104 at d00d0711).
 func wtobRootAuthor(root *identifierWToBDirectRoot) string {
 	if root == nil || !strings.HasPrefix(root.Target, "session:") {
 		return ""
@@ -566,8 +522,6 @@ func wtobRootAuthor(root *identifierWToBDirectRoot) string {
 	return strings.ToLower(root.Author)
 }
 
-// wtobAfterRows is each row of table as B's after snapshot read it, every column decoded; a table
-// the snapshot did not read is an error naming it, since nothing else holds the rows.
 func wtobAfterRows(c *identifierWToBCase, table string) ([]map[string]any, error) {
 	snapshot, read := c.RightAfter[table]
 	if !read {
@@ -588,23 +542,11 @@ func wtobAfterRows(c *identifierWToBCase, table string) ([]map[string]any, error
 	return rows, nil
 }
 
-// wtobAfterWhere is each row of table B's after snapshot read whose column holds value.
 func wtobAfterWhere(c *identifierWToBCase, table, column string, value any) ([]map[string]any, error) {
 	rows, err := wtobAfterRows(c, table)
 	return slices.DeleteFunc(rows, func(row map[string]any) bool { return !jsonEqualExact(row[column], value) }), err
 }
 
-// wtobUnknownAudienceRoute reports whether B's handler marks the case's fresh write's audience
-// unknown (partialWriteRecipients), at either version's path: an agent interrupt the session
-// answered (api/agent_interrupts.go:137 at B); an ask rewrite that started its run
-// (wtobRewriteStarted); or a new deploy, which B answers 201 (recordDeploy,
-// api/results_deploys.go:112-117,176-178), since a build named again records nothing. The
-// interrupt and rewrite rows are mounted at /api/v1 too (mountRow, api/routes_versions.go:333-352).
-// The v2 deploy row is served at /api/v2 alone, and POST /api/v1/deploys is a declaration of its
-// own (api/route_api_v1_deploys+post.go:11-13) whose createDeploy calls the same recordDeploy
-// (api/results_deploys.go:79-96). A Define that sends a side question marks its audience unknown
-// too (api/definitions.go:248-249), but the positive value contract gives that answer no value, so
-// it stays outside.
 func wtobUnknownAudienceRoute(c *identifierWToBCase) bool {
 	switch {
 	case identifierWToBRoute(c, http.MethodPost, "/api/v1/agents/{session_id}/interrupts", "/api/v2/agents/{session_id}/interrupts"):
@@ -619,22 +561,15 @@ func wtobUnknownAudienceRoute(c *identifierWToBCase) bool {
 
 var wtobRewriteRoutes = []string{"/api/v1/asks/{id}/rewrites", "/api/v2/asks/{id}/rewrites"}
 
-// wtobRewriteStarted reports whether B's answer to an ask rewrite says the request started its run
-// (api/ask_rewrite.go:172-178 at B). A rewrite the ask's running run answers (:159-161) leaves its
-// audience known, and the positive value contract gives that answer no value, so it is a gap.
 func wtobRewriteStarted(c *identifierWToBCase) bool {
 	answer, _ := wtobObject(c.B.Body)
 	return answer["started"] == true
 }
 
-// wtobOnRoutes reports whether the case's request is on one of routes, by method and pattern.
 func wtobOnRoutes(c *identifierWToBCase, routes []identifierWToBRouteKey) bool {
 	return slices.Contains(routes, identifierWToBRouteKey{Method: c.Request.Method, Pattern: c.Request.Pattern})
 }
 
-// wtobPatterns is a set of the patterns census 10 added to the positive value contract. Every
-// surface admits the v1 patterns (empty known audience, known event with no recipient,
-// subscriber, direct message); the list extends each census-10 pattern to named surfaces only.
 type wtobPatterns uint
 
 const (
@@ -652,30 +587,15 @@ const (
 	wtobPlannedAttemptsPattern
 	wtobUnresolvedRolePattern
 
-	wtobV1Patterns wtobPatterns = 0
-	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
-	// private recipients header of WB-11b's and WB-12b's kept 204 rows; WB-11a's and WB-14a's
-	// answers check their value under the same set.
-	wtobCensus10Patterns = wtobRoutedPattern | wtobPersonPattern | wtobRoutedPersonPattern | wtobAttemptedPattern | wtobRolePattern | wtobFreshUnknownPattern | wtobOwnRemovalPattern
-	// wtobWB4cHeaderPatterns is the routed session alone, which the list extends to WB-4c's private
-	// header on a fresh keyed 204 without the preference.
-	wtobWB4cHeaderPatterns = wtobRoutedPattern
-	// wtobWB1Patterns are the census-10 patterns and list v3's, which only WB-1 admits: the kept
-	// role and the pending role (wtobKeptRole, wtobPendingRole), a routed session then an
-	// attempted one or the held role's attempt, the unknown audience of a stack whose interest reads
-	// fail (wtobInterestReadsFailedAudience), the attempts a case's inputs plan, to a session or a
-	// role (wtobPlannedAttempts), and the role whose resolution the case withheld (wtobUnresolvedRole).
-	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobInterestReadsFailedPattern |
+	wtobV1Patterns         wtobPatterns = 0
+	wtobCensus10Patterns                = wtobRoutedPattern | wtobPersonPattern | wtobRoutedPersonPattern | wtobAttemptedPattern | wtobRolePattern | wtobFreshUnknownPattern | wtobOwnRemovalPattern
+	wtobWB4cHeaderPatterns              = wtobRoutedPattern
+	wtobWB1Patterns                     = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobInterestReadsFailedPattern |
 		wtobPlannedAttemptsPattern | wtobUnresolvedRolePattern
 )
 
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
 
-// wtobContractWant is the write_recipients value of the positive value contract for B's write
-// answer, never read from that answer or from B's rows: the case's fixture recipients or its
-// prediction from its inputs (wtobPredictedWant). A write answer whose case gives neither has no
-// value to hold B's to, and is an error (errWtobUnpredicted). It names the captured pattern the
-// value is, among the v1 patterns and those admits holds.
 func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWriteRecipients, string, error) {
 	want, err := wtobPredictedWant(c)
 	if err != nil {
@@ -693,9 +613,6 @@ func wtobPersonItem(item expectedRecipientItem) bool {
 	return item.Kind == "person" && item.State == "inbox" && item.SessionID == nil && len(item.Attempts) == 0
 }
 
-// wtobAttemptedItem is the attempted-session pattern: one attempt read from the delivery row, kept
-// exactly when queued, as captured on agent messages (queued, steer) and broadcasts (pending,
-// steer, aside or btw), attempt 1 or 2.
 func wtobAttemptedItem(item expectedRecipientItem) bool {
 	if item.Kind != "session" || item.State != "attempted" || item.SessionID != nil || len(item.Attempts) != 1 {
 		return false
@@ -726,17 +643,8 @@ func wtobDirectMessage(want expectedWriteRecipients) bool {
 		a.State == "sent" && !a.Kept && a.Attempt == 1 && a.Delivery == "steer"
 }
 
-// wtobRoleRetryAnswers are the R4 answers that recorded the attempted-role pattern, each a fresh
-// Retry (POST /api/v2/messages/{id}/deliveries) of a role message whose aged attempt it settled.
 var wtobRoleRetryAnswers = []string{"aged_retry", "rnk_bare_retry", "rnk_pref_retry"}
 
-// wtobAttemptedRole is the attempted-role pattern, which only the answers wtobRoleRetryAnswers
-// names carry; every other role item is outside the contract. B builds a message's item from its
-// delivery row (messages m join message_deliveries d, api/write_recipients.go:351-389 at B): the
-// role from the attempt's role: target and the item's session from the attempt (:377-380), item_id
-// the message, which is the one the Retry's path names, and kept exactly when the attempt is
-// queued. The recorded shape is one failed aside attempt 1 held by the role's session, beside the
-// Retry's one event.
 func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	if !slices.Contains(wtobRoleRetryAnswers, c.Answer) || !identifierWToBRoute(c, http.MethodPost, "/api/v2/messages/{id}/deliveries") ||
 		!want.Known || len(want.Items) != 1 || len(want.EventIDs) != 1 {
@@ -753,7 +661,6 @@ func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool
 		a.State == "failed" && !a.Kept && a.Attempt == 1 && a.Delivery == "aside"
 }
 
-// The claim states of identifierWToBRoleRoute.
 const (
 	wtobRoleUnclaimed        = "unclaimed"
 	wtobRoleClaimed          = "claimed"
@@ -761,11 +668,6 @@ const (
 	wtobRoleHolderUnrecorded = "holder-unrecorded"
 )
 
-// wtobKeptRole is the kept-role pattern: the window's events take the route role:<name> that the
-// case's setup gave their issue, a role the case held no claim of when it sent the request, so B's
-// outbox will keep each copy for the role's next holder (forwardOf's keptFor,
-// outbox/write_recipients.go:121-122 at B). It is one role item, state will_keep, with no session
-// and no attempt.
 func wtobKeptRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	r, ok := c.Fixture.RoleRoutes[c.Answer]
 	if !ok || r.Claim != wtobRoleUnclaimed || !want.Known || len(want.Items) != 1 || len(want.EventIDs) == 0 {
@@ -775,11 +677,6 @@ func wtobKeptRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	return item.Kind == "role" && item.ID == r.Role && item.State == "will_keep" && item.SessionID == nil && len(item.Attempts) == 0
 }
 
-// wtobPendingRole is the pending-role pattern: the window's events take the route role:<name> that
-// the case's setup gave their issue, a role whose claim the case seeded, and the window wrote no
-// attempt of the role, so B's outbox holds each copy for the holder it names (forwardOf's err,
-// outbox/write_recipients.go:117-126 at B). It is one role item, state pending, naming the seeded
-// holder, with no attempt.
 func wtobPendingRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	r, ok := c.Fixture.RoleRoutes[c.Answer]
 	if !ok || r.Claim != wtobRoleClaimed || r.Holder == "" || !want.Known || len(want.Items) != 1 || len(want.EventIDs) == 0 {
@@ -789,8 +686,6 @@ func wtobPendingRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	return item.Kind == "role" && item.ID == r.Role && item.State == "pending" && item.SessionID != nil && *item.SessionID == r.Holder && len(item.Attempts) == 0
 }
 
-// wtobOwnRemoval reports whether want is the own-removal pattern: on WB-12b's kept 204, no item and
-// the one subscription.removed event the removal published, which B's window appended.
 func wtobOwnRemoval(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	if c.Shape != wtobShapeRefusedWrite || c.B.Status != http.StatusNoContent || !wtobOnRoutes(c, identifierWB12bRoutes) ||
 		!want.Known || len(want.Items) != 0 || len(want.EventIDs) != 1 || !identifierRequestEffectsObserved(c.B.RequestEffects) {
@@ -800,15 +695,6 @@ func wtobOwnRemoval(c *identifierWToBCase, want expectedWriteRecipients) bool {
 	return err == nil && slices.ContainsFunc(events, func(ev wtobEvent) bool { return ev.id == want.EventIDs[0] && ev.kind == "subscription.removed" })
 }
 
-// wtobContractPattern is the captured pattern of the positive value contract that want is, among
-// the v1 patterns and those admits holds, or an error: a value outside them does not pass because
-// it fits the schema. The census-10 patterns are one routed session, one person inbox, one
-// attempted session, or a routed session then one person inbox; one attempted role on the Retry
-// answers that recorded it (wtobAttemptedRole); a fresh write's unknown audience without events,
-// or a started ask rewrite's with its one event and one person inbox; and an own removal's
-// published event (wtobOwnRemoval). Where admits holds a pattern, values B's source gives beyond
-// it, several person inboxes or attempted sessions and other unknown audiences, are gaps
-// (errWtobGap), and so is any value of a rewrite that started no run (wtobRewriteStarted).
 func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, admits wtobPatterns) (string, error) {
 	if identifierWToBRoute(c, http.MethodPost, wtobRewriteRoutes...) && !wtobRewriteStarted(c) {
 		return "", fmt.Errorf("%w: a rewrite answered by a run already in progress", errWtobGap)
@@ -885,8 +771,6 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 	return "", errors.New("recipients match no captured pattern of the positive value contract")
 }
 
-// wtobContractRule is the object rule of an entry whose B answer carries want: B's final
-// write_recipients member, with the captured pattern recorded beside the binding.
 func wtobContractRule(id string, want expectedWriteRecipients, pattern string, statusChange bool) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.WireCheck = wtobFinalRecipientsWire(id)
@@ -903,9 +787,6 @@ func wtobContractRule(id string, want expectedWriteRecipients, pattern string, s
 
 const wtobOwnerTopicPrefix = "notifications.dispatch."
 
-// wtobOwnerSubjects is each owner topic subject of the events ids name: an event the window
-// appended gives those of its published_destinations, an earlier one those the case's fixture
-// recorded for it; missing names each event neither holds.
 func wtobOwnerSubjects(c *identifierWToBCase, ids []int64) (subjects []string, missing []int64) {
 	appended := map[int64][]string{}
 	if identifierRequestEffectsObserved(c.B.RequestEffects) {
@@ -932,9 +813,6 @@ func wtobOwnerSubjects(c *identifierWToBCase, ids []int64) (subjects []string, m
 	return subjects, missing
 }
 
-// wtobInterestReads takes out of B's listener log each GET /v1/interests/ of exactly one subject
-// of subjects, as many reads of a subject as subjects names it, and lowers listener_requests by the
-// reads taken. A read of another subject, or one more read of a subject, stays a difference.
 func wtobInterestReads(entry, source string, d *identifierRequestEffectDelta, subjects []string) (identifierWToBTakeOut, bool) {
 	if d == nil {
 		return identifierWToBTakeOut{}, false
@@ -966,14 +844,6 @@ func wtobInterestReads(entry, source string, d *identifierRequestEffectDelta, su
 	}, true
 }
 
-// wtobWriteReads adds the take-out of the interests reads B makes for the events its write
-// appended: one per owner topic subject of each (api/write_recipients.go:249-258), owed once by
-// each answer whose effects the answer's window holds (identifierWToBRequest.WindowAnswers), since
-// every write that shares a flight reads the subjects of the events it names. A request the case
-// sends inside the answer's window (identifierWToBFixture.Nested) reads the subjects of its own
-// events there too: one read per owner topic subject of each event the nested answer's prediction
-// names, bound to B's window rows (wtobPredictedEventIDs), and of no other event. A nested answer
-// with no prediction, or a predicted kind B's window did not append as often, is an error.
 func wtobWriteReads(entry string, c *identifierWToBCase, want expectedWriteRecipients, out *identifierWToBRules) error {
 	subjects, _ := wtobOwnerSubjects(c, want.EventIDs)
 	if n := c.Request.WindowAnswers; n > 1 {
@@ -997,10 +867,6 @@ func wtobWriteReads(entry string, c *identifierWToBCase, want expectedWriteRecip
 	return nil
 }
 
-// wtobWindowReads adds the take-out of the interests reads B makes in an R4 window answer, which
-// records a window's effects and no answer of its own (r4ObserveWindow): one per owner topic
-// subject of each event the window appended, as each write in the window reads them for its events
-// (api/write_recipients.go:249-258).
 func wtobWindowReads(c *identifierWToBCase, out *identifierWToBRules) error {
 	d := c.B.RequestEffects
 	if !identifierRequestEffectsObserved(d) {
@@ -1021,11 +887,6 @@ func wtobWindowReads(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// ---- WB-1: fresh successful object writes append write_recipients ----
-
-// wtobWB1Answer permits a fresh object write's write_recipients and its interests reads, and an R4
-// window's interests reads. The reads are a clause of their own, so a value the list leaves a gap,
-// or one the builder refuses, still has its write's reads taken.
 func wtobWB1Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if strings.HasPrefix(c.Answer, "window:") && c.W.Status == 0 && c.B.Status == 0 {
 		return wtobWindowReads(c, out)
@@ -1063,9 +924,6 @@ func wtobWB1Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB1Observation holds a stored answer an R4 case snapshots to the answer B sent for it: the
-// stored write_recipients is the object settleRequestKey kept, the answer's own member, which the
-// answer's WB-1 rule held to the positive value contract.
 func wtobWB1Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, table := range sortedMapKeys(c.W.Tables, c.B.Tables) {
 		if table != "request_keys" && !strings.HasSuffix(table, "|request_keys") {
@@ -1114,9 +972,6 @@ func wtobWB1Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// wtobR4RowIdempotencyKey is the idempotency key an R4 request_keys row holds: its
-// idempotency_key column where the snapshot read that column, since a case may name the row by a
-// label of its own (key=fresh), otherwise the idempotency_key= part of its row key.
 func wtobR4RowIdempotencyKey(row r4TableRow) string {
 	if key, _ := row.Columns["idempotency_key"].(string); key != "" {
 		return key
@@ -1129,7 +984,6 @@ func wtobR4RowIdempotencyKey(row r4TableRow) string {
 	return ""
 }
 
-// wtobFreshAnswer is B's first answer an R4 case recorded under key: no replay header.
 func wtobFreshAnswer(c *identifierWToBObservationCase, key string) (string, identifierObservedAnswer, bool) {
 	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
 		answer := c.B.Answers[name]
@@ -1150,8 +1004,6 @@ func wtobFreshAnswerRecipients(c *identifierWToBObservationCase, key string) (an
 	return value, isObj && has
 }
 
-// ---- WB-2: unkeyed 204/array without preference merges Prefer into one Vary line ----
-
 func wtobWB2Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayNone || c.Preference {
 		return nil
@@ -1164,11 +1016,6 @@ func wtobWB2Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// ---- WB-3: unkeyed 204/array with preference returns an envelope ----
-
-// wtobWB3Answer permits the envelope of an unkeyed array answer with the preference: its body,
-// Preference-Applied and reads, with its Vary under key B031. List v2 marks the 204-to-200 envelope
-// under the preference a gap.
 func wtobWB3Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayNone || !c.Preference || c.W.Status == http.StatusNoContent {
 		return nil
@@ -1188,12 +1035,6 @@ func wtobWB3Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// ---- WB-4a: every kept keyed answer stores the outer writer's headers ----
-
-// wtobCopiedHeaders is the outer writer's headers B's kept answer stores beyond W's
-// (api/request_keys.go:1376-1381): the request's key, the version's Link, Vary and nosniff, and on
-// /api/v1 the Deprecation date. A kept 204 or array stores WB-4c's Vary instead, so bare leaves
-// Vary to that entry.
 func wtobCopiedHeaders(key string, v1, bare bool) map[string][]string {
 	want := map[string][]string{
 		"Idempotency-Key":        {key},
@@ -1238,8 +1079,6 @@ func wtobWB4aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobR4KeyRows walks each request_keys row an R4 case snapshotted on both sides that keeps an
-// answer on B.
 func wtobR4KeyRows(c *identifierWToBObservationCase, each func(table string, wRow, bRow r4TableRow) error) error {
 	for _, table := range sortedMapKeys(c.W.Tables, c.B.Tables) {
 		if table != "request_keys" && !strings.HasSuffix(table, "|request_keys") {
@@ -1259,7 +1098,6 @@ func wtobR4KeyRows(c *identifierWToBObservationCase, each func(table string, wRo
 	return nil
 }
 
-// wtobR4Bare reports whether an R4 row's stored answer is a 204 or a bare array.
 func wtobR4Bare(row r4TableRow) bool {
 	if status, _ := row.Columns["status"].(json.Number); status.String() == "204" {
 		return true
@@ -1281,14 +1119,6 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	})
 }
 
-// ---- WB-4b: keyed answers send Vary as one merged line ----
-
-// The keyed layer's own refusals, KEY_REUSED, KEY_COMMITTED and KEY_IN_FLIGHT (writeKeyInFlight,
-// api/request_keys.go:971-977 at B), are written by refuseKeyed, which skips keyedAnswer's Vary
-// merge (:91-98,1414-1423), so they are in no state of this entry. A B-created replay of a
-// route whose replay re-reads its post copies the headers the key's row stored onto the answer
-// unmerged (replayAnswer, api/request_keys.go:1001-1008 at d00d0711; writeRefreshed, :125-161 at d00d0711), so
-// its Vary is the stored handler's lines as stored (wtobWB4bReplayVary).
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {
 		return nil
@@ -1316,11 +1146,6 @@ func wtobWB4bObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-4c: keyed 204/array answers keep W's status and body ----
-
-// wtobPrivateHeadersRule is the stored headers of a kept 204 or array beyond WB-4a's: Vary as one
-// merged line with Prefer, and the private recipients header, one line of JSON under the positive
-// value contract (api/request_keys.go:1186-1193); never the canonical header.
 func wtobPrivateHeadersRule(id, at string, want expectedWriteRecipients) identifierWToBPathRule {
 	rule := wtobRule(id)
 	rule.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -1346,9 +1171,6 @@ func wtobPrivateHeadersRule(id, at string, want expectedWriteRecipients) identif
 	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
-// wtobWB4cAnswer permits a fresh keyed write W answers 204 without the preference: W's status and
-// empty body, the Vary and stored keys of B009 to B011, and the reads; and the repeat of such a key
-// B created (wtobWB4cReplay). List v2 marks the array and the preference envelope gaps.
 func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin == wtobReplayBCreated {
 		return wtobWB4cReplay(c, out)
@@ -1375,25 +1197,6 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB4cReplay permits the repeat, without the preference, of a key B created for a 204 that both
-// builds replay, on any keyed route (wtobWB4cReplayRoutes). B answers the kept answer of a key
-// through replayAnswer (keyAnswered, api/request_keys.go:880-881 at B), unless the route resumes
-// its steps or its own keyed replay answers a key with a recovery point (:680-683,879 at B). A route's
-// keyed replay and resumes come from keyedReplays (:73-87 at B, which v1Route copies onto an /api/v1
-// route, api/routes_versions.go:313 at B) or from its row's Replay, Resumes or KeyedFor (:237-241),
-// and no 204 row has any of them. replayAnswer rereads only a kept answer that names a post (api/request_keys.go:1003 at B,
-// keyedAnswerPost, :117-118 at B), which an empty 204 never does, whatever reread keyedRereads (:101-110 at B,
-// copied at api/routes_versions.go:314) or a row gives the route, and otherwise calls
-// replayStoredAnswer (api/request_keys.go:1001-1016 at B). So B replays every keyed 204 through replayStoredAnswer, which
-// delivers it through deliverWriteAnswer; that merges the stored Vary lines and adds Prefer to a 2xx
-// answer that is no object (:1019-1028 and api/write_recipients.go:457-471 at B).
-// W's replayStoredAnswer copies the headers its key stored (api/request_keys.go:1506-1515 at W):
-// those its handler set inside the keyed layer, which collects them apart (keyedAnswer.Header and
-// settleRequestKey, :1959-1971,1719-1729 at W), while both Vary lines come from writers outside it
-// (keyedWrites, compressAnswers and varyOnDisplayTrees, api/server.go:1171,1270,1304,
-// api/response_compression.go:55 and api/display_trees.go:39 at W). Both send Idempotency-Replayed
-// ?1. Such a repeat reads no interests and rewrites no key row, which the comparison holds both
-// windows to. The repeat of a bare array and a repeat with the preference are gaps.
 func wtobWB4cReplay(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Preference || c.W.Status != http.StatusNoContent || c.B.Status != http.StatusNoContent {
 		return nil
@@ -1404,9 +1207,6 @@ func wtobWB4cReplay(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB4cObservation binds the private header of a fresh keyed 204's stored row only: the list
-// leaves a keyed bare array's stored answer a gap, as it does every keyed write of the plural
-// architecture-source sync.
 func wtobWB4cObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return wtobR4KeyRows(c, func(table string, _, bRow r4TableRow) error {
 		if status, _ := bRow.Columns["status"].(json.Number); status.String() != "204" {
@@ -1428,8 +1228,6 @@ func wtobWB4cObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	})
 }
 
-// ---- WB-4d: B replays W-created 204/array rows with the merged Vary ----
-
 func wtobWB4dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayWCreated {
 		return nil
@@ -1437,8 +1235,6 @@ func wtobWB4dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	noContent := c.W.Status == http.StatusNoContent
 	rule := wtobPlainBareRule("WB-4d", noContent)
 	if c.Preference {
-		// B finds no private recipients header on W's row, so deliverWriteAnswer fills in the empty
-		// unknown audience (api/write_recipients.go:474-476).
 		rule = wtobEnvelopeRule("WB-4d", noContent, wtobUnknownAudience())
 	}
 	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-4d", "Idempotency-Replayed", wtobReplayedLine, wtobReplayedLine)
@@ -1450,10 +1246,6 @@ func wtobWB4dObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-5: kept B-created object keys refresh recipients only ----
-
-// wtobUnchangedRouting reports whether every audience the fixture fixes for the case's answers
-// names the same recipients: a repeat under the routing its key was written under.
 func wtobUnchangedRouting(f identifierWToBFixture) bool {
 	var audiences []expectedWriteRecipients
 	if f.Recipients != nil {
@@ -1465,11 +1257,6 @@ func wtobUnchangedRouting(f identifierWToBFixture) bool {
 	return !slices.ContainsFunc(audiences, func(a expectedWriteRecipients) bool { return !reflect.DeepEqual(a.Items, audiences[0].Items) })
 }
 
-// wtobWB5Answer permits the refreshed write_recipients and the replay header of a repeat of a
-// B-created kept object key under unchanged routing, the clauses list v2 keeps. A repeat after
-// a routing change is a gap, and the repeat's Vary and interests read are left to the entries that
-// word them (WB-4b, WB-6e), except on the replay of a session's reply in an issue thread, whose
-// two interest reads list v3 words here (wtobIssueReplyReads).
 func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeObject || c.Origin != wtobReplayBCreated {
 		return nil
@@ -1510,20 +1297,8 @@ func wtobWB5Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// ---- WB-6a to WB-6d, WB-6f: recovery and re-read keys ----
-
 var wtobBroadcastPatterns = []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
 
-// wtobWB6aAnswer permits WB-6a only where list v3 records it: the replay window of
-// r4/refusal/structured-exceptions' repeat of its keyed status change under the same key. The
-// status-change route resumes (api/request_keys.go:86-88 at B), so a repeat beside a stored
-// success and its recovery point is answered from the point by replayRecovered (:1321-1334), which
-// names the stored answer's recipients again (nameWriteRecipients) and reads the interests of each
-// owner subject of the stored event (api/write_recipients.go:249-269): the key-only issue subject
-// and the project-keyed one (outbox/publisher.go:2140-2145). B's write_recipients must be exactly
-// what the case's setup recorded for the replay (identifierWToBFixture.AnswerRecipients), one known
-// event and no recipient, and B must read exactly those two subjects of that event. A window the
-// case observed without its answer holds no member to judge, so only its reads are.
 func wtobWB6aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !strings.HasPrefix(c.CaseID, "r4/refusal/structured-exceptions") || c.Answer != "window:replay" ||
 		c.Shape != wtobShapeRecovered || c.Origin != wtobReplayBCreated || c.Request.IdempotencyKey == "" ||
@@ -1553,8 +1328,6 @@ func wtobWB6aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB6aSubjects holds a stored status event's owner subjects to its two: the key-only subject of
-// the request's issue and its project-keyed form.
 func wtobWB6aSubjects(issueKey string, subjects []string) error {
 	if len(subjects) == 2 {
 		for i, keyOnly := range subjects {
@@ -1570,7 +1343,6 @@ func wtobWB6aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// wtobWB6bAnswer gives no rule: list v2 permits no difference for WB-6b at this B.
 func wtobWB6bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
@@ -1579,7 +1351,6 @@ func wtobWB6bObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// wtobWB6cAnswer gives no rule: list v2 permits no difference for WB-6c at this B.
 func wtobWB6cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
@@ -1588,7 +1359,6 @@ func wtobWB6cObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// wtobWB6dAnswer gives no rule: list v2 permits no difference for WB-6d at this B.
 func wtobWB6dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
@@ -1626,15 +1396,8 @@ func wtobWB6fObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-7: step records gain nullable profile and validate supplied values ----
-
-// wtobStepWriteRoute is the step write routes whose omitted profile list v2 permits: the step PUT
-// and its commit-set, rating and experiment forms. List v2 marks profile on the GET of /steps or
-// /step-tasks a gap.
 var wtobStepWriteRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/steps/[^/]+(/(commit-set|rating|experiment))?$`)
 
-// wtobStepProfilePaths is each step record in b that carries a profile where the record at the same
-// path in w carries none; a record is an object holding answers and generation.
 func wtobStepProfilePaths(w, b any) []string {
 	var paths []string
 	var walk func(path string, w, b any)
@@ -1668,7 +1431,6 @@ func wtobStepProfilePaths(w, b any) []string {
 	return paths
 }
 
-// wtobStepProfileRule takes B's null profile out of each step record at paths.
 func wtobStepProfileRule(paths []string) identifierCompatibilityRule {
 	rule := wtobRule("WB-7")
 	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -1720,8 +1482,6 @@ func wtobCloneJSON(v any) any {
 	return v
 }
 
-// wtobCutProfile is a step record's bytes without the profile member B emits between answers and
-// generation, and that member's value.
 func wtobCutProfile(raw []byte) ([]byte, json.RawMessage, error) {
 	members, err := wtobMembers(raw)
 	if err != nil {
@@ -1775,10 +1535,6 @@ func wtobStoredProfileRule(at string) identifierWToBPathRule {
 	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
-// wtobWB7Answer permits B's null profile on a step write whose input omitted one. Every case whose
-// input supplies a profile meets one of the entry's gaps (the valid profile's extra tuple, W's
-// stored invalid-profile step, the follow-up read's step count), so B's supplied value and its
-// STEP_INPUT refusal of an invalid one get no rule.
 func wtobWB7Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Request.Method != http.MethodPut || !wtobStepWriteRoute.MatchString(c.Request.Path) {
 		return nil
@@ -1807,9 +1563,6 @@ func wtobWB7Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// ---- WB-8: direct-message reads check successor sessions ----
-
-// wtobWB8Answer gives no rule: list v2 marks WB-8 a gap at this B.
 func wtobWB8Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
@@ -1818,8 +1571,6 @@ func wtobWB8Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 	return nil
 }
 
-// ---- WB-9a: new read routes answer where W had no route ----
-
 var (
 	wtobAgentStatesPatterns = []string{"/api/v1/agents/states", "/api/v2/agents/states"}
 	wtobBySessionPatterns   = []string{"/api/v1/me/asks/by-session", "/api/v2/me/asks/by-session"}
@@ -1827,16 +1578,10 @@ var (
 	wtobNewReadPatterns     = slices.Concat(wtobAgentStatesPatterns, wtobBySessionPatterns, wtobWaitingPatterns)
 )
 
-// wtobNewReadAnswers is the case's W and B answers of a new read route of WB-9a that W answered
-// with its router's 404 (wtobReadAnswersOf).
 func wtobNewReadAnswers(c *identifierWToBCase) (w, b identifierObservedAnswer, ok bool) {
 	return wtobReadAnswersOf(c, wtobNewReadPatterns...)
 }
 
-// wtobReadAnswersOf is the case's W and B answers of a read route of patterns that W answered with
-// its router's 404. A HEAD is the same route state as its GET, so its answers are its paired GETs,
-// which carry the bodies; a paired GET records no request of its own, so each is judged as the
-// case's request sent as a GET.
 func wtobReadAnswersOf(c *identifierWToBCase, patterns ...string) (w, b identifierObservedAnswer, ok bool) {
 	if !identifierWToBRoute(c, http.MethodGet, patterns...) && !identifierWToBRoute(c, http.MethodHead, patterns...) {
 		return w, b, false
@@ -1854,7 +1599,6 @@ func wtobReadAnswersOf(c *identifierWToBCase, patterns ...string) (w, b identifi
 	return w, b, identifierWToBRouterNotFound(w)
 }
 
-// wtobNormalJSON is v as a decoded JSON value, so a fixture value compares with a decoded answer.
 func wtobNormalJSON(v any) (any, error) {
 	encoded, err := json.Marshal(v)
 	if err != nil {
@@ -1863,9 +1607,6 @@ func wtobNormalJSON(v any) (any, error) {
 	return decodeStrictJSON(encoded)
 }
 
-// wtobAgentStatesPage is the page agents/states answers from the listener roster: a row per roster
-// session the query names by id or that holds a role it names, sorted by session_id, each exactly
-// the members listAgentStates writes (api/agents.go:191-233).
 func wtobAgentStatesPage(c *identifierWToBCase) (any, error) {
 	if c.Fixture.Roster == nil {
 		return nil, errors.New("agents/states binds to the listener roster, which the case's fixture does not hold")
@@ -1923,7 +1664,6 @@ func wtobAgentStatesPage(c *identifierWToBCase) (any, error) {
 	return wtobNormalJSON(map[string]any{"items": page, "total": len(rows), "limit": limit, "offset": offset})
 }
 
-// wtobNewReadBody is the exact object B's answer of a new read route is, by B's status.
 func wtobNewReadBody(c *identifierWToBCase, b identifierObservedAnswer) (func(right map[string]any) error, error) {
 	exact := func(want any) func(map[string]any) error {
 		return func(right map[string]any) error {
@@ -1963,10 +1703,6 @@ func wtobNewReadBody(c *identifierWToBCase, b identifierObservedAnswer) (func(ri
 		case "ENVOY_REFILLING":
 			return exact(map[string]any{"code": "ENVOY_REFILLING", "error": wtobRefillingText}), nil
 		case "ENVOY_UNAVAILABLE":
-			// Only the text without a listener reason binds: the fetching process's failure on the
-			// stand-in's bodiless refusal (listFailure, internal/dispatch/envoy/client.go at B), which
-			// every read of the silence window serves. The stored-roster, reason and context-error
-			// texts are gaps.
 			if !identifierWToBRoute(c, "", wtobAgentStatesPatterns...) || c.Fixture.SessionListStatus == 0 {
 				return nil, nil
 			}
@@ -2021,8 +1757,6 @@ func wtobWB9aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-9b: tagged reads gain a strong ETag and Cache-Control ----
-
 func wtobWB9bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	b := c.B
 	if c.Request.Method == http.MethodHead {
@@ -2050,14 +1784,10 @@ func wtobWB9bObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-11a: agents rename documents and decide comments without the person scope ----
-
-// wtobScopeRefusalBody checks W's scope-gate refusal object exactly.
 func wtobScopeRefusalBody(id string, left any) error {
 	return wtobScopeRefusalWith(id, wtobScopeText, left)
 }
 
-// wtobScopeRefusalWith checks W's OAUTH_SCOPE_REQUIRED refusal object exactly, its error text.
 func wtobScopeRefusalWith(id, text string, left any) error {
 	lObj, ok := left.(map[string]any)
 	if !ok || len(lObj) != 2 || lObj["code"] != "OAUTH_SCOPE_REQUIRED" || lObj["error"] != text {
@@ -2066,14 +1796,8 @@ func wtobScopeRefusalWith(id, text string, left any) error {
 	return nil
 }
 
-// wtobWB11aStates are the states of PUT /api/v2/comments/{id}/state whose refusal by W's v2
-// authorities gate list v2 names.
 var wtobWB11aStates = []string{"accepted", "open", "rejected"}
 
-// wtobWB11aRefusalText is the error of W's refusal of c's request, false where list v2 leaves it a
-// gap: on PUT /api/v2/comments/{id}/state W's v2 authorities gate names the request's state
-// (refuseMissingScope, api/authorities_v2.go:79-80, rule text :192-193 at W), and list v2 names
-// that text for wtobWB11aStates alone; every other route takes the route-wide gate's text.
 func wtobWB11aRefusalText(c *identifierWToBCase) (string, bool) {
 	if !identifierWToBRoute(c, http.MethodPut, "/api/v2/comments/{id}/state") {
 		return wtobScopeText, true
@@ -2083,8 +1807,6 @@ func wtobWB11aRefusalText(c *identifierWToBCase) (string, bool) {
 	return identifierWToBStateScopeText(state), slices.Contains(wtobWB11aStates, state)
 }
 
-// wtobActorKindRule is the one refusal B gives a session-scoped write: 400 ACTOR_KIND for an actor
-// id that is empty after trimming, W's refusal being from.
 func wtobActorKindRule(id string, from int, wBody func(any) error) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: from, RightStatus: http.StatusBadRequest}
@@ -2102,9 +1824,6 @@ func wtobActorKindRule(id string, from int, wBody func(any) error) identifierCom
 	return rule
 }
 
-// wtobBoundEqual reports whether an answer's value equals the stored value it binds to: exactly,
-// as the same instant where both are times (row_to_json writes an offset where B's JSON writes
-// Z), and member by member inside objects and lists.
 func wtobBoundEqual(member, stored any) bool {
 	switch m := member.(type) {
 	case map[string]any:
@@ -2145,8 +1864,6 @@ func wtobBoundEqual(member, stored any) bool {
 	return jsonEqualExact(member, stored)
 }
 
-// wtobMatchObject holds obj to exactly want's members, each equal to want's value, and the members
-// unbound names, each present and passing its check.
 func wtobMatchObject(id string, obj, want map[string]any, unbound map[string]func(any) error) error {
 	for _, member := range slices.Sorted(maps.Keys(want)) {
 		got, has := obj[member]
@@ -2175,10 +1892,8 @@ func wtobMatchObject(id string, obj, want map[string]any, unbound map[string]fun
 	return nil
 }
 
-// wtobContractChecked marks a member the positive value contract checks apart from the binding.
 func wtobContractChecked(any) error { return nil }
 
-// wtobAfterRow is the one row of table in B's after snapshot whose column holds value.
 func wtobAfterRow(c *identifierWToBCase, table, column string, value any) (map[string]any, error) {
 	rows, err := wtobAfterWhere(c, table, column, value)
 	if err != nil {
@@ -2190,8 +1905,6 @@ func wtobAfterRow(c *identifierWToBCase, table, column string, value any) (map[s
 	return rows[0], nil
 }
 
-// wtobColumns is the named columns of row, each under its member name; a column the row lacks is
-// an error.
 func wtobColumns(table string, row map[string]any, members map[string]string) (map[string]any, error) {
 	out := make(map[string]any, len(members))
 	for member, column := range members {
@@ -2222,25 +1935,14 @@ func wtobRowInt(row map[string]any, column string) (int64, bool) {
 }
 
 var (
-	// wtobCommentColumns are the members of model.Comment that are comments columns of the same
-	// name (commentColumns, inbox/inboxsql/threads_of_asks.go:12).
 	wtobCommentColumns = wtobSameNames("id", "issue_key", "artifact_id", "author", "body", "anchor", "reply_to", "answers", "ask_id",
 		"turn", "resolved", "resolved_by", "resolved_at", "edited_at", "deleted_at", "deleted_by", "suggestion", "created_at")
-	// wtobCommentNullColumns are the comment members list v2 permits only as null: a decided
-	// comment whose row holds another value there is a gap.
 	wtobCommentNullColumns = []string{"answers", "artifact_id", "ask_id", "deleted_at", "deleted_by", "edited_at", "reply_to", "turn"}
-	// wtobArtifactColumns is model.Artifact's column members by artifacts column (ArtifactColumns,
-	// docs/new_document.go:25).
-	wtobArtifactColumns = map[string]string{"id": "id", "issue_key": "issue_key", "project": "project_key", "session_id": "session_id",
+	wtobArtifactColumns    = map[string]string{"id": "id", "issue_key": "issue_key", "project": "project_key", "session_id": "session_id",
 		"ref_key": "ref_key", "slug": "slug", "name": "name", "kind": "kind", "primary": "is_primary", "created_by": "created_by",
 		"created_at": "created_at"}
 )
 
-// wtobExpectedComment is B's comment object of commentID as B's after snapshot holds it, without
-// the members no row holds: each comments column of a member's name. List v2 permits the comment a
-// decision decides only as a suggestion, or on a reopen also as a comment with no suggestion,
-// whose suggestion member is then null, and only with no mention, delivery, block reply or thread
-// member, so a row outside that is a gap (errWtobGap).
 func wtobExpectedComment(c *identifierWToBCase, commentID, decision string) (map[string]any, error) {
 	row, err := wtobAfterRow(c, "comments", "id", commentID)
 	if err != nil {
@@ -2275,9 +1977,6 @@ func wtobExpectedComment(c *identifierWToBCase, commentID, decision string) (map
 	return want, nil
 }
 
-// wtobDecodedSuggestion is a comments.suggestion column as B answers it: decoded into
-// model.Suggestion (api/comment_queries.go:523-529), so a member the stored value holds beside
-// replace_with and accepted, such as its kind, is not in the answer.
 func wtobDecodedSuggestion(stored any) (any, error) {
 	if stored == nil {
 		return nil, nil
@@ -2296,15 +1995,6 @@ func wtobDecodedSuggestion(stored any) (any, error) {
 	return decodeStrictJSON(raw)
 }
 
-// wtobAcceptLost checks that the rows give B's lost on an accept, comment (acceptedComment,
-// api/comment_actions.go:702-708), the value false. B reads it from Ledger.LostOps
-// (docs/ledger.go:1232), which recordPublishedLoss sets after the publish
-// (docs/stored_head.go:57-81): an empty verdict without a read where the write inserted no
-// text, otherwise a walk of the Yjs document at its stored head for the runs the write's own
-// client inserted, which no row holds. So the rows give false where the suggestion replaces with
-// nothing, or where the version the accept named (artifact_versions.accepted_from,
-// api/comment_actions.go:653-662) is the document's newest; a later version is an error, and a
-// true or a null (no verdict) from B fails.
 func wtobAcceptLost(c *identifierWToBCase, comment map[string]any) error {
 	suggestion, _ := comment["suggestion"].(map[string]any)
 	if replaceWith, _ := suggestion["replace_with"].(string); replaceWith == "" {
@@ -2332,9 +2022,6 @@ func wtobAcceptLost(c *identifierWToBCase, comment map[string]any) error {
 	return nil
 }
 
-// wtobVersionObject is model.Version of an artifact_versions row (versionColumns,
-// api/artifacts.go): its size is the stored size, else the bytes of its markdown
-// (model.VersionSize), and size, mime and sha256 are absent where null.
 func wtobVersionObject(row map[string]any) (map[string]any, error) {
 	version, err := wtobColumns("artifact_versions", row, wtobSameNames("number", "named", "summary", "authors", "created_at"))
 	if err != nil {
@@ -2355,9 +2042,6 @@ func wtobVersionObject(row map[string]any) (map[string]any, error) {
 	return version, nil
 }
 
-// wtobDocumentApproval is the approval B derives for document id (applyApprovals,
-// api/reviews.go): draft at its newest version where the document has no review and no open
-// approval request. List v2 permits only that draft, so a review or an open request is a gap.
 func wtobDocumentApproval(c *identifierWToBCase, id string, latest int64) (map[string]any, error) {
 	asks, err := wtobAfterRows(c, "asks")
 	if err != nil {
@@ -2384,10 +2068,6 @@ func wtobDocumentApproval(c *identifierWToBCase, id string, latest int64) (map[s
 	return map[string]any{"state": "draft", "latest_version": json.Number(strconv.FormatInt(latest, 10)), "carries_version": nil}, nil
 }
 
-// wtobExpectedArtifact is B's object of artifact id as B's after snapshot holds it, without
-// write_recipients: model.Artifact, or on /api/v2 artifactV2, which carries the newest version's
-// facts and the count in place of the versions (api/v2_documents.go:154-181). List v2 permits only
-// live, non-primary, unowned docs with no role, so another document is a gap (errWtobGap).
 func wtobExpectedArtifact(c *identifierWToBCase, id string, v2 bool) (map[string]any, error) {
 	row, err := wtobAfterRow(c, "artifacts", "id", id)
 	if err != nil {
@@ -2446,7 +2126,6 @@ func wtobExpectedArtifact(c *identifierWToBCase, id string, v2 bool) (map[string
 	return want, nil
 }
 
-// wtobCommentDecision is the decision the case's comment route makes: accept, reject or reopen.
 func wtobCommentDecision(c *identifierWToBCase) string {
 	if identifierWToBRoute(c, http.MethodPut, "/api/v2/comments/{id}/state") {
 		input, _ := wtobObject(c.Request.Body)
@@ -2468,8 +2147,6 @@ func wtobCommentDecision(c *identifierWToBCase) string {
 	return ""
 }
 
-// wtobCommentObject holds B's decided comment to B's rows of it, with lost on accept
-// (wtobAcceptLost), and the decision's resolution members.
 func wtobCommentObject(c *identifierWToBCase, decision string) (func(map[string]any) error, error) {
 	want, err := wtobExpectedComment(c, wtobPathSegment(c, 1), decision)
 	if err != nil {
@@ -2496,7 +2173,6 @@ func wtobCommentObject(c *identifierWToBCase, decision string) (func(map[string]
 	}, nil
 }
 
-// wtobRenamedObject holds B's renamed document to B's rows of it.
 func wtobRenamedObject(c *identifierWToBCase) (func(map[string]any) error, error) {
 	want, err := wtobExpectedArtifact(c, wtobPathSegment(c, 0), !wtobV1(c))
 	if err != nil {
@@ -2507,9 +2183,6 @@ func wtobRenamedObject(c *identifierWToBCase) (func(map[string]any) error, error
 	}, nil
 }
 
-// wtobRefusedWriteRule is the answer of a write W's gate refused and B handled: W's refusal checked
-// by wBody, B's 200 object by bObject with WB-1's write_recipients, no challenge on B, and on a
-// keyed write WB-4b's merged Vary.
 func wtobRefusedWriteRule(id string, c *identifierWToBCase, wBody func(any) error, bObject func(map[string]any) error, want expectedWriteRecipients) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
@@ -2537,9 +2210,6 @@ func wtobRefusedWriteRule(id string, c *identifierWToBCase, wBody func(any) erro
 	return rule
 }
 
-// wtobAnchoredBefore reports whether B's window changed commentID from a row holding an anchor. A
-// reopen answers the comment as read before its write commits (api/comment_actions.go:169,174), so
-// a reopened anchored comment's anchor can differ from the column, and the entry leaves it a gap.
 func wtobAnchoredBefore(c *identifierWToBCase, commentID string) (bool, error) {
 	if c.B.RequestEffects != nil {
 		for _, row := range c.B.RequestEffects.Tables["comments"] {
@@ -2553,10 +2223,6 @@ func wtobAnchoredBefore(c *identifierWToBCase, commentID string) (bool, error) {
 	return false, fmt.Errorf("WB-11a: B's window holds no change of the reopened comment %s, whose anchor before the write decides the case", commentID)
 }
 
-// wtobDecisionCaller reports whether the case's caller is one list v2 permits on WB-11a's writes: a
-// shared-agent or personal-read credential whose body actor is a session. Any other credential
-// kind, a broker token or a person cookie among them, is a gap; a request that records no
-// credential is an error.
 func wtobDecisionCaller(c *identifierWToBCase) (bool, error) {
 	kind, _, named := wtobBodyActor(c)
 	switch c.Request.Credential {
@@ -2634,13 +2300,8 @@ func wtobWB11aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 	return nil
 }
 
-// ---- WB-12a: subscriber removal refuses a body actor that names another session ----
-
 const wtobActorMismatchBody = `{"code":"ACTOR_SESSION_MISMATCH","error":"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it"}` + "\n"
 
-// wtobRemovalTakeOuts takes out of W's window the removal B refused: its subscription events, every
-// publish of them, the interests read and unsubscribe of the path's session, and the issues and
-// artifacts rows the removal advanced, which B's window does not hold.
 func wtobRemovalTakeOuts(c *identifierWToBCase) ([]identifierWToBTakeOut, error) {
 	w, b := c.W.RequestEffects, c.B.RequestEffects
 	if !identifierRequestEffectsObserved(w) || !identifierRequestEffectsObserved(b) {
@@ -2711,9 +2372,6 @@ func wtobRemovalTakeOuts(c *identifierWToBCase) ([]identifierWToBTakeOut, error)
 	return takeOuts, nil
 }
 
-// wtobRefusedRemovalRow is the /api/v2 key row of the refused removal: W's 204 committed, B's 403
-// refusal kept with its Content-Type and no private recipients header, not committed. WB-4a's rule
-// on the row's headers takes the copied headers.
 func wtobRefusedRemovalRow(at string, bBody []byte) identifierWToBPathRule {
 	rule := wtobRule("WB-12a")
 	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -2800,8 +2458,6 @@ func wtobWB12aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 	return nil
 }
 
-// ---- WB-12b: an agent removes its own subscription without the person scope ----
-
 const wtobScopeRefusalBytes = `{"code":"OAUTH_SCOPE_REQUIRED","error":"` + wtobScopeText + `"}` + "\n"
 
 func wtobWB12bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -2850,14 +2506,6 @@ func wtobWB12bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB12bRepeat permits the repeat of a key B created for WB-12b's own removal without the
-// preference, which W's gate refuses again before its keyed layer (refuseMissingScope and
-// gateRouteScopes, api/server.go:1960-1962,1983-1998 at W): W's exact scope refusal with its
-// challenge, against the 204 B's key stored, which B replays with Idempotency-Replayed ?1
-// (replayStoredAnswer, api/request_keys.go:1019-1028 at B), the request's Idempotency-Key from the
-// stored headers, and Vary merged with Prefer, as deliverWriteAnswer writes a 2xx answer that is no
-// object (api/write_recipients.go:457-471 at B). Neither build has an effect, which the comparison
-// holds both windows to.
 func wtobWB12bRepeat(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobOnRoutes(c, identifierWB12bRoutes) || !identifierWToBScopeRefusal(c.W) || c.Request.Credential != credSharedAgent || c.Request.IdempotencyKey == "" {
 		return nil
@@ -2873,9 +2521,6 @@ func wtobWB12bRepeat(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobEmptyAnswerRule is B's empty 204 to a write W's gate refused with its JSON refusal: no body,
-// Content-Type, Content-Length, trailing LF or challenge on B, and Vary as one merged line with
-// Prefer, which an unkeyed 204 (WB-2) and a keyed one (WB-4c) send alike.
 func wtobEmptyAnswerRule(id string, c *identifierWToBCase, wBody func(any) error) identifierCompatibilityRule {
 	rule := wtobRule(id)
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: http.StatusNoContent}
@@ -2909,8 +2554,6 @@ func wtobWB12bObservation(c *identifierWToBObservationCase, out *identifierWToBR
 	return nil
 }
 
-// ---- WB-12c: subscriber and new-route refusals carry B's own texts ----
-
 const (
 	wtobNotSubscribedText = "session is not subscribed"
 	wtobActorKindText     = "bearer callers require actor.kind session"
@@ -2918,9 +2561,6 @@ const (
 	wtobRefillingText     = "The agent list is refilling. Try again in a moment."
 )
 
-// The 404, ACTOR_KIND and new-route texts are checked inside the rules of WB-12b, WB-11a, WB-14a
-// and WB-9a, which own those answers whole; this builder owns the one refusal no route entry
-// answers: another session's subscription removed without the person scope.
 func wtobWB12cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeRefusal && c.Shape != wtobShapeRefusedWrite || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
 		return nil
@@ -2951,13 +2591,6 @@ func wtobWB12cObservation(c *identifierWToBObservationCase, out *identifierWToBR
 	return nil
 }
 
-// ---- WB-14a: documents gain a restore route ----
-
-// wtobRestoreCaller reports whether the case's caller is one of WB-14a's two, from its recorded
-// credential kind: a shared-agent or personal-read credential whose body actor is a session, or a
-// personal-person credential whose body names no writer, which alone B gives the person actor
-// (api/comment_actions.go:50-53). Any other caller is a gap; a request that records no credential
-// is an error.
 func wtobRestoreCaller(c *identifierWToBCase) (bool, error) {
 	kind, _, named := wtobBodyActor(c)
 	switch c.Request.Credential {
@@ -3027,23 +2660,12 @@ func wtobWB14aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 	return nil
 }
 
-// ---- WB-30: the issue's assignee writes an acceptance on the step and commit-set routes ----
-
-// wtobWB30WMismatchText is W's refusal of a body actor that names a session other than the one the
-// credential proved (bearerSessionActor at W).
 const wtobWB30WMismatchText = "this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session"
 
-// wtobWB30BSessionMismatchText is B's refusal of a session parameter that names a session other
-// than the one the credential proved (actingPerson at B).
 const wtobWB30BSessionMismatchText = "this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session"
 
-// wtobWB30AcceptanceFacts are the facts an acceptance may state (stepAssigneeText at B), beside
-// the issue and project its node holds of its path.
 var wtobWB30AcceptanceFacts = []string{"task", "step", "kind", "role", "generation", "started_at", "ended_at", "result", "repo", "pull_request", "start_commit", "end_commit"}
 
-// wtobDaemonOnlyText is the 403 STEP_WRITER W gives every writer of a record but the issue's
-// daemon (requireIssueDaemon), and B gives the attestation routes: record is "a step record" or "an
-// attestation record", and the daemon's session is of the project of key.
 func wtobDaemonOnlyText(record, key string) string {
 	return "only a Legion daemon writes " + record + " of " + key + ": the session legion-daemon:" + wtobProjectOf(key) +
 		", on a credential that acts for no person or on the daemon's own broker token, which holds legion-status and proves that" +
@@ -3051,7 +2673,6 @@ func wtobDaemonOnlyText(record, key string) string {
 		" and proves that session"
 }
 
-// wtobProjectOf is the project of the issue key.
 func wtobProjectOf(key string) string {
 	if at := strings.LastIndex(key, "-"); at > 0 {
 		return key[:at]
@@ -3059,17 +2680,10 @@ func wtobProjectOf(key string) string {
 	return key
 }
 
-// wtobWB30Caller reports whether the case's credential holds the person scope, which B's step
-// writer admits as the issue's assignee (requireStepWriter): a personal token or the broker's
-// person token.
 func wtobWB30Caller(c *identifierWToBCase) bool {
 	return c.Request.Credential == credPersonalPerson || c.Request.Credential == credBrokerPerson
 }
 
-// wtobWB30WRefusal reports whether obj is a refusal W gives a person's step or commits write of the
-// issue key: 403 STEP_WRITER naming the issue's daemon, 400 ACTOR_KIND where W finds no session
-// actor in the body, or 403 ACTOR_SESSION_MISMATCH where the body's actor names a session the
-// broker token did not prove.
 func wtobWB30WRefusal(status int, obj any, key string) bool {
 	refusal, _ := obj.(map[string]any)
 	if len(refusal) != 2 {
@@ -3086,8 +2700,6 @@ func wtobWB30WRefusal(status int, obj any, key string) bool {
 	return false
 }
 
-// wtobWB30Refuses reports whether the case is in WB-30's state: a person's write on its routes,
-// with no key or a fresh one, that W refuses as wtobWB30WRefusal names.
 func wtobWB30Refuses(c *identifierWToBCase) bool {
 	if !wtobOnRoutes(c, identifierWB30Routes) || !wtobWB30Caller(c) {
 		return false
@@ -3160,7 +2772,6 @@ func wtobWB30Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// wtobFxQuery is the value of the request's query parameter name, where the query names it.
 func wtobFxQuery(req identifierWToBRequest, name string) (string, bool) {
 	values, err := url.ParseQuery(req.RawQuery)
 	if err != nil || !values.Has(name) {
@@ -3169,11 +2780,6 @@ func wtobFxQuery(req identifierWToBRequest, name string) (string, bool) {
 	return values.Get(name), true
 }
 
-// wtobWB30Run binds B's acceptance to the rows its write's one transaction wrote, which W's window
-// does not hold: the run's node, added by the step write and changed by the commits write in its
-// end_commit alone, and one value tuple of each fact the write states, the step write's part_of
-// tuple into the issue beside them. It answers the record B's node gives (StepRead.Record at B),
-// the run's attempt 1 since the case's issue holds no other run, and the take-outs of those rows.
 func wtobWB30Run(c *identifierWToBCase, key string) (map[string]any, []identifierWToBTakeOut, error) {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -3283,9 +2889,6 @@ func wtobWB30Run(c *identifierWToBCase, key string) (map[string]any, []identifie
 	}, nil
 }
 
-// wtobWB30Record is the record B's node of an acceptance gives (StepRead.Record at B): the facts it
-// holds, null or empty for each it does not, attempt 1, and plan_document null, as a write answers
-// it (WB-38).
 func wtobWB30Record(id string, attrs map[string]any) (map[string]any, error) {
 	for _, name := range slices.Sorted(maps.Keys(attrs)) {
 		if name != "issue" && name != "project" && !slices.Contains(wtobWB30AcceptanceFacts, name) {
@@ -3309,11 +2912,6 @@ func wtobWB30Record(id string, attrs map[string]any) (map[string]any, error) {
 	}, nil
 }
 
-// wtobKeptAnswerRow is the request_keys row each side kept for the case's key, each holding its own
-// side's answer: its status, its bytes and their JSON, committed exactly where the answer is 2xx.
-// B's row, held to B's answer, then compares as W's. Where B writes what W refused, the rule also
-// holds the rows' headers, W's refusal keeping its Content-Type alone and B's 2xx WB-4a's headers;
-// where both refuse, WB-4a's own rule judges them.
 func wtobKeptAnswerRow(id string, c *identifierWToBCase) (identifierWToBPathRule, bool) {
 	key, _, _, ok := wtobKeyRows(c)
 	if !ok {
@@ -3345,8 +2943,6 @@ func wtobKeptAnswerRow(id string, c *identifierWToBCase) (identifierWToBPathRule
 	return identifierWToBPathRule{At: at, Rule: rule}, true
 }
 
-// wtobKeptAnswer holds a side's key row to the answer a it kept, and its headers where headers is
-// set.
 func wtobKeptAnswer(id, side string, row map[string]any, a identifierObservedAnswer, c *identifierWToBCase, headers bool) error {
 	status, _ := wtobFxInt(row["status"])
 	response, _ := row["response"].(map[string]any)
@@ -3371,8 +2967,6 @@ func wtobKeptAnswer(id, side string, row map[string]any, a identifierObservedAns
 	}
 	return nil
 }
-
-// ---- WB-31: the attestation routes W does not mount ----
 
 func wtobWB31Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeRefusedWrite || !wtobOnRoutes(c, identifierWB31Routes) || !identifierWToBRouterNotFound(c.W) ||
@@ -3440,12 +3034,6 @@ func wtobWB31Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// wtobWB31Attestation binds B's attestation to the rows its write's one transaction added, which W's
-// window does not hold: the attestation's node, keyed by the path's issue, generation, task,
-// attester and place, with the body's actor as its maker and the body's fact as its attributes
-// (the step as run, a report of none as ""), and one value tuple of each attribute with the
-// part_of tuple into the issue, each the maker's at the node's moment. It answers the record the
-// node gives (Attestation.Record at B) and the take-outs of those rows.
 func wtobWB31Attestation(c *identifierWToBCase, key string) (map[string]any, []identifierWToBTakeOut, error) {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -3548,15 +3136,8 @@ func wtobWB31Attestation(c *identifierWToBCase, key string) (map[string]any, []i
 	}, nil
 }
 
-// ---- WB-32: B's step writer names the issue's assignee in its STEP_WRITER ----
-
-// wtobWB32AssigneeText is what B's step and commits writes add to the daemon-only refusal of a
-// writer they admit neither as the issue's daemon nor as its assignee (requireStepWriter at B).
 const wtobWB32AssigneeText = "; or, for a run of role acceptance alone, the issue's assignee, on a credential that holds the person scope"
 
-// wtobWB32Answer permits B's 403 STEP_WRITER on the step and commits routes to be W's, the issue's
-// daemon named alike, with the assignee's sentence after it; and each side's key row to keep its
-// own refusal.
 func wtobWB32Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeRefusal || !wtobOnRoutes(c, identifierWB30Routes) || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
 		return nil
@@ -3589,9 +3170,6 @@ func wtobWB32Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-38: a step record names the pull request its run worked on and the plan it worked from ----
-
-// identifierWB38Routes are the writes that answer a step record (model.StepRecord at B).
 var identifierWB38Routes = []identifierWToBRouteKey{
 	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}"},
 	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/rating"},
@@ -3599,18 +3177,10 @@ var identifierWB38Routes = []identifierWToBRouteKey{
 	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/commit-set"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/commit-set"},
 }
 
-// wtobWB38Members are the members B's step record carries and W's does not, both null where the
-// run names no pull request (StepRead.Record at B, 9c706020e9). A run that names one is outside
-// the entry.
 var wtobWB38Members = []string{"repo", "pull_request"}
 
-// wtobWB38PlanDocument is the plan document B's step record names (model.StepRecord.PlanDocument,
-// ddfa756cb7), which a write answers null since it reads no plan. A named plan document is outside
-// the entry until a case and an approval cover it.
 const wtobWB38PlanDocument = "plan_document"
 
-// wtobWB38PlanDocumentCheck is nil where B's step record carries plan_document null and W's, where
-// the case has one, lacks it.
 func wtobWB38PlanDocumentCheck(w, b map[string]any) error {
 	if _, has := w[wtobWB38PlanDocument]; has {
 		return fmt.Errorf("WB-38 requires W's step record to lack %s", wtobWB38PlanDocument)
@@ -3625,8 +3195,6 @@ func wtobWB38PlanDocumentCheck(w, b map[string]any) error {
 	return nil
 }
 
-// wtobWB38Cut is both step records with repo, pull_request and plan_document taken out of B's,
-// where W's lacks all three and B's holds each null.
 func wtobWB38Cut(left, right any) (map[string]any, map[string]any, error) {
 	w, wOK := left.(map[string]any)
 	b, bOK := right.(map[string]any)
@@ -3647,9 +3215,6 @@ func wtobWB38Cut(left, right any) (map[string]any, map[string]any, error) {
 	return w, wtobWithout(b, append(slices.Clone(wtobWB38Members), wtobWB38PlanDocument)...), nil
 }
 
-// wtobWB38Answer permits B's step record answer, and the answer a fresh key keeps of it, to carry
-// repo, pull_request and plan_document null where W's carries none of them; every other member
-// compares as it is.
 func wtobWB38Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeObject || !wtobOnRoutes(c, identifierWB38Routes) {
 		return nil

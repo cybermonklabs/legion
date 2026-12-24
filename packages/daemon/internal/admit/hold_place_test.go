@@ -32,30 +32,6 @@ func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
-// dispatch://INFRA-1067's rule, read where only the issue-level cap can put it: the candidate
-// behind the held one is a child of another tree. TestAHeldRootKeepsItsPlaceAndNothingBehindIt
-// TakesTheSlot proves the rule over two roots, which is the case that existed before a child
-// could hold a slot; this one proves that the stop is positional over the whole line and not
-// bounded by the held candidate's own tree.
-//
-// A hold says the pass does not yet know enough to decide the candidate it stops at, so the pass
-// breaks there and nothing behind that candidate takes a slot — whatever tree the candidate
-// belongs to, and whatever tree the candidates behind it belong to. The held candidate keeps its
-// place in the line, and its own release is what admits it.
-//
-// That is what separates a hold from a decided skip. A skip — an answered root that may not
-// resume, a root a Dispatch link holds, a tree whose cleanup is reserved, a tree another
-// authority holds — is a judgement the pass has made, so the line moves on and the next pass
-// makes it again. A hold is the absence of a judgement: passing the candidate over would hand
-// its slot to an issue ranked below it, and a slot is taken back only from an issue that waits on
-// another issue (releaseSlotsForWaits), never to restore rank order, so the inversion would
-// be permanent. Both holds are read through the one predicate promoteHolds builds, so neither
-// can drift from the other.
-//
-// The two releases are not the same release, and the third case is why the difference matters:
-// release's own promotion pass runs with respectHolds false, which makes the predicate the boot
-// catch-up's hold alone. So the Dispatch consumer catching up bypasses its own hold and never
-// the catch-up's, and a candidate under both is still held after the first release.
 func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -108,19 +108,6 @@ func milliseconds(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000
 }
 
-// The owed route reads the claim's tree for the architect that owns it on every ask
-// (owningArchitect), and the worker's end-of-turn reminder waits OWED_READ_BOUND_MS, 3 s, for the
-// answer before it nudges with "could not read the record" (packages/pi-shared/src/phase-reminder.ts),
-// so a read that grew with the tree would nudge at every turn's end on a large one. The owner walk
-// reads the tree's issues in one statement and their architects' claims in another
-// (record.ReadOwnerWalk), so an ask sends the same statements whatever the tree's size, and only
-// their rows grow. Asked from the bottom of a chain (owedChain), the route names the root's
-// architect on a chain of 16 issues and on one of 1024, twice INFRA's largest tree, and the pool
-// the server reads through counts as many statements for the one ask as for the other.
-//
-// The suite holds the count and not a time. It runs on a pod that other work loads, where a
-// wall-clock bound fails on that load and not on the code, while a read per issue changes the
-// count on any machine.
 func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

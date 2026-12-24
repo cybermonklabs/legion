@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Runs the merge bot's compared runtime cases twice on B's Dispatch server and twice on H's, H being
-# the checkout that holds this script, then TestMergeBotRuntimeBToHComparison over those four runs
-# and the existing runtime cases; its guide is
-# scripts/e2e/docs/dispatch-identifier-refusals-merge-bot-runtime.md.
 set -u
 
 usage() {
@@ -40,12 +36,9 @@ done
 [[ $b_commit =~ ^[0-9a-f]{40}$ ]] || refuse "--base-commit must be B's commit in 40 lower-case hex characters"
 [ -n "$b_root" ] || refuse "--base-root must name a checkout of --base-commit"
 [ -n "$out" ] || refuse "--out must name the directory the runs write to"
-# The comparison reads every run's files under --out, so a file an earlier run left there would
-# stand for one this run failed to write.
 if [ -e "$out" ] && { [ ! -d "$out" ] || [ -n "$(find "$out" -mindepth 1 -print -quit)" ]; }; then
   refuse "--out $out must be absent or an empty directory"
 fi
-# storetest skips every runtime test where this is empty, and a skipped run writes nothing to compare.
 [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ] || refuse "DISPATCH_TEST_DATABASE_URL must name the PostgreSQL server the runtime tests make their databases on"
 
 [ "$(git -C "$b_root" rev-parse HEAD)" = "$b_commit" ] || {

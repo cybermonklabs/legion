@@ -73,12 +73,6 @@ func experimentEngine(t *testing.T, declared []config.Experiment, source func(ui
 	return engine
 }
 
-// An issue-unit experiment is drawn for each issue the daemon records, against that issue's own
-// key: a tree of three children records three answers, one for each, and each is that issue's
-// alone — here the first and the third child draw `short` and the second `long`, from one source
-// read once per issue in the order the children were recorded. The tree-unit experiment declared
-// beside it is no part of any of it: a tree's answer is drawn once for the whole tree when the
-// tree is opened, so nothing here writes one.
 func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -106,17 +100,6 @@ func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 	}
 }
 
-// An issue the daemon has already recorded is never drawn again, so an experiment declared after
-// it was recorded never reaches it: the draw is made where the daemon first records an issue and
-// nowhere else. The child, LEGION-209, is first recorded by the engine named declaring, which is
-// handed no experiment at all, and that record goes through recordChild, which enters the child
-// (enterChild) and then draws its issue-unit experiments (drawExperiments), none for that engine.
-// The experiment is declared afterwards, in the engine named declared, and the person moves the
-// recorded child back to todo: that fact finds the record, so it goes through Engine.ReenterChild
-// instead, which enters the child through the same enterChild and draws nothing. The test
-// depends on that difference, and holds the re-entry to it under a source that fails the test
-// when it is read (refusingSource); the fresh child at the end, LEGION-210, recorded through
-// recordChild by a third engine, drawing, which declares the same experiment, is drawn.
 func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

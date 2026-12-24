@@ -14,16 +14,10 @@ import (
 	"time"
 )
 
-// wToBCompatibilityListVersion is the version of the W-to-B compatibility list the registry
-// encodes. Every rule the registry gives carries it, and the comparator refuses a rule that
-// carries another, so a rule written outside the registry cannot pass as the list's.
 const wToBCompatibilityListVersion = "w-to-b-compatibility-list-md@v2"
 
 type identifierCredentialKind string
 
-// credPersonalSettings presents idref-settings, the personal token the rows of B's settings writes
-// present (identifierSettingsWrites): it holds person, and settings where the build knows that
-// scope (signInAndMintTokens).
 const (
 	credPersonCookie     identifierCredentialKind = "person-cookie"
 	credPersonalPerson   identifierCredentialKind = "personal-person"
@@ -34,10 +28,6 @@ const (
 	credUnauthenticated  identifierCredentialKind = "unauthenticated"
 )
 
-// identifierWToBReplay is how a request stands to its idempotency key. The first four values are
-// the key origins of the list's keyed-answer table; the last three name a repeat whose answer
-// does not come from the stored row alone, and such a request names its key origin in
-// identifierWToBRequest.KeyOrigin.
 type identifierWToBReplay int
 
 const (
@@ -70,11 +60,6 @@ func (r identifierWToBReplay) String() string {
 	return "replay(" + strconv.Itoa(int(r)) + ")"
 }
 
-// identifierWToBShape is the answer-shape row of the list's keyed-answer table a case stands in
-// (identifierWToBClassify). wtobShapeNone is no row: a read, or a pair of answers no row names.
-// wtobShapeRefusedWriteRepeat is the route table's repeat of a key B created where W refused before
-// its keyed layer, in the one cell an entry names. wtobShapeGap is a row the list marks as not
-// exercised, where no entry applies.
 type identifierWToBShape int
 
 const (
@@ -113,18 +98,12 @@ func (s identifierWToBShape) String() string {
 	return "shape(" + strconv.Itoa(int(s)) + ")"
 }
 
-// identifierWToBEntry is one entry of the list: its id as the list names it and its two builders,
-// one for a case's answer and one for an R4 observation's own tables, logs and probes. A builder
-// adds to out only the rules its entry's text gives for the case, and answers an error where the
-// case is in the entry's state but a clause cannot be met exactly.
 type identifierWToBEntry struct {
 	ID          string
 	Answer      func(c *identifierWToBCase, out *identifierWToBRules) error
 	Observation func(c *identifierWToBObservationCase, out *identifierWToBRules) error
 }
 
-// identifierWToBList is the list, entry by entry in the list's order, which is also the order in
-// which several path rules at one location run.
 var identifierWToBList = []identifierWToBEntry{
 	{"WB-1", wtobWB1Answer, wtobWB1Observation},
 	{"WB-2", wtobWB2Answer, wtobWB2Observation},
@@ -234,17 +213,6 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-91", wtobWB91Answer, wtobWB91Observation},
 }
 
-// identifierWToBAfterTables are the tables whose rows after a request the list's builders bind
-// members to (identifierWToBCase.LeftAfter): the comments, mentions and deliveries a write's
-// recipients come from, the documents with the rows their approval state is derived from
-// (api/reviews.go applyApprovals: the newest review, the open approval asks, the newest version and
-// any retirement) and their deletions, the Inbox's threads, the messages a reply's thread root is
-// found through, the asks and projects an ask's asked-of person is read from, a document's
-// question-map revisions, the rows a revision bump's fold keeps beside those it deletes, and a
-// project's delivery-rank setting and revision, which WB-34 and WB-17 bind a project's rank_order
-// and rank_revision to. Only these tables' rows outlive a comparison's delta
-// (identifierRequestEffectDelta.AfterRows): an R4 window's snapshot reads every table of the
-// schema, and keeping it whole for every answer would multiply a shard's memory.
 var identifierWToBAfterTables = []string{
 	"artifact_deletions",
 	"artifact_retirements",
@@ -264,16 +232,6 @@ var identifierWToBAfterTables = []string{
 	"user_threads",
 }
 
-// identifierWToBCase is one answer of a case as the registry chooses entries by: the comparison's
-// mode, the case and answer names, both answers (left W, right B, or H in a W-to-H comparison),
-// the request and the fixture values the case fixes. Shape, Origin and Preference are the case's
-// coordinates in the keyed-answer table, which identifierWToBRulesFor sets before any builder
-// runs. LeftAfter and RightAfter are each side's rows after the request, by table, of each table
-// of identifierWToBAfterTables that side's after snapshot read, unchanged rows included
-// (identifierWToBAfterRows), so a builder can bind a member to a row the write read but did not
-// change; nil where the side has no snapshot. WTables and BTables are the own tables of the R4
-// observation that holds the answer, each side's, so a builder can bind a member to what that
-// side's own observation recorded beside the answer; nil outside an R4 observation.
 type identifierWToBCase struct {
 	Mode                  identifierComparisonMode
 	CaseID                string
@@ -288,16 +246,6 @@ type identifierWToBCase struct {
 	WTables, BTables      map[string][]r4TableRow
 }
 
-// identifierWToBRequest is the request of a case. Prefer is the exact
-// `return=representation; include="dispatch-recipients"`. Token is the personal token the
-// request's Authorization presented to the right side (B, or H in a W-to-H comparison), as that
-// side's database holds it. LoneCRValues is each decoded value of an identifier field of the
-// request (H's identifier inventory) that holds a CR not followed by LF: in a W-to-H comparison no
-// entry lets through a difference whose value holds one of them. WindowAnswers is how many
-// answers' effects the answer's window holds where the case gives one window to answers that share
-// one flight, and so name the same events; zero or one is the answer's own alone. BrokerTie is the
-// tie the verification of the broker token the request presented writes (identifierBrokerTies),
-// zero where it presented none.
 type identifierWToBRequest struct {
 	Method, Pattern, Path, RawQuery string
 	Body                            []byte
@@ -313,115 +261,52 @@ type identifierWToBRequest struct {
 	WindowAnswers                   int
 }
 
-// identifierWToBFixture holds the values a case's fixture fixes that neither side's delta holds.
 type identifierWToBFixture struct {
-	Recipients *expectedWriteRecipients
-	// AnswerRecipients is, by R4 answer name, the recipients the fixture fixes for that answer's
-	// write, where they differ from answer to answer.
-	AnswerRecipients map[string]expectedWriteRecipients
-	// InboxPerson is, by event id, the logins whose Inbox the fixture makes the event reach.
-	InboxPerson map[int64][]string
-	// EventSubjects is, by event id, the owner topic subjects of an event the case's earlier window
-	// appended, which a repeat's recipients name.
-	EventSubjects map[int64][]string
-	Roster        []map[string]any
-	RetryAfter    string
-	// SessionListStatus is the status the case's listener stand-in answers each session-list read
-	// with, bodiless, where it refuses the list that way; zero where it serves the list.
-	SessionListStatus int
-	// AsksBySession and WaitingCount are the case's stored asks as the Inbox's filters read them.
-	AsksBySession []map[string]any
-	WaitingCount  *int64
-	Project       string
-	// RoleRoutes is, by answer name, the role the case's setup routed an issue to or claimed before
-	// that answer's request, with the role's claim when the request was sent, which WB-1's kept-role,
-	// pending-role, unresolved-role and unrecorded-holder patterns are built from.
-	RoleRoutes map[string]identifierWToBRoleRoute
-	// RoleClaims is, by answer name, the right side's envoy_roles record of the role that answer
-	// names, read once the answer came back, which WB-73 holds the answer's claimed_at and
-	// holder_epoch to.
-	RoleClaims map[string]identifierWToBRoleClaim
-	// ModelTexts is, W's first, the text each side's model stand-in got for the case's own model
-	// calls, in the order sent (modeltest.Request.Text), as the case's exchange hook read it at the
-	// request; nil where the case reads none. WB-75 holds each call's input_tokens to its own side's.
-	ModelTexts *[2][]string
-	// InterestReadsFailed is, by answer name, each answer sent on a stack whose interest reads through
-	// Envoy fail by the stack's own setup: its Envoy URL refused a connection when the stack started
-	// (r4NativeEnvoyRefuses), or the case's stub answered every interest read of the answer's window
-	// in place of the listener (r4NativeFaultProxy.StubbedInterestReads). WB-1's unknown audience
-	// where the listener read failed is built from it.
+	Recipients          *expectedWriteRecipients
+	AnswerRecipients    map[string]expectedWriteRecipients
+	InboxPerson         map[int64][]string
+	EventSubjects       map[int64][]string
+	Roster              []map[string]any
+	RetryAfter          string
+	SessionListStatus   int
+	AsksBySession       []map[string]any
+	WaitingCount        *int64
+	Project             string
+	RoleRoutes          map[string]identifierWToBRoleRoute
+	RoleClaims          map[string]identifierWToBRoleClaim
+	ModelTexts          *[2][]string
 	InterestReadsFailed map[string]bool
-	// AttemptPlans is, by answer name, the attempts the case's own inputs make B record for the one
-	// session or role its write targets, in order: the mode the request asks for, the attempts its
-	// stand-ins force and the state its listener answers (r4NativeListenerAttempt and its siblings).
-	// WB-1's planned-attempts pattern holds each attempted item to it.
-	AttemptPlans map[string][]identifierWToBPlannedAttempt
-	// Predicted is, by answer name ("" for a case of one answer: a refusal-build form, a reply step),
-	// the write_recipients value the case's inputs predict (identifierWToBPrediction,
-	// wtobPredictedWant).
-	Predicted map[string]identifierWToBPrediction
-	// Nested is, by answer name, the answers whose requests the case sends inside that answer's
-	// window, whose own events' interest reads B makes there too (wtobWriteReads).
-	Nested map[string][]string
-	// DirectRoot is the direct message a reply case sent a session, from the values the case sends
-	// it with, which WB-5 reads on a replay of a session's reply in its thread
-	// (wtobDirectReplyReplay).
-	DirectRoot *identifierWToBDirectRoot
-	// RereadRoutes are the keyed routes whose replay re-reads its post at B, as the harness pins
-	// them (identifierKeyedRereadRoutesAtB), and StoredHeaders the headers B's request_keys row
-	// stored when the key's first request wrote it: WB-4b holds the replay of such a route to the
-	// Vary those headers hold.
-	RereadRoutes  map[identifierWToBRouteKey]bool
-	StoredHeaders http.Header
-	// IssueRoot is the root a reply case's seed posted on an issue, as the case sent it, which WB-5
-	// reads on a replay of the reply (wtobIssueReplyReplay); nil where the root is on no issue.
-	IssueRoot *identifierWToBIssueRoot
-	// KeptReply is a step of a reply case whose seed sent its item to a role no session held, as the
-	// case sent it, which WB-51 is built from; nil on every other case.
-	KeptReply *identifierWToBKeptReply
-	// DefinitionSeed is, on a step of a reply case that answers a definition, the definition the
-	// case's seed created on B, which WB-52 and WB-53 are built from; nil on every other case.
-	DefinitionSeed *identifierWToBDefinitionSeed
-	// RewriteRun is, on a case that starts an ask's rewrite, the run the case's model stand-in
-	// scripts, which WB-52's ask_rewrites rule is built from; nil on every other case.
-	RewriteRun *identifierWToBRewriteRun
+	AttemptPlans        map[string][]identifierWToBPlannedAttempt
+	Predicted           map[string]identifierWToBPrediction
+	Nested              map[string][]string
+	DirectRoot          *identifierWToBDirectRoot
+	RereadRoutes        map[identifierWToBRouteKey]bool
+	StoredHeaders       http.Header
+	IssueRoot           *identifierWToBIssueRoot
+	KeptReply           *identifierWToBKeptReply
+	DefinitionSeed      *identifierWToBDefinitionSeed
+	RewriteRun          *identifierWToBRewriteRun
 }
 
-// identifierWToBIssueRoot is a root a case posted on an issue: the login of the person it was sent
-// as (Author), the issue's key and its project's, and the type of the event a reply to it appends
-// (Event: comment.answered or message.answered).
 type identifierWToBIssueRoot struct {
 	Author, Issue, Project, Event string
 }
 
-// identifierWToBKeptReply is a reply step whose seed sent its item to role:<Role> while no session
-// held the role, waited until the attempt settled and then had the session Replier claim the role
-// with no previous holder: the step's name (lf, crlf, first, replay or repeat, in the order the
-// case sends them), whether the item is a comment mention (else a message), and the item W's seed
-// sent and B's, by side.
 type identifierWToBKeptReply struct {
 	Role, Replier, Step string
 	Comment             bool
 	Items               [2]string
 }
 
-// identifierWToBDefinitionSeed is a definition a case's seed created on B: the span of its POST
-// from the harness's send to its answer, and the endpoint the stacks run Define's model group at.
 type identifierWToBDefinitionSeed struct {
 	Span          identifierTimeWindow
 	ModelEndpoint string
 }
 
-// identifierWToBRewriteRun is an ask's rewrite run as the case scripts it: Outcome is the
-// ask_rewrites state the stand-in's scripted reply leaves the run in, "failed" or "rewritten".
 type identifierWToBRewriteRun struct {
 	Outcome string
 }
 
-// identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
-// its state and whether the listener kept the copy. Role is the role a role target names, "" where
-// the write targets a session; Holder is the session the case makes that role resolve to, "" where
-// it resolves to none.
 type identifierWToBPlannedAttempt struct {
 	Attempt         int64
 	Delivery, State string
@@ -429,29 +314,15 @@ type identifierWToBPlannedAttempt struct {
 	Role, Holder    string
 }
 
-// identifierWToBRoleRoute is a role the case's setup routed an issue to (Issue) or claimed, and the
-// claim of the role the case held when its request was sent: wtobRoleUnclaimed where it seeded
-// none, wtobRoleClaimed where it seeded one, held by the session Holder; wtobRoleUnresolved where
-// it seeded one for Holder and kept the listener from resolving the role (the session bucket
-// withheld); wtobRoleHolderUnrecorded where it claimed the role for Holder, a session no session
-// registration names.
 type identifierWToBRoleRoute struct {
 	Issue, Role, Claim, Holder string
 }
 
-// identifierWToBDirectRoot is a person's message on no issue, replying to nothing, that a case sent:
-// the login of the person it was sent as (Author), its target and its body, and whether the case
-// accepted a delivery of it as the session's user turn (TakenAsTurn).
 type identifierWToBDirectRoot struct {
 	Author, Target, Body string
 	TakenAsTurn          bool
 }
 
-// identifierWToBObservationCase is an R4 observation as the registry chooses entries by.
-// Requests is, by answer name, what the case knows of each answer's request beyond its Sent
-// (replay state, proved session, lone-CR values); LoneCRValues holds for every answer. LeftAfter
-// and RightAfter are each side's rows at the end of its last window (identifierWToBObservationAfter),
-// nil where the side kept no window snapshot.
 type identifierWToBObservationCase struct {
 	Mode                  identifierComparisonMode
 	CaseID                string
@@ -462,34 +333,22 @@ type identifierWToBObservationCase struct {
 	LeftAfter, RightAfter map[string]identifierSnapshotTable
 }
 
-// identifierWToBRules is what the list permits for one case: answer rules, path rules and
-// take-outs.
 type identifierWToBRules struct {
 	Answer   []identifierCompatibilityRule
 	Paths    []identifierWToBPathRule
 	TakeOuts []identifierWToBTakeOut
 }
 
-// identifierWToBObservationRules is the list for an R4 observation: the rules of its own tables,
-// logs and probes, and each answer's by name.
 type identifierWToBObservationRules struct {
 	Observation identifierWToBRules
 	Answers     map[string]identifierWToBRules
 }
 
-// identifierWToBPathRule is a rule at each location At matches (identifierPathMatches): an answer
-// body ("$..."), a row ("table:<table>[*]..."), a call ("effect:<log>-calls[*]...") or a log
-// attribute ("log:<stream>[*].<attr>").
 type identifierWToBPathRule struct {
 	At   string
 	Rule identifierCompatibilityRule
 }
 
-// identifierWToBTakeOut removes from one side (0 left, 1 right) items only that side holds, before
-// the comparison: calls of an answer's call log by index as captured, rows by key or a whole table,
-// lines of an R4 log stream by index or, where Attrs names any, only those attributes of each line,
-// and amounts of that side's counters. Each item must exist and be taken once; Source names what
-// the entry takes, for the binding each removal records.
 type identifierWToBTakeOut struct {
 	Entry, Source string
 	Side          int
@@ -504,8 +363,6 @@ type identifierWToBTakeOut struct {
 	Probes        map[string]int64
 }
 
-// identifierWToBRulesFor runs every entry's answer builder on c, after setting c's keyed-answer
-// coordinates, and answers the union of their rules and every builder's error, named by its entry.
 func identifierWToBRulesFor(c identifierWToBCase) (identifierWToBRules, []string) {
 	var out identifierWToBRules
 	var errs []string
@@ -526,8 +383,6 @@ func identifierWToBRulesFor(c identifierWToBCase) (identifierWToBRules, []string
 	return out, errs
 }
 
-// identifierWToBObservationRulesFor runs every entry's observation builder on c and, for each
-// answer both sides hold, every answer builder; an answer's errors are named by the answer.
 func identifierWToBObservationRulesFor(c identifierWToBObservationCase) (identifierWToBObservationRules, []string) {
 	out := identifierWToBObservationRules{Answers: map[string]identifierWToBRules{}}
 	var errs []string
@@ -556,9 +411,6 @@ func identifierWToBObservationRulesFor(c identifierWToBObservationCase) (identif
 	return out, errs
 }
 
-// identifierWToBAnswerCaseOf is the case cfg.WToB names, as a comparison of the answers left and
-// right in cfg's mode runs the registry on it: with both answers, each side's after rows and the
-// request filled from the answers' Sent.
 func identifierWToBAnswerCaseOf(cfg identifierComparisonConfig, left, right identifierObservedAnswer) identifierWToBCase {
 	c := *cfg.WToB
 	c.Mode, c.W, c.B = cfg.Mode, left, right
@@ -567,9 +419,6 @@ func identifierWToBAnswerCaseOf(cfg identifierComparisonConfig, left, right iden
 	return c
 }
 
-// identifierWToBObservationCaseOf is the case cfg.WToB names, as a comparison of the observations
-// left and right in cfg's mode runs the registry on it: with both observations and each side's
-// rows at the end of its last window.
 func identifierWToBObservationCaseOf(cfg r4ComparisonConfig, left, right r4Observation) identifierWToBObservationCase {
 	c := *cfg.WToB
 	c.Mode, c.W, c.B = cfg.Mode, left, right
@@ -577,8 +426,6 @@ func identifierWToBObservationCaseOf(cfg r4ComparisonConfig, left, right r4Obser
 	return c
 }
 
-// identifierWToBObservationAnswer is answer name of c as a case of its own, its request what c's
-// Requests holds for it filled from the answers' Sent, false where a side lacks the answer.
 func identifierWToBObservationAnswer(c identifierWToBObservationCase, name string) (identifierWToBCase, bool) {
 	w, wOK := c.W.Answers[name]
 	b, bOK := c.B.Answers[name]
@@ -593,8 +440,6 @@ func identifierWToBObservationAnswer(c identifierWToBObservationCase, name strin
 	}, true
 }
 
-// identifierWToBAfterRows is the rows of a's after snapshot, as its effect capture kept them
-// (identifierRequestEffectDelta.AfterRows), nil where a has no capture.
 func identifierWToBAfterRows(a identifierObservedAnswer) map[string]identifierSnapshotTable {
 	if a.RequestEffects == nil {
 		return nil
@@ -602,10 +447,6 @@ func identifierWToBAfterRows(a identifierObservedAnswer) map[string]identifierSn
 	return a.RequestEffects.AfterRows
 }
 
-// identifierWToBObservationAfter is the rows of obs's storage at the end of its last window: the
-// after snapshot of the answer whose window ends last, a later name winning a tie. A side's
-// windows run one after another on one stack, so no earlier window saw a later row; an observation
-// with no window snapshot gives nil.
 func identifierWToBObservationAfter(obs r4Observation) map[string]identifierSnapshotTable {
 	var after map[string]identifierSnapshotTable
 	var end time.Time
@@ -619,13 +460,10 @@ func identifierWToBObservationAfter(obs r4Observation) map[string]identifierSnap
 	return after
 }
 
-// identifierWToBRequestOf is the part of a case's request its sent request gives.
 func identifierWToBRequestOf(sent *identifierSentRequest) identifierWToBRequest {
 	return identifierWToBFillRequest(identifierWToBRequest{}, sent)
 }
 
-// identifierWToBFillRequest is request with each field its sent requests give, the first that
-// gives it, where request leaves the field empty; Prefer holds where any of them carries it.
 func identifierWToBFillRequest(request identifierWToBRequest, sent ...*identifierSentRequest) identifierWToBRequest {
 	for _, s := range sent {
 		if s == nil {
@@ -658,8 +496,6 @@ func identifierWToBFillRequest(request identifierWToBRequest, sent ...*identifie
 	return request
 }
 
-// identifierWToBStamp gives each rule of rules the list's version where it carries none and id
-// where it names none, and each take-out id as its entry where it names none.
 func identifierWToBStamp(id string, rules *identifierWToBRules) {
 	stamp := func(rule *identifierCompatibilityRule) {
 		if rule.ID == "" {
@@ -682,14 +518,10 @@ func identifierWToBStamp(id string, rules *identifierWToBRules) {
 	}
 }
 
-// identifierWToBCloneRules is rules with slices of its own, so stamping it leaves the caller's be.
 func identifierWToBCloneRules(rules identifierWToBRules) identifierWToBRules {
 	return identifierWToBRules{Answer: slices.Clone(rules.Answer), Paths: slices.Clone(rules.Paths), TakeOuts: slices.Clone(rules.TakeOuts)}
 }
 
-// identifierWToBApply puts rules and errs on cfg, each rule stamped with the list's version where
-// it carries none. cfg then runs no registry of its own (WToB), so a test can hold one builder's
-// rules alone.
 func identifierWToBApply(cfg *identifierComparisonConfig, rules identifierWToBRules, errs []string) {
 	rules = identifierWToBCloneRules(rules)
 	identifierWToBStamp("", &rules)
@@ -700,8 +532,6 @@ func identifierWToBApply(cfg *identifierComparisonConfig, rules identifierWToBRu
 	cfg.WToB = nil
 }
 
-// identifierWToBApplyR4 puts an R4 observation's rules on cfg: its own on cfg, each answer's on
-// that answer's configuration, and errs on cfg. cfg then runs no registry of its own.
 func identifierWToBApplyR4(cfg *r4ComparisonConfig, rules identifierWToBObservationRules, errs []string) {
 	own := identifierWToBCloneRules(rules.Observation)
 	identifierWToBStamp("", &own)
@@ -724,17 +554,10 @@ func identifierWToBApplyR4(cfg *r4ComparisonConfig, rules identifierWToBObservat
 	}
 }
 
-// identifierKeyedAnswerKept is B's limit on a keyed answer it keeps (keyedAnswerKept,
-// api/request_keys.go:43 at B); an answer past it is delivered early, a cell the list leaves
-// unexercised.
 const identifierKeyedAnswerKept = 1 << 20
 
-// identifierWToBRouteKey is a route by its method and pattern.
 type identifierWToBRouteKey struct{ Method, Pattern string }
 
-// The routes of the writes W refuses at its scope gate, its router or its daemon check and B
-// handles, by the entry that names them: the object writes of WB-11a, WB-14a and WB-31, the
-// removals of WB-12b, and WB-30's step and commits writes.
 var (
 	identifierWB11aRoutes = []identifierWToBRouteKey{
 		{http.MethodPatch, "/api/v1/artifacts/{id}"}, {http.MethodPatch, "/api/v2/artifacts/{id}"},
@@ -758,32 +581,6 @@ var (
 	}
 )
 
-// identifierWToBClassify sets c's coordinates in the keyed-answer table: Origin from the request's
-// key, Preference from its Prefer, and Shape from both answers. A recovered, lost-answer or resumed
-// repeat takes its row from the request. The table's first three rows take precedence, in the
-// caller states of WB-11a, WB-12b, WB-14a, WB-30 and WB-31, where W refuses a write B handles: W's
-// scope gate refusing a credential without the person scope on the routes of WB-11a, or an agent's
-// removal of its own subscription on WB-12b's; on WB-14a's restores, which W has no route for, a
-// session actor without the person scope (a credential without it, the body's actor of kind
-// session) or a person token that holds it; on WB-31's attestations, which W has no route for
-// either, any caller; and on WB-30's step and commits writes, a credential that holds the person
-// scope, which W refuses as it refuses every writer but the issue's daemon. A case whose request
-// records no credential cannot be placed on the routes of WB-12b and WB-14a, so it answers an error
-// naming the case. Row 3, a gap, comes first: a keyed 400 ACTOR_KIND in the states of WB-11a and
-// WB-31; WB-14a's keyed only form, which B stores under its key, is row 1's refusal. Row 1 is the
-// route entry's (wtobShapeRefusedWrite), with no key or a fresh
-// one: every refusal B gives in those states and an object write of WB-11a, WB-14a, WB-30 or
-// WB-31, under either preference, because a refusal returns before the preference is read and the
-// preference does not change an object answer (api/write_recipients.go:139-141,174-176 at B); and
-// a 204 write of WB-12b without the preference. The repeat of a key B created for that 204 write,
-// without the preference, is the one repeat W refused before its keyed layer that an entry names
-// (wtobShapeRefusedWriteRepeat); every other such repeat is a gap. A refusal B gives in WB-30's
-// state is a refusal, since W refused it too. Row 2, a gap, is that 204 write with the preference,
-// which B answers with an envelope. W's gate or router refusal outside these states is in none of
-// the three rows: with a B refusal the case is a refusal, as a refusal both builds give is, and
-// otherwise, an earlier key included, a gap. Below the first three rows both answers must come from
-// one handler outcome: both 2xx take W's body's shape, and a B refusal is a refusal. It answers an
-// error where the request's replay state contradicts itself.
 func identifierWToBClassify(c *identifierWToBCase) error {
 	c.Preference = c.Request.Prefer
 	c.Shape = wtobShapeNone
@@ -811,16 +608,10 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 			c.Shape = wtobShapeGap
 			return errors.Join(err, fmt.Errorf("case %s: the request records no credential, so its caller state in the keyed-answer table is unknown", identifierWToBCaseName(c)))
 		}
-		// An agent's own removal names, as the path's session, the session B acts as
-		// (identifierWToBActingSession). The path's CR, LF and space forms of that session are in the
-		// same state, which B answers 404 SUBSCRIBER_NOT_FOUND. Another session's removal is in no
-		// such state.
 		ownRemoval := false
 		if on(identifierWB12bRoutes) && (c.Request.Credential == credSharedAgent || c.Request.Credential == credBrokerPerson) {
 			acting := identifierWToBActingSession(c.Request)
 			values, pathErr := identifierPathValues(c.Request.Pattern, c.Request.Path)
-			// The only form, a session actor whose id is empty once trimmed, is the same caller with
-			// no session B can act as, which B answers 400 ACTOR_KIND.
 			onlyForm := c.Request.Credential == credSharedAgent && acting == "" && identifierWToBBodyActorKind(c.Request.Body) == "session"
 			ownRemoval = pathErr == nil && len(values) > 0 && (onlyForm || acting != "" && strings.TrimSpace(values[len(values)-1]) == acting)
 		}
@@ -865,7 +656,6 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 	return err
 }
 
-// identifierWToBCaseName names c in an error: its case and answer.
 func identifierWToBCaseName(c *identifierWToBCase) string {
 	if c.Answer == "" {
 		return strconv.Quote(c.CaseID)
@@ -873,8 +663,6 @@ func identifierWToBCaseName(c *identifierWToBCase) string {
 	return strconv.Quote(c.CaseID + " answer " + c.Answer)
 }
 
-// identifierWToBBodyActorKind is the kind of the actor a request's JSON body names, "" where it
-// names none.
 func identifierWToBBodyActorKind(body []byte) string {
 	var request struct {
 		Actor struct {
@@ -887,8 +675,6 @@ func identifierWToBBodyActorKind(body []byte) string {
 	return request.Actor.Kind
 }
 
-// identifierWToBBodyActorID is the id of the actor a request's JSON body names, "" where it names
-// none.
 func identifierWToBBodyActorID(body []byte) string {
 	var request struct {
 		Actor struct {
@@ -901,10 +687,6 @@ func identifierWToBBodyActorID(body []byte) string {
 	return request.Actor.ID
 }
 
-// identifierWToBActingSession is the session B acts as for request (bearerSessionActor,
-// api/subscribers.go:299-303 at B): the session a broker-issued token proved, else the session the
-// body's actor names, trimmed; "" where neither names one. An agent token proves no session of
-// its own to B, whatever session the harness minted it for.
 func identifierWToBActingSession(request identifierWToBRequest) string {
 	if request.Credential == credBrokerPerson {
 		return request.ProvedSession
@@ -915,8 +697,6 @@ func identifierWToBActingSession(request identifierWToBRequest) string {
 	return strings.TrimSpace(identifierWToBBodyActorID(request.Body))
 }
 
-// identifierWToBKeyOrigin is the key origin of request: KeyOrigin where it names one, else Replay
-// where it is a key origin, else fresh for a keyed request.
 func identifierWToBKeyOrigin(request identifierWToBRequest) (identifierWToBReplay, error) {
 	if request.KeyOrigin > wtobReplayWCreated || request.KeyOrigin < wtobReplayNone {
 		return wtobReplayNone, fmt.Errorf("key origin %v is not none, fresh, B-created or W-created", request.KeyOrigin)
@@ -938,32 +718,22 @@ func identifierWToBKeyOrigin(request identifierWToBRequest) (identifierWToBRepla
 	return origin, nil
 }
 
-// identifierWToBAnswerCode is the code member of a's JSON object body, "" where it has none.
 func identifierWToBAnswerCode(a identifierObservedAnswer) string {
 	obj, _ := identifierDecodedBody(a).(map[string]any)
 	code, _ := obj["code"].(string)
 	return code
 }
 
-// identifierWToBSameRefusal reports whether b refused as w did: the same status and code.
 func identifierWToBSameRefusal(w, b identifierObservedAnswer) bool {
 	return w.Status == b.Status && identifierWToBAnswerCode(w) == identifierWToBAnswerCode(b)
 }
 
-// identifierWToBRoute reports whether c's request is of one of patterns, with method where method
-// is not "".
 func identifierWToBRoute(c *identifierWToBCase, method string, patterns ...string) bool {
 	return (method == "" || strings.EqualFold(c.Request.Method, method)) && slices.Contains(patterns, c.Request.Pattern)
 }
 
-// identifierWToBScopeRefusalText is the error of the route-wide scope gate's refusal
-// (api/server.go:1960-1962,1981-1998 at W).
 const identifierWToBScopeRefusalText = "this request's credential does not hold the person scope, which this route requires"
 
-// identifierWToBScopeRefusalError is the error W's scope gate gives a's request. On PUT
-// /api/v2/comments/{id}/state W's authority gate names the rule the body's state holds for
-// (api/authorities_v2.go:126-131 at W), "state <state>"; every other route takes the route-wide
-// gate's text.
 func identifierWToBScopeRefusalError(a identifierObservedAnswer) string {
 	if a.Sent == nil || !strings.EqualFold(a.Sent.Method, http.MethodPut) || a.Sent.Pattern != "/api/v2/comments/{id}/state" {
 		return identifierWToBScopeRefusalText
@@ -977,15 +747,10 @@ func identifierWToBScopeRefusalError(a identifierObservedAnswer) string {
 	return identifierWToBStateScopeText(body.State)
 }
 
-// identifierWToBStateScopeText is the error W's v2 authorities gate gives a request to PUT
-// /api/v2/comments/{id}/state whose state is state (refuseMissingScope with the rule's text,
-// api/authorities_v2.go:129-130,192-193 at W).
 func identifierWToBStateScopeText(state string) string {
 	return "this request's credential does not hold the person scope, which state " + state + " requires"
 }
 
-// identifierWToBScopeRefusal reports whether a is the scope gate's refusal: 403
-// OAUTH_SCOPE_REQUIRED with the error the gate gives a's request and its person-scope challenge.
 func identifierWToBScopeRefusal(a identifierObservedAnswer) bool {
 	if a.Status != http.StatusForbidden {
 		return false
@@ -996,10 +761,6 @@ func identifierWToBScopeRefusal(a identifierObservedAnswer) bool {
 		slices.Equal(challenge, []string{`Bearer error="insufficient_scope", scope="person"`})
 }
 
-// identifierWToBRouterNotFound reports whether a is the router's 404 for its own request
-// (writeNoRoute, routes/router.go:1321-1329 at W): exactly code, error and hint, the error naming
-// the method and the decoded path, code and hint by the path's API version. An answer with no sent
-// request is no witness.
 func identifierWToBRouterNotFound(a identifierObservedAnswer) bool {
 	if a.Status != http.StatusNotFound || a.Sent == nil {
 		return false
@@ -1025,9 +786,6 @@ func identifierWToBRouterNotFound(a identifierObservedAnswer) bool {
 	return len(obj) == 3 && obj["code"] == code && obj["error"] == "no route for "+strings.ToUpper(method)+" "+path && obj["hint"] == hint
 }
 
-// identifierPathMatches reports whether path is a location pattern names: equal byte for byte,
-// where each "[*]" matches one bracket of any content, brackets inside it balanced, so it spans a
-// row key but never two array indexes. Nothing else is a wildcard.
 func identifierPathMatches(pattern, path string) bool {
 	at := strings.Index(pattern, "[*]")
 	if at < 0 {
@@ -1053,9 +811,6 @@ func identifierPathMatches(pattern, path string) bool {
 	return false
 }
 
-// identifierCutMember is raw, a JSON text, without the member at path, a comparator path
-// ("$.write_recipients", "$.issue.needs", "$.items[2].needs"), and the member's value: the member
-// goes with the comma that separates it from its neighbour, and every other byte stays as it is.
 func identifierCutMember(raw []byte, path string) ([]byte, json.RawMessage, error) {
 	rest, ok := strings.CutPrefix(path, "$")
 	if !ok || rest == "" {
@@ -1105,14 +860,11 @@ func identifierCutMember(raw []byte, path string) ([]byte, json.RawMessage, erro
 	}
 }
 
-// identifierJSONMemberSpan is where a member of a JSON object lies: its value, and the bytes that
-// cutting it removes, which hold its separating comma.
 type identifierJSONMemberSpan struct {
 	valueStart, valueEnd int
 	cutStart, cutEnd     int
 }
 
-// identifierJSONFindMember is the span of member name of the object at raw[start:].
 func identifierJSONFindMember(raw []byte, start int, name string) (identifierJSONMemberSpan, error) {
 	if raw[start] != '{' {
 		return identifierJSONMemberSpan{}, fmt.Errorf("member %q of a value that is no object", name)
@@ -1170,7 +922,6 @@ func identifierJSONFindMember(raw []byte, start int, name string) (identifierJSO
 	return *found, nil
 }
 
-// identifierJSONFindElement is where element index of the array at raw[start:] starts.
 func identifierJSONFindElement(raw []byte, start, index int) (int, error) {
 	if raw[start] != '[' {
 		return 0, fmt.Errorf("element %d of a value that is no array", index)
@@ -1199,7 +950,6 @@ func identifierJSONSkipSpace(raw []byte, i int) int {
 	return i
 }
 
-// identifierJSONValueEnd is where the JSON value starting at raw[i] ends.
 func identifierJSONValueEnd(raw []byte, i int) (int, error) {
 	if i >= len(raw) {
 		return 0, fmt.Errorf("value missing at byte %d", i)
@@ -1212,13 +962,6 @@ func identifierJSONValueEnd(raw []byte, i int) (int, error) {
 	return i + int(dec.InputOffset()), nil
 }
 
-// wtobWB23Answer has no rule to give: WB-23's framing rule holds for every HEAD of every
-// comparison, so the comparator applies it itself. verifyPairedGETs holds each build's HEAD to the
-// framing its own paired GET gives (the router 404's one more byte and the chunked GET's missing
-// length included), and compareHeaders permits a W/B HEAD length difference only where the paired
-// GETs compared equal under the case's rules, recording WB-23 (identifierHeadLengthSource).
 func wtobWB23Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB23Observation has nothing to give either: an R4 observation's HEADs are answers, which
-// wtobWB23Answer covers.
 func wtobWB23Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

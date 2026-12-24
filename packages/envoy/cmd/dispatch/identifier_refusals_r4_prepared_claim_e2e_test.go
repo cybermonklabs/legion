@@ -39,16 +39,12 @@ func init() {
 
 const r4PreparedLoneCRWords = "a value that holds a lone carriage return"
 
-// r4PreparedUnreachableListenerPrefix starts fetchHolderLiveness's unreachable-listener 503: the
-// envoy client's ErrUnavailable text for its read of the holder's registry record.
 const r4PreparedUnreachableListenerPrefix = "envoy listener unavailable: GET /v1/registry/"
 
 type r4PreparedClaimRoute struct {
 	name, method, path string
 	keyed              bool
-	// pattern is the route Dispatch mounts the path under, which a keyed write's request_digest
-	// covers (identifierRequestDigest).
-	pattern string
+	pattern            string
 }
 
 func r4PreparedClaimRoutes(key string) []r4PreparedClaimRoute {
@@ -63,12 +59,8 @@ func r4PreparedClaimRoutes(key string) []r4PreparedClaimRoute {
 	}
 }
 
-// r4PreparedClaimReplayMark joins a keyed claim answer's name and a replay's Prefer value in the
-// replay's answer name.
 const r4PreparedClaimReplayMark = "|replay prefer="
 
-// r4PreparedSendClaim sends one claim request on route as the shared agent and adds its answer,
-// with the request it sent for it and its window, to obs as name.
 func r4PreparedSendClaim(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, route r4PreparedClaimRoute, body string, header http.Header) httpAnswer {
 	t.Helper()
 	win := identifierTimeWindow{Start: time.Now()}
@@ -79,9 +71,6 @@ func r4PreparedSendClaim(t *testing.T, obs *r4Observation, name string, s *r4Pre
 	return ans
 }
 
-// r4PreparedObserveClaim adds ans, the answer to a claim request the shared agent sent on route, to
-// obs as name with that request: the compatibility list chooses a keyed answer's entries by the
-// request's key, preference and credential.
 func r4PreparedObserveClaim(obs *r4Observation, name string, s *r4PreparedStack, route r4PreparedClaimRoute, body string, header http.Header, ans httpAnswer, win identifierTimeWindow) {
 	r4PreparedObserveAnswer(obs, name, route.method, ans, win)
 	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: route.method, Path: route.path, Body: body, Headers: header, Credential: credSharedAgent}, route.pattern)
@@ -93,9 +82,6 @@ func r4PreparedCreateIssue(t *testing.T, s *r4PreparedStack, title string) strin
 	return key
 }
 
-// r4PreparedCreateIssueAnswered creates an issue titled title in s's seed project as the personal
-// person, and answers its key, the create's answer, the request sent for it and the window it ran
-// over. A status other than 201 fails t by name.
 func r4PreparedCreateIssueAnswered(t *testing.T, s *r4PreparedStack, title string) (string, httpAnswer, identifierBuiltRequest, identifierTimeWindow) {
 	t.Helper()
 	s.ensureSeedProject(t, idRefProjectKey)
@@ -118,8 +104,6 @@ func r4PreparedCreateIssueAnswered(t *testing.T, s *r4PreparedStack, title strin
 	return created.Key, ans, req, win
 }
 
-// A donor claim was written by its native producer before this process booted. Copying it only
-// during the liveness read makes the locked decision stale without manufacturing legacy state.
 func r4PreparedContendedHook(t *testing.T, s *r4PreparedStack, key string, donors []string) func() {
 	t.Helper()
 	var mu sync.Mutex
@@ -273,9 +257,6 @@ func r4PreparedSeedClaims(t *testing.T, h *identifierRefusalsHarness, suite stri
 	return dbURL, seeded
 }
 
-// r4PreparedScanClaim scans the head's logs for a lone-CR holder and, where scanAnswer is set, its
-// answer, whose claim text names such a holder in words. The rehearsal's claim text names the raw
-// holder as B's does, and is held to B's sentence instead (r4PreparedRequireClaimAnswer).
 func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, answer httpAnswer, holder string, scanAnswer bool) {
 	t.Helper()
 	if !r4PreparedHoldsLoneCR(holder) {
@@ -292,15 +273,6 @@ func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, ans
 	r4NativeAssertNoLeakOnH(t, label+"/logs", nil, nil, strings.Split(stack.Process.Output.String(), "\n"), tokens, nil)
 }
 
-// r4PreparedClaimPermitted is what H may change in B's observation of one variant: where the
-// formatter shows a title from a source that can hold a lone CR, that title with its lone CRs as
-// LF; where it shows the holder, the lone-CR holder ID as the whole-identifier words, in the
-// claim text (claimHolder) or, for the unreachable listener, in the client's path-escaped GET
-// target (P04). Each holds in the first answer, its replays and its stored answer, the stored
-// answer's copy in the row the first answer's window wrote among them; head is H's observation.
-// An issue-claimed refusal also names the stored claim's time, each side's own, which the window
-// copy's permission puts in place of B's (r4PreparedClaimedAtTransform); the answers and the case's
-// own rows bind it as a source clock (r4PreparedSourceCatalog.diagnostic).
 func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedClaimVariant, base, head *r4Observation, bToH *r4ComparisonConfig) {
 	t.Helper()
 	titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
@@ -354,7 +326,6 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 	}
 }
 
-// r4PreparedClaimRoutePrefix is the variant and route an answer name begins with.
 func r4PreparedClaimRoutePrefix(name string) string {
 	parts := strings.SplitN(name, "|", 3)
 	if len(parts) < 2 {
@@ -363,14 +334,8 @@ func r4PreparedClaimRoutePrefix(name string) string {
 	return parts[0] + "|" + parts[1]
 }
 
-// r4PreparedClaimRowTable is the name a route's read of the claimed issue's row goes under after
-// the route's prefix. It ends with the table it reads, so the row's values take their sources from
-// that issues row (r4PreparedSourceCatalog.observeTables), its times among them.
 const r4PreparedClaimRowTable = "|claim_row|issues"
 
-// r4PreparedClaimRowHolder is the holder id the issue's stored claim row named right after the
-// route's first answer: the fact a contended refusal's text names, read from the database rather
-// than from the answer under comparison.
 func r4PreparedClaimRowHolder(t *testing.T, obs *r4Observation, routePrefix string) string {
 	t.Helper()
 	rows := obs.Tables[routePrefix+r4PreparedClaimRowTable]
@@ -385,14 +350,10 @@ func r4PreparedClaimRowHolder(t *testing.T, obs *r4Observation, routePrefix stri
 	return id
 }
 
-// r4PreparedClaimedAt is how an issue-claimed refusal names the stored claim's time
-// (api/issue_claim.go claimConflict.Error, the same at B and H).
 func r4PreparedClaimedAt(at time.Time) string {
 	return " claimed this issue at " + at.UTC().Format(time.RFC3339)
 }
 
-// r4PreparedClaimRowTime is the claimed_at the issue's stored claim row held right after the
-// route's first answer, the time an issue-claimed refusal names (r4PreparedClaimedAt).
 func r4PreparedClaimRowTime(t *testing.T, obs *r4Observation, routePrefix string) time.Time {
 	t.Helper()
 	rows := obs.Tables[routePrefix+r4PreparedClaimRowTable]
@@ -407,9 +368,6 @@ func r4PreparedClaimRowTime(t *testing.T, obs *r4Observation, routePrefix string
 	return at
 }
 
-// r4PreparedClaimedAtTransform is transform of B's issue-claimed refusal with the claim time it
-// names, bAt, B's own stored claimed_at, given as hAt, H's: each side's refusal names its own
-// stored claim's time, which no identifier change moves.
 func r4PreparedClaimedAtTransform(transform func(bVal string) (string, error), bAt, hAt time.Time) func(bVal string) (string, error) {
 	from, to := r4PreparedClaimedAt(bAt), r4PreparedClaimedAt(hAt)
 	return func(bVal string) (string, error) {
@@ -424,7 +382,6 @@ func r4PreparedClaimedAtTransform(transform func(bVal string) (string, error), b
 	}
 }
 
-// r4PreparedStoredHolder reads the holder id issueKey's claim row names now.
 func r4PreparedStoredHolder(t *testing.T, s *r4PreparedStack, issueKey string) string {
 	t.Helper()
 	var id string
@@ -434,7 +391,6 @@ func r4PreparedStoredHolder(t *testing.T, s *r4PreparedStack, issueKey string) s
 	return id
 }
 
-// r4PreparedIssueClaimSource answers the source of issueKey's claimed_at as s stores it now.
 func r4PreparedIssueClaimSource(t *testing.T, s *r4PreparedStack, issueKey string) r4PreparedSource {
 	t.Helper()
 	var raw string
@@ -510,8 +466,6 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				if len(claimRows) != 1 {
 					t.Fatalf("%s %s: read %d stored claim rows, want 1", role.Name, prefix, len(claimRows))
 				}
-				// The donor and target can hold identical claims, so value matching cannot identify
-				// which issues row the route read.
 				catalog := r4PreparedSourceCatalog{"issues": claimRows}
 				claimTime, ok := catalog.scalar("claimed_at", claimRows[0]["claimed_at"], r4PreparedResource{"issues", claimRows[0]})
 				if !ok {
@@ -613,7 +567,6 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 			}
 		}
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -625,9 +578,6 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	r4PreparedCompareFor(t, h, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4PreparedClaimListCase(left), bToH)
 }
 
-// r4PreparedClaimListCase is the compatibility list case of a claim-title comparison: each replay
-// repeats the key its own build's first answer wrote and is answered from the refusal that key
-// kept, a state neither answer shows.
 func r4PreparedClaimListCase(obs *r4Observation) r4ComparisonConfig {
 	var cfg r4ComparisonConfig
 	for name := range obs.Answers {
@@ -638,9 +588,6 @@ func r4PreparedClaimListCase(obs *r4Observation) r4ComparisonConfig {
 	return cfg
 }
 
-// r4PreparedRequireClaimAnswer holds a conflict's claim sentence to the stored holder, the selected
-// title and the stored claim time: the title's lone CRs as LF and a lone-CR holder as words where
-// prepared is set, and where kept is set each difference is a protection the rehearsal head kept.
 func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, method string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared, kept bool) {
 	t.Helper()
 	var rawActor []byte
@@ -738,16 +685,12 @@ func r4PreparedClaimEffects(t *testing.T, label string, before, after identifier
 	}
 }
 
-// r4PreparedClaimLines are the lines Dispatch logs on a claim route's path: the keyed route's own
-// (r4PreparedRouteLines) and the claim's Legion-managed status walk's (api/issue_claim.go).
 func r4PreparedClaimLines() map[string]string {
 	lines := maps.Clone(r4PreparedRouteLines)
 	lines["claim-managed-status"] = "dispatch: claim legion_managed_status omitted"
 	return lines
 }
 
-// r4PreparedHistoricalClaim is one CLAIM_CONTENDED answer a producer stores: the holder id and
-// origin title the contended row names, and whether either holds a lone CR.
 type r4PreparedHistoricalClaim struct {
 	name, holderID, title string
 	loneCR                bool
@@ -763,12 +706,6 @@ var r4PreparedHistoricalClaims = []r4PreparedHistoricalClaim{
 	{"literal", `R4HCLLITA\rR4HCLLITB`, `R4HCLLIT\rtitle`, false},
 }
 
-// r4PreparedClaimHistoricalReplay has W and then B store, for each historical claim, two keyed
-// CLAIM_CONTENDED answers on the real route. The producer replays one of them itself and stops;
-// H replays the other against the same database under both Prefer settings. The producer's own
-// replay is the baseline: H changes only a lone-CR holder ID, to the whole-identifier words, and
-// keeps the historical title and every other byte, status, header and stored column. W's replays
-// are compared with H's in W-to-H and B's in B-to-H.
 func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
 	raw := r4ExpectsRaw(h)
@@ -849,8 +786,6 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					}
 					expectedBody = bytes.Replace(expectedBody, oldJSON, newJSON, 1)
 				}
-				// The stored answer's claim is the one the hook copied into this issue from its
-				// donor, which still holds it, so only the issue's key names the row it was read from.
 				claimTime := r4PreparedIssueClaimSource(t, s, entry.issueKey)
 				for _, prefer := range []string{"", r4NativePreferRecip} {
 					header := http.Header{"Idempotency-Key": {key}}
@@ -923,9 +858,6 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 	}
 }
 
-// r4PreparedClaimCompareWToH compares a historical W producer's replays w with H's h, in W-to-H,
-// under cfg alone: r4PreparedCompare compares its b in B-to-H, and its W-to-head comparison asks
-// the compatibility list, which no historical replay of this case consults.
 func r4PreparedClaimCompareWToH(t *testing.T, caseID string, w, h *r4Observation, cfg r4ComparisonConfig) {
 	t.Helper()
 	identifierInventoryLabel(t, caseID)
@@ -996,7 +928,6 @@ func TestPreparedClaimAnswersReachTheListWithTheirKeys(t *testing.T) {
 	routes := r4PreparedClaimRoutes("R4CL-1")
 	unkeyed, keyed := routes[0], routes[1]
 	plain, fresh := "ordinary|"+unkeyed.name, "ordinary|"+keyed.name
-	// prefers is each keyed answer's Prefer value, by answer name.
 	prefers := map[string]string{fresh: ""}
 	for _, prefer := range []string{"", r4NativePreferRecip} {
 		prefers[fresh+r4PreparedClaimReplayMark+prefer] = prefer
@@ -1030,8 +961,6 @@ func TestPreparedClaimAnswersReachTheListWithTheirKeys(t *testing.T) {
 		cfg.Mode = compareWToB
 		return identifierWToBObservationCaseOf(cfg, *w, *b)
 	}
-	// wb4b reports whether the list gives answer name WB-4b's Vary rule holding W's two lines against
-	// B's one, and whether that rule also holds the Idempotency-Replayed line.
 	wb4b := func(t *testing.T, c identifierWToBObservationCase, name string) (vary, replayed bool) {
 		t.Helper()
 		rules, errs := identifierWToBObservationRulesFor(c)

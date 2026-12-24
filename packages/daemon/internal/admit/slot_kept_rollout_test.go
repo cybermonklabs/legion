@@ -40,11 +40,6 @@ func earlierSlotAdmission(cap int) *Admission {
 	return admission
 }
 
-// TestWorkPastReviewAtTheReleaseKeepsItsOldRule uses an engine and admission running a copy
-// of the earlier rule as a stand-in for the previous binary. They share one database with the
-// current rule. Only the current approval can keep a slot, even if the earlier writer commits
-// after a current pass. The rollback must let the old rule run the one start it would otherwise
-// strand, without losing any queued row or retry state or leaving a binding for a roll forward.
 func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

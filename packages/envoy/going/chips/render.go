@@ -7,32 +7,6 @@ import (
 	"time"
 )
 
-// RenderAnswer is answer, an answer's markdown, as the person reads it in the bar: each link as
-// the bar draws it, and each time link with the date its hover shows.
-// The first link to each issue (dispatch://DEMO-12, /issues/DEMO-12) is the issue's chip, read
-// from items (Target.Words), between square brackets: its key, its status as the chip words it
-// and its title, [DEMO-12 · In progress · Export: CSV and PDF]. A later link to the same issue,
-// and a link to another item with words of its own (drawnLinks.ownWords), such as
-// [its spec](dispatch://DEMO-7/spec), is those words, as the bar draws them. A link to another
-// item whose words are its address, an autolink among them, is what the bar draws for the item,
-// read from items, between square brackets: for an issue's spec or a tab of its page, the issue's
-// title; for a document or a file of an issue or a project, its name; for an ask, a comment or a
-// message, the head of its text, cut as the bar cuts a link's title. A link to an issue, or such
-// a link to another item, that items does not hold, and such a link to a block or to an agent's
-// file, which items holds no words of, is its bare reference, such as [DEMO-404], so it carries
-// no fact the store does not hold. A time link is its words and then the full date its hover
-// shows (timeLinkWords): [5 days ago](dispatch-time:2026-11-18T11:35:00Z) is "5 days ago (18 Nov
-// 2026, 11:35 UTC)". A time link whose words are an issue's key and nothing else, which the bar
-// draws as the issue's chip with the time on hover where it is the first link to that issue, is
-// the words of the issue's chip between square brackets and then that date:
-// [DEMO-12](dispatch-time:2026-10-10T09:00:00Z) is "[DEMO-12 · In progress · Export: CSV and
-// PDF] (10 Oct 2026, 09:00 UTC)", and the bare key in brackets for an issue items does not hold;
-// a later one is its words and then that date. Every other link - a web address, a picture, a
-// reference the bar does not read - and all other text, code included, stays as written.
-//
-// The links are markdown's inline links, [words](href), and its autolinks, <dispatch://...>; a
-// dashboard path names its item as it does on the dashboard's own origin. A web address names no
-// item: the bar draws one as a chip only on its own origin, which an answer gives as a path.
 func RenderAnswer(answer string, items Items) string {
 	var drawn drawnLinks
 	return RewriteLinks(answer, func(out *strings.Builder, written, words, href string) {

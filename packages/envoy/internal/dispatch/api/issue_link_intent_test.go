@@ -137,18 +137,6 @@ func (*failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 const postCommitHeadMark = "update pull_request_heads h set checked_at = null"
 
-// The merge window's read of a pull request whose issue link changed is owed by the issue write's
-// own commit, not by anything the server does after it: a process that commits the link and dies
-// before its next statement leaves that read owed all the same. The control stops every statement
-// the write sends after its commit to mark the pull request's head row, as a process that died
-// there would not send it. The link is stored; the window, with no notification and no event
-// after the commit, judges S's rank as not read (each head that rank decides is Not judged, and
-// nothing new succeeds); and the window's scheduled complete pass, woken by nothing, reads S once,
-// applies the link, and the verdicts follow it: S held by T, T free.
-//
-// Negative control: a write that owes the read only from its post-commit statement leaves the
-// window owing nothing once that statement is lost, so the window keeps S's highest issue as read
-// and the step that wants the two Not judged heads fails.
 func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing.T) {
 	t.Parallel()
 	lost := &failingStatement{marker: postCommitHeadMark}
@@ -194,16 +182,6 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 	}
 }
 
-// An issue write takes no lock on a pull request's head row in its transaction, so a head write
-// that holds the row (as UpsertPullRequestHead's read of the row's issue does, `for no key update`)
-// cannot hold the issue write's transaction, or its owner lock, behind it: the link commits, and
-// the window owes its read of the pull request, while the head write still holds the row. The
-// write answers once the head write lets the row go, and the window's next complete pass reads the
-// pull request once.
-//
-// Negative control: a write that owes the read only in a statement on the head row after its
-// commit commits the link but owes the window nothing until the head write ends, and the bounded
-// wait fails naming both.
 func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) {
 	t.Parallel()
 	x := newLinkWindow(t, nil)

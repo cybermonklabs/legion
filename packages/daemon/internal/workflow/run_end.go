@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -22,7 +21,6 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
-	unrested      []string
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
@@ -79,10 +77,6 @@ func (runs *factRuns) requestedBack(issue, id string) bool {
 	return ok && (task == "" || task == id)
 }
 
-// OpenFact answers ctx carrying what the engine keeps of one fact while its handlers apply it: the
-// ends its moves name, the lingers it closes, and the issues its writes touch
-// (record.WithIssueWrites). A ctx that carries them already, opened by another engine of the same
-// fact, is answered as it is (intake.Settler).
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedRuns: map[string]bool{}})
@@ -90,35 +84,11 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	return record.WithIssueWrites(ctx)
 }
 
-// DispatchParentChangedInFact says the workflow saw a newer observation change its issue's
-// parent, or first recorded an issue as a child of a live tree. That first recording can make
-// queued roots adoptable even when their Dispatch ancestry is unchanged. Admission reads this
-// after the workflow, when the stored parent and sequence may already be the observation's, so
-// that write cannot hide a synchronous pass.
 func DispatchParentChangedInFact(ctx context.Context) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && runs.parentChanged
 }
 
-// SettleFact settles the record the fact left, once its last handler has applied it, in its
-// transaction (intake.Settler). The workflow core is the one settler of each issue's own objects:
-// for each issue the fact wrote (record.IssuesWritten), and each whose run it named an end for
-// (nameEnd) though it wrote no record of that issue, as the end of a retro after a close names one
-// (retroReported), the starts the fact made of the issue's steps go to the core, which decides each
-// (CoreEvents.Start, giveStarts), and the core settles the issue (CoreEvents.Settle): its
-// attestations, its own runs that are over, of every generation and the boot's uncounted ones among
-// them, its own retro held for its children, and its own join waits a re-admission carried. Where
-// that settle ended a run of the issue, in any phase, the start of its next change is judged again
-// then (changeAfterRunEnds), since a next change waits for no run of its issue to be open
-// (startChangeIfDue). Once each start the turn handed is given (giveStarts), the starts the settles
-// made among them, the core hands on the agents the fact freed of each issue the turn settled
-// (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
-// (handOnAgents): a start the settle made waits behind each start held for its agent already, and
-// stops holding that agent as it does, so the hand-on then starts the earliest held start whose
-// agent is free. What the engine settles of the
-// issues around them, before the core settles them, is the tree's part, which no core decides yet
-// (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
-// of a later turn is of. A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -134,7 +104,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
@@ -145,7 +115,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
-			if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
@@ -156,7 +126,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
-			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 		}
@@ -174,26 +144,6 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 
 func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
-	unrested := runs.unrested
-	runs.unrested = nil
-	trees, err := e.treesOf(ctx, tx, slices.Concat(own, unrested))
-	if err != nil {
-		return err
-	}
-	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if isOwn(member.Key) {
-				continue
-			}
-			if _, err := e.StartHeldRetro(ctx, tx, member); err != nil {
-				return err
-			}
-		}
-	}
 	var lingering, gone []string
 	for _, key := range own {
 		issue, err := e.store.Issue(ctx, tx, key)
@@ -227,20 +177,6 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		}
 	}
 	return e.settleRuns(ctx, tx, runs, beside)
-}
-
-func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	var trees []string
-	for _, key := range keys {
-		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
-		}
-	}
-	return trees, nil
 }
 
 func (runs *factRuns) handedOffIssues() []string {
@@ -285,10 +221,6 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
 			h.begun.StartReason, h.begun)
 		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
-		if errors.Is(err, corerun.ErrSubjectHeld) {
-			e.logOnCommit(ctx, sinksDeferredStartLine, args...)
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -305,15 +237,11 @@ const handedStartRefusedLine = "workflow: the workflow core made nothing of a st
 
 type givenStartKey struct{}
 
-// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
-// the project's owed marks. Admission still reads the binding, which another move may have ended.
 func SlotOwedInFact(ctx context.Context) bool {
 	runs, _ := factRunsOf(ctx)
 	return runs != nil && runs.owesSlot
 }
 
-// SlotOwedAccounted records that admission has checked the project's live issues and cleared
-// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
 func SlotOwedAccounted(ctx context.Context) {
 	if runs, err := factRunsOf(ctx); err == nil {
 		runs.owesSlot = false
@@ -326,11 +254,6 @@ func noteSlotOwed(ctx context.Context) {
 	}
 }
 
-// SlotStartsAtSettle is each issue, once, whose start that waits for a slot the fact's settle wrote
-// (startOrOwe): a start the workflow core owed at once for a start handed to it (giveStarts), the
-// return out of awaiting_children's among them, or one the settle made itself. Admission's pass ran
-// before the settle, so its line held no such start, and admission owes the pass that holds it
-// (admit's Admission.SettleFact).
 func SlotStartsAtSettle(ctx context.Context) []string {
 	runs, _ := factRunsOf(ctx)
 	if runs == nil {
@@ -400,22 +323,9 @@ func (e *Engine) closeLinger(ctx context.Context, tree string) error {
 	return nil
 }
 
-func (e *Engine) restEnded(ctx context.Context, ancestor string) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
-		runs.unrested = append(runs.unrested, ancestor)
-	}
-}
-
 func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return pastTheSinksHold(e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role))
-}
-
-func pastTheSinksHold(err error) error {
-	if errors.Is(err, corerun.ErrSubjectHeld) {
-		return nil
-	}
-	return err
+	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
 }
 
 func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys []string) error {
@@ -487,14 +397,6 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 	return stored, nil
 }
 
-// EndRun ends row, an open run of issue the workflow core's settle found over (the core's
-// endOverRuns), with the end the fact named for it (nameEnd: a move of the table's, a stop's) and
-// stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
-// writes its end as it writes every end of a run. In any phase of issue, the settle judges the
-// start of its next change again once the core has settled it (changeAfterRunEnds), except for
-// the run a stop ends through the core (endStoppedRun, stoppedRun): a stop's end judges no next
-// change, since a next change started at the owner's stop would put the issue on a generation the
-// owner's next version of it is not for.
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {

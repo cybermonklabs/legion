@@ -30,12 +30,6 @@ func assignmentsOf(t *testing.T, body []byte, key string) []map[string]any {
 	return assignments
 }
 
-// Every assignment that applies to an issue rides its record: the tree experiment its whole tree
-// was drawn for and the issue experiment drawn for the issue itself, each with the arm, the mode
-// and the instant of the draw, and, for an experiment that sets how its issues are done, the group
-// its arm set (`plan`). A row a hand-over settled carries an empty arm, an empty mode and no
-// instant, which is how a reader tells a unit settled at no arm from a unit never drawn, which
-// carries no row — and no key at all, since the wire never writes an empty list.
 func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
 	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))

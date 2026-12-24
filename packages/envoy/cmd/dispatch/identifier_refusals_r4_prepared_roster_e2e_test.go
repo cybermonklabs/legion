@@ -43,16 +43,13 @@ func init() {
 	}
 }
 
-// r4PreparedRosterSession is one native registration a roster case makes: the four members P15
-// prepares (title, dir, window name, layout) and the exact members it must leave alone.
 type r4PreparedRosterSession struct {
 	id, host, title, dir         string
 	socket, serverPID, tmuxName  string
 	windowID, windowName, paneID string
 	layout                       string
 	capabilities                 []string
-	// late sessions register in the middle of the case rather than before it.
-	late bool
+	late                         bool
 }
 
 func (s r4PreparedRosterSession) fields() map[string]any {
@@ -70,7 +67,6 @@ func (s r4PreparedRosterSession) prepared() []string {
 	return []string{s.title, s.dir, s.windowName, s.layout}
 }
 
-// r4PreparedRosterMembers names, in prepared()'s order, the members P15 prepares.
 var r4PreparedRosterMembers = []string{"title", "dir", "window_name", "layout"}
 
 func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
@@ -90,9 +86,6 @@ func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 		place("r4p-roster-crlf", "r4-host", "R4CRLFA\r\nR4CRLFB", "/work/R4CRLF\r\ndir", "R4CRLFWIN\r\nX", "bb62,80x24,0,0\r\n,5", 5),
 		place("r4p-roster-literal", "r4-host", `R4LITA\rR4LITB`, `/work/R4LIT\rdir`, `R4LITWIN\rX`, `bb62,80x24,0,0\r,6`, 6),
 	}
-	// Each exact member holds a lone CR in a session of its own, so the listener's admission or
-	// refusal of one member leaves the others exercised. Each holds a distinctive token on each
-	// side of its lone CR, which the stop scan matches (r4PreparedRosterProtected).
 	exact := func(id string, pane int, set func(*r4PreparedRosterSession)) r4PreparedRosterSession {
 		session := place(id, "r4-host", "R4 "+id, "/work/"+id, id, fmt.Sprintf("bb62,80x24,0,0,%d", pane), pane)
 		set(&session)
@@ -130,8 +123,6 @@ func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 	return sessions
 }
 
-// r4PreparedRosterIDForms are session ids the native listener is asked to register: a lone CR
-// and its controls. Each admission or refusal is compared; an admitted id is an exact member.
 var r4PreparedRosterIDForms = []struct{ label, id string }{
 	{"id-lone", "R4RIDA\rR4RIDB"},
 	{"id-crlf", "r4p-roster-id\r\ncrlf"},
@@ -139,8 +130,6 @@ var r4PreparedRosterIDForms = []struct{ label, id string }{
 	{"id-literal", `r4p-roster-id\rliteral`},
 }
 
-// r4PreparedRosterHook is every roster case's hook on the stack's listener proxy: it counts
-// Dispatch's session-list reads and hands each request to the case's current hook.
 type r4PreparedRosterHook struct {
 	mu    sync.Mutex
 	inner func(w http.ResponseWriter, r *http.Request) bool
@@ -167,8 +156,6 @@ func (h *r4PreparedRosterHook) set(inner func(w http.ResponseWriter, r *http.Req
 	h.inner = inner
 }
 
-// holdAll holds every session-list read until release or the read's own end, signalling each on
-// held as it arrives, and on ended where its own end, before release, lets it go.
 func (h *r4PreparedRosterHook) holdAll() (held, ended <-chan struct{}, release func()) {
 	heldCh, endedCh := make(chan struct{}, 8), make(chan struct{}, 8)
 	releaseCh := make(chan struct{})
@@ -194,9 +181,6 @@ func (h *r4PreparedRosterHook) holdAll() (held, ended <-chan struct{}, release f
 	}
 }
 
-// holdFirstAnswered takes the listener's answer to the first session-list read at once, from
-// target, and holds that answer until release, so the read's candidate is the list as it was
-// when the read was made. Later reads pass.
 func (h *r4PreparedRosterHook) holdFirstAnswered(target string) (<-chan struct{}, func()) {
 	held := make(chan struct{})
 	releaseCh := make(chan struct{})
@@ -217,8 +201,6 @@ func (h *r4PreparedRosterHook) holdFirstAnswered(target string) (<-chan struct{}
 			return true
 		}
 		req.Header = r.Header.Clone()
-		// The listener front records each call's Host, which the comparison holds to the address
-		// Dispatch dials (effectEndpoints), this hook's, as the forwarding proxy keeps it.
 		req.Host = r.Host
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -311,8 +293,6 @@ func TestPreparedRosterHeldReadReachesItsTargetUnderTheHookHost(t *testing.T) {
 	reached("a read the hook lets through")
 }
 
-// r4PreparedRosterRun is one program's observation of one roster case. claims is, by answer name,
-// the program's envoy_roles record of each role a claim of the case was granted.
 type r4PreparedRosterRun struct {
 	t        *testing.T
 	obs      *r4Observation
@@ -321,20 +301,11 @@ type r4PreparedRosterRun struct {
 	claims   map[string]identifierWToBRoleClaim
 }
 
-// r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
-// sent by method inside an R4 window, which ended at end, to obs whole as name
-// (r4PreparedObserveListenerAnswer), an admission and a refusal alike, with own, the stream values
-// it binds to (r4PreparedRosterOwn), and the rows that window changed beside it
-// (r4ObserveWindow). Its machine_id binds through the roster's own binding of both listeners' ids
-// (r4PreparedRosterBindGenerated), so own names no machine.
 func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method string, own r4PreparedListenerOwn, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
 	r4PreparedObserveListenerAnswer(t, obs, name, method, own, ans, end)
 	r4ObserveWindow(obs, name, delta)
 }
 
-// r4PreparedRosterOwn is what a listener's answer on s's notification stream binds to: the
-// stream's identity, and the consumer starts it allowed from before (the stream's last sequence
-// read before the request was sent) to now.
 func r4PreparedRosterOwn(t *testing.T, s *r4PreparedStack, before uint64) r4PreparedListenerOwn {
 	t.Helper()
 	return r4PreparedListenerOwn{stream: r4PreparedStreamIdentity(t, s), starts: [2]int64{int64(before) + 1, int64(r4PreparedStreamHead(t, s)) + 1}}
@@ -403,18 +374,10 @@ func TestPreparedRosterComparesEachMemberOfAListenerAnswer(t *testing.T) {
 	}
 }
 
-// r4PreparedRosterMachineID is the machine id of a second native listener a roster case starts on
-// the stack's NATS: the listener names every row it registers with its own machine id, so only a
-// listener configured with such an id can put a lone CR in a roster row's machine_id.
 const r4PreparedRosterMachineID = "R4MACHA\rR4MACHB"
 
-// r4PreparedRosterLoneRole is the role a roster case asks the native listener to set with a lone CR.
 const r4PreparedRosterLoneRole = "R4ROLEA\rR4ROLEB"
 
-// r4PreparedRosterProtected is the side tokens of every exact member a roster case seeds with a
-// lone CR: the identifiers the listener and Dispatch keep byte for byte, which each enforcement
-// build's stop scans its stderr for. The prepared members (title, dir, window name, layout) are
-// display text H gives its lone CR as LF, so their tokens are no leak.
 func r4PreparedRosterProtected(sessions []r4PreparedRosterSession) []identifierSideTokenPair {
 	var tokens []identifierSideTokenPair
 	add := func(field, value string) {
@@ -458,9 +421,6 @@ func TestIdentifierRosterExactMembersReachTheStopScan(t *testing.T) {
 	}
 }
 
-// machineListener starts the role's native listener with r4PreparedRosterMachineID on the stack's
-// NATS, records whether it comes up or exits, and when it comes up registers a session through it,
-// so the stack's own listener lists that row with the lone-CR machine id.
 func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifierRoleInput) {
 	r.t.Helper()
 	bustest.ProvisionURL(r.t, s.NATSURL, 1)
@@ -490,8 +450,6 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 		}
 		resp, err := client.Get(proc.url("/healthz"))
 		if err != nil {
-			// A read at the poll's bound is its last: one that timed out ends the poll as every
-			// timed-out call to a listener ends.
 			if !time.Now().Before(deadline) {
 				if failure := identifierListenerCallFailure(r.t, http.MethodGet, proc.url("/healthz"), err); failure != "" {
 					r.t.Fatal(failure)
@@ -537,9 +495,6 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 	}
 }
 
-// read sends one GET of path, on the route pattern names, and adds its answer with the exchange it
-// came back on (r4PreparedObserveCallAnswer), its window and the listener session reads it made to
-// the run's observation as step.
 func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path, pattern string) httpAnswer {
 	r.t.Helper()
 	before := r.hook.reads.Load()
@@ -552,11 +507,6 @@ func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path, patter
 	return ans
 }
 
-// async starts one agents read of path, on the route pattern names, whose answer the case collects
-// (r4PreparedObserveCallAnswer) once done closes, and opens its R4 window; the case closes the
-// window with end once the read and every write the case waits for after it are done, and the
-// window's rows go on the read's answer. The answer records no exchange, so it keeps exact framing:
-// each read a case holds is of /api/v1/agents, a route whose framing nothing derives.
 func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path, pattern string, ctx context.Context) (done <-chan struct{}, end func()) {
 	closed := make(chan struct{})
 	req := r4PreparedRequest(r.t, s, http.MethodGet, path).WithContext(ctx)
@@ -590,14 +540,10 @@ func (r *r4PreparedRosterRun) rows(table string, s *r4PreparedStack) {
 		) r`)
 }
 
-// r4PreparedRosterStatesReads are the agent states reads of each roster step, by the suffix of
-// their answer's name, each sent on its route's pattern with the admitted sessions' ids as its query.
 var r4PreparedRosterStatesReads = []struct{ suffix, pattern string }{
 	{"states", "/api/v2/agents/states"}, {"states-v1", "/api/v1/agents/states"},
 }
 
-// reads is one step's every copy of the roster: the v1 and v2 agents lists, the v1 and v2 agent
-// states of every admitted session, and the stored route_roster row after them.
 func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
 	r.read(step+"|v1", s, "/api/v1/agents", "/api/v1/agents")
 	r.read(step+"|v2", s, "/api/v2/agents", "/api/v2/agents")
@@ -636,7 +582,6 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		r4PreparedRosterCheckETags(t, name, obs)
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left, leftMachine := bObs, "B"
 	if left == nil {
 		left, leftMachine = wObs, "W"
@@ -652,17 +597,11 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		}
 	}
 	if writer.Name != roles.Head.Name {
-		// B stored the roster row the head's reader serves and then refreshes.
 		permitted = r4PreparedWithoutStoredImages(permitted, "route_roster")
 	}
-	// Each listener names its rows with the machine id its stack configured from the writer's role
-	// (startNativeListenerProcess), so the programs' machine ids are known before any answer.
 	machineOf := func(writerRole string) string {
 		return "idref-" + strings.ToLower(writerRole+"-roster-"+name)
 	}
-	// The list holds B's new agents routes to the roster B's listener stand-in answered, to its
-	// Retry-After and to the status it refuses the list with; production mode compares W with the
-	// head, so there the head's stand-in's.
 	rightFixture := bFixture
 	if bObs == nil {
 		rightFixture = hFixture
@@ -706,24 +645,15 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	r4PreparedCompareFor(t, h, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
 func r4PreparedRosterTagged(answerName string) bool {
 	return strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states") || strings.HasSuffix(answerName, "|states-v1")
 }
 
-// r4PreparedBodyTag is the tag Dispatch's conditional-read layer derives for an answer: the quoted
-// hex SHA-256 of the bytes it sends (api/conditional_reads.go, taggingWriter.finish and quotedTag),
-// which are after any content coding and exclude HTTP chunk framing.
 func r4PreparedBodyTag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// r4PreparedRosterCheckETags holds every tagged agents answer of obs to the tag derived from its own
-// held bytes, whether or not another program's tag is equal, so a body a preparation changed must
-// carry its own body's tag. The client asks for no content coding, so the observed body is the
-// sent bytes. An answer other than a 200 carries neither a tag nor the tagged Cache-Control, since
-// the layer holds and tags only a 200 JSON answer and these routes set no tag of their own.
 func r4PreparedRosterCheckETags(t *testing.T, name string, obs *r4Observation) {
 	t.Helper()
 	if obs == nil {
@@ -750,12 +680,6 @@ func r4PreparedRosterCheckETags(t *testing.T, name string, obs *r4Observation) {
 	}
 }
 
-// tagStates reads each agents route of one step again in the layer's other answer
-// states and holds each state to its own derivation: a conditional read that names the plain tag
-// answers 304 with that tag, the tagged Cache-Control and no body, Content-Type, Content-Encoding
-// or Content-Length; a gzip read's tag is the hash of its gzip bytes, which decode to the plain
-// body; a HEAD read carries the plain body's tag and no body. An untagged route is recorded and its
-// tag states are left unexercised.
 func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 	t := r.t
 	t.Helper()
@@ -804,12 +728,6 @@ func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 	}
 }
 
-// r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
-// program fetched from the listener itself. A row that B wrote and its copies (steps named
-// stored...), the native listener's own answers (its admissions and refusals of registrations and
-// role claims, and the lone-CR machine listener's /healthz or exit) and the transient subscriber
-// list, which reads the listener directly, stay exact. A row a window changed goes by the answer
-// whose window it is, a row the case read by its table.
 func r4PreparedRosterPrepares(location r4Location) bool {
 	name := location.Answer
 	if name == "" {
@@ -931,19 +849,10 @@ func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Obser
 	return nil
 }
 
-// r4PreparedRosterRetryAfter is the Retry-After the refill case's listener stand-in sends with its
-// refusal of the session list.
 const r4PreparedRosterRetryAfter = "7"
 
-// r4PreparedRosterSilenceStatus is the status, with no body, the silence case's listener stand-in
-// answers each session-list read with.
 const r4PreparedRosterSilenceStatus = http.StatusBadGateway
 
-// r4PreparedRosterObserve is role's observation of roster case name, with writer storing the
-// roster where it differs, and the fixture values the compatibility list reads from the case's
-// listener stand-in: every session row the listener holds at the case's end, as its own GET
-// /v1/sessions answers them, the Retry-After its refusal sends ("" where it sends none) and the
-// status of its bodiless refusal (zero where it sends none).
 func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, writer r4PreparedRole, name string, sessions []r4PreparedRosterSession) (*r4Observation, identifierWToBFixture) {
 	t.Helper()
 	obs := r4PreparedNewObservation(role.Name)
@@ -957,7 +866,6 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	}
 	a := r4PreparedStart(t, h, writer, r4PreparedStackOptions{Listener: true, Env: env, Label: "roster-" + name})
 	defer a.stop(t)
-	// Each Dispatch process of the case by the part it plays, which names its log streams.
 	processes := map[string]*r4PreparedStack{"process": a}
 	hook := &r4PreparedRosterHook{}
 	a.Hook.Set(hook.serve)
@@ -1020,8 +928,6 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		defer release()
 		done, end := run.async("drain|v1", a, "/api/v1/agents", "/api/v1/agents", ctx)
 		<-held
-		// The read's shared fetch is held; the drain asks the listener on the read's own request,
-		// which this hook no longer holds.
 		hook.set(nil)
 		a.Process.Terminate(t)
 		<-done
@@ -1041,8 +947,6 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 				run.register(a, session.id, session.id, session.fields())
 			}
 		}
-		// The other process's fetch starts after the held one and stores first, so the held
-		// fetch's candidate, the list before the late registration, loses on sent_at.
 		run.reads("winner", second)
 		release()
 		<-done
@@ -1053,9 +957,6 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		defer release()
 		done, end := run.async("candidate|v1", a, "/api/v1/agents", "/api/v1/agents", ctx)
 		<-held
-		// A newer row whose one session cannot decode: the held fetch loses the sent_at race, and
-		// its read of that winner fails, so it serves its own candidate. The row expires as the
-		// product stores an answered row, its sent_at plus the stack's TTL (bindRosterExpiry).
 		ttl, err := identifierSettingDuration(a.env, identifierRouteRosterTTLSetting, identifierRouteRosterTTL)
 		if err != nil {
 			t.Fatalf("roster/%s TTL setting: %v", name, err)
@@ -1086,8 +987,6 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.read("refused-again|v1", a, "/api/v1/agents", "/api/v1/agents")
 		run.reads("refused-other", second)
 	case "pre-H-row":
-		// The writer is B, or the role itself where no B runs: it stores the row the reader, a
-		// process of the role under test on the same database, serves until the row's refresh.
 		run.reads("stored-by-writer", a)
 		reader := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-reader"})
 		defer reader.stop(t)
@@ -1134,14 +1033,11 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 			_ = a.Pool.QueryRow(ctx, `select exists (select 1 from route_roster)`).Scan(&stored)
 			return "no stored roster", stored
 		})
-		// The cancelled read has no answer of its own to compare; its window's rows are compared.
 		delete(obs.Answers, "cancelled|v1")
 		end()
 		run.rows("cancelled|route_roster", a)
 		run.reads("after", a)
 	case "lifetime":
-		// The case tests a process stopped while its read is held: the read is seen held at the
-		// hook before the stop, and let go only once the stop has ended it there.
 		held, ended, release := hook.holdAll()
 		defer release()
 		done, end := run.async("lifetime|v1", a, "/api/v1/agents", "/api/v1/agents", ctx)
@@ -1196,20 +1092,12 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	return obs, fixture
 }
 
-// r4PreparedRosterLines are the lines Dispatch logs as it reads and stores the route roster
-// (api/issue_route_status.go) and as a roster read fails its handler (api/handler_errors.go).
 var r4PreparedRosterLines = map[string]string{
 	"roster-store":   "dispatch: store the listener's answer; this process alone reads it",
 	"routes-unknown": "dispatch: routes read unknown",
 	"handler-fault":  "dispatch: API handler failed",
 }
 
-// r4PreparedRosterCheckModels runs the web app's own machine-page and Agents-filter functions over
-// every v1 agents answer: the machine list, each machine's address, Agents link, filter, grouping
-// (sharedName among it), window choices and each layout's parse. H's model must be the model of
-// B's answer (W's in production mode, which runs no B) with the four prepared members written as
-// the preparation writes them, except where the answer served a row B stored; W's must be B's.
-// Where raw is set, the rehearsal head's model must be the model of B's answer as B served it.
 func r4PreparedRosterCheckModels(t *testing.T, name string, raw bool, w, b, h *r4Observation) {
 	t.Helper()
 	left := b
@@ -1217,7 +1105,6 @@ func r4PreparedRosterCheckModels(t *testing.T, name string, raw bool, w, b, h *r
 		left = w
 	}
 	for answerName, hAnswer := range h.Answers {
-		// The subscribers list is not an agents list; the machine pages never read it.
 		if !strings.HasSuffix(answerName, "|v1") || strings.HasPrefix(answerName, "subscribers") || hAnswer.Status != http.StatusOK {
 			continue
 		}
@@ -1258,8 +1145,6 @@ func r4PreparedRosterCheckModels(t *testing.T, name string, raw bool, w, b, h *r
 	}
 }
 
-// r4PreparedRosterPrepareAgents is a v1 agents answer with each row's title, dir, window name and
-// layout as H stores them, each lone CR written as LF.
 func r4PreparedRosterPrepareAgents(t *testing.T, body []byte) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -1344,8 +1229,6 @@ const layouts = agents.map((agent) => ({
 console.log(JSON.stringify({ machines, layouts }));
 `
 
-// r4PreparedMachineModel is the web app's machine-page model of one v1 agents answer, computed by
-// the app's own modules under Bun.
 func r4PreparedMachineModel(t *testing.T, agents []byte) []byte {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
@@ -1434,7 +1317,6 @@ func TestPreparedRosterStatesReadsReachTheListWithTheirRequest(t *testing.T) {
 		cfg.Mode = compareWToB
 		return identifierWToBObservationCaseOf(cfg, *w, *b)
 	}
-	// witnessed is the answer's case and whether W's answer witnesses WB-9a's new read route.
 	witnessed := func(t *testing.T, c identifierWToBObservationCase, name string) (identifierWToBCase, bool) {
 		t.Helper()
 		answer, ok := identifierWToBObservationAnswer(c, name)
@@ -1513,8 +1395,6 @@ func TestPreparedRosterStatesReadsFrameEachBuildByItsOwnBytes(t *testing.T) {
 		header.Set("X-Content-Type-Options", "nosniff")
 		return httpAnswer{status: http.StatusNotFound, header: header, body: []byte(body)}, nil
 	})
-	// pageAnswer is B's tagged page on each states route: chunked, or where sized, with the
-	// Content-Length of its bytes.
 	pageAnswer := func(sized bool) func(pattern string) (httpAnswer, []string) {
 		return func(pattern string) (httpAnswer, []string) {
 			header := http.Header{"Link": {wtobLinkV2ServiceDesc}, "Vary": slices.Clone(wtobVaryLines)}
@@ -1542,7 +1422,6 @@ func TestPreparedRosterStatesReadsFrameEachBuildByItsOwnBytes(t *testing.T) {
 		cfg.Mode = compareWToB
 		return compareR4ObservationsUnrecorded(*left, *right, cfg)
 	}
-	// differs reports whether res differs at every states read for reason.
 	differs := func(res identifierComparisonResult, reason string) bool {
 		for _, states := range r4PreparedRosterStatesReads {
 			prefix := "answer:fetch|" + states.suffix + ": "

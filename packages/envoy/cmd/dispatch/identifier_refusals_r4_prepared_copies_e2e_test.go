@@ -50,10 +50,6 @@ func init() {
 	})
 }
 
-// r4PreparedHistoryDocument is the historical issue's document; each historical comment quotes
-// r4PreparedHistoryQuote in it. A refresh appends comment.anchor_refreshed only when an anchor's
-// quote or orphaned flag changes (docs refreshAnchors), so the refreshing edit rewrites a word of
-// the quote.
 const (
 	r4PreparedHistoryDocument = "The quick brown fox jumps over the lazy cat."
 	r4PreparedHistoryQuote    = "quick brown"
@@ -68,13 +64,8 @@ func r4PreparedEditDocument(t *testing.T, s *r4PreparedStack, artifactID string,
 		}), nil)
 }
 
-// r4PreparedFreshnessCut is the transient cut of migration 0156's delivery_freshness notification
-// and the hub's HeadRunes copy of it: the first 1,000 characters of the stored last_error.
 const r4PreparedFreshnessCut = 1000
 
-// r4PreparedCRAtCutMessage is a GraphQL error message whose CRLF straddles character 1,000 of the
-// joined last_error, so the full stored value keeps the pair while the transient 1,000-character
-// cut ends in a CR the cut itself made lone.
 func r4PreparedCRAtCutMessage(prefixLen int, tag string) string {
 	pad := r4PreparedFreshnessCut - 1 - prefixLen - len(tag)
 	return tag + strings.Repeat("n", pad) + "\r\n" + strings.Repeat("t", 60)
@@ -89,14 +80,10 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		cause     string
 		health    string
 		obs       *r4Observation
-		// copies is every table column of the program's database holding the case's tag, with
-		// its row count: the persisted copies of the value.
-		copies map[string]int
+		copies    map[string]int
 	}
 	run := func(role r4PreparedRole) observed {
 		gh := r4PreparedNewReconcileGitHub(t)
-		// Each pass runs alone in a restarted process, so every value the case reads is one known
-		// pass's (identifierPassRecord).
 		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "copies-"+name, "1h")
 		defer stack.stop(t)
 		clean := r4PreparedRestartReconcile(t, stack, gh)
@@ -127,8 +114,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				identifierObservePass(t, out.obs, "", pass)
 				identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": calibration})
 			} else {
-				// The pass is held at its search read until the live socket on its process holds
-				// its snapshot, so the hub hears the pass's own write.
 				failure.Block = true
 				gh.setOverride("graphql", failure)
 				pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
@@ -157,9 +142,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				t.Fatal(err)
 			}
 			r4PreparedObserveRow(out.obs, "transient", name, map[string]any{"payload": decoded})
-			// The payload's last_reconcile_at is the delivery_settings column the notifying trigger
-			// copies (migration 0156); the failing pass, which writes last_error alone
-			// (delivery/store.go RecordReconcileError), leaves it as the clean pass stored it.
 			if payload, _ := decoded.(map[string]any); payload["last_reconcile_at"] != nil {
 				r4PreparedRememberStoredTime(t, out.obs, stack, "table:transient["+name+"].payload.last_reconcile_at",
 					"delivery_settings[singleton].last_reconcile_at", `select last_reconcile_at from delivery_settings where singleton`)
@@ -187,7 +169,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
 				}
 				r4PreparedObserveAnswer(out.obs, path, http.MethodGet, answer, win)
-				// Each read's route takes no parameter, so its path is its pattern.
 				r4PreparedObserveSent(out.obs, path, stack, identifierBuiltRequest{Method: http.MethodGet, Path: path, Credential: credPersonalPerson}, path)
 				witnessed := out.obs.Answers[path]
 				witnessed.Clocks = clocks
@@ -246,7 +227,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 					role.Name, r4PreparedShape(out.health), r4PreparedShape(out.cause))
 			}
 		}
-		// The failing pass's step lines, whole once duty.Exclusive has logged the pass.
 		r4PreparedPoll(t, role.Name+" the failing pass's duty line", r4PreparedWait, func() (string, bool) {
 			return "no duty line", len(stack.Process.logLines("dispatch duty: leased pass", "lease=delivery-reconcile")) > 0
 		})
@@ -277,12 +257,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	head := run(roles.Head)
 
-	// Tested main's copies of these values (ccd91893): delivery_settings.last_error and
-	// github_read_attempts.cause persist; delivery_settings_changed (migration 0156) logs a
-	// delivery_changes 'settings' row only for non-freshness columns, and its delivery_freshness
-	// notification and the hub frame derived from it (api/delivery_live_hub_freshness.go) are
-	// transient; github_read_attempts_notify sends the read's name alone. The scan holds every
-	// program to that: any other column holding the value is an unclassified persisted copy.
 	owners := map[string]bool{"delivery_settings.last_error": true, "github_read_attempts.cause": true}
 	copiesObs := func(got *observed) *r4Observation {
 		if got == nil {
@@ -306,7 +280,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			t.Errorf("copies/%s: %s on %s holds the value, a persisted copy no owner classifies", name, column, roles.Head.Name)
 		}
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := base
 	if left == nil {
 		left = warning
@@ -352,7 +325,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		if r4PreparedHoldsLoneCR(head.stored) {
 			t.Errorf("copies/%s: stored last_error holds a lone CR (%s)", name, r4PreparedShape(head.stored))
 		}
-		// The window's timestamps precede the tag; the diagnostic after it has no clock data.
 		const tag = "R4P17CUT:"
 		r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
 			left.stored[strings.Index(left.stored, tag):], head.stored[strings.Index(head.stored, tag):])
@@ -370,8 +342,6 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			if value.b == "" && value.text == "" {
 				continue
 			}
-			// Each side's text prints its own pass's window before the tag, and nothing a clock
-			// writes after it.
 			_, bTail, _ := strings.Cut(value.b, tag)
 			_, hTail, _ := strings.Cut(value.text, tag)
 			r4RequireRaw(t, "copies/"+name+"/"+value.name, value.rule, bTail, hTail)
@@ -379,14 +349,11 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 }
 
-// r4PreparedCopiesTags is the tag each copies case's failure text carries.
 var r4PreparedCopiesTags = map[string]string{
 	"last-error-notification": "R4P17CUT:", "last-error-live-frame": "R4P17CUT:",
 	"last-error-reads": "R4P17READ:", "cause-healthz": "R4P17CAUSE:",
 }
 
-// r4PreparedPersistedCopies scans every text, character, JSON and array column of the program's
-// database for tag and answers each column holding it, as table.column, with its row count.
 func r4PreparedPersistedCopies(t *testing.T, s *r4PreparedStack, tag string) map[string]int {
 	t.Helper()
 	ctx := context.Background()
@@ -444,11 +411,8 @@ func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag stri
 	}
 }
 
-// r4PreparedLiveSub is the subscription r4PreparedOpenDeliveryLive makes.
 const r4PreparedLiveSub = "r4p17"
 
-// r4PreparedOpenDeliveryLive opens GET /ws/live as a signed-in tab and subscribes it to the
-// delivery timeline view, so the hub sends it every freshness frame.
 func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
 	t.Helper()
 	header := http.Header{
@@ -471,8 +435,6 @@ func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
 	return conn
 }
 
-// r4PreparedAwaitSnapshot reads conn up to the snapshot answering r4PreparedOpenDeliveryLive's
-// subscription, and answers it.
 func r4PreparedAwaitSnapshot(t *testing.T, s *r4PreparedStack, conn *gws.Conn) []byte {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
@@ -534,8 +496,6 @@ func r4PreparedObserveCopySnapshot(t *testing.T, obs *r4Observation, stack *r4Pr
 	r4PreparedRequireHolds(t, "copies/live-snapshot/last_error", r4PreparedFindStrings(raw, "last_error"), lastError)
 	r4PreparedObserveRow(obs, "live_snapshot", "timeline", map[string]any{"frame": value})
 	identifierObserveLiveFrame(t, obs, "table:live_snapshot[timeline].frame", live)
-	// The snapshot's seq and changed_at are the change-log head the hub read
-	// (delivery/changes.go ChangesHead): that delivery_changes row's seq and its at.
 	frame, _ := value.(map[string]any)
 	if seq, ok := frame["seq"].(string); ok && frame["changed_at"] != nil {
 		r4PreparedRememberStoredTime(t, obs, stack, "table:live_snapshot[timeline].frame.changed_at", "delivery_changes[seq=snapshot seq].at",
@@ -543,8 +503,6 @@ func r4PreparedObserveCopySnapshot(t *testing.T, obs *r4Observation, stack *r4Pr
 	}
 }
 
-// r4PreparedRememberStoredTime records that obs's value at path copies the stored timestamp query
-// reads, named source, so that the comparison binds it to that column's value on each side.
 func r4PreparedRememberStoredTime(t *testing.T, obs *r4Observation, stack *r4PreparedStack, path, source, query string, args ...any) {
 	t.Helper()
 	var at time.Time
@@ -554,52 +512,35 @@ func r4PreparedRememberStoredTime(t *testing.T, obs *r4Observation, stack *r4Pre
 	r4PreparedRememberSource(obs, path, r4PreparedSource{Value: at.UTC().Format(time.RFC3339Nano), Source: source, Clock: true})
 }
 
-// r4PreparedHistoryVariant is one historical attempt B's unprotected does-not-advertise diagnostic
-// writes: a session whose listener title is title and which advertises aside alone, sent steer.
 type r4PreparedHistoryVariant struct {
-	name, sessionID, title string
-	messageID, commentID   string
-	idemKey                string
-	storedMessageError     string
-	storedCommentError     string
-	storedEvents           map[int64]string
-	storedCommentEvents    map[int64]string
-	storedAnswer           []byte
-	// resumeCommentID is a second comment whose attempt is left owed for H to resume: B's stored
-	// resolve_error with no session pinned, as an attempt written before Dispatch pinned one.
-	resumeCommentID     string
-	storedResumeError   string
-	storedResumeReceipt []string
-	// sent, commented and resumeCommented are the windows of B's requests that wrote the
-	// message, the comment and the resumed comment.
+	name, sessionID, title           string
+	messageID, commentID             string
+	idemKey                          string
+	storedMessageError               string
+	storedCommentError               string
+	storedEvents                     map[int64]string
+	storedCommentEvents              map[int64]string
+	storedAnswer                     []byte
+	resumeCommentID                  string
+	storedResumeError                string
+	storedResumeReceipt              []string
 	sent, commented, resumeCommented identifierTimeWindow
 }
 
 type r4PreparedHistoryFixture struct {
-	reader     *r4PreparedStack
-	issueKey   string
-	artifactID string
-	variants   []*r4PreparedHistoryVariant
-	// lastBEventID is the newest event B wrote, so a case tells H's events from B's.
+	reader         *r4PreparedStack
+	issueKey       string
+	artifactID     string
+	variants       []*r4PreparedHistoryVariant
 	lastBEventID   int64
 	historicalRows map[string]string
 	started        time.Time
-	// readerStarted is when the reader's process began to start; each write it makes to the
-	// fixture's rows, its outbox's publications among them, comes after it.
-	readerStarted time.Time
-	// writes are the stored times the fixture watched its own operations write.
-	writes []r4PreparedHistoryWrite
-	// token is the id of the agent_tokens row of the credential B's seeding requests were made
-	// with (r4PreparedHistoryTokenSource).
-	token string
-	// seedStamps is, by number, the doc_update_row each version B's seeding wrote of the document
-	// stores (r4PreparedSeedStamps).
-	seedStamps map[string]string
+	readerStarted  time.Time
+	writes         []r4PreparedHistoryWrite
+	token          string
+	seedStamps     map[string]string
 }
 
-// r4PreparedHistoryWrite is a stored time one watched operation of the historical fixture wrote:
-// the row of table selectors pick, its column, and the operation, window and value of the write.
-// The row's source is named when a case binds it, as its database's rows name it then.
 type r4PreparedHistoryWrite struct {
 	table     string
 	selectors map[string]any
@@ -607,22 +548,12 @@ type r4PreparedHistoryWrite struct {
 	write     r4PreparedWrite
 }
 
-// r4PreparedHistoryTables are the tables whose rows name the rows a historical write lies in
-// (r4PreparedSourceCatalog.identity).
 var r4PreparedHistoryTables = []string{"issues", "artifacts", "comments", "messages", "message_deliveries", "comment_deliveries", "events"}
 
-// r4PreparedHistoryTokenSource names, as each fixture's database holds it, the agent_tokens row
-// whose token_hash is the hash of the personal-person credential B's seeding stack minted, which
-// every seeding request was made with.
 const r4PreparedHistoryTokenSource = "agent_tokens[token_hash=sha256(personal-person credential of the historical seeding stack)].id"
 
-// r4PreparedSeqRule binds a copied event seq to each program's own stored events.seq of the event
-// it copies: the two fixtures assign owner sequences in the order their own concurrent writes
-// commit.
 const r4PreparedSeqRule = "generated-value-binding/D37 event.seq = each reader's own stored events.seq (no H transform)"
 
-// watch records that operation, over window, wrote each of columns of the row of table selectors
-// pick in catalog, with the value the row holds there.
 func (f *r4PreparedHistoryFixture) watch(t *testing.T, catalog r4PreparedSourceCatalog, operation string, window identifierTimeWindow, table string, selectors map[string]any, columns ...string) {
 	t.Helper()
 	row := catalog.find(table, selectors)
@@ -639,8 +570,6 @@ func (f *r4PreparedHistoryFixture) watch(t *testing.T, catalog r4PreparedSourceC
 	}
 }
 
-// r4PreparedHistoryRememberWrites gives obs each write fixture watched, under the source its row
-// has in fixture's database now.
 func r4PreparedHistoryRememberWrites(t *testing.T, obs *r4Observation, fixture *r4PreparedHistoryFixture) {
 	t.Helper()
 	catalog := r4PreparedArchCatalog(t, fixture.reader, r4PreparedHistoryTables...)
@@ -654,10 +583,6 @@ func r4PreparedHistoryRememberWrites(t *testing.T, obs *r4Observation, fixture *
 	}
 }
 
-// r4PreparedHistoryRememberPublished gives obs, as a write of fixture's reader's outbox over the
-// window from the reader's start until now, the published_at of every event fixture's database
-// holds published: B stored every event with NATS off, so no other process published one. A
-// caller has seen the outbox settle first.
 func r4PreparedHistoryRememberPublished(t *testing.T, obs *r4Observation, fixture *r4PreparedHistoryFixture) {
 	t.Helper()
 	window := identifierTimeWindow{Start: fixture.readerStarted, End: time.Now()}
@@ -670,8 +595,6 @@ func r4PreparedHistoryRememberPublished(t *testing.T, obs *r4Observation, fixtur
 	}
 }
 
-// r4PreparedHistoryRememberTokens gives every token_id member of obs that holds fixture's token
-// that token's row as its source. Any other value takes no source, so it compares as it stands.
 func r4PreparedHistoryRememberTokens(obs *r4Observation, fixture *r4PreparedHistoryFixture) {
 	var walk func(path, key string, value any)
 	walk = func(path, key string, value any) {
@@ -708,16 +631,11 @@ var (
 	r4PreparedHistoryFailed   = map[r4PreparedHistoryKey]bool{}
 )
 
-// r4PreparedHistoryKey names one historical fixture: a harness and the program that reads it.
 type r4PreparedHistoryKey struct {
 	harness *identifierRefusalsHarness
 	reader  string
 }
 
-// r4PreparedHistory is the historical fixture one harness shares across the historical cases for
-// one reader: B, booted with NATS disabled so its outbox publishes nothing, writes each attempt
-// through its own unprotected producer, stops, and reader then serves the same database with NATS,
-// so its outbox publishes the events B stored and its reads serve B's stored bytes.
 func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4PreparedRole) *r4PreparedHistoryFixture {
 	t.Helper()
 	r4PreparedHistoryMu.Lock()
@@ -732,8 +650,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	baseSeed, _ := r4PreparedHistoricalSeedRoles(h)
 	owner := h.ownerT(t)
 	base := r4PreparedStartHistorical(owner, h, baseSeed, r4PreparedStackOptions{Listener: true, NoNATS: true, Label: "history-b"})
-	// The processes belong to the harness's owner test, so a setup this case fails would leave them
-	// running into every later case's process slots.
 	ready := false
 	defer func() {
 		if !ready {
@@ -759,15 +675,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	}); edited.status != http.StatusOK {
 		t.Fatalf("B write the historical issue's document: status=%d code=%s", edited.status, edited.code())
 	}
-	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
-	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
-	// is ^session:([A-Za-z0-9_-]+)$ (model/model.go:4839 at 02efb736, the pre-stage build, :4846 at
-	// W 6cece6d2, :5302 at B d00d0711). The message route refuses any other target 400 MESSAGE_INPUT
-	// (validateMessageDelivery, messages.go:834 at 02efb736, :825 at W, :605 at B), a comment refuses it
-	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:95), and a mention's own resolve error
-	// is ParseRoute's "invalid route %q", which writes the CR escaped (model/model.go:4850 at 02efb736,
-	// :4857 at W, :5313 at B). So historical/broadcast-id-slot covers the identifier slot through
-	// broadcast exclusions, which W and B do store.
 	for _, v := range []struct{ name, title string }{
 		{"ordinary", "R4P17HIST ordinary"},
 		{"mixed", "R4P17HMIXA\r\r\nR4P17HMIXB"},
@@ -780,8 +687,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name,
 			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
 		}
-		// B's stored diagnostics hold the lone-CR title raw, so each enforcement build's stop scans
-		// its whole stderr for it, as historical/publication scans its outbox lines.
 		h.Rig.protectTokens(r4NativeLoneCRTokens("title", v.title)...)
 		r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
 		variant.sent.Start = time.Now()
@@ -875,7 +780,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			variant.storedResumeReceipt = r4PreparedFindStrings([]byte(payload), "error")
 		}
 		catalog := r4PreparedArchCatalog(t, base, r4PreparedHistoryTables...)
-		// Every value the catalog holds was written before the catalog was read.
 		settled := time.Now()
 		sending := identifierTimeWindow{Start: variant.sent.Start, End: settled}
 		fixture.watch(t, catalog, "B's send of the "+variant.name+" message", variant.sent, "messages", map[string]any{"id": variant.messageID}, "created_at")
@@ -897,8 +801,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			for id := range posted.receipts {
 				fixture.watch(t, catalog, operation, delivering, "events", event(id), "created_at")
 			}
-			// The events of the comment's own transaction share its comment.created event's owner
-			// and created_at (events.Broker.Append), which is how delivery-audit's trace finds them.
 			for _, id := range eventIDsWhere(`join events c on c.created_at = e.created_at and c.issue_key = e.issue_key
 				where c.type = 'comment.created' and c.payload->>'id' = $1`, posted.id) {
 				fixture.watch(t, catalog, operation, posted.window, "events", event(id), "created_at")
@@ -918,8 +820,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	fixture.seedStamps = r4PreparedSeedStamps(t, base, fixture.artifactID)
 	owedSince := map[*r4PreparedHistoryVariant]time.Time{}
 	for _, variant := range fixture.variants {
-		// The attempt is dated an hour back by a time the fixture names itself, so the value its
-		// update stores is that exact time.
 		owedSince[variant] = time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 		if _, err := base.Pool.Exec(ctx, `
 			update comment_deliveries
@@ -939,12 +839,8 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		t.Fatal(err)
 	}
 	fixture.readerStarted = time.Now()
-	// The reader's maintenance sweep resumes the attempts B left owed (api.RunMaintenanceSweep), so
-	// it runs each minute, a deployment's interval, not once a day as on a quiet stack.
 	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader",
 		Env: map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1m"}})
-	// The note comes first, so the queue's fold of the document runs while the reader settles the
-	// owed attempts (r4PreparedFoldWhole).
 	noted := time.Now()
 	if err := fixture.reader.noteCompaction(ctx, fixture.artifactID); err != nil {
 		t.Fatalf("%s: %v", reader.Name, err)
@@ -960,8 +856,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		})
 		receipts[variant] = eventIDsWhere(`where e.id > $1 and e.type = 'comment.delivery' and e.payload::text like '%' || $2 || '%'`, fixture.lastBEventID, variant.resumeCommentID)
 	}
-	// The settlement claims the owed attempt and appends its receipt in the statement that settles
-	// it, so both come between the reader's start and the read of them.
 	catalog = r4PreparedArchCatalog(t, base, r4PreparedHistoryTables...)
 	settling := identifierTimeWindow{Start: fixture.readerStarted, End: time.Now()}
 	for _, variant := range fixture.variants {
@@ -978,12 +872,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	return fixture
 }
 
-// r4PreparedSeedStamps is, by number, the doc_update_row each version B's seeding wrote of
-// artifactID stores, read once B has stopped and before any reader starts. Each is then still the
-// xmin of the doc_updates row standing at its version's head_version (RenderStampValues,
-// docs/render_stamp.go:39-48 at B d00d0711 and H), and a stamp that is not fails the fixture by
-// name. A compaction folds and deletes doc_updates rows and writes no version row
-// (writeCompaction, docs/compaction.go:167-224), so the stamps stay what the seed stored.
 func r4PreparedSeedStamps(t *testing.T, s *r4PreparedStack, artifactID string) map[string]string {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(), `
@@ -1015,7 +903,6 @@ func r4PreparedSeedStamps(t *testing.T, s *r4PreparedStack, artifactID string) m
 	return stamps
 }
 
-// r4PreparedNullable is a nullable text as a failure names it.
 func r4PreparedNullable(v *string) string {
 	if v == nil {
 		return "null"
@@ -1023,18 +910,6 @@ func r4PreparedNullable(v *string) string {
 	return *v
 }
 
-// r4PreparedFoldWhole waits until s's compaction queue has folded the historical document
-// artifactID whole: doc_updates holds one row of it at or below its head and doc_compaction_owed
-// no longer names it. s noted the document at noted (noteCompaction), and every seeded row
-// predates s's registration, since B stopped before s started, so the queue's first check,
-// compactTail after the note (compactionQueue.note, docs/compaction_queue.go:25 and :214-220 at B
-// d00d0711 and H), finds every row older than the tail. With 16 rows after the first that check
-// finds the document due (checkCompaction, compaction_queue.go:15 and :58), folds every row into
-// the newest (the tail rule, compaction.go:23-34) and takes the document off the list
-// (writeCompaction, :220-224). s writes no row of the document before a case does, so no eviction
-// folds it, and the stack holds the sweep's lease (identifierCompactionSweepLease), so no other
-// compaction comes between. So both readers' anchor-refresh windows open on the same stored state,
-// whatever the age of either fixture's rows by then (r4PreparedAwaitFold).
 func r4PreparedFoldWhole(t *testing.T, s *r4PreparedStack, artifactID string, noted time.Time) {
 	t.Helper()
 	err := r4PreparedAwaitFold(identifierRealDrainClock(t), noted, func() (r4PreparedFoldReading, error) {
@@ -1052,20 +927,12 @@ func r4PreparedFoldWhole(t *testing.T, s *r4PreparedStack, artifactID string, no
 	}
 }
 
-// r4PreparedFoldReading is one reading of the historical document for r4PreparedAwaitFold: its
-// doc_updates rows at or below its head, whether doc_compaction_owed names it, and when the reader
-// last logged that its rows do not fold (identifierUnfoldableMessage), zero where it never did.
 type r4PreparedFoldReading struct {
 	rows       int
 	owed       bool
 	unfoldable time.Time
 }
 
-// r4PreparedAwaitFold reads the document (read), asking again by clock, until it is folded whole:
-// one row at or below its head and no doc_compaction_owed entry. It answers the failure, naming
-// the last reading, of a read that failed, of a reading that names the room unfoldable, or of the
-// first reading past noted plus identifierCompactTail plus identifierCompactionGrace, the queue's
-// retry backoff cap (compaction_queue.go:25 at B d00d0711 and H).
 func r4PreparedAwaitFold(clock identifierDrainClock, noted time.Time, read func() (r4PreparedFoldReading, error)) error {
 	bound := noted.Add(identifierCompactTail + identifierCompactionGrace)
 	var failed error
@@ -1124,8 +991,6 @@ func TestIdentifierR4PreparedFoldWaitEndsOnTheWholeFold(t *testing.T) {
 	}
 }
 
-// r4PreparedHistoryIDForms are broadcast session ids no listener holds a session for: the lone CR
-// and its controls. A send leaves each out and its keyed answer names it by its raw id.
 var r4PreparedHistoryIDForms = []struct{ name, id string }{
 	{"lone-cr", "R4HBCIDA\rR4HBCIDB"},
 	{"lf", "r4p17-hbc-id\nlf"},
@@ -1154,17 +1019,14 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			const live = "r4p17-hbc-live"
 			r4PreparedRegister(t, stack, live, nil)
 			if producer.Name == baseSeed.Name && r4PreparedBaseRefusesSessionGrammar(h) {
-				// B stores none of these broadcasts, so no reader has a row of B's to read.
 				r4PreparedRefusedHistoricalBroadcasts(t, stack, producerObs, live)
 				return
 			}
 			type stored struct {
-				prefix, body string
-				identifier   string
-				keys         map[*r4Observation]string
-				broadcasts   map[*r4Observation]string
-				// requests are the windows of the first sends, and settled each runs on until its
-				// broadcast's attempts were seen settled.
+				prefix, body      string
+				identifier        string
+				keys              map[*r4Observation]string
+				broadcasts        map[*r4Observation]string
 				requests, settled map[*r4Observation]identifierTimeWindow
 			}
 			var all []stored
@@ -1201,8 +1063,6 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			replay := func(obs *r4Observation, s *r4PreparedStack) {
 				for _, entry := range all {
 					key := entry.keys[obs]
-					// The head refuses a lone-CR id before its claim (R2), so those replays stay out of
-					// the comparison; the rehearsal refuses none, so it compares them all.
 					split := !expectsRaw && r4PreparedHoldsLoneCR(entry.identifier)
 					before := r4PreparedKeySnapshot(t, s, key)
 					s.openWindow(t, s.Role+" before historical broadcast replays "+entry.prefix)
@@ -1250,8 +1110,6 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			r4PreparedObserveSources(t, producerObs, stack)
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop producer "+producer.Name)
-			// Each replaying process serves this producer's keys alone, so every line it writes is
-			// of its replays.
 			lines := r4PreparedBroadcastLines()
 			reader := r4PreparedStart(t, h, baseSeed, r4PreparedStackOptions{Peer: stack, Label: "history-bc-b-on-" + producer.Name})
 			replay(bObs, reader)
@@ -1278,9 +1136,6 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 				for obs, s := range map[*r4Observation]*r4PreparedStack{bObs: reader, hObs: head} {
 					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
-				// Every answer to a keyed request carries its key back in its Idempotency-Key header
-				// (api/request_keys.go:303 at B, :310 at H), each side's replays were held to the key the case sent
-				// on that side (r4PreparedEchoedKey), and only that pair stands for one another.
 				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], name+" request_keys.idempotency_key"); err != nil {
 					t.Fatal(err)
 				}
@@ -1290,12 +1145,6 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 	}
 }
 
-// r4PreparedHistoryBroadcastSources gives obs's replay answers and stored request-key row of the
-// entry prefix names the rows of s's database its first send under key wrote: the request key,
-// the broadcast, its messages and their attempts, and the events the write appended. The B and H
-// keys of one entry wrote two broadcasts of one body into one database, which no column but the
-// key tells apart, so name, the producer and entry that sent it, names each row on both sides.
-// request is the first send's window and settled runs on until its attempts were seen settled.
 func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4PreparedStack, name, prefix, key, broadcastID string, request, settled identifierTimeWindow) {
 	t.Helper()
 	catalog := r4PreparedArchCatalog(t, s, "broadcasts", "messages", "message_deliveries", "request_keys", "events")
@@ -1334,8 +1183,6 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 				}
 			}
 		}
-		// An event is named by the row its payload is about, its type and attempt, and how many
-		// such events of that row came before it.
 		type appendedEvent struct {
 			id    int64
 			row   map[string]any
@@ -1417,9 +1264,6 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 	}
 }
 
-// r4PreparedEchoedKey answers why answer does not name back, byte for byte, the key its keyed
-// request sent: every answer the keyed layer judges carries the request's key in its
-// Idempotency-Key header (api/request_keys.go:546 at W, :303 at B, :310 at H), a replay included.
 func r4PreparedEchoedKey(answer httpAnswer, key string) error {
 	if echoed := answer.header.Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		return fmt.Errorf("the answer names Idempotency-Key %q, not the %q its request sent", echoed, key)
@@ -1427,9 +1271,6 @@ func r4PreparedEchoedKey(answer httpAnswer, key string) error {
 	return nil
 }
 
-// r4PreparedRequireStoredIDSlot checks one producer's first send and stored answer: the id is left
-// out by its raw bytes, in excluded[].session_id beside a live session and in the BROADCAST_EMPTY
-// sentence alone. A lone-CR id that is not stored so is no writer evidence and stops the case.
 func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, prefix, form, id, shape, key string, first httpAnswer) {
 	t.Helper()
 	wantStatus, wantCode := http.StatusCreated, ""
@@ -1462,10 +1303,6 @@ func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, p
 		producer, prefix, first.status, first.code(), named, wantStatus, wantCode, r4PreparedShape(id))
 }
 
-// r4PreparedBaseRefusesSessionGrammar reports whether the inventory gives B's main its own refusal
-// of a broadcast's interior session id (control.base), the grammar refusal of 1d29d6fc8e (#10868):
-// such a B refuses each historical id form, since each holds a byte outside a session route's
-// grammar once trimmed, and can produce no historical broadcast row of one.
 func r4PreparedBaseRefusesSessionGrammar(h *identifierRefusalsHarness) bool {
 	entry, ok := h.ByID["r15-post-api-v2-broadcasts-session-ids"]
 	if !ok {
@@ -1475,12 +1312,6 @@ func r4PreparedBaseRefusesSessionGrammar(h *identifierRefusalsHarness) bool {
 	return err == nil && spec.Base != nil
 }
 
-// r4PreparedRefusedHistoricalBroadcasts holds a producer whose build refuses each historical id
-// form (r4PreparedBaseRefusesSessionGrammar) to that refusal: for each form and shape, its first
-// keyed send answers B's exact BROADCAST_INPUT refusal of the trimmed id (wtobWB33Refusal), stores
-// that answer under its key with committed_at null, the status and body its wire answer carried,
-// and, between a window's opening snapshot and its closing one, stores nothing else
-// (r4PreparedRefusedSendProblems).
 func r4PreparedRefusedHistoricalBroadcasts(t *testing.T, stack *r4PreparedStack, obs *r4Observation, live string) {
 	t.Helper()
 	tables := []string{"broadcasts", "messages", "message_deliveries"}
@@ -1512,20 +1343,12 @@ func r4PreparedRefusedHistoricalBroadcasts(t *testing.T, stack *r4PreparedStack,
 	}
 }
 
-// r4PreparedStoredAnswer is a request_keys row's stored answer: its status, its response body and
-// whether committed_at is set, which a transaction of the request that wrote something sets
-// (store/migrations/0137_request_keys.up.sql:23-26).
 type r4PreparedStoredAnswer struct {
 	status    *int
 	body      []byte
 	committed bool
 }
 
-// r4PreparedRefusedSendProblems names how a refused keyed send differs from a refusal that stores
-// nothing but its key's answer: an answer other than 400 with want's bytes, a stored answer whose
-// status or body is not the wire answer's, a key row with committed_at set, any row the window
-// added, changed or deleted but one request_keys row of key with committed_at null, a moved
-// notification stream head, and a listener call.
 func r4PreparedRefusedSendProblems(before, after identifierEffectSnapshot, key string, listenerCalls int64, answer httpAnswer, kept r4PreparedStoredAnswer, want []byte) []string {
 	var out []string
 	if answer.status != http.StatusBadRequest || !bytes.Equal(answer.body, want) {
@@ -1637,24 +1460,16 @@ func TestR4PreparedRefusedHistoricalBroadcastStoresOnlyItsKey(t *testing.T) {
 	}
 }
 
-// r4PreparedHistoryReadCases are the historical cases whose reads B can make on the same
-// database: each runs them on a B reader and on H and compares the two completely.
 var r4PreparedHistoryReadCases = map[string]bool{"deliveries": true, "asof": true, "feed": true, "live": true, "success-replay": true, "audit": true}
 
-// r4PreparedHistoryRead is what one program's historical reads bind beyond their values' sources:
-// the stored seq each audit transaction_events seq copies, by answer and path, and the ETag the
-// comment list's route derives for the list it read, by answer.
 type r4PreparedHistoryRead struct {
 	seqs  map[string]map[string]string
 	etags map[string]string
 }
 
-// r4PreparedHistoryReads makes one program's reads of the historical data for case name and gives
-// obs the rows their values copy.
 func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) r4PreparedHistoryRead {
 	t.Helper()
 	r4PreparedHistoryRememberWrites(t, obs, fixture)
-	// The reader serves every historical case, so its lines of this case are those after here.
 	since := len(s.Process.Output.String())
 	read := r4PreparedHistoryRead{seqs: map[string]map[string]string{}, etags: map[string]string{}}
 	get := func(answerName, path string) httpAnswer {
@@ -1672,9 +1487,6 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 	}
 	switch name {
 	case "deliveries":
-		// The route's ETag stands on the list's basis as it read it, which the read itself moves
-		// nothing of; a basis that moved during the read is no input to bind. Each reader's tag is
-		// its own build's (r4PreparedCommentListDerivationOf).
 		derivation := r4PreparedCommentListDerivationOf(t, s.Input.SourceTree)
 		basis := r4PreparedReadCommentListBasis(t, s, fixture.issueKey, derivation)
 		get("comments", "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments")
@@ -1726,12 +1538,9 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 				t.Errorf("%s historical/live: event %d has no source identity", s.Role, id)
 				continue
 			}
-			// A frame names its event by the event's id, written as a string.
 			r4PreparedArchRememberSource(t, obs, "answer:"+answerName+":$.id", r4PreparedSource{Value: strconv.FormatInt(id, 10), Source: source + ".id"})
 		}
 	case "audit":
-		// The reader's outbox publishes B's stored events once it starts, and the audit reads their
-		// published_at.
 		s.quiesce(t, s.Role+" before the historical audit")
 		r4PreparedHistoryRememberPublished(t, obs, fixture)
 	}
@@ -1791,21 +1600,12 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 	return read
 }
 
-// r4PreparedHistoryReadLines are the lines a reader logs on the routes the historical reads take:
-// a keyed replay's and a handler fault's (r4PreparedRouteLines), and a comment read's whose anchor
-// finds no block (api/anchors.go).
 func r4PreparedHistoryReadLines() map[string]string {
 	lines := maps.Clone(r4PreparedRouteLines)
 	lines["anchor-position"] = "dispatch: answer a comment or ask read without its anchor's block position"
 	return lines
 }
 
-// r4PreparedHistoryOutboxLines are the lines a reader's outbox logs about one event it publishes
-// (outbox/batch.go, outbox/publisher.go). The batch line its publishing loop writes (outbox/lease.go
-// "dispatch outbox: sent batch") is no covered producer's: R4's list names the outbox's holder
-// diagnostic and log paths, its expiry-notice and fallback-copy refusals and its destination
-// refusals, and its historical publication snapshots, so that line stays in H's leak scan
-// (r4PreparedHistorical) and out of the comparison.
 var r4PreparedHistoryOutboxLines = map[string]string{
 	"outbox-stand-in":         "dispatch outbox: a stand-in went out with the payload left out",
 	"outbox-stand-in-refused": "dispatch outbox: the stand-in was refused too",
@@ -1815,8 +1615,6 @@ var r4PreparedHistoryOutboxLines = map[string]string{
 	"outbox-dead-letter":      "dispatch outbox: event reached dead-letter threshold",
 }
 
-// r4PreparedHistorySweepLines are the lines a reader's delivery sweep logs as it resumes and
-// settles the attempts B left owed (api/delivery_sweep.go, api/comment_delivery.go).
 var r4PreparedHistorySweepLines = map[string]string{
 	"sweep-resume":           "dispatch: resume deliveries a process left owed",
 	"sweep-resume-failed":    "dispatch: resume an owed delivery",
@@ -1828,10 +1626,6 @@ var r4PreparedHistorySweepLines = map[string]string{
 	"mention-superseded":     "dispatch: settle the attempts a comment mention's send superseded",
 }
 
-// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:125) reads
-// for an issue's comment list: the list's watermark, the transaction that last raised it, the start
-// of the database server and its storage (api/comment_list_rows.go:67-80), the issue's last_seq
-// and its created_at.
 type r4PreparedCommentListBasis struct {
 	watermark, lastSeq, createdMicros int64
 	raisedBy                          uint32
@@ -1839,8 +1633,6 @@ type r4PreparedCommentListBasis struct {
 	storage                           string
 }
 
-// r4PreparedCommentListStorageSQL is api's commentListStorageSQL (api/comment_list_rows.go:70-80), which a
-// test of another package cannot name, less the check that each table is logged and in its file node.
 const r4PreparedCommentListStorageSQL = `coalesce((
 	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
 	from (
@@ -1860,9 +1652,6 @@ const r4PreparedCommentListStorageSQL = `coalesce((
 	) as storage
 ), '')`
 
-// r4PreparedReadCommentListBasis reads issueKey's comment list basis on s as the build of derivation
-// reads its own. An older build's list stands on its watermark, last_seq and created_at alone, so
-// only a build whose tag writes the list's storage needs that storage read.
 func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey string, derivation r4PreparedCommentListDerivation) r4PreparedCommentListBasis {
 	t.Helper()
 	var basis r4PreparedCommentListBasis
@@ -1876,8 +1665,6 @@ func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey s
 		where i.key = $1`, issueKey).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage, &basis.lastSeq, &created); err != nil {
 		t.Fatalf("%s read the comment list's basis: %v", s.Role, err)
 	}
-	// An empty storage is a list the server keeps under a random stamp (commentListStamp.settle),
-	// whose tag no reading can derive.
 	if derivation.raisedBy && basis.storage == "" {
 		t.Fatalf("%s comment list storage of %s reads empty: a comment table, trigger or function is missing or disabled", s.Role, issueKey)
 	}
@@ -1885,23 +1672,12 @@ func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey s
 	return basis
 }
 
-// The lines of an issue's whole comment list tag, each copied from the build that writes it.
 const (
-	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
-	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
-	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B d00d0711 and H
-	// (api/comment_queries.go:161), which name the transaction that last raised the list and its
-	// storage.
+	r4PreparedCommentListLinesOld    = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
-	// r4PreparedListETagLines is listETag's closing lines, the same at W, the historical base seed,
-	// B and H (api/list_answers.go:265 at the first two, :172 at the others).
-	r4PreparedListETagLines = "trees=%t\nparser=%d\nbuild=%q\n"
+	r4PreparedListETagLines          = "trees=%t\nparser=%d\nbuild=%q\n"
 )
 
-// r4PreparedCommentListDerivation is how one build derives an issue's whole comment list tag: its
-// display parser version (pmdoc.DisplayTreeVersion, which its listETag writes through
-// pmdoc.DisplayTreeVersionNow) and whether its commentListETag writes the raise and storage lines.
 type r4PreparedCommentListDerivation struct {
 	parser   int
 	raisedBy bool
@@ -1912,9 +1688,6 @@ var (
 	r4PreparedDisplayTreeVersionRe   = regexp.MustCompile(`(?m)^const DisplayTreeVersion = ([0-9]+)$`)
 )
 
-// r4PreparedCommentListDerivationOf is the derivation of the build whose own source is src
-// (r4PreparedCommentListDerivationIn); a tree it cannot read, or one that is not its build's,
-// fails t.
 func r4PreparedCommentListDerivationOf(t *testing.T, src identifierSourceTree) r4PreparedCommentListDerivation {
 	t.Helper()
 	key := src.Dir + "\x00" + src.TreeID
@@ -1929,10 +1702,6 @@ func r4PreparedCommentListDerivationOf(t *testing.T, src identifierSourceTree) r
 	return derivation
 }
 
-// r4PreparedCommentListDerivationIn reads a build's derivation from its own source tree, src, not
-// from the constant this test was compiled with: its parser version, and which of the two copied
-// line formats its commentListETag writes. A source that holds neither format, or a listETag that
-// does not close with r4PreparedListETagLines, is a build whose tag this test cannot derive.
 func r4PreparedCommentListDerivationIn(src identifierSourceTree) (r4PreparedCommentListDerivation, error) {
 	source := func(path string) (string, error) {
 		data, err := src.readFile("packages/envoy/internal/dispatch/" + path)
@@ -1971,11 +1740,6 @@ func r4PreparedCommentListDerivationIn(src identifierSourceTree) (r4PreparedComm
 	return r4PreparedCommentListDerivation{parser: parser, raisedBy: raised}, nil
 }
 
-// r4PreparedCommentListETag is the ETag a build of derivation answers an issue's whole comment list
-// under when it is read with no display trees and no page: its commentListETag's lines over basis,
-// closed by its listETag's with its display parser version and the build commit of the process that
-// answered. Each input comes from the answering side alone, so a tag that side's function did not
-// produce from it fails the comparison.
 func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis, commit string, derivation r4PreparedCommentListDerivation) string {
 	hash := sha256.New()
 	if derivation.raisedBy {
@@ -1988,16 +1752,11 @@ func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
-// r4PreparedAuditResult is one result delivery-audit writes: its header line and its rows.
 type r4PreparedAuditResult struct {
 	Columns []string   `json:"columns"`
 	Rows    [][]string `json:"rows"`
 }
 
-// r4PreparedAuditResults reads delivery-audit's output, each result's header line and then its
-// rows in the CSV deliveryaudit's writeRecord writes, into its results. It answers false where
-// writing the fields it read back in that CSV does not give the output's exact bytes, so the
-// results hold every byte of the output.
 func r4PreparedAuditResults(output []byte) ([]r4PreparedAuditResult, bool) {
 	var records [][]string
 	var record []string
@@ -2055,11 +1814,6 @@ func r4PreparedAuditResults(output []byte) ([]r4PreparedAuditResult, bool) {
 	return results, bytes.Equal(written.Bytes(), output)
 }
 
-// r4PreparedHistoryAuditSources gives obs, for audit answer name, the row of s's database each
-// value of results that a row generated copies, as trace.sql reads it: a transaction_events row's
-// event, a comment_deliveries row's attempt, issue_state's as_of from the comment.created event
-// (its published_at, else its created_at) and a thread row's comment. It answers the stored seq
-// each transaction_events seq copies, by path.
 func r4PreparedHistoryAuditSources(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, variant *r4PreparedHistoryVariant, results []r4PreparedAuditResult) map[string]string {
 	t.Helper()
 	catalog := r4PreparedArchCatalog(t, s, r4PreparedHistoryTables...)
@@ -2132,9 +1886,6 @@ func r4PreparedHistoryAuditSources(t *testing.T, obs *r4Observation, name string
 	return seqs
 }
 
-// r4PreparedHistoryReadBindings holds each audit seq that copies an event's stored seq to each
-// program's own stored seq of the event its row names (r4PreparedSeqRule), and each comment list's
-// ETag to the one its route derives from that program's own list basis (r4PreparedCommentListETag).
 func r4PreparedHistoryReadBindings(b, h r4PreparedHistoryRead) r4ComparisonConfig {
 	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
 	for name, paths := range b.seqs {
@@ -2161,8 +1912,6 @@ func r4PreparedHistoryReadBindings(b, h r4PreparedHistoryRead) r4ComparisonConfi
 	return cfg
 }
 
-// r4PreparedFindID is the id of a created message or comment: the answer's own id, or its
-// message's or comment's.
 func r4PreparedFindID(t *testing.T, body []byte) string {
 	t.Helper()
 	var top map[string]json.RawMessage
@@ -2187,7 +1936,6 @@ func r4PreparedFindID(t *testing.T, body []byte) string {
 	return ""
 }
 
-// r4PreparedFindStrings collects every string value under key anywhere in a JSON document.
 func r4PreparedFindStrings(raw []byte, key string) []string {
 	var doc any
 	if json.Unmarshal(raw, &doc) != nil {
@@ -2228,10 +1976,6 @@ func r4PreparedRequireHolds(t *testing.T, label string, values []string, want st
 	t.Errorf("%s: no read value equals the stored bytes (want %s; read %s)", label, r4PreparedShape(want), strings.Join(shapes, " | "))
 }
 
-// r4PreparedHistoryPassThrough are the historical cases whose surface writes on the reader: its
-// outbox's publication of B's stored events, its settlement of B's owed attempt and its anchor
-// refresh of B's comment. A B reader of a fixture of its own makes the same writes, and H's must
-// carry B's stored bytes as B's do.
 var r4PreparedHistoryPassThrough = map[string]bool{"publication": true, "resumed-copy": true, "anchor-refresh": true}
 
 func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name string) {
@@ -2313,10 +2057,6 @@ func r4PreparedAssertHistoricalStorage(t *testing.T, fixture *r4PreparedHistoryF
 	}
 }
 
-// r4PreparedStoredSequences is what a reader's database holds, by event id, of the owner sequences
-// the written rows copy: each event's seq, its outbox record's owed_seq (nil where no record wrote
-// one), its owner and that owner's last_seq when the row was read, and its published_at (zero
-// while unpublished).
 type r4PreparedStoredSequences struct {
 	seq       map[string]int64
 	owed      map[string]*int64
@@ -2325,22 +2065,8 @@ type r4PreparedStoredSequences struct {
 	published map[string]time.Time
 }
 
-// r4PreparedOwedSeqRule binds an event's owed_seq to each program's own stored record of it. The
-// outbox writes there its owner's last_seq as the batch that recorded the event read it
-// (outbox/batch_read.go:43 at W, :45 at B and H, pendingEvent.ownerSeq; written by recordBatch,
-// outbox/publisher.go:1064 at W, :1172 at B, :1173 at H),
-// so it lies between the event's own seq and the owner's last_seq, and two fixtures whose batches
-// record in other orders hold other values.
 const r4PreparedOwedSeqRule = "generated-value-binding/D37 events.owed_seq = each reader's own stored outbox record of its owner's last_seq (no H transform)"
 
-// r4PreparedOwedOrder holds one program's published events to the order its outbox records them
-// in. The statement that publishes an event writes its published_at as now() and its owed_seq as
-// the owner's last_seq its batch read (outbox/publisher.go:1048 and :1064 at W, :1156 and :1172 at
-// B, :1157 and :1173 at H); an owner is recorded before its next events are read
-// (outbox/publisher.go:294 at W, :352 at B, :353 at H); and an owner's last_seq only grows,
-// each append taking one past it (events/broker.go:127). So over one owner's published events in
-// published_at order, owed_seq never falls, and two events published at one instant, by one
-// statement, hold one owed_seq.
 func r4PreparedOwedOrder(stored r4PreparedStoredSequences) error {
 	byOwner := map[string][]string{}
 	for id, owed := range stored.owed {
@@ -2363,10 +2089,6 @@ func r4PreparedOwedOrder(stored r4PreparedStoredSequences) error {
 	return nil
 }
 
-// Concurrent delivery completion assigns owner sequences independently on the two fixtures, so
-// each published or copied seq, and each copied owed_seq, binds to its own row's stored event,
-// never to a replacement sequence. A table's rows pair by their key, which names what each row is
-// on both sides.
 func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, b, h r4PreparedStoredSequences) []r4TablePermission {
 	bOrder, hOrder := r4PreparedOwedOrder(b), r4PreparedOwedOrder(h)
 	eventOf := func(columns map[string]any, published bool) string {
@@ -2442,44 +2164,22 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, b, h r4PreparedSt
 	return permissions
 }
 
-// r4PreparedRefreshWindow names historical/anchor-refresh's window of its reader's edit
-// (r4ObserveWindow), whose rows r4PreparedRefreshBindings binds.
 const r4PreparedRefreshWindow = "anchor-refresh-edit"
 
-// r4PreparedDocumentTokenRule binds a version row's document_token to its own side's stored tree
-// (r4PreparedDocumentTokenCheck).
 const r4PreparedDocumentTokenRule = "generated-value-binding/D37 artifact_versions.document_token = token of each reader's own stored tree, the two trees equal under bound ids (no H transform)"
 
-// r4PreparedRefreshSources is what one reader's database held that its anchor refresh window's
-// rows copy or derive from (r4PreparedHistoryCheck).
 type r4PreparedRefreshSources struct {
-	// times is, by the catalog identity of its column, the created_at of each of the fixture's
-	// comments and of each of their delivery attempts as the window found it
-	// (r4PreparedRefreshTimes).
-	times map[string]time.Time
-	// tree is the document the window's version row was written from (r4PreparedReadStoredTree).
-	tree r4PreparedStoredTree
-	// versions is, by its number, each version of the document read whole after the edit
-	// (r4PreparedObserveVersions).
+	times    map[string]time.Time
+	tree     r4PreparedStoredTree
 	versions map[string]r4PreparedVersionStamp
-	// seeded is, by number, the doc_update_row each version the fixture's seed wrote stores
-	// (r4PreparedHistoryFixture.seedStamps).
-	seeded map[string]string
+	seeded   map[string]string
 }
 
-// r4PreparedVersionStamp is one version row read whole: its key on its observation's table, and
-// the xmin of the doc_updates row standing at its head_version as the statement that read the row
-// found it ("" where none stands), which the row's doc_update_row holds when that row is the one
-// its write found there.
 type r4PreparedVersionStamp struct {
 	key   string
 	stamp string
 }
 
-// r4PreparedStoredTree is one side's document as the version row its window wrote stamped it: the
-// row's key in the window and its number, and the token encoding (pmdoc EncodeTokenJSON) of the
-// tree the side's stored history holds where that row was written, or err, why the history holds
-// no such tree.
 type r4PreparedStoredTree struct {
 	row     string
 	number  string
@@ -2487,8 +2187,6 @@ type r4PreparedStoredTree struct {
 	err     error
 }
 
-// r4PreparedRefreshTimes reads, on fixture's reader's database, the created_at of each of the
-// fixture's comments and of each of their delivery attempts (r4PreparedRefreshTimesOf).
 func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map[string]time.Time {
 	t.Helper()
 	var comments []string
@@ -2502,12 +2200,6 @@ func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map
 	return times
 }
 
-// r4PreparedRefreshTimesOf is the created_at of each comment of comments and of each of its
-// delivery attempts as catalog holds them, by the catalog identity of the column
-// (r4PreparedSourceCatalog.identity), which names the same row in each fixture. A refresh event
-// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :259 at B d00d0711 and
-// H): the comment's created_at and each attempt's (:429 and :537 at W, :374 and :482 at B and H),
-// a resumed attempt's the fixture's backdated value.
 func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string) (map[string]time.Time, error) {
 	times := map[string]time.Time{}
 	keep := func(table string, row map[string]any) error {
@@ -2535,15 +2227,6 @@ func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string
 	return times, nil
 }
 
-// r4PreparedReadStoredTree reads, on s's database, the token encoding of artifactID's stored tree
-// where the one version row with a token that delta's window wrote of it was written. That row's
-// document_token is the token of the tree its markdown was rendered from (renderStampOf,
-// docs/render_stamp.go:53 at W 6cece6d2, :50 at B d00d0711 and H; versionInsert, docs/mutation.go:3408 at
-// W, :2708 at B, :2709 at H), and its head_version and doc_update_row are the head that write left
-// and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
-// moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:41 at B and
-// H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
-// read B's store as B does: their reading code and the store's migrations are the same at B and H.
 func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID string, delta *identifierRequestEffectDelta) r4PreparedStoredTree {
 	t.Helper()
 	var tree r4PreparedStoredTree
@@ -2594,20 +2277,11 @@ func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID strin
 	return tree
 }
 
-// r4PreparedDocumentToken is the document token of a token encoding: "sha256:" and the lowercase
-// hex of its SHA-256, as docs' unexported tokenHash writes the hash nodeToken takes of pmdoc's
-// encoding (docs/edits.go:874-900 at W 6cece6d2, :739-761 at B d00d0711 and H).
 func r4PreparedDocumentToken(encoded []byte) string {
 	sum := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// r4PreparedDocumentTokenCheck holds a version row's document_token on each side to the token of
-// that side's own stored tree, whether or not the two tokens are equal, and the two trees to one
-// tree once binder writes each id the left's holds as the right's. The token hashes each inline
-// mark with its attributes (pmdoc/token.go:17-19 and mark, :153, the same at W, B and H), and a
-// comment's anchor mark carries the comment's id, which each fixture drew itself, so no binding
-// reaches into the hash: the trees it hashes are compared instead.
 func r4PreparedDocumentTokenCheck(l, r r4PreparedStoredTree, binder *identifierIDBinder) func(left, right any) error {
 	return func(left, right any) error {
 		for _, side := range []struct {
@@ -2634,11 +2308,6 @@ func r4PreparedDocumentTokenCheck(l, r r4PreparedStoredTree, binder *identifierI
 	}
 }
 
-// r4PreparedSameTokenTree reports whether l, a value of the left side's token encoding, is r once
-// each string binder pairs is written as its pair: each member and element in its place, but a
-// node's marks, which the encoding orders by their own bytes (pmdoc/token.go:128-151) and so by the
-// ids they carry, as one multiset. A string binder pairs on neither side must be equal, and one it
-// pairs on the right side alone is no left string's.
 func r4PreparedSameTokenTree(l, r any, binder *identifierIDBinder) bool {
 	switch lv := l.(type) {
 	case map[string]any:
@@ -2689,8 +2358,6 @@ func r4PreparedSameTokenTree(l, r any, binder *identifierIDBinder) bool {
 	}
 }
 
-// r4PreparedSameMarks reports whether two nodes' marks are one multiset under binder
-// (r4PreparedSameTokenTree): each left mark is a right mark no other left mark took.
 func r4PreparedSameMarks(l, r any, binder *identifierIDBinder) bool {
 	lv, lok := l.([]any)
 	rv, rok := r.([]any)
@@ -2711,20 +2378,6 @@ marks:
 	return true
 }
 
-// r4PreparedRefreshBindings adds to cfg, which compares a B reader's anchor refresh with H's, the
-// bindings of the edit window's rows and calls to what each reader's database held
-// (r4PreparedRefreshSources). Each time a refresh event copies from a comment or a delivery
-// attempt binds as the two sides' values of one catalog identity, both exact, wherever the
-// window's rows and the JSON texts of its calls carry that pair (identifierEffectContext.timeBinding,
-// which looks the pair up before any window): a value one second off its own side's source, or
-// another of its own side's rows', binds through no source. The document_token of the version row
-// B's window wrote binds to each side's own stored tree (r4PreparedDocumentTokenCheck), in the
-// window and in the versions read whole after it. In that read, the doc_update_row of each version
-// the window wrote binds to its own side's stamp, read by the same statement
-// (identifierRenderStampOwn): a transaction id of each side's own database, not a serial. The
-// doc_update_row of each version B's seeding wrote binds to the value its own side's seed stored
-// (r4PreparedSeedStamps): the fixture folded the rows those stamps name (r4PreparedFoldWhole),
-// and a compaction writes no version row.
 func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSources) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -2832,13 +2485,8 @@ func TestIdentifierR4PreparedRefreshStampsBindToTheirOwnSide(t *testing.T) {
 	}
 }
 
-// r4PreparedVersionsTable is the table name anchor-refresh's versions read goes under.
 const r4PreparedVersionsTable = "versions|artifact_versions"
 
-// r4PreparedObserveVersions adds every artifact_versions row of artifactID on s's database to obs
-// as r4PreparedVersionsTable, whole and keyed by artifact_id and number, and answers each by its
-// number with its key and the xmin of the doc_updates row standing at its head_version, which the
-// same statement reads beside it, as a window reads a version row's stamp (captureSchemaRows).
 func r4PreparedObserveVersions(t *testing.T, obs *r4Observation, s *r4PreparedStack, artifactID string) map[string]r4PreparedVersionStamp {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(), `
@@ -2876,11 +2524,6 @@ func r4PreparedObserveVersions(t *testing.T, obs *r4Observation, s *r4PreparedSt
 	return versions
 }
 
-// r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
-// obs what a surface that writes left: the envelopes published for each variant's comment, its
-// resumed attempt and receipt, and its anchor refresh events. It answers the stored sequences of
-// each published or copied event by event id and, for anchor-refresh, what the reader's database
-// held that the edit window's rows copy or derive from.
 func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) (r4PreparedStoredSequences, r4PreparedRefreshSources) {
 	sequences := r4PreparedStoredSequences{seq: map[string]int64{}, owed: map[string]*int64{}, owner: map[string]string{},
 		ownerLast: map[string]int64{}, published: map[string]time.Time{}}
@@ -2900,12 +2543,6 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			t.Fatalf("historical/anchor-refresh: edit document status=%d code=%s", edited.status, edited.code())
 		}
 		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
-		// The issue's coverage inputs carry the id of its spec's latest version row
-		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:200,
-		// issueSource, embedqueue/coverage.go:190, the same at B d00d0711 and H), which each fixture
-		// drew itself, so each version row's id binds by the document and number it is. Each row is
-		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
-		// start and sweeps can rewrite them.
 		refreshed.versions = r4PreparedObserveVersions(t, obs, head, fixture.artifactID)
 		refreshed.seeded = fixture.seedStamps
 	}
@@ -2993,8 +2630,6 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			if err != nil {
 				t.Fatal(err)
 			}
-			// An issue-less direct message has no owner topic. The comment's issue owns the
-			// historical receipt that must pass through the outbox to JetStream.
 			wantErrors := map[string]bool{}
 			for _, payload := range variant.storedCommentEvents {
 				values := append(r4PreparedFindStrings([]byte(payload), "resolve_error"), r4PreparedFindStrings([]byte(payload), "error")...)
@@ -3023,9 +2658,6 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				}
 				return "", true
 			})
-			// The outbox sends an issue's event to its owner's topic and to that topic's
-			// project-keyed form (outbox eventDestinations), so an envelope is its event at one
-			// subject.
 			table := "published|" + variant.name
 			envelopes := r4PreparedNewObservation(obs.Role)
 			r4PreparedObservePublished(t, envelopes, table, head, 0, ".comment.delivery", variant.commentID)
@@ -3134,8 +2766,6 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			}
 		}
 	}
-	// The reader publishes B's stored events and resumes B's owed attempts as it starts, so those
-	// lines are read from its start; the refresh's from the case's edit on.
 	switch name {
 	case "publication":
 		r4PreparedObserveWrittenLines(obs, head, 0, r4PreparedHistoryOutboxLines)

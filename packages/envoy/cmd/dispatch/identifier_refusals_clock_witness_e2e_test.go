@@ -22,23 +22,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// identifierClockOrigin is the fixed start every harness monotonic reading counts from.
 var identifierClockOrigin = time.Now()
 
-// identifierReadHarnessClock reads the harness's clock: the wall reading time.Now takes from the
-// kernel's CLOCK_REALTIME and, beside it, the monotonic reading the same call carries.
 func identifierReadHarnessClock() identifierClockReading {
 	now := time.Now()
 	return identifierClockReading{Source: identifierHarnessClockSource, Wall: now.Round(0).UTC(), Mono: now.Sub(identifierClockOrigin)}
 }
 
-// identifierDatabaseInstanceColumns reads which PostgreSQL instance and database the connection
-// that runs it reached.
 const identifierDatabaseInstanceColumns = `(select system_identifier from pg_control_system())::text,
 	coalesce(host(inet_server_addr()), ''), coalesce(inet_server_port(), 0), pg_postmaster_start_time(), current_database()`
 
-// readDatabaseClock reads the database's clock_timestamp() on a connection of the harness's own
-// pool, with clock_timestamp()'s own text and the instance the same statement ran on.
 func (s *identifierRoleStack) readDatabaseClock(t *testing.T) identifierClockReading {
 	t.Helper()
 	instance := &identifierDatabaseInstance{}
@@ -59,12 +52,6 @@ func identifierDSNTargetOf(config *pgx.ConnConfig) identifierDSNTarget {
 	return identifierDSNTarget{HostSHA256: sha256HexString(config.Host), Port: config.Port, Database: config.Database}
 }
 
-// identifierRecordProcessAlignment records, once proc is healthy, what aligns the harness's clock
-// to proc's: proc is the harness's own child on the same kernel, the time namespace of each, and
-// three GET /healthz calls between harness readings, whose Date net/http writes from proc's own
-// time.Now. It also records the DATABASE_URL in proc's own environment, as where it connects, the
-// identity of the instance a connection made from that DSN reaches, and the Go release that built
-// proc's running executable. The record is retained as JSON in the run's evidence directory.
 func identifierRecordProcessAlignment(t *testing.T, role, commit string, proc *dispatchProcess) *identifierProcessAlignment {
 	t.Helper()
 	pid := proc.Cmd.Process.Pid
@@ -75,8 +62,6 @@ func identifierRecordProcessAlignment(t *testing.T, role, commit string, proc *d
 	if err != nil {
 		t.Fatalf("%s read the Dispatch process's stat: %v", role, err)
 	}
-	// The command name can hold spaces and parentheses; after its last ')' come the state and then
-	// the parent's pid.
 	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
 	if len(fields) < 2 {
 		t.Fatalf("%s the Dispatch process's stat names no parent", role)
@@ -119,8 +104,6 @@ func identifierRecordProcessAlignment(t *testing.T, role, commit string, proc *d
 	return record
 }
 
-// identifierTimeNamespace is the time namespace a /proc ns link names, or why it names none: a
-// kernel without time namespaces has no such link.
 func identifierTimeNamespace(link string) string {
 	target, err := os.Readlink(link)
 	if err != nil {
@@ -129,9 +112,6 @@ func identifierTimeNamespace(link string) string {
 	return target
 }
 
-// identifierProcessDatabase is where the DATABASE_URL in pid's own environment connects, and the
-// identity of the instance a connection made from it reaches. The DSN holds a credential, so it is
-// neither kept nor printed.
 func identifierProcessDatabase(t *testing.T, role string, pid int) (identifierDSNTarget, identifierDatabaseInstance) {
 	t.Helper()
 	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
@@ -194,9 +174,6 @@ func identifierRetainAlignment(t *testing.T, record *identifierProcessAlignment)
 	}
 }
 
-// identifierClockBracket is the harness's reading, just before a request is written, of the clock
-// that generates the mapped clock values its answer can carry: its own clock for a Dispatch
-// process sample, the database's clock_timestamp() for a database sample.
 type identifierClockBracket struct {
 	stack    *identifierRoleStack
 	method   string
@@ -230,10 +207,6 @@ func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target str
 	return bracket
 }
 
-// exchanged records and answers, once the answer is read, the exchange its framing is read from
-// (identifierWitnessedExchange): the framed route the request reached, the Accept-Encoding of the
-// headers it was written with, the transfer coding the client reports for its answer, and the Go
-// release of the answering process's alignment record, "" where the stack has none.
 func (b *identifierClockBracket) exchanged(header http.Header, transferEncoding []string) *identifierWitnessedExchange {
 	values, _ := headerValuesCanonical(header, "Accept-Encoding")
 	b.exchange = &identifierWitnessedExchange{Route: identifierFramedRoute(b.method, b.target), TransferEncoding: slices.Clone(transferEncoding)}
@@ -246,8 +219,6 @@ func (b *identifierClockBracket) exchanged(header http.Header, transferEncoding 
 	return b.exchange
 }
 
-// end reads the bracket's clock again just after the whole answer was read, and answers each
-// mapped path of the answer with the witness the two readings make.
 func (b *identifierClockBracket) end(t *testing.T) map[string]identifierClockValue {
 	t.Helper()
 	if len(b.mapped) == 0 {

@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// Every read of an ask's thread, made while alice's reply in it stands and again after she deletes
-// it. She edited the reply, so every copy of it carries the edit's time (R2), and bob quotes its
-// first block, so the thread carries a reply's quote of it. Before the delete each read gives the
-// reply's words; after it each gives none of them, and says on the reply and on bob's quote of it
-// that the reply is deleted.
 func TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

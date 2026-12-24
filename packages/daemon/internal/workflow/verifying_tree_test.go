@@ -68,10 +68,6 @@ func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 	}
 }
 
-// A child whose own close waits in verifying holds its parent's close and not its sign-off: the
-// parent's head should carry the child's merged work, which it does, so the sign-off is taken,
-// while the parent's own close waits for the child until it closes. The control is the same child
-// at work in implementing, whose sign-off is refused.
 func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("the sign-off is taken", func(t *testing.T) {
@@ -111,9 +107,6 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
-// A child the architect filed in Dispatch and never released, standing in backlog with no record
-// of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -134,10 +127,6 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A child's next change waits at admitted in a tree whose root is done and no longer lingers.
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
-// as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
 func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

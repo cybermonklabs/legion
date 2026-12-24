@@ -79,15 +79,6 @@ func assertRefusedKeepingWork(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	}
 }
 
-// A later version that removes a task with implementation work is refused whatever the task's
-// state, and the plan, the task, its rows and its pull request stay as they were. Work is b's own
-// branch, a pull request in any state (#42 on the issue's branch where b started with no branch on
-// its row, as a task of the release before did), or a run of it, which the boot opens for a
-// running step that has none. The fault it catches is a version that removes a waiting or stopped
-// task's work by its state alone, and a running task's refusal that sends its owner to stop_task
-// and then to the removal (its control: compareVersion without the work check, under which every
-// case but the last fails). The last case is the control of a refusal too broad: b never started
-// and holds no work, and version 2 removes it.
 func TestAVersionThatRemovesATaskWithImplementationWorkIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -131,12 +122,6 @@ func TestAVersionThatRemovesATaskWithImplementationWorkIsRefused(t *testing.T) {
 	}
 }
 
-// A version that keeps a stopped task with implementation work and changes only its steps is taken:
-// the task starts again at its first step on its own branch, and its work stays. b, stopped at its
-// implementer's step with its branch, its open pull request #2 at head-b and a run of the step, is
-// given a review step after it: it runs again at step 1 on legion/LEGION-208.b, holds both steps,
-// and #2's row and b's run stand, with no close queued. It is the control of the refusal above: a
-// refusal that took in every change of such a task, not only its removal, fails here.
 func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, apply := seedWork(t, workTask{state: record.TaskStopped, place: stepPlace(1), branch: workBranch,
@@ -170,12 +155,6 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 	}
 }
 
-// A run of a task that an earlier release removed is no work of the task a later version gave
-// again under the same id. b ran its step 1 at version 1; a release before this one took version
-// 2, which removed b, and version 3, which gave b again, waiting with no work; version 4 removes
-// it and is taken. The fault it catches is the earlier b's run read as the work of the b version 3
-// added (its control: issueWork.of without the version that added the task, under which version 4
-// is refused naming the run of step 1).
 func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, apply := seedWork(t, workTask{state: record.TaskStopped, place: stepPlace(1), run: true})
@@ -214,28 +193,6 @@ func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testin
 	}
 }
 
-// Work that an earlier run of the issue left is work of the task that runs under the same id in the
-// run re-admission opened. At generation 1 task b ran its implementer's step on its own branch
-// legion/LEGION-208.b, with its pull request #2 open there, and stopped; a re-admission opened
-// generation 2. GitHub keeps that branch and its commits, the clear keeps an open pull request, and
-// b's next start takes the same branch name, whose head the branch keeps. A version at generation 2
-// that leaves b out is refused, naming that work: after the first step, which carried the plan from
-// its start (record.Store.CarryPlan without carried), so b waits there with no branch, no pull
-// request read as its own and no run of this generation; and before it, as the generation's first
-// plan, which the first step would take in place of the plan it carries (ownersPlanForFirstStep).
-// Where the issue merged after that run, b's work merged, #2 is closed, and each version is taken,
-// also where b's retro started after the merge: a retro makes no commit, and a parent held before
-// its merge starts its retro once the merge is made. Where the start of b's step run is not recorded,
-// as on a run the store's step_runs migration left with none, the run's work is kept, and the
-// version is refused, merge or not.
-//
-// The faults it catches are a work check that reads the task's own generation alone (its control:
-// issueWork.of without the runs of earlier generations, and compareVersion taking a first plan with
-// no check, under which both unmerged cases are taken), a retro counted as work (its control:
-// issueWork.of counting runs of every place, under which the retro cases are refused), and a run
-// with no recorded start read as merged (its control: unmerged reading a zero start as before the
-// merge, under which the unknown-start case is taken). The merged cases are the control of a
-// refusal too broad: a run whose work merged is no work.
 func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -317,15 +274,6 @@ func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T)
 	}
 }
 
-// A run's first plan, given before its first step where no owner gave the plan an earlier run
-// held, takes the place of the project's default steps, whose task default takes the issue's
-// branch at its start. At generation 1 the issue ran the default steps: default ran step 2 on
-// legion/LEGION-208, where #42 is open. A re-admission opened generation 2, and the owner's first
-// plan names only y: it leaves default out, and is refused naming that work. Where the issue merged
-// after that run, the plan is taken, and so is a new issue's first plan, which no earlier run left
-// work for. The fault it catches is a first plan judged only against an owner's earlier plan (its
-// control: firstPlanRefusal answering nil where ownersPlanForFirstStep finds none, under which the
-// unmerged case is taken).
 func TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -368,12 +316,6 @@ func TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused(t *testing
 	}
 }
 
-// The one task of a plan of one holds the issue's open pull request that an earlier run of the issue
-// left: re-admitted, the first step carries the plan from its start, so x waits with no branch, and
-// the open pull request #42 on the issue's branch is x's, since x takes that branch at its first
-// start (record.StoredPlan.TaskOfBranch). A version that replaces x with y is refused, naming #42,
-// and the plan stands as it stood. It pins that work an earlier run left is refused for a task that
-// has not started in this run, where its removal would orphan the open pull request.
 func TestAVersionThatReplacesAPlanOfOneTaskHoldingAnEarlierRunsPullRequestIsRefused(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()

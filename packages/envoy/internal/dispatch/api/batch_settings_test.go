@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning: queueLocalSetting
-// queues a setting at the head of a batch sent on the pool, outside any explicit transaction. The
-// batch's statements after it read the value; the connection's next statement, on the same
-// connection (a pool of one), reads the default again; and the server sends no notice. Two
-// controls show each check can fail: `set local`, the statement it replaced, holds for the batch
-// too but sends "SET LOCAL can only be used in transaction blocks", and a session setting
-// (set_config's is_local false) holds past the batch.
 func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The /api/v2 uploads take the base an upload over an existing document names as /api/v1's do
-// (#3000): `precondition` is a member of the body the v2 decoder reads, JSON or multipart
-// (jsonArtifactUpload), and the answers are the ones /api/v1 gives, in the v2 shape. A
-// replacement that names no token is taken unchecked and counted, as /api/v1 takes it, until
-// deployed clients send one (INFRA-4980); a token naming blocks is 400 INVALID_PRECONDITION;
-// the live token is taken and not counted; and a token the document has moved past is still 409
-// PRECONDITION_FAILED naming the live token and version, and the field the token goes in.
 func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -93,11 +86,6 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	}
 }
 
-// A v2 multipart upload names its base in the form field `precondition`, the same JSON object a
-// JSON body's member holds: the live token is taken, and a field that holds no JSON value is
-// refused by the v2 decoder and writes nothing. A form that names no token is taken unchecked and
-// counted, as /api/v1 takes it (INFRA-4980). A first upload of a name, which replaces no version,
-// is refused a token as /api/v1 refuses it.
 func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -146,13 +134,6 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	}
 }
 
-// A file's or a picture's replacement through /api/v2 names the token GET
-// /api/v2/artifacts/{id}/versions answers on the version that stands, the read the upload
-// routes name for it (fileReplacementText), as /api/v1's reads state it (model.StateFileTokens):
-// the newest version's token from that list is taken, and once a later version stands, the token
-// read before it is refused 409 PRECONDITION_FAILED naming the version and the token that stand,
-// and writes nothing. A document's version carries no token on that list: a document's token is
-// its live text's.
 func TestV2FileReplacementNamesTheTokenTheVersionsListAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -1,15 +1,3 @@
-// priority_expected_test.go drives the precondition of PATCH /api/v1/priorities/{id}
-// (priorities.go, patchPriorityInput.Expected) against the database store/storetest's Open
-// clones from the server's migrated template, through the handler the neighbouring tests drive
-// (newTestHandlerWithStore, dispatchRequest).
-//
-// What it reads is the write a reader's edit makes as they type: its title or description,
-// with the value the edit started from beside it, or a list of the values it may go over - that
-// one and the reader's own earlier writes that may have landed unseen. Where somebody else wrote
-// the attribute in between, the write is refused 409 PRIORITY_CHANGED and states nothing — no
-// tuple, so no act in the history, and no `priority.updated` — rather than writing over that
-// change unseen. A write that names the stored value lands, a write naming no expected writes as
-// it always has, and two writes whose edits started from one value cannot both land.
 package api
 
 import (

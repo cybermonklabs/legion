@@ -14,10 +14,6 @@ const flipDecision = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"op
 	"Should the audit run first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)\n\n" +
 	"- Ship: Release it\n- Hold: Wait for review\n:::\n"
 
-// A rewrite's question is markdown (AskBlockEdit.QuestionMarkdown): it is read as the document
-// holds it, written back as the document's own markdown, so the block keeps its picture and its
-// link, and the row takes the plain text. A rewrite that turns the picture into a bare address
-// writes nothing, and the refusal names the picture.
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	t.Parallel()
@@ -39,7 +35,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
 		stored, err = service.SetAskBlockText(ctx, artifactID, "flip",
-			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{Kind: "system", ID: "dispatch-reviewer"})
+			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{Kind: "system", ID: "dispatch-reviewer"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the rewrite's write: %v", err)
@@ -66,10 +62,6 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 }
 
-// A decision block a newer build wrote may close with a reading (pmdoc.TypedContent), which is no
-// part of its question: the question a rewrite reads (AskBlockQuestionMarkdown) leaves it out, its
-// link with it, so a rewrite neither weighs the reading's words as the question's nor writes them
-// into the question it writes back.
 func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing.T) {
 	t.Parallel()
 	markdown := "::::ask{#flip urgency=\"med\" multiple=\"false\"}\n" +
@@ -85,8 +77,6 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 	}
 }
 
-// Every other edit's question is plain text, as it always was: the same markdown sent without
-// QuestionMarkdown is written as the words it spells, and the block holds no picture.
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	t.Parallel()
@@ -99,7 +89,7 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
-		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{Kind: "user", ID: "alice"})
+		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{Kind: "user", ID: "alice"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the plain edit: %v", err)

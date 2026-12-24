@@ -40,9 +40,6 @@ func loneCROnlyCompat(code string) map[string]loneCRCompatAnswer {
 
 func loneCRShortID() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:10] }
 
-// requireLoneCRWholeSetRefused sends a whole-set write that pairs a valid change with a legacy
-// member holding a lone CR, and requires the refusal to leave every effect, the valid change
-// included, as it stood.
 func requireLoneCRWholeSetRefused(t *testing.T, rig *loneCRFieldRig, label string, request *http.Request, code string, fieldTerms []string, legacy string, keyed bool) {
 	t.Helper()
 	if keyed {
@@ -472,7 +469,7 @@ func loneCRDeployCase(version int, field, entry string) loneCRFieldCase {
 }
 
 var loneCRSettingsTexts = map[string]string{
-	"deploy_workflow_path": "deploy.yaml", "pr_checks_workflow_path": "checks.yaml", "production_apply_step_name": "apply step",
+	"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step",
 	"staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job",
 }
 
@@ -506,6 +503,11 @@ func loneCRSettingsCase(version int, field, entry string) loneCRFieldCase {
 	case "deploy_workflow_path", "pr_checks_workflow_path", "production_job_names":
 		row.refuses, row.compat = loneCRThreeRefused, loneCROnlyCompat("DELIVERY_SETTINGS_INPUT")
 	}
+	if strings.HasSuffix(field, "_workflow_path") {
+		row.base = loneCRSettingsTexts[field]
+		unknown := loneCRCompatAnswer{status: http.StatusBadRequest, code: "DELIVERY_SETTINGS_INPUT"}
+		row.compat[loneCRFormLF], row.compat[loneCRFormCRLF] = unknown, unknown
+	}
 	row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
 		body := loneCRSettingsBody()
 		if list {
@@ -530,8 +532,6 @@ func loneCRSettingsCase(version int, field, entry string) loneCRFieldCase {
 	return row
 }
 
-// loneCRNewIssueSettingsCase sends the new-issue settings with field holding the value, under
-// alice's sign-in, and the other field empty. The stored setting is the value trimmed.
 func loneCRNewIssueSettingsCase(version int, field string) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	row := loneCRFieldCase{
@@ -540,8 +540,6 @@ func loneCRNewIssueSettingsCase(version int, field string) loneCRFieldCase {
 		refuses: loneCRAllFourRefused, base: "SIDEAAA-NEWISSUE",
 	}
 	if field == "session" {
-		// An interior CR, LF or CRLF leaves no session id, which the route refuses as it always
-		// has.
 		invalid := loneCRCompatAnswer{status: http.StatusBadRequest, code: "INVALID_BODY"}
 		row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
 		row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: invalid, loneCRFormLF: invalid, loneCRFormCRLF: invalid}
@@ -567,7 +565,6 @@ func loneCRBroadcastCase(version int, entry string) loneCRFieldCase {
 		name: "POST " + prefix + "/broadcasts session_ids[]", entryID: entry,
 		fieldTerms: []string{"session_ids"}, code: "BROADCAST_INPUT", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRAllFourRefused,
-		// The session-route grammar check refuses an id that keeps a line feed inside after the trim.
 		compat: map[string]loneCRCompatAnswer{
 			loneCRFormLF:   {status: http.StatusBadRequest, code: "BROADCAST_INPUT"},
 			loneCRFormCRLF: {status: http.StatusBadRequest, code: "BROADCAST_INPUT"},
@@ -698,9 +695,6 @@ func loneCRMarkerStored(rig *loneCRFieldRig, key, sent string) func(t *testing.T
 	}
 }
 
-// Uploads, renames, session groups, deploys, delivery settings, broadcasts and dismissed and
-// pinned markers refuse a lone CR before any row, blob, listener call or GitHub read. A whole set
-// that repeats a legacy member is refused and applies none of its valid change.
 func TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -711,6 +705,7 @@ func TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR(t *testing.T) {
 	github := &loneCRHTTPProbe{}
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"acme/widgets": "read", "acme/lonecr": "read"},
+		workflows:     deliverySettingsGitHub().workflows,
 		repos:         map[string]*fakeArchitectureRepo{"acme/lonecr": {commit: afterMergeC1}},
 	}
 	options := loneCRGitHubOptions(t, fake, github)
@@ -831,8 +826,6 @@ func loneCRDesignGateCase(version int, entry string, keyed bool) loneCRFieldCase
 	}
 }
 
-// loneCRControllerCase sends the lone-CR forms in field, the controller's session or, with
-// session null, its status_session, which alone then names the controller.
 func loneCRControllerCase(version int, field, entry string, daemon, keyed bool) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	project := brokerTestProject

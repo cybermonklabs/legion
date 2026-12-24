@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A write whose markdown spells a carriage return as a character reference, &#13;, holds that CR
-// in the document's tree, which pmdoc.LineFeeds, a rewrite of raw bytes, leaves there. pmdoc's
-// readers of stored text read a raw lone CR as a line ending, so no such write stores one: a list
-// item's and a quote's paragraph, a link's title and an image's alt and title keep the CR as a
-// character reference, which every reader of stored text decodes to the CR the write meant, as a
-// spec seeding the document, an upload making a new document or a new version, an insert and a
-// replace in text store it. An ask block's question and option, which settlement copies out of the
-// tree into the ask's row and never through the renderer, store no raw lone CR either: the row
-// holds a line feed, or the reference, where the block holds the CR.
 func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
@@ -131,13 +122,6 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	})
 }
 
-// A text a caller writes with a lone carriage return is stored with a line feed there, as a
-// message's and a comment's body are (TestAMessageAndACommentBodyAreStoredWithLineFeeds), on the
-// writes that store a caller's text through neither of those: a free-standing ask's question and
-// an option's description (openAsk), a broadcast's body and each recipient's copy of it
-// (sendBroadcast), and a session's reply to a message's delivery (answerMessageDelivery) and to a
-// comment's mention (answerCommentDelivery). Each is written through /api/v1 and through /api/v2,
-// whose routes hand the text to that one writer.
 func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -207,18 +191,6 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	}
 }
 
-// A text a caller writes with a lone carriage return into a field that a reader of stored text
-// reads as markdown is stored with a line feed there, as a body is (TestBodyWritesStoreLineFeeds):
-// a priority's description, written and edited, the description an edit names in expected read
-// the same way; a result's reading; a review's reason, in the review's row and in the answer of
-// the approval request it answers; the reason of the review an approval request's answer writes;
-// an approval request's summary, in the request's question, the same summary sent again still a
-// retry; a resolution's reason and a decline's note, the same state written again through /api/v2
-// changing nothing, over a reason an earlier write stored with its carriage returns too; the
-// reason an issue is not architectural, written and edited; a lens's verdict and findings, a
-// finding added to a lens, a risk's heading and a constraint's standard and measurement; and a
-// question's words. Each is written through /api/v1, and through /api/v2 where both serve it, whose
-// routes hand the text to one handler body.
 // If this test fails because it is brittle, delete it.
 func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()

@@ -21,64 +21,23 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The tree comparison compares what one test left on B's tree with what the same test left on
-// H's: every table of its database (storetest.ReadDatabaseDump) and every exchange its GitHub
-// stand-ins recorded (githubtest's recorder), through compareR4BToH, the one comparator of the
-// proof. compareIdentifierTreeDumps is the adapter both the owner tree tests and the merge-bot
-// runtime runs call.
-//
-// The adapter turns each side into an r4Observation: one table per database table, keyed by its
-// primary key (a keyless row by its content's digest), the exchanges as the table github_requests,
-// the schema of every column as the table identifier_tree_schema, and the caller's ExtraTables as
-// given. It pairs the rows of each other table by their contents, with only the values it binds
-// set aside and B's ids that the binder pairs read as H's, and binds each pair's generated values
-// one to one to the source that minted them:
-//
-//   - a column whose schema default or identity mints it (nextval, identity, gen_random_uuid,
-//     pg_current_xact_id, now(), clock_timestamp()), named by that default;
-//   - a column the caller names in Generated, with the code that mints it;
-//   - a column whose foreign key, or the caller's References, names such a column: compared through
-//     the referenced column's pairs.
-//
-// A generated id binds one to one across the whole comparison, and a generated time lies in its
-// own side's run window (the dump's WindowStart to WindowEnd), at the offset Generated names where
-// the code adds one; two equal values compare exactly, so a fake clock's fixed values stay exact. A
-// string that differs only by ids the binder pairs binds to those pairs (embedded-id-bijection), in
-// the dump's tables and in ExtraTables alike. Every other value, schema entry and request byte
-// compares exactly. LoneCRColumns names the columns whose H value may be B's with each lone CR a
-// line feed: a pair whose B value holds a lone CR and whose H value differs takes
-// r4TransformLoneCRToLF there, and no other location does.
 type identifierTreeSide struct {
-	// Role names the side in the comparison's differences, "B" or "H" where empty.
-	Role string
-	Dump storetest.DatabaseDump
-	// Requests is every exchange of the side's stand-ins; nil holds no github_requests table.
-	Requests []githubtest.Exchange
-	// ExtraTables are tables the caller builds, compared by the keys it gives them.
+	Role        string
+	Dump        storetest.DatabaseDump
+	Requests    []githubtest.Exchange
 	ExtraTables map[string][]r4TableRow
 }
 
-// identifierTreeBinding is an id pair the caller binds before the comparison: Left on B, Right on
-// H, and the source that minted both.
 type identifierTreeBinding struct{ Left, Right, Source string }
 
 type identifierTreeGeneratedKind int
 
 const (
-	// identifierTreeGeneratedID binds one to one, as a whole value.
 	identifierTreeGeneratedID identifierTreeGeneratedKind = iota + 1
-	// identifierTreeGeneratedTime lies in its side's run window, at one of the binding's offsets.
 	identifierTreeGeneratedTime
-	// identifierTreeGeneratedTemplateTime lies at or before its side's run window: the template the
-	// test's database was cloned from wrote it.
 	identifierTreeGeneratedTemplateTime
 )
 
-// identifierTreeGenerated is a column, "table.column", whose values each run mints, and the code
-// that mints them. A time the code mints at an offset from its clock names the offsets: both sides'
-// values then lie in their windows at one same offset. A time the code writes as a member of each
-// object of a JSON array column is named "table.column[].member": it binds at that member of each
-// element as a column's time does, and the rows pair with it set aside.
 type identifierTreeGenerated struct {
 	Column  string
 	Kind    identifierTreeGeneratedKind
@@ -86,19 +45,6 @@ type identifierTreeGenerated struct {
 	Offsets []time.Duration
 }
 
-// identifierTreeCompareConfig is what a caller adds to the dumps' own schema. TableIDPaths,
-// TableTimestamps, Permitted and TablePermissions are r4ComparisonConfig's, merged over the
-// adapter's own entries. References names, "table.column" to "table.column", a column that copies
-// the ids another mints, where no foreign key says so. RequestTimes names the top-level members of
-// a request's or answer's JSON body that hold a time its stand-in minted: each is lifted out of the
-// body's text, which then compares exactly, and binds as Generated does. RecordedTables and
-// RecordedColumns ("table" to columns) are taken out of the comparison and named in its bindings
-// with each side's count. TokenColumns ("table.column") bind each distinct value one to one, as one
-// token per run. TakeOut, called for each dump table, returns the keys of rows of each side that a
-// difference it explains made, which leave the comparison named with its words, or the error of a
-// difference it would explain that breaks its bounds, which is a difference. PairPermissions,
-// called for each pair of rows of a dump table, returns permissions at locations of that pair
-// (r4TableLocation with leftKey).
 type identifierTreeCompareConfig struct {
 	Binder           *identifierIDBinder
 	Bindings         []identifierTreeBinding
@@ -123,15 +69,11 @@ const (
 	identifierTreeSchemaTable   = "identifier_tree_schema"
 )
 
-// identifierTreeTable is one table of a side: its rows, and whether the caller keyed them
-// (ExtraTables), which the adapter then pairs by those keys alone.
 type identifierTreeTable struct {
 	keyed bool
 	rows  []r4TableRow
 }
 
-// identifierTreeColumns is, by table, the columns whose values the adapter binds rather than
-// compares exactly, each with the source it binds them to.
 type identifierTreeColumns map[string]map[string]identifierTreeGenerated
 
 func (c identifierTreeColumns) add(table, column string, g identifierTreeGenerated) {
@@ -296,8 +238,6 @@ func compareIdentifierTreeDumps(b, h identifierTreeSide, cfg identifierTreeCompa
 		}
 		pairs[name] = append(pairs[name], p)
 	}
-	// Rows pair by content in rounds, since a row that holds an id another table's row mints pairs
-	// only once that row's pair is bound.
 	for progress := true; progress; {
 		progress = false
 		for _, name := range names {
@@ -461,9 +401,6 @@ func identifierTreeWindow(dump storetest.DatabaseDump) identifierTimeWindow {
 	return identifierTimeWindow{Start: dump.WindowStart, End: dump.WindowEnd}
 }
 
-// identifierTreeTablesOf is side's tables: each dump table, the schema table, github_requests where
-// side holds requests, and side's ExtraTables. An extra table may stand in for a dump table only
-// where that dump table is recorded alone.
 func identifierTreeTablesOf(side identifierTreeSide, recordedTables []string, requestTimes []identifierTreeGenerated) (map[string]*identifierTreeTable, error) {
 	tables := map[string]*identifierTreeTable{}
 	schema := &identifierTreeTable{}
@@ -518,8 +455,6 @@ func identifierTreeTablesOf(side identifierTreeSide, recordedTables []string, re
 	return tables, nil
 }
 
-// identifierTreeRowKey is a row's key: col=value for each primary key column, in the key's order,
-// or for a keyless row the digest of its JSON text.
 func identifierTreeRowKey(primaryKey []string, columns map[string]any, raw json.RawMessage) (string, error) {
 	if len(primaryKey) == 0 {
 		return "row=" + sha256HexString(string(raw)), nil
@@ -549,8 +484,6 @@ func identifierTreeScalar(value any) string {
 	}
 }
 
-// identifierTreeTakeRecorded takes the recorded tables and columns out of both sides and names
-// each in a binding with the count each side held.
 func identifierTreeTakeRecorded(tables [2]map[string]*identifierTreeTable, cfg identifierTreeCompareConfig) []identifierBindingRecord {
 	var recorded []identifierBindingRecord
 	for _, name := range cfg.RecordedTables {
@@ -590,8 +523,6 @@ func identifierTreeTakeRecorded(tables [2]map[string]*identifierTreeTable, cfg i
 	return recorded
 }
 
-// identifierTreeSchemaGenerated adds each column of dump that its schema default or identity
-// mints.
 func identifierTreeSchemaGenerated(dump storetest.DatabaseDump, ids, times identifierTreeColumns) {
 	for table, t := range dump.Tables {
 		for column, c := range t.Columns {
@@ -610,12 +541,6 @@ func identifierTreeSchemaGenerated(dump storetest.DatabaseDump, ids, times ident
 	}
 }
 
-// identifierTreePairRows pairs the rows of one table of each side that taken does not hold yet,
-// and marks each pair taken. Rows pair by their contents, with masked columns set aside, each
-// member elementMembers names set aside from each object of its array column, each lone CR of a
-// loneCR column read as a line feed and each id of a left row that the binder pairs read as its
-// right partner; rows alike pair in the order of their generated ids, and a group the two sides
-// hold unequally many of pairs as far as the smaller goes.
 func identifierTreePairRows(left, right []r4TableRow, taken [2][]bool, masked func(string) bool, elementMembers map[string][]string, loneCR map[string]bool, ids map[string]identifierTreeGenerated, binder *identifierIDBinder) [][2]int {
 	signature := func(row r4TableRow, rewrite bool) string {
 		kept := make(map[string]any, len(row.Columns))
@@ -670,8 +595,6 @@ func identifierTreePairRows(left, right []r4TableRow, taken [2][]bool, masked fu
 	return pairs
 }
 
-// identifierTreeWithoutElementMembers is value, a JSON array, with members taken out of each of
-// its objects; any other value is value as it is.
 func identifierTreeWithoutElementMembers(value any, members []string) any {
 	elements, ok := value.([]any)
 	if !ok {
@@ -687,8 +610,6 @@ func identifierTreeWithoutElementMembers(value any, members []string) any {
 	return out
 }
 
-// identifierTreeRewritten is value with each whole id token of its strings that the binder pairs
-// written as its right partner.
 func identifierTreeRewritten(binder *identifierIDBinder, value any) any {
 	switch v := value.(type) {
 	case string:
@@ -754,8 +675,6 @@ func identifierTreeCompareValues(a, b any) int {
 	return strings.Compare(identifierTreeScalar(a), identifierTreeScalar(b))
 }
 
-// identifierTreeBindGenerated binds a pair's values of a generated id column: an integer among
-// the column's own key pairs, any other value among the binder's value pairs.
 func identifierTreeBindGenerated(binder *identifierIDBinder, table, column string, g identifierTreeGenerated, left, right any) error {
 	if left == nil || right == nil {
 		return nil
@@ -778,8 +697,6 @@ func identifierTreeBindGenerated(binder *identifierIDBinder, table, column strin
 	return binder.BindPair(ls, rs, g.Column+" ("+g.Source+")")
 }
 
-// identifierTreeLoneCRLeaves calls permit with the path of each string under path whose left value
-// holds a lone CR and whose right value differs from it.
 func identifierTreeLoneCRLeaves(path string, left, right any, permit func(path string)) {
 	switch l := left.(type) {
 	case string:
@@ -801,8 +718,6 @@ func identifierTreeLoneCRLeaves(path string, left, right any, permit func(path s
 	}
 }
 
-// identifierTreeEmbeddedIDs binds, at its path, each string under path that differs only by ids
-// the binder pairs (identifierEmbeddedBoundIDs).
 func identifierTreeEmbeddedIDs(binder *identifierIDBinder, path string, left, right any, idPaths map[string]string) {
 	switch l := left.(type) {
 	case string:
@@ -826,8 +741,6 @@ func identifierTreeEmbeddedIDs(binder *identifierIDBinder, path string, left, ri
 	}
 }
 
-// identifierTreeParseTime is a generated time as a dump or a body writes it, and whether it carries
-// no fraction of a second, as a time GitHub prints does.
 func identifierTreeParseTime(value any) (time.Time, bool, error) {
 	text, ok := value.(string)
 	if !ok {
@@ -837,10 +750,6 @@ func identifierTreeParseTime(value any) (time.Time, bool, error) {
 	return at, !strings.Contains(text, "."), err
 }
 
-// identifierTreeTimeBinding binds a generated time: two equal values compare exactly, a permission
-// of the same location judges two that differ, and otherwise each value must lie in its own side's
-// run window at one same offset of g's (at or before its start for a template's time). A time
-// printed to the second lies in a window whose start is cut to the second.
 func identifierTreeTimeBinding(g identifierTreeGenerated, windows [2]identifierTimeWindow) func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
 	offsets := g.Offsets
 	if len(offsets) == 0 {
@@ -900,11 +809,6 @@ func identifierTreeTimeBinding(g identifierTreeGenerated, windows [2]identifierT
 	}
 }
 
-// identifierTreeRequestRows is a row of each exchange of side, keyed by its place in the
-// recording. An installation token a stand-in's mint of the same recording answered is written as
-// that mint's ordinal, and an App JWT as its issuer once it reads as one: each run signs and mints
-// its own, as the harness binds them (r4NativeGitHubWireRows). Each member requestTimes names is
-// lifted out of a JSON body's text (identifierTreeBodyOf).
 func identifierTreeRequestRows(side identifierTreeSide, requestTimes []identifierTreeGenerated) ([]r4TableRow, error) {
 	minted := map[string]int{}
 	for _, exchange := range side.Requests {
@@ -958,9 +862,6 @@ func identifierTreeRequestRows(side identifierTreeSide, requestTimes []identifie
 	return rows, nil
 }
 
-// identifierTreeBodyOf is a body as its text, or its base64 under "base64" where it is not UTF-8. A
-// JSON object body that holds a member of members as a string once in its text is its text with
-// that string written as <member>, under "text", beside the member's value.
 func identifierTreeBodyOf(body []byte, members []string) any {
 	if !utf8.Valid(body) {
 		return map[string]any{"base64": base64.StdEncoding.EncodeToString(body)}
@@ -991,10 +892,6 @@ func identifierTreeBodyOf(body []byte, members []string) any {
 	return lifted
 }
 
-// identifierTreeAuthorization is an Authorization value with its credential written as the run's
-// own: a token a mint of the recording answered as that mint's ordinal, a JWT signed by the App as
-// its issuer, where its issue time lies in the run's window give or take githubapp's skew. Any other
-// value stays as it is.
 func identifierTreeAuthorization(value string, minted map[string]int, window identifierTimeWindow) string {
 	scheme, credential, found := strings.Cut(value, " ")
 	if !found {
@@ -1029,8 +926,6 @@ func identifierTreeAuthorization(value string, minted map[string]int, window ide
 	return scheme + " <App JWT " + header.Alg + " iss=" + string(claims.Iss) + ">"
 }
 
-// identifierTreeOwnerLoneCRColumns are the eight stores whose GitHub text or build log line H
-// keeps with each lone CR a line feed (spec v12 R4).
 var identifierTreeOwnerLoneCRColumns = []string{
 	"delivery_pull_requests.unfetchable_reason",
 	"pull_request_window_facts.unread_causes",
@@ -1042,13 +937,8 @@ var identifierTreeOwnerLoneCRColumns = []string{
 	"merge_bot_staging_left.log",
 }
 
-// identifierTreeOwnerCopies are the columns of the tables the window head repair test makes
-// (window_head_repair_test.go, recordVersions and its first subtest), whose triggers copy
-// pull_request_window_facts.unread_causes: they take the conversion of what they copy.
 var identifierTreeOwnerCopies = []string{"facts_versions.cause", "facts_versions.causes"}
 
-// identifierTreeOwnerGenerated are the values the owner tests' code mints with no schema default
-// to say so, each with the code that mints it.
 var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_bot_groups.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of the staging rig's group (mergebot/staging_test.go recordGroup) and of the bot's (mergebot/bot.go:415)"},
 	{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of a staging (mergebot/staging.go:251)"},
@@ -1089,21 +979,15 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 		Source: "clock_timestamp(), or plus windowLinkRetryAfter (a minute) after a refused head repair (delivery/pull_request_heads.go:1711,1824; window_reconcile.go:188)"},
 }
 
-// identifierTreeOwnerReferences are columns that copy the ids another column mints with no
-// foreign key to say so.
 var identifierTreeOwnerReferences = map[string]string{
 	"merge_bot_staging_left.staging":   "merge_bot_stagings.id",
 	"merge_bot_staging_pushes.staging": "merge_bot_stagings.id",
 }
 
-// identifierTreeOwnerRequestTimes are the times the owner tests' stand-ins mint in a body: the
-// token mints' expiry, an hour after the stand-in's clock (delivery/github_prs_test.go:145-153,
-// mergebot/stack_land_test.go:113).
 var identifierTreeOwnerRequestTimes = []identifierTreeGenerated{
 	{Column: "expires_at", Kind: identifierTreeGeneratedTime, Offsets: []time.Duration{time.Hour}, Source: "a stand-in's token mint: its clock's moment plus an hour"},
 }
 
-// identifierTreeOwnerConfig is the comparison of an owner tree test's two dumps, b's and h's.
 func identifierTreeOwnerConfig(test string, b, h identifierTreeSide) identifierTreeCompareConfig {
 	binder := newIdentifierIDBinder()
 	windows := [2]identifierTimeWindow{identifierTreeWindow(b.Dump), identifierTreeWindow(h.Dump)}
@@ -1139,13 +1023,6 @@ func identifierTreeOwnerConfig(test string, b, h identifierTreeSide) identifierT
 	return cfg
 }
 
-// identifierTreeRefusalGuardMigrationGenerated are the time and transaction-id columns that the
-// RefuseMerge tree test's own migrations write. That test runs the migrations itself, through the
-// last one before 20261221010251 from a template its binary makes and the rest in the test, around
-// the refusal it seeds between the two, and opens its run window after them, so each value they
-// wrote was minted at or before the window opened, at a time that differs between B's run and H's.
-// Every other column of those rows compares by value; an ordinary owner test clones the shared
-// template both trees' runs clone, and takes no such binding.
 var identifierTreeRefusalGuardMigrationGenerated = []identifierTreeGenerated{
 	{Column: "schema_migrations.applied_at", Kind: identifierTreeGeneratedTemplateTime, Source: "now() of each migration the test's database ran before its run window opened"},
 	{Column: "graph_tuples.at", Kind: identifierTreeGeneratedTemplateTime, Source: "the graph tuple a migration of the test's database wrote before its run window opened"},
@@ -1163,12 +1040,6 @@ var identifierTreeRefusalGuardMigrationGenerated = []identifierTreeGenerated{
 	{Column: "priority_members_order_fill.migration_xid", Kind: identifierTreeGeneratedID, Source: "the transaction id of the migration of the test's database that started the fill, before its run window opened"},
 }
 
-// identifierTreeSearchInputs checks search_coverage_issues.inputs, which
-// search_coverage_issue_inputs writes from the issue's created_at, its source, its embedding's id
-// and that row's xmin (store/migrations/20261124011834_search_coverage_counts.up.sql:250): each
-// side's created_at, as epoch seconds, lies in its run window, its xmin is the transaction id the
-// binder pairs (search_term_queue.xid, pg_current_xact_id() of the same transaction), and every
-// other part is the same.
 func identifierTreeSearchInputs(left, right any, binder *identifierIDBinder, windows [2]identifierTimeWindow) error {
 	ls, lok := left.(string)
 	rs, rok := right.(string)
@@ -1199,31 +1070,14 @@ func identifierTreeSearchInputs(left, right any, binder *identifierIDBinder, win
 	return nil
 }
 
-// identifierTreeRefusalCalls is the table in which the RefuseMerge tree test
-// (identifierTreeRefusalGuardTest) records each call it makes: the journal row, the refusal the
-// test stored on it (stored_reason, stored_kind), the call's kind and reason, and its answer, ""
-// for nil.
 const identifierTreeRefusalCalls = "identifier_tree_refuse_merge_calls"
 
-// identifierTreeRefusalSeeds is the table in which the RefuseMerge tree test keeps a copy of each
-// journal row it seeded before the kind's migration, as the migrations left it, taken before its
-// run window opens. Its retries then change those rows otherwise on B than on H, so this copy is
-// where the two trees' migrated rows compare; no permission covers it, so each value compares as
-// stored.
 const identifierTreeRefusalSeeds = "identifier_tree_refuse_merge_seeds"
 
-// identifierTreeRefusalGuardTest is the RefuseMerge tree test (mergebot/mergebotstore/lone_cr_test.go).
 const identifierTreeRefusalGuardTest = "TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw"
 
-// identifierTreeRefusalGuardRule is R4's permission for RefuseMerge's guard over a stored refusal
-// that differs from a call's only in a lone CR against an LF: the second difference of spec v14
-// line 38, where code without H's guard cannot record what H's records, which Verification v18
-// line 146 permits as "a RefuseMerge call's recorded refusal, of the row's kind or of any kind on a
-// row whose kind is empty, where B cannot record it", and line 180 names among "the guards' first
-// converting write and match or skip".
 const identifierTreeRefusalGuardRule = "R4 the guards' first converting write and match or skip: a RefuseMerge call's recorded refusal where B cannot record it"
 
-// identifierTreeRefusalCall is one row of identifierTreeRefusalCalls; merge is its journal row's id.
 type identifierTreeRefusalCall struct {
 	merge, storedReason, storedKind, kind, reason, answer string
 }
@@ -1234,22 +1088,15 @@ func identifierTreeRefusalCallOf(row map[string]any) identifierTreeRefusalCall {
 		kind: text("kind"), reason: text("reason"), answer: text("answer")}
 }
 
-// guarded is whether the call's own inputs, the refusal the test stored on the row and the call's
-// kind and reason, show the precondition under which B's guard refuses what H's takes: the two
-// reasons differ as stored and are equal once each lone CR becomes LF, and the call's kind is the
-// row's or the row's kind is empty. It reads no answer and no row the call left.
 func (c identifierTreeRefusalCall) guarded() bool {
 	return c.storedReason != c.reason && r4StringLoneCRToLF(c.storedReason) == r4StringLoneCRToLF(c.reason) &&
 		(c.kind == c.storedKind || c.storedKind == "")
 }
 
-// identifierTreeCannotRecord is RefuseMerge's answer where its update takes no row
-// (mergebot/mergebotstore/landing.go:117).
 func identifierTreeCannotRecord(merge string) string {
 	return "merge " + merge + " cannot record this refusal"
 }
 
-// identifierTreeRefusalCallsOf is side's recorded calls by their journal row's id, in call order.
 func identifierTreeRefusalCallsOf(side identifierTreeSide) map[string][]identifierTreeRefusalCall {
 	out := map[string][]identifierTreeRefusalCall{}
 	for _, raw := range side.Dump.Tables[identifierTreeRefusalCalls].Rows {
@@ -1262,13 +1109,6 @@ func identifierTreeRefusalCallsOf(side identifierTreeSide) map[string][]identifi
 	return out
 }
 
-// identifierTreeRefusalGuard is identifierTreeRefusalGuardRule's permissions of a pair of rows,
-// given only where the call's inputs are guarded. Of a recorded call: B's answer, that its row
-// cannot record the refusal, against H's nil. Of a journal row with such calls: B's refused_kind
-// against H's, where B's row holds the refusal the test stored and H's the calls' reason with each
-// lone CR a line feed and the calls' kind (identifierTreeRefusalGuardRow). Every other column of
-// the two rows compares as before: refused_reason through the lone-CR rule, refused_at through its
-// clock binding, the rest exactly.
 func identifierTreeRefusalGuard(b, h identifierTreeSide) func(table, leftKey string, left, right map[string]any) []r4TablePermission {
 	calls := [2]map[string][]identifierTreeRefusalCall{identifierTreeRefusalCallsOf(b), identifierTreeRefusalCallsOf(h)}
 	return func(table, leftKey string, left, right map[string]any) []r4TablePermission {
@@ -1300,14 +1140,6 @@ func identifierTreeRefusalGuard(b, h identifierTreeSide) func(table, leftKey str
 	}
 }
 
-// identifierTreeRefusalGuardRow holds a journal row's pair to the rule's outcome, from bCalls and
-// hCalls, each side's calls on the row in order. Each side made the same calls. A guarded call the
-// two sides answered alike made no difference and compares as recorded; at least one guarded call
-// was answered otherwise, and each such call answered on B that the row cannot record it and on H
-// nil, all of them with one stored refusal, kind and reason. B's row holds that stored refusal and
-// kind, and H's the call's reason with each lone CR a line feed and the call's kind. A later call
-// of another kind on a row whose kind was empty is guarded too, and H refuses it as B does, since
-// its first call set the kind.
 func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, left, right map[string]any) error {
 	if len(bCalls) != len(hCalls) {
 		return fmt.Errorf("B made %d calls on the row and H %d", len(bCalls), len(hCalls))
@@ -1342,27 +1174,11 @@ func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, l
 	return nil
 }
 
-// The window head repair rows whose stored cause differs from GitHub's new one only in a lone CR
-// against a line feed, where the window's guard compares the stored cause with
-// windowStoredCause(new) (delivery/window_reconcile.go:1546), which converts on H alone. In the
-// (e) row H writes #44's stored cause again with its lone CR a line feed, where B finds GitHub's
-// text equal to what it stored and writes nothing. In the guard row B writes GitHub's lone CR over
-// the line feed stored, notifies and starts a judgement, where H finds the two equal once
-// converted and skips (spec v12 line 38).
 const (
 	identifierTreeGuardWriteRow = "/a_refused_head_repair's_reason_stored_with_a_lone_carriage_return_is_written_again_with_a_line_feed_once/github-answers-the-lone-cr"
 	identifierTreeGuardSkipRow  = "/a_refused_head_repair's_reason_stored_with_a_line_feed_is_the_reason_of_GitHub's_lone_carriage_return"
 )
 
-// identifierTreeGuardWrite takes out of facts_versions, the record the row's triggers keep of each
-// transaction that updates #44's facts, the one transaction of side extra (0 B, 1 H) that the
-// guard's difference explains: the transaction whose removal leaves that side's transactions the
-// other's, in order, by count and by cause read with each lone CR a line feed. Its rows may hold
-// nothing but their sequence, their transaction id and the side's own stored cause of #44, as
-// pull_request_window_facts holds it after the run (B's raw text, H's with the line feed), in
-// cause, the state reason, and causes, the whole of unread_causes. A side holding more than one
-// transaction beyond the other's, or whose extra transaction holds anything else, is a difference.
-// The dumps hold no notification and no judgement row the write makes.
 func identifierTreeGuardWrite(extra int, b, h identifierTreeSide) func(table string, left, right []r4TableRow) ([]string, []string, string, error) {
 	role := [2]string{"B", "H"}[extra]
 	return func(table string, left, right []r4TableRow) ([]string, []string, string, error) {
@@ -1405,8 +1221,6 @@ func identifierTreeGuardWrite(extra int, b, h identifierTreeSide) func(table str
 	}
 }
 
-// identifierTreeGuardRows is the keys of tx's rows where each holds only its sequence, its
-// transaction id and its side's stored cause of #44, state in cause and causes whole in causes.
 func identifierTreeGuardRows(tx []r4TableRow, role, state string, causes map[string]any) ([]string, error) {
 	keys := make([]string, len(tx))
 	for i, row := range tx {
@@ -1433,7 +1247,6 @@ func identifierTreeGuardRows(tx []r4TableRow, role, state string, causes map[str
 	return keys, nil
 }
 
-// identifierTreeTransactions is rows of facts_versions in sequence order, grouped by transaction.
 func identifierTreeTransactions(rows []r4TableRow) [][]r4TableRow {
 	sorted := slices.Clone(rows)
 	slices.SortFunc(sorted, func(a, b r4TableRow) int { return identifierTreeCompareValues(a.Columns["seq"], b.Columns["seq"]) })
@@ -1448,8 +1261,6 @@ func identifierTreeTransactions(rows []r4TableRow) [][]r4TableRow {
 	return out
 }
 
-// identifierTreeSameTransactions reports whether a and b hold as many transactions, each of as
-// many rows, whose last causes match once each lone CR is read as a line feed.
 func identifierTreeSameTransactions(a, b [][]r4TableRow) bool {
 	cause := func(tx []r4TableRow) string {
 		text, _ := tx[len(tx)-1].Columns["cause"].(string)
@@ -1458,7 +1269,6 @@ func identifierTreeSameTransactions(a, b [][]r4TableRow) bool {
 	return slices.EqualFunc(a, b, func(x, y []r4TableRow) bool { return len(x) == len(y) && cause(x) == cause(y) })
 }
 
-// identifierTreeStoredCauses is unread_causes of #44's pull_request_window_facts row in side's dump.
 func identifierTreeStoredCauses(side identifierTreeSide) map[string]any {
 	for _, raw := range side.Dump.Tables["pull_request_window_facts"].Rows {
 		decoded, _ := decodeStrictJSON(raw)
@@ -1471,10 +1281,6 @@ func identifierTreeStoredCauses(side identifierTreeSide) map[string]any {
 	return nil
 }
 
-// identifierTreeControl is a change of a side's dump the comparison must refuse, with the words its
-// difference must hold; apply reports whether the sides held what the change needs. A control with
-// only set changes the owner test whose name ends so alone; one with configure changes the
-// comparison instead of, or beside, the dumps.
 type identifierTreeControl struct {
 	name      string
 	want      string
@@ -1491,18 +1297,12 @@ var identifierTreeControls = []identifierTreeControl{
 	{name: "a run cause's time outside H's run window", want: "do not lie in their windows", apply: identifierTreeRunCauseOutsideWindow},
 	{name: "a second B write in the guard row", want: "and the guard's write explains one", only: identifierTreeGuardSkipRow, apply: identifierTreeSecondGuardWrite},
 	{name: "a B write of another value in the guard row", want: "where the guard's write may hold only B's new cause", only: identifierTreeGuardSkipRow, apply: identifierTreeOtherGuardWrite},
-	// identifierTreeRefusalGuardRule taken out, B's guarded row changed in another column, and the
-	// guarded calls' reason made to differ from the stored one beyond its line endings while every
-	// row they left stays as it is.
 	{name: "the refusal guard's permission removed", want: ".refused_kind value mismatch", only: identifierTreeRefusalGuardTest,
 		apply: identifierTreeHoldsGuardedRefusal, configure: identifierTreeWithoutRule(identifierTreeRefusalGuardRule)},
 	{name: "a B row changed in another column under a guarded call", want: ".action value mismatch", only: identifierTreeRefusalGuardTest,
 		apply: identifierTreeGuardedRowChanged},
 	{name: "a call whose reason differs from the stored one beyond its line endings", want: ".refused_kind value mismatch", only: identifierTreeRefusalGuardTest,
 		apply: identifierTreeUnguardedCalls},
-	// The tell's time on a departure, merge_bot_staging_left.told_at, out of H's run window, on H's
-	// departure alone, or on a second departure of H's; and a time the RefuseMerge tree test's own
-	// migrations wrote moved into H's run window.
 	{name: "a departure's told_at outside H's run window", want: ".told_at generated times", apply: identifierTreeToldAtOutsideWindow},
 	{name: "a departure told on H alone", want: ".told_at", apply: identifierTreeToldOnHAlone},
 	{name: "a second told departure on H", want: "table:merge_bot_staging_left[", apply: identifierTreeSecondToldDeparture},
@@ -1512,7 +1312,6 @@ var identifierTreeControls = []identifierTreeControl{
 		apply: identifierTreeSeedReasonConverted},
 }
 
-// identifierTreeLastVersion is the facts_versions row of the highest sequence among rows.
 func identifierTreeLastVersion(rows []map[string]any) map[string]any {
 	var last map[string]any
 	for _, row := range rows {
@@ -1523,8 +1322,6 @@ func identifierTreeLastVersion(rows []map[string]any) map[string]any {
 	return last
 }
 
-// identifierTreeSecondGuardWrite gives B one more transaction of #44's facts: a copy of its last
-// facts_versions row under a new sequence and transaction id.
 func identifierTreeSecondGuardWrite(b, _ *identifierTreeSide) bool {
 	return identifierTreeEditRows(b, "facts_versions", func(rows []map[string]any) ([]map[string]any, bool) {
 		last := identifierTreeLastVersion(rows)
@@ -1543,8 +1340,6 @@ func identifierTreeSecondGuardWrite(b, _ *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeOtherGuardWrite makes B's last transaction of #44's facts write a cause other than
-// the one B stored.
 func identifierTreeOtherGuardWrite(b, _ *identifierTreeSide) bool {
 	return identifierTreeEditRows(b, "facts_versions", func(rows []map[string]any) ([]map[string]any, bool) {
 		last := identifierTreeLastVersion(rows)
@@ -1557,8 +1352,6 @@ func identifierTreeOtherGuardWrite(b, _ *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeEditRows decodes each row of table of h's dump, lets edit change them, and keeps
-// what edit returns; edit answers whether it changed one.
 func identifierTreeEditRows(h *identifierTreeSide, table string, edit func(rows []map[string]any) ([]map[string]any, bool)) bool {
 	dumped, ok := h.Dump.Tables[table]
 	if !ok {
@@ -1589,8 +1382,6 @@ func identifierTreeEditRows(h *identifierTreeSide, table string, edit func(rows 
 	return true
 }
 
-// identifierTreeChangeRow changes a text value, one no schema default writes, of a row the test
-// wrote, of a table keyed by values the test gives.
 func identifierTreeChangeRow(_, h *identifierTreeSide) bool {
 	for _, table := range []string{"delivery_pull_requests", "merge_bot_staging_left", "merge_window_code_owners"} {
 		dumped := h.Dump.Tables[table]
@@ -1613,7 +1404,6 @@ func identifierTreeChangeRow(_, h *identifierTreeSide) bool {
 	return false
 }
 
-// identifierTreeExtraRow adds a copy of a row the test wrote, under another text key.
 func identifierTreeExtraRow(_, h *identifierTreeSide) bool {
 	for _, table := range []string{"delivery_pull_requests", "merge_window_code_owners", "pull_request_window_facts"} {
 		dumped := h.Dump.Tables[table]
@@ -1647,8 +1437,6 @@ func identifierTreeExtraRequest(_, h *identifierTreeSide) bool {
 	return false
 }
 
-// identifierTreeConvertWithoutLoneCR writes, in an eight-column value whose B holds a carriage
-// return but no lone one, each carriage return of H's as a line feed.
 func identifierTreeConvertWithoutLoneCR(b, h *identifierTreeSide) bool {
 	for _, store := range identifierTreeOwnerLoneCRColumns {
 		table, column, _ := strings.Cut(store, ".")
@@ -1677,8 +1465,6 @@ func identifierTreeConvertWithoutLoneCR(b, h *identifierTreeSide) bool {
 	return false
 }
 
-// identifierTreeRunCauseOutsideWindow moves the time of a run cause H recorded to an hour before
-// H's run window.
 func identifierTreeRunCauseOutsideWindow(_, h *identifierTreeSide) bool {
 	before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
 	return identifierTreeEditRows(h, "merge_bot_run_causes", func(rows []map[string]any) ([]map[string]any, bool) {
@@ -1692,15 +1478,11 @@ func identifierTreeRunCauseOutsideWindow(_, h *identifierTreeSide) bool {
 	})
 }
 
-// runIdentifierTreeControls runs each control, as a subtest, on the first pair of names, in their
-// order, that compares equal and holds what the control changes: the change must make the
-// comparison fail, naming what changed. A control no equal pair can take is a failure.
 func runIdentifierTreeControls(t *testing.T, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
 	t.Helper()
 	runIdentifierTreeControlList(t, identifierTreeControls, names, pair)
 }
 
-// runIdentifierTreeControlList is runIdentifierTreeControls over controls.
 func runIdentifierTreeControlList(t *testing.T, controls []identifierTreeControl, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
 	t.Helper()
 	for _, control := range controls {
@@ -1760,20 +1542,12 @@ func TestIdentifierTreeComparisonControls(t *testing.T) {
 		func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
 }
 
-// identifierTreeSyntheticRefusalGuard names the synthetic pair of the RefuseMerge tree test: a row
-// whose empty-kind refusal stored with a lone CR B's guard refuses to take a call's same reason with
-// a line feed, twice, where H's takes it once and again, and a row whose refusal stored the same
-// way both take as given, each call recorded beside its rows.
 const identifierTreeSyntheticRefusalGuard = "synthetic/" + identifierTreeRefusalGuardTest
 
-// identifierTreeGuardedEmptyKind is whether call is guarded on a row whose kind is empty, where H's
-// row takes the call's kind and B's keeps none.
 func identifierTreeGuardedEmptyKind(call identifierTreeRefusalCall) bool {
 	return call.guarded() && call.storedKind == "" && call.kind != ""
 }
 
-// identifierTreeHoldsGuardedRefusal is whether b recorded a guarded call on a row whose kind is
-// empty.
 func identifierTreeHoldsGuardedRefusal(b, _ *identifierTreeSide) bool {
 	for _, calls := range identifierTreeRefusalCallsOf(*b) {
 		if slices.ContainsFunc(calls, identifierTreeGuardedEmptyKind) {
@@ -1783,7 +1557,6 @@ func identifierTreeHoldsGuardedRefusal(b, _ *identifierTreeSide) bool {
 	return false
 }
 
-// identifierTreeWithoutRule takes the pair permissions of rule out of a comparison.
 func identifierTreeWithoutRule(rule string) func(*identifierTreeCompareConfig) {
 	return func(cfg *identifierTreeCompareConfig) {
 		pairs := cfg.PairPermissions
@@ -1793,8 +1566,6 @@ func identifierTreeWithoutRule(rule string) func(*identifierTreeCompareConfig) {
 	}
 }
 
-// identifierTreeGuardedRowChanged changes the action of a merge_bot_merges row of B's with a
-// guarded call on it whose kind was empty.
 func identifierTreeGuardedRowChanged(b, _ *identifierTreeSide) bool {
 	calls := identifierTreeRefusalCallsOf(*b)
 	return identifierTreeEditRows(b, "merge_bot_merges", func(rows []map[string]any) ([]map[string]any, bool) {
@@ -1808,8 +1579,6 @@ func identifierTreeGuardedRowChanged(b, _ *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeUnguardedCalls gives each guarded call of either side a reason with more words
-// than the stored one, so its inputs no longer hold the precondition, and leaves every other row.
 func identifierTreeUnguardedCalls(b, h *identifierTreeSide) bool {
 	changed := 0
 	for _, side := range []*identifierTreeSide{b, h} {
@@ -1829,8 +1598,6 @@ func identifierTreeUnguardedCalls(b, h *identifierTreeSide) bool {
 	return changed == 2
 }
 
-// identifierTreeToldAtOutsideWindow moves the told_at of a departure of H's that holds one to an
-// hour before H's run window.
 func identifierTreeToldAtOutsideWindow(_, h *identifierTreeSide) bool {
 	before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
 	return identifierTreeEditRows(h, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
@@ -1844,8 +1611,6 @@ func identifierTreeToldAtOutsideWindow(_, h *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeToldOnHAlone takes the told_at off a departure of B's that holds one, so H's same
-// departure alone was told.
 func identifierTreeToldOnHAlone(b, _ *identifierTreeSide) bool {
 	return identifierTreeEditRows(b, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
 		for _, row := range rows {
@@ -1858,8 +1623,6 @@ func identifierTreeToldOnHAlone(b, _ *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeSecondToldDeparture gives H a copy of one of its told departures, of another pull
-// request, so H told one departure more than B.
 func identifierTreeSecondToldDeparture(_, h *identifierTreeSide) bool {
 	return identifierTreeEditRows(h, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
 		for _, row := range rows {
@@ -1878,8 +1641,6 @@ func identifierTreeSecondToldDeparture(_, h *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeMigrationTimeInsideWindow moves the applied_at of a migration H's database ran to
-// a second after H's run window opened.
 func identifierTreeMigrationTimeInsideWindow(_, h *identifierTreeSide) bool {
 	inside := h.Dump.WindowStart.Add(time.Second).Format(time.RFC3339Nano)
 	return identifierTreeEditRows(h, "schema_migrations", func(rows []map[string]any) ([]map[string]any, bool) {
@@ -1891,8 +1652,6 @@ func identifierTreeMigrationTimeInsideWindow(_, h *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeSeedReasonConverted writes each lone carriage return of the reason of one of H's
-// migrated seeded rows, in identifierTreeRefusalSeeds, as a line feed.
 func identifierTreeSeedReasonConverted(_, h *identifierTreeSide) bool {
 	return identifierTreeEditRows(h, identifierTreeRefusalSeeds, func(rows []map[string]any) ([]map[string]any, bool) {
 		for _, row := range rows {
@@ -1905,13 +1664,8 @@ func identifierTreeSeedReasonConverted(_, h *identifierTreeSide) bool {
 	})
 }
 
-// identifierTreeSyntheticMergeJournal names the synthetic pair of the merge journal: a merge the
-// bot refused and posted the failure of, and a stack of two layers it confirmed, each time minted
-// in its own side's run.
 const identifierTreeSyntheticMergeJournal = "synthetic/merge-journal"
 
-// identifierTreeMergeJournalControls move one of the journal's minted times of H's run out of
-// H's run window, or give H's layer a landing time B's lacks: each must fail, naming the place.
 var identifierTreeMergeJournalControls = []identifierTreeControl{
 	{name: "a refusal's time outside H's run window", want: ".refused_at generated times", apply: identifierTreeMergeTimeOutsideWindow("refused_at")},
 	{name: "a failure post's time outside H's run window", want: ".failure_posted_at generated times", apply: identifierTreeMergeTimeOutsideWindow("failure_posted_at")},
@@ -1931,8 +1685,6 @@ var identifierTreeMergeJournalControls = []identifierTreeControl{
 	})},
 }
 
-// identifierTreeMergeTimeOutsideWindow moves column of a merge_bot_merges row of H's that holds
-// one to an hour before H's run window.
 func identifierTreeMergeTimeOutsideWindow(column string) func(_, h *identifierTreeSide) bool {
 	return func(_, h *identifierTreeSide) bool {
 		before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
@@ -1948,8 +1700,6 @@ func identifierTreeMergeTimeOutsideWindow(column string) func(_, h *identifierTr
 	}
 }
 
-// identifierTreeLandedAt lets edit change the first layer of a merge_bot_merges row of H's, and
-// reports whether it did.
 func identifierTreeLandedAt(edit func(h *identifierTreeSide, layer map[string]any) bool) func(_, h *identifierTreeSide) bool {
 	return func(_, h *identifierTreeSide) bool {
 		return identifierTreeEditRows(h, "merge_bot_merges", func(rows []map[string]any) ([]map[string]any, bool) {
@@ -1967,12 +1717,6 @@ func identifierTreeLandedAt(edit func(h *identifierTreeSide, layer map[string]an
 	}
 }
 
-// identifierTreeSyntheticPairs are B's and H's dumps of four owner tests, B's run an hour before
-// H's, each pair equal under the owner comparison: one whose rows and stand-in exchanges hold run
-// times, a token mint and its expiry, and a stored text whose lone CR H keeps as a line feed; the
-// window head repair's guard row, where B writes #44's facts once more than H; the merge journal,
-// whose refusal, failure post and layer landing times each run mints; and the RefuseMerge tree
-// test's guarded row (identifierTreeSyntheticRefusalGuard).
 func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide {
 	t.Helper()
 	text := storetest.DatabaseColumn{Type: "text"}

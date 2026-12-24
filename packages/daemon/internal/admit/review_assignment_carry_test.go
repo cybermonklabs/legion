@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child carried in reviewing out of its finished tree (readmit's orphan carry) becomes the root
-// of a tree of its own at a new generation, and the carry clears no generation. The assignment the
-// old tree's architect recorded for its reviewer is of the generation it was written at, so the new
-// tree's reviewer, whose architect never assigned it, reads none. The control carries a child with
-// no assignment, which reads none either, so the case's answer comes from the assignment.
 func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 	t.Parallel()
 	for _, withAssignment := range []bool{false, true} {

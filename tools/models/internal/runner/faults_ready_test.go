@@ -16,10 +16,6 @@ import (
 
 const tlcTemporalViolated = "Error: Temporal properties were violated.\n"
 
-// A planted fault starts once the baselines of its own property are decided, while another
-// property's TLC run still goes: the fault of mutex runs beside live's baseline. Its control: the
-// fault of live waits for live's baseline. The rows and their order are those of a run where the
-// faults start after both stages. With --jobs 1 every fault still starts after both stages.
 func TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -63,7 +59,6 @@ func TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided(t *testing.T) {
 							select {
 							case <-mutexFaultStarted:
 							case <-time.After(10 * time.Second):
-								// A serialized scheduler can finish, but the event order below fails.
 							}
 						}
 						note("live baseline ended")
@@ -97,11 +92,6 @@ func TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided(t *testing.T) {
 	}
 }
 
-// A fault of a property that a passing simulated witness decides, which TLC then does not check,
-// starts once that witness's row is decided, before an unrelated simulation ends: the fault of
-// reached runs while mutex's simulation still goes. Its control, a sampled miss of reached, still
-// waits for reached's TLC row. On the fake clock mutex's simulation runs until the fault starts, or
-// 10s.
 func TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -129,7 +119,7 @@ func TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty(t *testing.T) {
 				events = append(events, event)
 			}
 			synctest.Test(t, func(t *testing.T) {
-				faultStarted := make(chan struct{}) // Made in the bubble, so a wait for it lets the fake clock run.
+				faultStarted := make(chan struct{})
 				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 					switch {
 					case c.Args[0] == "git":

@@ -10,16 +10,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// C1_ATTESTATION_CONTROL uses the tasks driver's input-control convention. Each nonempty value
-// must fail its named assertion, not a wait: early-start removes B from C's recorded needs;
-// failed-input-swapped reports B instead of A; old-test-pass retains the pre-fix read as A's
-// post-fix passing evidence. The positive walk uses real registration, handoff and review routes.
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")
@@ -53,7 +51,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		step, _ := taskStepOf(starts[id].prompt)
 		r.workStep(starts[id].agent, step)
 		if id == "a" && control == "early-start" {
-			// Capture the early start, then work B before the shared behavioral assertion.
 			tester, tested = r.nextStep("C's early tester")
 		}
 	}
@@ -112,8 +109,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("B's passing evidence was not retained at the original read: %q, %v", bHead, err)
 	}
 	r.requirePublishedFirstTesterPass("b", bHead)
-	// Replaying the report across a real daemon restart cannot return A a second time, create a
-	// new tester session, or lose C's wait. The pod and every working copy survive that restart.
 	r.restartAttestation()
 	if status, _ := r.complete(tester, failed); status == http.StatusOK {
 		t.Fatal("a suspended tester accepted its old completion")
@@ -146,8 +141,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("an old read after A's fix = %d %s, want ATTESTATION_OLD_HEAD", status, body)
 	}
 	if control == "old-test-pass" {
-		// Count the pre-fix read as the corrected tester's report at the report/decision
-		// boundary. Only the read head is wrong; the current entry and source fence stay fixed.
 		stale := api.HandoffCompleteRequest{Summary: "the pre-fix tester pass is reused", Commit: oldHead, Verdict: "pass"}
 		stale.Report = r.report(rereader.session, "test")
 		r.countOldTesterPass(rereader, stale, fixedHead, corrected)
@@ -182,6 +175,53 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	r.inOnePod()
 	if control != "" {
 		t.Fatalf("control %s did not fail its intended assertion", control)
+	}
+}
+
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}})
+	held := make(chan context.Context, 1)
+	cancelled := make(chan time.Time, 1)
+	release := make(chan struct{})
+	defer close(release)
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, fact intake.Fact) error {
+		confirmed, ok := fact.(intake.TaskConfirmed)
+		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleImplementer {
+			held <- ctx
+			select {
+			case <-ctx.Done():
+				cancelled <- time.Now()
+			case <-release:
+			}
+		}
+		return nil
+	}})
+	defer restore()
+
+	r.openGate(phase.Implementing)
+	worker, prompt := r.nextPrompt("the implementation prompt")
+	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
+		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
+	}
+	ctx := testwait.Receive(t, "the implementer's confirmation before its first store read", held)
+	stopBegan := time.Now()
+	r.d.stop()
+	neededNoBudget(t, r.logs.String())
+	if err := ctx.Err(); err != context.Canceled {
+		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
+	}
+	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
+	if elapsed, drain := cancelledAt.Sub(stopBegan), drainOf(stopBudget); elapsed < drain {
+		t.Fatalf("the daemon cancelled its held confirmation after %s, before the %s drain deadline", elapsed, drain)
+	}
+	stoppedAt := lastBootStopped(t, r.cfg)
+	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
+		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
+	}
+	if applied, err := r.confirmations.read(worker.token, prompt.DeliveryID); applied != 0 || err != nil {
+		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
 	}
 }
 
@@ -247,8 +287,6 @@ func (r *tasksRig) restartAttestation() {
 	}
 }
 
-// countOldTesterPass disables just the source-to-read ancestry fence for this control's
-// completion. The real handoff route, report write, review decision and merge barrier still run.
 func (r *tasksRig) countOldTesterPass(c *stepClaimant, req api.HandoffCompleteRequest, fixed, corrected string) {
 	r.t.Helper()
 	r.githubMu.Lock()
@@ -295,8 +333,6 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	tester.endTurn()
 	r.awaitInputHead(dependent, "failed", old)
 	r.assertDependentUnchanged("d", dependent, session, unchanged)
-	// D can continue in its own working copy while A is being repaired. No completion,
-	// phase start or new implementation pass is manufactured by the informational message.
 	if err := os.WriteFile(filepath.Join(r.local(r.key, work.dir), "d-during-repair.txt"), []byte("D continues its own work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

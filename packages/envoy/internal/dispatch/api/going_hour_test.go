@@ -67,25 +67,6 @@ func runRows(t *testing.T, database *store.Store, run string) (int, int) {
 	return requests, events
 }
 
-// TestARunIsGoneAfterOneHour is c-run-kept: a run is readable for one hour, and then the sweep
-// states its node gone and removes its rows, while the node, its words and its frames stay in the
-// store. It records three runs of one person, each with one frame of its own. While the first is
-// live, a comment written under its header changes one node, so a changed_by_run tuple points from
-// that node to the run. The first and the third are dated an hour and a minute back by their
-// created_at, and their ends_at and their nodes' made_at with them, and the second fifty-nine
-// minutes back, which leaves it past its ends_at; the third then has its rows deleted, as a process
-// of the release before deletes a run an hour old. Beside them stands an interaction node of the
-// same person of a later release's source, going_runs, dated an hour and a minute back, which no
-// row projects. Every run's node holds the source going_requests before the sweep and after it.
-//
-// One pass of the sweep then runs. The first run's node reads gone: its address answers it absent
-// to its author, as its stream does, the author's references of the node it changed no longer name
-// it, and its going_requests and going_events rows are gone, while its node row, its words value,
-// its frame values - its own frame and the deadline's ending the sweep stored before the hour - and
-// the changed_by_run into it stay in the store. The second run is still live, read by its author at
-// its address and through its stream, which carries its frame and the ending the sweep stored, with
-// its rows, and read by nobody else either way. The third run's node reads gone though the sweep
-// removed none of its rows, and the later release's node stays live.
 func TestARunIsGoneAfterOneHour(t *testing.T) {
 	t.Parallel()
 	routes := newGoingRoutesRig(t, nil)
@@ -280,18 +261,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 }
 
-// TestTheSweepReadsOfTheRunsPastTheHourAreBounded holds the sweep's two reads of the runs past
-// the hour (goRunsPastTheHour) to reading what they want and no more, under the plan Postgres
-// builds for the values a pass sends and under the generic plan a prepared statement settles on.
-// The read of the interaction nodes whose row is gone (goingRowlessRuns) reads graph_nodes
-// through graph_nodes_interaction_live (migration 20261122230407) alone, keyed on made_at, and
-// never by a scan of the table: the gone nodes grow with every run asked, and that index holds the
-// nodes of the source going_requests not gone, about an hour of runs. The read of the runs whose
-// row is past the hour (goingRunsPastTheHour) reads going_requests, which holds about an hour of
-// runs, and probes graph_nodes for each run's node, never a scan of it: every scan of graph_nodes
-// in its plan carries an index condition keyed by the run's id. Both plans are built with
-// sequential scans off, under which a read of every node is an index scan and not a sequential
-// one, so that condition is what tells a probe from a scan.
 // If this test fails because it is brittle, delete it.
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()

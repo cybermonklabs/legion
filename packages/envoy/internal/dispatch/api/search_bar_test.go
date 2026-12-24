@@ -36,13 +36,6 @@ func searchIssueMessage(t *testing.T, handler http.Handler, issueKey, login, bod
 	return decodeBody[model.Message](t, response).ID
 }
 
-// A person writes an issue key the way they remember it, and every one of those ways must put
-// that issue first: the key, the key in any case, the key with a space where the hyphen is, and
-// the number alone. Only the first two match the issue's own search vector, which holds the key
-// as one hyphenated lexeme ('srch' <-> '-1042'); the other forms match no vector at all and
-// answer the issue only through the keys the statement is given (searchOwnIssueKeys). With no
-// project in the query the number alone names one issue of every project, and all of them head
-// the list, in project order, before any other row.
 func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -100,15 +93,6 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 	})
 }
 
-// The issue arm is two arms - the issues q.tsq finds and the issues the query names by key
-// (searchKeywordLegs) - and an issue both arms would answer is listed once, not twice. Typing a
-// key is exactly that case: the key is a lexeme of the issue's own vector, so the query matches
-// it by words as well as naming it, and a union that did not make its two arms disjoint would
-// put the issue on the page twice and count it twice in the total.
-//
-// The issue citing that key in its title is the other row: it matches by words alone, ranks
-// behind the issue the query names, and makes the total two rather than one, so a duplicate
-// would read as three.
 func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -146,10 +130,6 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	}
 }
 
-// An issue the query names by key is answered by the key arm alone, with no word of the query
-// matching its vector: that is what the key arm is for. The key with a space where the hyphen is
-// matches nothing, because a key is indexed with its project ('srch' <-> '-1042') and the number
-// on its own is a lexeme no vector holds, and the issue still leads the page.
 func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -188,12 +168,6 @@ func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	}
 }
 
-// The page a person searches from names a project, and that project is what a bare issue number
-// means there - but searching from a project page searches everything, as searching from
-// anywhere does. number_project carries that page's project as the context the number is read
-// in, and narrows nothing: the project filter beside it is what narrows. A request naming both
-// reads the number in the project it filters by, since a row that filter leaves out could not be
-// on the page whatever the context says.
 func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -266,13 +240,6 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 	})
 }
 
-// An ask searched for by its own words is the answer to that search, whatever else the corpus
-// says about those words and however many of them there are. ORing an ask's own thirty words under
-// ts_rank_cd lets every neighbouring ask that holds most of them outrank it, and with each leg read
-// only contracts.SearchKindDepth deep the ask a person asked for leaves the page altogether (3,424
-// asks, 36,059 comments and 3,710 issues matched such an OR for a query whose AND matched one ask).
-// A search of the present ranks by BM25, where any word may match: the ask that holds every word
-// of the question, the rare one among them, is first, above decoys that hold the others twice.
 func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -292,9 +259,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	}
 }
 
-// A query whose words match something is answered from the query as typed, in one statement,
-// however many words it holds: an item holding none of its words is no part of the answer.
-// Length decides nothing.
 func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -312,12 +276,6 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 	}
 }
 
-// A question no item holds whole is answered by the items holding some of its words, whatever its
-// length, the item holding more of them first, and a -word leaves its rows out.
-//
-// A question that writes an operator is read as Postgres's websearch_to_tsquery reads it, which
-// requires every positive word beside the operator (readSearchEngine), so the exclusion is tested
-// with words the issue holds all of.
 func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -354,11 +312,6 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 	}
 }
 
-// The three filters the bar shows as chips, each narrowing the search rather than the page: a
-// status is the status of the issue a row belongs to, so a row with no issue - a project
-// document, and a comment or ask on one - matches no status at all; an author is who wrote the
-// item the row names, a document's being whoever created it; and updated_since is when that item
-// was itself last written, not when anything on its issue moved.
 // If this test fails because it is brittle, delete it.
 func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 	t.Parallel()
@@ -444,12 +397,6 @@ func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 	})
 }
 
-// updated_since reads when the item's text was last written, not when it was first written: an
-// edit rewrites the row's search vector, so the search finds the new text, and dropping the row
-// for the date the text it replaced was written would hide every corrected post from a narrowed
-// search. Both posts an author corrects - a comment (PATCH /api/v1/comments/{id}) and an issue
-// message (PATCH /api/v1/messages/{id}) - are written before the watermark and edited after it,
-// beside one of each written before it and never edited, which the filter must still drop.
 func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -502,10 +449,6 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	}
 }
 
-// A hit of a comment or a message its author edited carries the time of the edit, so the page
-// printing its snippet can say the post was corrected, and a hit of one never edited carries
-// none: on a request for keywords only and on one that asks for no such thing, each of which
-// runSearch answers through the one stamp of the page (stampSearchPostMarks).
 func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -551,22 +494,6 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	}
 }
 
-// A delete clears a post's body, so the keyword arm drops the post at once, and it drops the
-// post's windows in the same transaction (TestDeleteDropsThePostsWindowsBeforeAnyTick). A
-// hit of a deleted post is what the mark is the backstop for: the hit carries the post's delete
-// mark so its reader can say the post is deleted, and a hit of a post that stands carries none
-// (stampSearchPostMarks).
-//
-// The messages are meaning hits. Their windows are written and embedded as the package's meaning
-// rows seed them; after the delete the deleted message's windows are written back as they stood
-// and the message is marked owed its windows, which is what a delete that dropped no window would
-// leave (refs.recordItemIndexed), and the tick is not run between that and the search, which
-// returns the deleted message with the empty snippet its cleared body gives. The comments are
-// keyword hits, since the present finds no comment by meaning alone
-// (searchMeaningUnindexedKinds), and the keyword arm drops a deleted comment with its body: so
-// the comments' page is the one a search answered before the delete, which a reader still holds
-// when the delete commits, and stampSearchPostMarks stamps that page after it. The deleted
-// comment's windows are written back too, and the tick then drops both posts' windows.
 func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -682,14 +609,6 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 	}
 }
 
-// A delete drops the post's embedding windows in its own transaction (clearDeletedPostBody,
-// refs.TombstoneItem), so the moment the delete answers, with no block-index tick run since,
-// a deleted comment and a deleted message hold no window, and the meaning arm of search returns
-// no deleted message. The windows are written and embedded as the package's meaning rows seed
-// them, and the same query finds both messages before the delete, so the arm reached the one it
-// then loses; a comment and a message that stand are the control after it, each keeping its
-// windows and the message found as before. A comment is held by its windows alone: the present
-// finds no comment by meaning alone (searchMeaningUnindexedKinds).
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -738,9 +657,6 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	}
 }
 
-// A filter narrows every leg of the search, not the page it is cut to: bob's comment is the
-// weakest match of its kind, behind every one of the contracts.SearchKindDepth comments the kind
-// is read to, so a filter applied to the rows the search had already chosen could never reach it.
 func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -770,8 +686,6 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	}
 }
 
-// A filter is refused as the project and the page parameters beside it are: a repeated, blank or
-// unreadable value answers 400 under a code of its own rather than an answer nobody asked for.
 func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -810,8 +724,6 @@ func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 	}
 }
 
-// The answer says what search made of the words and what it narrowed by, so a caller can show a
-// person what was done with their question instead of parsing it again itself.
 func TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

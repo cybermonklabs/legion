@@ -81,7 +81,6 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	if got, want := pmdoc.SchemaVersion(), pmdoc.BuiltSchemaVersion(); got != want {
 		t.Errorf("installed schema version %d, want %d", got, want)
 	}
-	// The install can ignore the unknown key, but the ordinary graph read must still see it.
 	if _, _, err := graphstore.ReadNode[AttributeAttributes](ctx, pool, KindAttribute, "callout/kind"); err == nil || !strings.Contains(err.Error(), futureAttributeKey) {
 		t.Fatalf("read the unmodified row directly: %v, want an error naming %q", err, futureAttributeKey)
 	}

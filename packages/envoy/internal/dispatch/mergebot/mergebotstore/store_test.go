@@ -17,17 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the tests 4 at once (storetest.SetDefaultParallel), each on a database of its own,
-// cloned from the template storetest.Main finds or makes before the first test.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
 
-// day is the UTC day the tests record in.
 var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 
-// openStore is a Store on a database of the test's own, and that database's pool.
 func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
 	t.Helper()
 	pool := storetest.Open(t).Pool
@@ -35,7 +31,6 @@ func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
 	return mergebotstore.New(pool), pool
 }
 
-// newID is a fresh group id, a UUIDv7 as the bot makes them.
 func newID(t *testing.T) uuid.UUID {
 	t.Helper()
 	id, err := uuid.NewV7()
@@ -45,8 +40,6 @@ func newID(t *testing.T) uuid.UUID {
 	return id
 }
 
-// The member and omitted issue inherit a private cross-project rank, so a round trip must retain
-// both own and effective facts, not only the display fields.
 func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergebot.Group {
 	t.Helper()
 	priority := 1
@@ -73,7 +66,6 @@ func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergeb
 	}
 }
 
-// record records g and fails the test unless the call recorded it.
 func record(t *testing.T, s *mergebotstore.Store, g mergebot.Group) {
 	t.Helper()
 	if recorded, err := s.RecordGroup(t.Context(), g); err != nil || !recorded {
@@ -81,7 +73,6 @@ func record(t *testing.T, s *mergebotstore.Store, g mergebot.Group) {
 	}
 }
 
-// ids is each group's id, in order.
 func ids(groups []mergebot.Group) []uuid.UUID {
 	out := make([]uuid.UUID, len(groups))
 	for k, g := range groups {
@@ -90,8 +81,6 @@ func ids(groups []mergebot.Group) []uuid.UUID {
 	return out
 }
 
-// sameGroup reports whether got is want as the store keeps it: every field, the pass's time at
-// the microsecond Postgres keeps, compared as an instant.
 func sameGroup(got, want mergebot.Group) bool {
 	if !got.PassAt.Equal(want.PassAt) {
 		return false
@@ -106,11 +95,6 @@ func sameGroup(got, want mergebot.Group) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// RecordGroup inserts a group once on its repository and id and answers whether the call made
-// the row: the second record of the same id answers false and leaves the first as it was, while
-// the same id under another repository is a group of its own. Each field reads back as it was
-// recorded, a group that left nothing out among them. A RecordGroup that wrote over a recorded
-// group, or that answered true for it, fails the second step.
 func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -163,8 +147,6 @@ func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	})
 }
 
-// LastGroup answers the newest accepted judgement, and false where none is.
-// Reversed-clock and interleaved-write cases cover ordering independently.
 func TestLastGroupAnswersTheNewestAcceptedJudgement(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -180,8 +162,6 @@ func TestLastGroupAnswersTheNewestAcceptedJudgement(t *testing.T) {
 	}
 }
 
-// Each head keeps its first outcome, including two heads of one pull request. A bounded
-// repository read preserves every outcome field and excludes other repositories.
 func TestOutcomesBetweenKeepsTheFirstOutcomeOfEachHead(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
@@ -228,11 +208,6 @@ func TestOutcomesBetweenKeepsTheFirstOutcomeOfEachHead(t *testing.T) {
 	}
 }
 
-// OutcomesBetween answers a repository's outcomes that ended in [from, to), oldest first,
-// whatever order they were recorded in: an outcome at from is in, one at to is out, as are one a
-// microsecond before from and another repository's outcome inside the window. A window whose end
-// is included, whose start is excluded, that crosses repositories or that reads newest first,
-// fails.
 func TestOutcomesBetweenAnswersTheRepositorysOutcomesInTheWindowOldestFirst(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
@@ -267,8 +242,6 @@ func TestOutcomesBetweenAnswersTheRepositorysOutcomesInTheWindowOldestFirst(t *t
 	}
 }
 
-// DayGroups retains UTC bounds and repository isolation, returning accepted
-// judgements oldest first. Reversed-clock ordering has its own control.
 func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -300,8 +273,6 @@ func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder(t 
 	}
 }
 
-// insertQueueRead writes one queue read of repo begun at readAt, groups as the JSON the merge
-// window's queue read writes (delivery.windowQueueReadGroup).
 func insertQueueRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, readAt time.Time, groups string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3::jsonb)`, repo, readAt, groups); err != nil {
@@ -309,12 +280,6 @@ func insertQueueRead(t *testing.T, ctx context.Context, pool *store.Pool, repo s
 	}
 }
 
-// DayQueueReads answers a repository's queue reads that began in the UTC day, oldest first, each
-// with its entries by merge group as the queue read wrote them: the group GitHub builds no merge
-// group for reads with no head commit, and an entry GitHub named no pull request for reads as
-// number 0. Reads outside the day's bounds, and another repository's, are not read. A read with no
-// repository filter, either bound moved, recording order, or a decoding that drops a member,
-// fails.
 func TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)

@@ -85,33 +85,22 @@ func init() {
 }
 
 type r4NativeGitHubStandIn struct {
-	URL    string
-	mu     sync.Mutex
-	custom func(w http.ResponseWriter, r *http.Request) bool
-	mints  atomic.Int64
-	calls  atomic.Int64
-	repo   string
-	perms  map[string]string
-	trace  []r4NativeGitHubExchange
-	// tokenLifetime is how long each token the stand-in mints lasts (setTokenLifetime).
+	URL           string
+	mu            sync.Mutex
+	custom        func(w http.ResponseWriter, r *http.Request) bool
+	mints         atomic.Int64
+	calls         atomic.Int64
+	repo          string
+	perms         map[string]string
+	trace         []r4NativeGitHubExchange
 	tokenLifetime time.Duration
-	// fixtures is, by name, each time of GitHub's the case gives its side (fixture).
-	fixtures map[string]time.Time
-	// wire is the layout r4NativeGitHubWireRows last gave the stand-in's exchanges as github_wire
-	// rows, which a comparison of those rows reads (r4NativeWireMintRaces).
-	wire r4NativeWireLayout
+	fixtures      map[string]time.Time
+	wire          r4NativeWireLayout
 	identifierStandInLaunches
 }
 
-// r4NativeTokenLifetime is how long a token the stand-in mints lasts unless its case sets another:
-// an hour, as GitHub's installation tokens last, well past the slack within which the client mints
-// again rather than use its cached token (r4NativeClientTokenSlack), so each process reuses one
-// token as it would GitHub's, which the comparison's bound of one mint per goroutine assumes
-// (identifierPairMints).
 const r4NativeTokenLifetime = time.Hour
 
-// r4NativeClientTokenSlack is how long before a token's expiry the client mints a new one in place
-// of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B d00d0711 and H).
 const r4NativeClientTokenSlack = 5 * time.Minute
 
 func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
@@ -172,8 +161,6 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 				"permissions": gh.perms,
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/1":
-			// A refused mint forgets the installation's grant (githubapp's token), so the next
-			// mint reads it here, as GitHub answers it, wherever a concurrent pass refused one.
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":          1,
@@ -229,19 +216,12 @@ func (gh *r4NativeGitHubStandIn) SetHandler(fn func(w http.ResponseWriter, r *ht
 	gh.mu.Unlock()
 }
 
-// setTokenLifetime makes each token the stand-in mints from now on last lifetime in place of
-// r4NativeTokenLifetime, for a case whose subject is a token's expiry.
 func (gh *r4NativeGitHubStandIn) setTokenLifetime(lifetime time.Duration) {
 	gh.mu.Lock()
 	gh.tokenLifetime = lifetime
 	gh.mu.Unlock()
 }
 
-// fixture records at, cut to the second as GitHub prints a time, as the case's time of GitHub's
-// under name: one its handlers answer a run with, or one the rows it seeds hold as read from
-// GitHub. It answers the time as GitHub prints it. A window's rows hold such a time as given, from
-// before the operation, so it binds to the other side's time of name (r4NativeBindFixtureTimes)
-// rather than to the operation's window.
 func (gh *r4NativeGitHubStandIn) fixture(name string, at time.Time) string {
 	at = at.UTC().Truncate(time.Second)
 	gh.mu.Lock()
@@ -250,7 +230,6 @@ func (gh *r4NativeGitHubStandIn) fixture(name string, at time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-// fixtureTimes is each time fixture recorded, by name.
 func (gh *r4NativeGitHubStandIn) fixtureTimes() map[string]time.Time {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
@@ -299,10 +278,6 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 	return slices.Clone(gh.trace)
 }
 
-// r4NativeStandInAnswers is a row of each exchange of gh whose path answered names, in the order
-// the stand-in received them: its method, target and status, and the exact bytes the stand-in
-// answered, which a text of the side's quotes as GitHub's body. A row is keyed by its method and
-// target, with an ordinal for each later row of the same key.
 func r4NativeStandInAnswers(gh *r4NativeGitHubStandIn, answered func(path string) bool) []r4TableRow {
 	calls := gh.exchanges()
 	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
@@ -324,17 +299,6 @@ func r4NativeStandInAnswers(gh *r4NativeGitHubStandIn, answered func(path string
 	return rows
 }
 
-// r4NativeGitHubWireRows is a table row of every exchange gh received, and the keys of the rows
-// whose exchange record's pass sent (identifierStandInLaunches), none where record is nil. A row
-// holds the request whole as the stand-in read it, its credential named by the kind the stand-in
-// checked it is, and the status it answered. Its key pairs it with the other program's: the window
-// of windows whose span holds its receipt, or "between" where none does, its method and its target
-// with each created window the target asks for left out, since each program's window is its own
-// pass's and the target's binding checks it, and its query's members in name order
-// (r4NativeWireKeyTarget), and, in the order the stand-in received them, an ordinal for each later
-// row of the same key, so a call repeated is a row of its own. A grant read a window's comparison
-// leaves out as its mint race's has no row (r4NativeWireGrantReads), and the log names it. It fails
-// t where selectCall, the exchange the case drives, picks none.
 func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, windows map[string]*identifierRequestEffectDelta, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
 	t.Helper()
 	calls := gh.exchanges()
@@ -415,10 +379,6 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 	return rows, passKeys
 }
 
-// r4NativeWireKeyTarget is target with its query's members in name order, so that a row pairs
-// with the other program's row of the same request whichever order its client wrote the members
-// in: B's go-github client writes them in name order, W's per_page before page (WB-24). The row's
-// target keeps the bytes the stand-in received, so the order stays compared.
 func r4NativeWireKeyTarget(target string) string {
 	path, query, ok := strings.Cut(target, "?")
 	if !ok {
@@ -456,17 +416,6 @@ func TestIdentifierR4NativeWireKeyPairsAQueryInEitherOrder(t *testing.T) {
 	}
 }
 
-// r4NativeWireGrantReads is, by its index in calls, the exchanges the stand-in received in the order
-// of its receipts, each grant read the comparison of a window of windows leaves out as its mint
-// race's, with the indexes in calls of the refused mint it is counted against and of the mint that
-// follows it, and a problem for each window whose exchanges, segments naming the window each one's
-// receipt falls in, would leave out other reads than that window's GitHub calls do. Both are
-// judged by one rule (identifierJudgeGrantReads) under each concurrent-calls spec of the window
-// that names a grant read and that its comparison applies (identifierEffectContext's: the log is
-// captured, and a spec of a launched process's calls applies only to a window that launched one).
-// The stand-in's exchanges and the window's GitHub front log hold different other calls, so a
-// read is placed by its order among its log's mints and grant reads; a window whose reads differ
-// leaves all of its reads in the table.
 func r4NativeWireGrantReads(calls []r4NativeGitHubExchange, segments []string, windows map[string]*identifierRequestEffectDelta) (map[int]identifierTakenGrant, []string) {
 	raced := map[int]identifierTakenGrant{}
 	var problems []string
@@ -502,10 +451,6 @@ func r4NativeWireGrantReads(calls []r4NativeGitHubExchange, segments []string, w
 	return raced, problems
 }
 
-// r4NativeWireRuleCall is call as a GitHub front logs what the comparison's rules of a window's
-// GitHub calls read of it (identifierJudgeGrantReads, identifierPairMints): its method, escaped
-// path, raw query, status, headers and request body, and the installation a grant read's answer
-// names (answered_grant).
 func r4NativeWireRuleCall(call r4NativeGitHubExchange) map[string]any {
 	target, _ := url.ParseRequestURI(call.target)
 	if target == nil {
@@ -532,9 +477,6 @@ func r4NativeWireRuleCall(call r4NativeGitHubExchange) map[string]any {
 	return out
 }
 
-// r4NativeGrantReadPlaces is each read of taken, which identifierJudgeGrantReads answered for
-// calls, by its place among the mints and grant reads of calls, with the places of its refused
-// mint and of the mint that follows it.
 func r4NativeGrantReadPlaces(calls []map[string]any, taken []identifierTakenGrant, spec identifierConcurrentCalls) []string {
 	place := map[int]int{}
 	for i, call := range calls {
@@ -549,17 +491,12 @@ func r4NativeGrantReadPlaces(calls []map[string]any, taken []identifierTakenGran
 	return out
 }
 
-// r4NativeWireLayout is a stand-in's exchanges as r4NativeGitHubWireRows laid them out: in the order
-// of their receipts, each with the window its receipt falls in ("between" for none) and the key of
-// its row, "" for a grant read it left out.
 type r4NativeWireLayout struct {
 	calls    []r4NativeGitHubExchange
 	segments []string
 	keys     []string
 }
 
-// callsOf is the exchanges of window name as a GitHub front logs them (r4NativeWireRuleCall), with
-// each one's index in l.
 func (l r4NativeWireLayout) callsOf(name string) ([]map[string]any, []int) {
 	var calls []map[string]any
 	var at []int
@@ -578,17 +515,6 @@ func (gh *r4NativeGitHubStandIn) wireLayout() r4NativeWireLayout {
 	return gh.wire
 }
 
-// r4NativeWireMintRaces takes out of two github_wire tables (r4ComparisonConfig.TableRaces) the
-// mints a window's GitHub calls comparison leaves unpaired, for the stand-ins the passes lp and rp
-// read (identifierPassRecord.gh) as r4NativeGitHubWireRows laid them out. For each window both
-// observations hold and each concurrent-calls spec naming a mint that the window's comparison
-// applies to both sides (identifierDeltaEffectConfig; its log captured on each, and a spec of a
-// launched process's calls only where each side's window launched one), identifierPairMints judges
-// the window's exchanges on the wire as that comparison judges its front logs. Where the wire's
-// judgment records no difference and leaves unpaired the same mints, by their order among their
-// side's answered mints, as the front logs' does, those mints' rows leave the tables and res
-// records each; otherwise the window keeps its rows, and one whose wire and front logs leave
-// unpaired other mints is named.
 func r4NativeWireMintRaces(lp, rp *identifierPassRecord) func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation) {
 	return func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation) {
 		lStand, lOK := r4NativeRecordStandIn(lp)
@@ -652,8 +578,6 @@ func r4NativeWireMintRaces(lp, rp *identifierPassRecord) func(left, right r4Obse
 	}
 }
 
-// r4NativeRecordStandIn is the native GitHub stand-in record's pass read, false where record is nil
-// or its pass read another stand-in.
 func r4NativeRecordStandIn(record *identifierPassRecord) (*r4NativeGitHubStandIn, bool) {
 	if record == nil {
 		return nil, false
@@ -662,7 +586,6 @@ func r4NativeRecordStandIn(record *identifierPassRecord) (*r4NativeGitHubStandIn
 	return gh, ok
 }
 
-// r4NativeWindowOf is the window name obs holds (r4ObserveWindow), nil where it holds none.
 func r4NativeWindowOf(obs r4Observation, name string) *identifierRequestEffectDelta {
 	if answer, ok := obs.Answers["window:"+name]; ok {
 		return answer.RequestEffects
@@ -670,8 +593,6 @@ func r4NativeWindowOf(obs r4Observation, name string) *identifierRequestEffectDe
 	return obs.Answers[name].RequestEffects
 }
 
-// r4NativeUnpairedMints is, by its order among the answered mints of calls, each one
-// identifierPairMints left out of kept, which keeps the first of them.
 func r4NativeUnpairedMints(spec identifierConcurrentCalls, calls, kept []map[string]any) []int {
 	answered := func(calls []map[string]any) int {
 		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !spec.Mint.matches(call) || !identifierMintAnswered(call) }))
@@ -683,7 +604,6 @@ func r4NativeUnpairedMints(spec identifierConcurrentCalls, calls, kept []map[str
 	return out
 }
 
-// r4NativeAnsweredMintAt is the index in calls of its answered mint ordinal, counted from one.
 func r4NativeAnsweredMintAt(spec identifierConcurrentCalls, calls []map[string]any, ordinal int) int {
 	for i, call := range calls {
 		if spec.Mint.matches(call) && identifierMintAnswered(call) {
@@ -695,7 +615,6 @@ func r4NativeAnsweredMintAt(spec identifierConcurrentCalls, calls []map[string]a
 	return -1
 }
 
-// r4NativeWithoutWireRows is obs with each github_wire row whose key drop names taken out.
 func r4NativeWithoutWireRows(obs r4Observation, drop map[string]bool) r4Observation {
 	if len(drop) == 0 {
 		return obs
@@ -705,8 +624,6 @@ func r4NativeWithoutWireRows(obs r4Observation, drop map[string]bool) r4Observat
 	return obs
 }
 
-// r4NativeWireWindowOf is the merged search's merged: window the GraphQL request a github_wire row
-// holds asks for (identifierMergedWindowPattern), false where it asks for none.
 func r4NativeWireWindowOf(columns map[string]any) (identifierPassCallWindow, bool) {
 	request, _ := columns["request"].(string)
 	var body struct {
@@ -724,12 +641,6 @@ func r4NativeWireWindowOf(columns map[string]any) (identifierPassCallWindow, boo
 	return identifierPassCallWindow{Window: identifierWindowFragment{From: match[1], To: match[2]}}, true
 }
 
-// r4NativeBindWireWindows binds, in cfg's comparison of left's github_wire rows with right's, the
-// merged: window each row's request asks for, as a window's GitHub calls bind theirs
-// (identifierEffectContext.bindPassCall): each side's window one a sample of its own pass, lp's or
-// rp's, asks for (identifierPassCallWindow.explained), and the left's request with its window put
-// for the right's exactly the right's request. The rows' comparison leaves out the mints each
-// window's GitHub calls leave unpaired (r4NativeWireMintRaces).
 func r4NativeBindWireWindows(cfg *r4ComparisonConfig, left, right r4Observation, lp, rp *identifierPassRecord) {
 	cfg.TableRaces = r4NativeWireMintRaces(lp, rp)
 	if cfg.TableTimestamps == nil {
@@ -772,19 +683,8 @@ func r4NativeBindWireWindows(cfg *r4ComparisonConfig, left, right r4Observation,
 	}
 }
 
-// r4NativeOnePassInterval is the reconcile interval of a native GitHub stack whose case witnesses
-// a pass: the at-start pass runs at once, and the first jittered tick falls up to a day later
-// (duty.RunJittered).
 const r4NativeOnePassInterval = "24h"
 
-// r4NativeReconcilePass restarts eph's Dispatch process with its delivery reconcile's at-start
-// pass turned on (DISPATCH_TEST_RECONCILE_AT_START, which the process reads only at boot), so that
-// pass runs over the settings the case stored, and answers that pass's record. Every pass the
-// stopped process ran must have found delivery not configured, so it wrote no diagnostic the case
-// reads, or be the pass an earlier call witnessed, whose witness is read now, before the next pass
-// moves the runs backfill rows it left (identifierPassScopes.Backfills). A restarted process's
-// at-start pass skips a served lease period without reading GitHub, so the served period is
-// forgotten first.
 func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4NativeGitHubStandIn, raw bool, role string) *identifierPassRecord {
 	t.Helper()
 	s := eph.Stack
@@ -813,8 +713,6 @@ func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4Nati
 	return record
 }
 
-// r4NativeAwaitPassEnd waits for duty.Exclusive's line for the one reconcile pass s's process runs
-// (r4NativeReconcilePass), which follows every write and every line of the pass.
 func r4NativeAwaitPassEnd(t *testing.T, s *identifierRoleStack) {
 	t.Helper()
 	r4NativeWaitUntil(t, 20*time.Second, s.Role+" the reconcile pass's duty line", func() bool {
@@ -822,10 +720,6 @@ func r4NativeAwaitPassEnd(t *testing.T, s *identifierRoleStack) {
 	})
 }
 
-// r4NativeShownWorkflowPath is how role's program names a workflow path in a diagnostic: the
-// enforcement head names a path that holds a lone CR by its placeholder words
-// (delivery/github_runs.go shownWorkflowPath), and W, B and, under raw, the rehearsal head, which
-// keeps B's raw values, name the path itself.
 func r4NativeShownWorkflowPath(raw bool, role string) func(string) string {
 	return func(path string) string {
 		if role == "H" && !raw && r4NativeHoldsLoneCR(path) {
@@ -835,8 +729,6 @@ func r4NativeShownWorkflowPath(raw bool, role string) func(string) string {
 	}
 }
 
-// r4NativeObservePass records that the diagnostics obs holds in tables, and its github_wire rows
-// whose keys passWire names, were written or asked for by record's pass.
 func r4NativeObservePass(t *testing.T, obs *r4Observation, record *identifierPassRecord, passWire []string, tables ...string) {
 	t.Helper()
 	for _, table := range tables {
@@ -847,16 +739,8 @@ func r4NativeObservePass(t *testing.T, obs *r4Observation, record *identifierPas
 	}
 }
 
-// r4NativeGitHubPlaceholder names, in each text a native GitHub case compares, the GitHub base its
-// side's process was given (DISPATCH_GITHUB_API_BASE, its stack's own front, r4StartGitHubFront),
-// which Dispatch writes into the texts it stores. Each side's stack has a front of its own before a
-// stand-in of its own: one stand-in for both sides would run the counts its handlers keep, a 502's
-// try number among them, across both sides.
 const r4NativeGitHubPlaceholder = "http://github-stand-in"
 
-// r4NativeFrontText is text with own, its side's GitHub front, named as r4NativeGitHubPlaceholder,
-// and an error naming the first of others, other stacks' fronts, that text names. A base is named
-// where no port digit follows it, so a front whose port another's extends is not read in it.
 func r4NativeFrontText(text, own string, others []string) (string, error) {
 	var err error
 	for _, other := range others {
@@ -876,7 +760,6 @@ func r4NativeFrontText(text, own string, others []string) (string, error) {
 	return out.String(), err
 }
 
-// r4NativeBaseAt is each index at which base begins in text with no port digit after it.
 func r4NativeBaseAt(text, base string) []int {
 	var at []int
 	for from := 0; ; {
@@ -892,8 +775,6 @@ func r4NativeBaseAt(text, base string) []int {
 	}
 }
 
-// r4NativeFrontValue is value with each text in it, at any depth, named as r4NativeFrontText names
-// it, and calls named with the path of each text that names one of others.
 func r4NativeFrontValue(path string, value any, own string, others []string, named func(path string, err error)) any {
 	switch v := value.(type) {
 	case string:
@@ -914,8 +795,6 @@ func r4NativeFrontValue(path string, value any, own string, others []string, nam
 	return value
 }
 
-// r4NativeFront is text, which what names, as s's side compares it (r4NativeFrontText), failing t
-// where it names another stack's GitHub front.
 func r4NativeFront(t *testing.T, s *identifierRoleStack, what, text string) string {
 	t.Helper()
 	own := s.Probes.GitHubURL
@@ -926,10 +805,6 @@ func r4NativeFront(t *testing.T, s *identifierRoleStack, what, text string) stri
 	return out
 }
 
-// r4NativeFrontRows names s's GitHub front as one in every text of the rows delta, the window
-// name's, holds (r4NativeFrontValue), failing t where one names another stack's front. A GitHub
-// call carries its front only as its host, which the comparison binds to each stack's own
-// (effectEndpoints).
 func r4NativeFrontRows(t *testing.T, s *identifierRoleStack, name string, delta *identifierRequestEffectDelta) {
 	t.Helper()
 	if delta == nil {
@@ -946,33 +821,23 @@ func r4NativeFrontRows(t *testing.T, s *identifierRoleStack, name string, delta 
 	}
 }
 
-// r4NativeObserveWindow is r4ObserveWindow with s's GitHub front named as one in the window's rows
-// (r4NativeFrontRows).
 func r4NativeObserveWindow(t *testing.T, obs *r4Observation, name string, delta *identifierRequestEffectDelta, s *identifierRoleStack) {
 	t.Helper()
 	r4NativeFrontRows(t, s, name, delta)
 	r4ObserveWindow(obs, name, delta)
 }
 
-// The log streams of a native stack's reconcile pass: its steps' failures and warnings, and each
-// runs backfill's warnings under a stream of that step's own.
 const (
 	r4NativePassLogStream     = "pass-log"
 	r4NativeBackfillLogStream = "backfill-log|"
 )
 
-// r4NativePassLogs is every line s's process logged for its reconcile pass with a diagnostic
-// (identifierPassLogged), with s's GitHub front named as one (r4NativeFront), once the pass has
-// ended (r4NativeAwaitPassEnd).
 func r4NativePassLogs(t *testing.T, s *identifierRoleStack) map[string][]r4LogEntry {
 	t.Helper()
 	r4NativeAwaitPassEnd(t, s)
 	return r4NativeProcessPassLogs(t, s, s.Process, "")
 }
 
-// r4NativeProcessPassLogs is r4NativePassLogs of process, one of s's processes whose pass has
-// ended, each stream's name led by prefix: a case whose passes each ran on a process of its own
-// names each pass's streams apart.
 func r4NativeProcessPassLogs(t *testing.T, s *identifierRoleStack, process *dispatchProcess, prefix string) map[string][]r4LogEntry {
 	t.Helper()
 	logs := map[string][]r4LogEntry{}
@@ -991,17 +856,10 @@ func r4NativeProcessPassLogs(t *testing.T, s *identifierRoleStack, process *disp
 	return logs
 }
 
-// r4NativePassLogConfig binds what the pass log streams of left and right hold beyond exact bytes:
-// each line's time to the window the case observed, each backfill warning's window bounds to the
-// window its side's pass stopped the step at, and, from B to H, each contribution's view
-// (r4PreparedPermitContributionLines). The windows and held limits their errors print bind through
-// identifierDerivedConfig.
 func r4NativePassLogConfig(cfg *r4ComparisonConfig, left, right *r4Observation, lp, rp *identifierPassRecord, toHead bool) {
 	r4NativePassLogConfigAt(cfg, "", left, right, lp, rp, toHead)
 }
 
-// r4NativePassLogConfigAt is r4NativePassLogConfig for the streams whose names prefix leads
-// (r4NativeProcessPassLogs), the lines of the passes lp and rp record.
 func r4NativePassLogConfigAt(cfg *r4ComparisonConfig, prefix string, left, right *r4Observation, lp, rp *identifierPassRecord, toHead bool) {
 	if cfg.LogTimestampAttrs == nil {
 		cfg.LogTimestampAttrs = map[string]identifierTimestampBinding{}
@@ -1025,11 +883,8 @@ func r4NativePassLogConfigAt(cfg *r4ComparisonConfig, prefix string, left, right
 	}
 }
 
-// r4NativePassLogTable holds a pass's log lines a row a line, for a case whose diagnostics take a
-// table permission.
 const r4NativePassLogTable = "pass_log"
 
-// r4NativePassLogRows is logs as rows of r4NativePassLogTable, keyed by stream and line.
 func r4NativePassLogRows(logs map[string][]r4LogEntry) []r4TableRow {
 	var rows []r4TableRow
 	for _, stream := range slices.Sorted(maps.Keys(logs)) {
@@ -1040,10 +895,6 @@ func r4NativePassLogRows(logs map[string][]r4LogEntry) []r4TableRow {
 	return rows
 }
 
-// r4NativePassLogRowsConfig is r4NativePassLogConfig for the rows of r4NativePassLogTable. From B
-// to H (view not nil), a row whose B error view names a permission takes it, and any other row
-// both sides log as a contribution's view (r4PreparedContributionLine) whose B error holds a lone
-// CR the lone-CR-to-LF conversion.
 func r4NativePassLogRowsConfig(cfg *r4ComparisonConfig, left, right *r4Observation, lp, rp *identifierPassRecord, view func(key, b string) func(left, right any) error) {
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
@@ -1077,15 +928,6 @@ func r4NativePassLogRowsConfig(cfg *r4ComparisonConfig, left, right *r4Observati
 	}
 }
 
-// r4NativePermitWindowCopies adds to cfg, which compares left, B's observation or W's, with the
-// head's, a permission at each copy in left's windows (r4ObserveWindow) of a text left stores at a
-// table column one of cfg's own permissions holds to its rule (Permitted, TablePermissions): each
-// column of a window row's image before or after the window whose value is that text, scoped to
-// that window (r4PreparedWindowLocation), where the window's real row key names the row. Its check
-// is r4PreparedPassCopies's with the column's own rule in place of P09's: B's copy, with H's times
-// put in by the window's binding (identifierFragmentBinding), must be B's stored text so, H's copy
-// must be H's stored text, and H's text must be the rule's of B's. A location two stored texts
-// reach takes the first's permission, the custom ones before the fixed.
 func r4NativePermitWindowCopies(cfg *r4ComparisonConfig, left, right r4Observation) {
 	type rule struct {
 		id    string
@@ -1164,12 +1006,6 @@ func r4NativePermitWindowCopies(cfg *r4ComparisonConfig, left, right r4Observati
 	}
 }
 
-// r4NativeBindFixtureTimes adds to cfg, which compares left with right, a binding in each window
-// both sides observed of each time their GitHub stand-ins answered under one fixture name
-// (r4NativeGitHubStandIn.fixture): a row that copies a run's time as GitHub gave it holds a time
-// from before the operation, so a pair of values binds where each is its own side's time of one
-// name (identifierEffectContext.timeBinding), and any other time there stays held to the
-// operation's window.
 func r4NativeBindFixtureTimes(cfg *r4ComparisonConfig, left, right r4Observation, lTimes, rTimes map[string]time.Time) {
 	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
 	if cfg.AnswerConfigs == nil {
@@ -1195,9 +1031,6 @@ func r4NativeBindFixtureTimes(cfg *r4ComparisonConfig, left, right r4Observation
 	}
 }
 
-// r4NativeBindLimitEnds holds the end of each GitHub rate limit the window answer records, on each
-// side, to its own updated_at plus wait, the Retry-After both sides' stand-ins named
-// (identifierEffectContext.bindRateLimitUntil).
 func r4NativeBindLimitEnds(cfg *r4ComparisonConfig, answer string, wait time.Duration) {
 	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
 	if cfg.AnswerConfigs == nil {
@@ -1208,8 +1041,6 @@ func r4NativeBindLimitEnds(cfg *r4ComparisonConfig, answer string, wait time.Dur
 	cfg.AnswerConfigs[answer] = answerCfg
 }
 
-// r4NativeBindPartialCompletions names rows, the partial pull request rows the reconcile pass of the
-// window answer completes at once, to that answer alone (identifierComparisonConfig.PartialCompletions).
 func r4NativeBindPartialCompletions(cfg *r4ComparisonConfig, answer string, rows ...identifierPartialRow) {
 	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
 	if cfg.AnswerConfigs == nil {
@@ -1220,11 +1051,6 @@ func r4NativeBindPartialCompletions(cfg *r4ComparisonConfig, answer string, rows
 	cfg.AnswerConfigs[answer] = answerCfg
 }
 
-// r4NativeLogFrontConnections logs each GitHub call s's front read, in the order it received them,
-// with the process's connection it read the call on (githubProxyCall.Connection): the client's
-// address, the call's place among the requests read on it, whether the connection was new or
-// reused, and a digest of the call's method, target and Authorization, which a request sent again
-// repeats. A status of 0 is a call whose connection the stand-in dropped.
 func r4NativeLogFrontConnections(t *testing.T, s *identifierRoleStack) {
 	t.Helper()
 	calls := s.Probes.GitHubCalls()
@@ -1241,8 +1067,6 @@ func r4NativeLogFrontConnections(t *testing.T, s *identifierRoleStack) {
 	}
 }
 
-// r4NativeGitHubLiveFreshness is the first freshness frame s's delivery live socket sends that
-// names a last_error: that last_error, and the whole frame as its side compares it.
 func r4NativeGitHubLiveFreshness(t *testing.T, s *identifierRoleStack) (string, map[string]any) {
 	t.Helper()
 	header := s.credentialHeaders(t, credPersonalPerson, http.MethodGet, "/ws/live")
@@ -1277,7 +1101,6 @@ func r4NativeGitHubLiveFreshness(t *testing.T, s *identifierRoleStack) (string, 
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			t.Fatalf("%s decode a delivery live frame: %v", s.Role, err)
 		}
-		// No comparison holds the snapshots, so their clock values and revisions are checked here.
 		if frame.Type == "snapshot" && (frame.Sub == subscription || frame.Sub == verdict) {
 			live := identifierLiveSnapshotOf(t, s, conn, frame.Sub, raw)
 			label := s.Role + " live " + live.View.Kind + " snapshot"
@@ -1287,10 +1110,6 @@ func r4NativeGitHubLiveFreshness(t *testing.T, s *identifierRoleStack) (string, 
 			}
 			identifierRequireWitnessed(t, label, raw, clocks)
 			identifierRequireLiveRevisions(t, label, live)
-			// The hub sets its first verdict silently, from the recompute that answered the first
-			// snapshot, and later sends one only when it changes or right after another sub's first
-			// answer (api/delivery_live_hub_worker.go recompute and answerLocked). The process's one
-			// pass has ended, so nothing changes it: a second view is subscribed for the verdict.
 			if frame.Sub == subscription {
 				identifierLiveSubscribe(t, s, conn, verdict, map[string]any{
 					"kind": "measures", "window": map[string]int{"preset": 7}, "query": "",
@@ -1320,8 +1139,6 @@ func r4NativeListenFreshness(t *testing.T, s *identifierRoleStack) *r4NativeFres
 	return &r4NativeFreshnessListener{conn: conn}
 }
 
-// lastError is the first delivery_freshness notification that names a last_error: that last_error,
-// and the whole payload as its side compares it.
 func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) (string, map[string]any) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1345,15 +1162,11 @@ func (l *r4NativeFreshnessListener) close() {
 	l.conn.Release()
 }
 
-// The tables of a native GitHub case's whole copies of a stored text: the delivery_freshness
-// notification's payload and the live socket's freshness frame.
 const (
 	r4NativeNotifyTable = "freshness_notify"
 	r4NativeLiveTable   = "live_frame"
 )
 
-// r4NativeDecodeObject is raw, which what names, decoded whole as a JSON object with its numbers as
-// written.
 func r4NativeDecodeObject(t *testing.T, what string, raw []byte) map[string]any {
 	t.Helper()
 	decoded, err := decodeStrictJSON(raw)
@@ -1364,8 +1177,6 @@ func r4NativeDecodeObject(t *testing.T, what string, raw []byte) map[string]any 
 	return object
 }
 
-// r4NativeFrontObject is v with s's GitHub front named as one in each text it holds
-// (r4NativeFrontValue), failing t where one names another stack's front.
 func r4NativeFrontObject(t *testing.T, s *identifierRoleStack, what string, v map[string]any) map[string]any {
 	t.Helper()
 	own := s.Probes.GitHubURL
@@ -1375,10 +1186,6 @@ func r4NativeFrontObject(t *testing.T, s *identifierRoleStack, what string, v ma
 	return v
 }
 
-// r4NativeFrontAnswer is observed with s's GitHub front named as one in its body
-// (r4NativeFrontText), failing t where the body names another stack's front. Its Content-Length,
-// where it has one, is that body's length: the two sides' fronts can differ in length, and the
-// comparison holds each answer's Content-Length to its own body.
 func r4NativeFrontAnswer(t *testing.T, s *identifierRoleStack, what string, observed identifierObservedAnswer) identifierObservedAnswer {
 	t.Helper()
 	body := r4NativeFront(t, s, what, string(observed.Body))
@@ -1393,8 +1200,6 @@ func r4NativeFrontAnswer(t *testing.T, s *identifierRoleStack, what string, obse
 	return observed
 }
 
-// r4NativeHealthzAnswer is ans, s's answer to a GET /healthz sent inside win, observed whole with
-// s's GitHub front named as one (r4NativeFrontAnswer).
 func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer, win identifierTimeWindow) identifierObservedAnswer {
 	t.Helper()
 	if ans.status != http.StatusOK {
@@ -1406,12 +1211,6 @@ func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer,
 	})
 }
 
-// r4NativeHealthzConfig binds, in cfg's comparison of left's /healthz answer named answer with
-// right's, what each side's own process gives it: the build and schema it reported when it came up
-// (health, each stack's dispatchHealthzSnapshot), the time of each GitHub read's newest attempt
-// to the window its side's case observed, inside which every attempt of the case's stack ran, and
-// the listing bound a webhook redelivery sweep's cause names, where left's names one, to that
-// window less the sweep's retention (r4NativeRedeliveryBound).
 func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r4Observation, health [2]dispatchHealthzSnapshot) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -1451,12 +1250,6 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 				}}
 			}
 		}
-		// A cause names a listing bound only where the listing's own note is the sweep's first failure
-		// (listingFailed, redeliver/listing.go:322-328 at B d00d0711 and H). The GitHub client notes an
-		// outage or 401 answer itself, before the listing does (send, githubapp/client.go:1792-1799 at B
-		// and H, :1818-1819 at B' ccd91893), and only the first failure is the cause (Attempt.fail,
-		// githubreads/githubreads.go:189-198 at B), so that cause names no bound and compares as it
-		// stands.
 		if cause, _ := identifierJSONPathValue(body, "$.github.webhook_redelivery.cause"); cause != nil {
 			if text, _ := cause.(string); r4NativeRedeliveryBoundPattern.MatchString(text) {
 				answerCfg.TimestampPaths["$.github.webhook_redelivery.cause"] = identifierTimestampBinding{Derived: r4NativeRedeliveryBound(left.Window, right.Window)}
@@ -1466,17 +1259,10 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 	cfg.AnswerConfigs[answer] = answerCfg
 }
 
-// r4NativeRedeliveryRetention is how far back a stack's first webhook redelivery sweep lists, from
-// its own clock as it starts (redeliver/sweep.go:37 retention and :370, at B d00d0711 and H).
 const r4NativeRedeliveryRetention = 72 * time.Hour
 
-// r4NativeRedeliveryBoundPattern is the listing bound a failed listing of webhook deliveries names
-// (redeliver/listing.go:325 at B d00d0711 and H), RFC3339 seconds.
 var r4NativeRedeliveryBoundPattern = regexp.MustCompile(`^list webhook deliveries since (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ): `)
 
-// r4NativeRedeliveryBound binds two webhook redelivery causes that name each side's own listing
-// bound: the left's cause with its bound put for the right's is the right's exactly, and each bound
-// is, to the second, its side's window, lWin or rWin, less r4NativeRedeliveryRetention.
 func r4NativeRedeliveryBound(lWin, rWin identifierTimeWindow) func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
 	return func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
 		lText, _ := l.(string)
@@ -1588,7 +1374,6 @@ func TestIdentifierR4NativeHealthzConfigBindsOnlyANamedListingBound(t *testing.T
 	}
 }
 
-// r4NativeRowText is the text left holds at a table location, false where it holds none.
 func r4NativeRowText(left r4Observation, at r4Location) (string, bool) {
 	for _, row := range left.Tables[at.Table] {
 		if row.Key == at.PrimaryKey {
@@ -1600,9 +1385,6 @@ func r4NativeRowText(left r4Observation, at r4Location) (string, bool) {
 	return "", false
 }
 
-// r4NativeBindRowTimes binds, in cfg's comparison, each time left's row key of table holds at one
-// of paths to its side's observation window: the row was read once the operation that wrote it
-// ended. A path that holds no time on the left is left to compare as it stands.
 func r4NativeBindRowTimes(cfg *r4ComparisonConfig, left r4Observation, table, key string, paths ...string) {
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
@@ -1614,8 +1396,6 @@ func r4NativeBindRowTimes(cfg *r4ComparisonConfig, left r4Observation, table, ke
 	}
 }
 
-// r4NativeDeliverySettingsTimes is each time s's delivery_settings row holds, named by its column,
-// as it stands once the pass a case drove has ended; a null column is absent.
 func r4NativeDeliverySettingsTimes(t *testing.T, s *identifierRoleStack) map[string]time.Time {
 	t.Helper()
 	var updated, event, reconcile *time.Time
@@ -1631,9 +1411,6 @@ func r4NativeDeliverySettingsTimes(t *testing.T, s *identifierRoleStack) map[str
 	return times
 }
 
-// r4NativeBindAnswerTimes binds, in cfg's comparison of left's answers named answers with the other
-// side's, each time they print that is one of times[0]'s, a time its side stored or asked for
-// before the read, to the time of that name on each side (times[1] the other side's).
 func r4NativeBindAnswerTimes(cfg *r4ComparisonConfig, left r4Observation, times [2]map[string]time.Time, answers ...string) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -1679,9 +1456,6 @@ func r4NativeBindAnswerTimes(cfg *r4ComparisonConfig, left r4Observation, times 
 }
 
 var (
-	// r4NativePageFetchPrefixRE is the words githubapp's listActionsPages puts before a failed page
-	// of a workflow's runs and before a page that does not decode, which B's listing writes and H's
-	// listViewedWorkflowRuns keeps before its bounded view.
 	r4NativePageFetchPrefixRE = regexp.MustCompile(`^(?:list workflow runs \(page \d+\): |decode workflow runs \(page \d+\): )`)
 	r4NativeResponseLimitRE   = regexp.MustCompile(`exceeds the (\d+)-byte limit`)
 	r4NativeAnsweredStatusRE  = regexp.MustCompile(`^(?:GET \S+: )?status (\d{3})\b`)
@@ -1768,9 +1542,6 @@ func r4NativeWorkflowViewControls(t *testing.T, caseID, wfPath, repo string, win
 	}
 }
 
-// r4NativePassListings is, in the order the stand-in received them, the created window and the
-// receipt of each listing that record's pass sent of a workflow whose path holds token: the windows
-// walkWindowed asked GitHub for, each timestamps alone.
 func r4NativePassListings(gh *r4NativeGitHubStandIn, record *identifierPassRecord, token string) []string {
 	calls := gh.exchanges()
 	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
@@ -1788,11 +1559,6 @@ func r4NativePassListings(gh *r4NativeGitHubStandIn, record *identifierPassRecor
 	return listings
 }
 
-// r4NativeLogWindowWalks logs how record's pass reached each window fragment text prints: the
-// fragment with its step's scope left out, every walk of a step that reaches it, each window walked
-// down to it at the earliest sample that explains the text, and those samples
-// (identifierFragmentWalks); then each listing of the capped workflow the pass sent, as the
-// stand-in received it (r4NativePassListings).
 func r4NativeLogWindowWalks(t *testing.T, record *identifierPassRecord, text string, listings []string) {
 	t.Helper()
 	walks, err := identifierFragmentWalks(text, record.pass())
@@ -1985,11 +1751,8 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		pass         *identifierPassRecord
 		obs          r4Observation
 		listings     []string
-		// times is, by name, each time the settings and timeline reads print that was stored or asked
-		// for before them (r4NativeBindAnswerTimes).
-		times map[string]time.Time
-		// health is the stack's own /healthz as it came up, which its /healthz read reports again.
-		health dispatchHealthzSnapshot
+		times        map[string]time.Time
+		health       dispatchHealthzSnapshot
 	}
 
 	raw := r4ExpectsRaw(h)
@@ -2016,7 +1779,6 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		}
 		listener := r4NativeListenFreshness(t, eph.Stack)
 		defer listener.close()
-		// No route stores a lone-CR workflow path on H, so a legacy one is seeded under every role.
 		col := "deploy_workflow_path"
 		step := "reconcile deploy workflow runs"
 		if mode.unsafePRChecks {
@@ -2056,9 +1818,6 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		notified, notifiedPayload := listener.lastError(t, role)
 		times := r4NativeDeliverySettingsTimes(t, eph.Stack)
 
-		// The settings read and the timeline read are compared whole beside their windows. Their
-		// access lines, and the live socket's written as it closes, are no producer the comparison
-		// covers, so they are not compared.
 		settingsWindow := beginR4Window(t, eph.Stack.Pool, role+" "+mode.name+" settings read")
 		setAns, setObs, setLogs := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/settings/delivery",
@@ -2124,7 +1883,6 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			listings = r4NativePassListings(gh, pass, leftTok)
 		}
 		end := time.Now()
-		// One pass wrote every copy, so each is the stored value or its notified cut exactly.
 		if *settingsRead.LastError != lastErr || *tlResp.Freshness.LastError != lastErr {
 			t.Errorf("%s %s: settings or timeline last_error is not the stored value", role, mode.name)
 		}
@@ -2195,7 +1953,6 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
-			// The head is compared with B, or in production mode, which runs no B, with W.
 			var wObs, bObs *wfObs
 			var left *wfObs
 			if identifierRunsWarning(h) {
@@ -2424,8 +2181,6 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 				repo+" "+wfCR).Scan(&step, &scope, &through)
 			return err == nil && scope != ""
 		})
-		// The window ends once the pass has, so it holds the progress row whole as the pass left it,
-		// and the count of rows the exact scope finds is read before anything else can write one.
 		r4NativeAwaitPassEnd(t, eph.Stack)
 		var exactMatches int
 		if err := eph.Stack.Pool.QueryRow(context.Background(),
@@ -2474,7 +2229,6 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		return bfObs{warnLine: warnLine, allLogs: lines, obs: obs, pass: pass}
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	var wOut, bOut *bfObs
 	var left *bfObs
 	if identifierRunsWarning(h) {
@@ -2493,8 +2247,6 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 	}
 	r4NativeWorkflowViewControls(t, "r4/github/workflow/backfill", wfCR, repo, false,
 		left.obs.Tables["backfill_log"][0].Columns["error"].(string))
-	// The warning's window bounds are the window the pass stopped at, from the progress row it
-	// left (identifierBackfillBoundBinding), and its time is inside the window the case observed.
 	bounds := func(left, right *identifierPassRecord) map[string]identifierTimestampBinding {
 		lp, rp := left.pass(), right.pass()
 		return map[string]identifierTimestampBinding{
@@ -2534,8 +2286,6 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
 }
 
-// r4NativeBackfillLogRow is line, the backfill window warning a pass logged, whole as the backfill
-// case's row holds it, with each text named as front names its side's GitHub front.
 func r4NativeBackfillLogRow(line string, front func(text string) string) r4TableRow {
 	return r4TableRow{Key: "line=window", Columns: parseR4LogEntries([]string{front(line)}, identifierTimeWindow{})[0].Attrs}
 }
@@ -2701,8 +2451,6 @@ func TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsUnpairedMints(t *testing.T
 		return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"window:pass": {Window: win, RequestEffects: delta}},
 			Tables: map[string][]r4TableRow{"github_wire": rows}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}, &identifierPassRecord{gh: gh}
 	}
-	// compare is the differences of B's wire with H's, each side's window front log beside it, as
-	// the race take-out and then the table comparison find them, and the bindings the take-out made.
 	compare := func(bWire, bFront, hWire, hFront []call) ([]string, []identifierBindingRecord) {
 		b, bp := observe("B", bWire, bFront)
 		h, hp := observe("H", hWire, hFront)
@@ -2758,9 +2506,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		hasLoneCR bool
 		wantCut   bool
 		wantSub   string
-		// limitWait is the Retry-After of the limit the case's stand-in answers on every side, which
-		// the limit's stored end binds through in the pass's window (RateLimitWaits); zero where it
-		// answers none.
 		limitWait time.Duration
 		setup     func(gh *r4NativeGitHubStandIn, body string)
 	}
@@ -2874,9 +2619,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			hasLoneCR: true,
 			wantCut:   true,
 			setup: func(gh *r4NativeGitHubStandIn, _ string) {
-				// 10 concluded 4-digit runs (7101..7110) with 420-byte 422 job bodies yield a 5049-byte joined
-				// reconcile error: byte 997 (githubreads.Cause 1024-byte cut, 26-byte marker) falls at run 7102
-				// body offset 360, and byte 3999 (reconcile.fail 4000-byte cut) falls at run 7108 body offset 368.
 				now := time.Now()
 				created, updated := gh.fixture("runs created_at", now.Add(-5*time.Minute)), gh.fixture("runs updated_at", now.Add(-4*time.Minute))
 				runs := make([]map[string]any, 0, 10)
@@ -2927,10 +2669,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			bodyText:  "RL429AA\rRL429BB",
 			hasLoneCR: true,
 			limitWait: retryAfter,
-			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
-			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
-			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:185).
-			// Retry-After in seconds gives the text's wait without a clock (serverwait.Read).
 			setup: func(gh *r4NativeGitHubStandIn, body string) {
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
 					if strings.Contains(r.URL.Path, "pr-checks.yml") {
@@ -3102,7 +2840,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 	raw := r4ExpectsRaw(h)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// The head is compared with B, or in production mode, which runs no B, with W.
 			var wOut, bOut *contribObs
 			var left *contribObs
 			if identifierRunsWarning(h) {
@@ -3142,10 +2879,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					t.Errorf("H %s: clean workflow path must keep body text, not LoneCRPathWords", tc.name)
 				}
 			}
-			// H's step line that logs a contribution's view carries its step's entry of last_error.
-			// The entry's relation writes a CR a cut parts from its LF as LF, which is the
-			// enforcement build's conversion: the rehearsal head's lines and last_error are held to
-			// B's by the comparison below, with no conversion permitted.
 			for index, failure := range hOut.failures {
 				if raw || !r4PreparedContributionError.MatchString(failure.Error) {
 					continue
@@ -3253,12 +2986,6 @@ type r4NativeGitHubInstallationWaiter struct {
 	block []byte
 }
 
-// r4NativeNamedListingFrame is the frame under which role's named reconcile pass mints the token
-// of its workflow runs listing (delivery/github_runs.go): W's fetchWorkflowRunsPage; B's
-// ListWorkflowRuns, which reconcileWorkflow and backfillWindow call and whose window fetcher asks
-// githubapp's Client.ListWorkflowRuns; and H's listViewedWorkflowRuns, which only the
-// reconciliation's own reads call. The frame of B's window fetcher, a closure, is named by where
-// the compiler inlines it, so B's is read at the named function that makes the fetcher.
 func r4NativeNamedListingFrame(role string) []byte {
 	const pkg = "\ngithub.com/sjawhar/envoy/internal/dispatch/delivery."
 	switch role {
@@ -3275,7 +3002,6 @@ func r4NativeGitHubInstallationWaiters(profile, listing []byte) ([2]r4NativeGitH
 	var waiters [2]r4NativeGitHubInstallationWaiter
 	for block := range bytes.SplitSeq(profile, []byte("\n\n")) {
 		header, stack, ok := bytes.Cut(block, []byte("\n"))
-		// The singleflight worker has get.func1/installationID.func1 frames, not a caller waiting at get.
 		if !ok || !bytes.HasPrefix(stack, []byte(app+"(*ttlCache[...]).get(")) {
 			continue
 		}
@@ -3359,8 +3085,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, raw)
 		}
-		// DeliveryPermissions bypasses the cache, so its successful lookup cannot
-		// establish that the two later readers joined one repositories.get flight.
 		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
 			mu.Lock()
 			switch {
@@ -3438,9 +3162,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		if okAns := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); okAns.status != http.StatusOK {
 			t.Fatalf("%s configure clean settings status=%d", role, okAns.status)
 		}
-		// Completed backfills, seeded before the pass so that its witness reads them as the progress
-		// it found, and identical workflow selectors leave only this one named workflow read, so the
-		// post-completion lookup count belongs to the pair.
 		for _, step := range []string{"backfill/runs/deploy", "backfill/created_at/deploy"} {
 			if _, err := eph.Stack.Pool.Exec(context.Background(), `
 				INSERT INTO delivery_reconcile_progress (step, scope, through, began_at)
@@ -3450,8 +3171,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 				t.Fatalf("%s seed completed %s: %v", role, step, err)
 			}
 		}
-		// The pass and the unlisted proxy read share the installation lookup, so they share one
-		// window, through the pass's recorded cause.
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" named reconcile pass")
 		pass := r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 		select {
@@ -3621,7 +3340,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		end := time.Now()
 		namedLast, namedCause := r4NativeFront(t, eph.Stack, "named last_error", lastErr), r4NativeFront(t, eph.Stack, "named cause", *cPtr)
 		proxyCode, proxyError := r4NativeJSONErrorField(t, proxy.ans.body)
-		// Dispatch names the installation lookup by the base it calls, its stack's front.
 		underlying := "GET " + eph.Stack.Probes.GitHubURL + installPath + ": status 422: " + suppliedBody
 		laterUnderlying := "GET " + eph.Stack.Probes.GitHubURL + installPath + ": status 422: " + laterBody
 		if proxyCode != "GITHUB_UPSTREAM" ||
@@ -3693,7 +3411,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {
 			body := `{"message":"` + form.message + `",` + form.separator + `"errors":[]}`
-			// The head is compared with B, or in production mode, which runs no B, with W.
 			var wOut, bOut *bothObs
 			var left *bothObs
 			if identifierRunsWarning(h) {
@@ -3749,8 +3466,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 	)
 	installPath := "/repos/" + repo + "/installation"
 	runsPath := "/repos/" + repo + "/actions/workflows/.github/workflows/ci.yaml/runs"
-	// Only the route asks for page 1 of the day's merge_group runs, and the merge window's loops,
-	// the other readers of the repository's installation, are held off their leases.
 	routeRead := func(stage, method, target string) bool {
 		parsed, err := url.ParseRequestURI(target)
 		if err != nil || method != http.MethodGet {
@@ -3806,8 +3521,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		inRequest = true
 		mu.Unlock()
 		window := beginR4Window(t, eph.Stack.Pool, role+" merge-bot read")
-		// The shadow route is an unlisted caller, whose answer is compared whole; its access line is
-		// no producer the comparison covers, so it is not compared.
 		ans, observed, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: path, Credential: credPersonCookie,
 			UserAgent: h.nextUserAgent("d15-merge-bot-" + role + "-" + stage),
@@ -3841,9 +3554,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		probes := map[string]int64{"supplied_failures": routeSupplied}
 		wrapping := strings.HasPrefix(message, "read the .github/workflows/ci.yaml merge_group runs of "+repo+": ") &&
 			strings.Contains(message, ".github/workflows/ci.yaml merge_group runs for "+repo+" in [")
-		// The installation lookup's refusal and the workflow page's each reach the route as a
-		// *githubapp.StatusError, which it names by the body's message member, not the body (api's
-		// gitHubErrorText).
 		var refusal struct {
 			Message string `json:"message"`
 		}
@@ -3887,7 +3597,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			t.Errorf("%s merge-bot %s changed the unlisted failure or did not reach its one supplied response (status=%d code=%q supplied_during_request=%d route_reads_outside_request=%d error_sha256=%s)",
 				role, stage, ans.status, code, routeSupplied, unattributed, sha256HexString(message))
 		}
-		// The route's window is the day it was asked for, so its created qualifier compares exactly.
 		wire, _ := r4NativeGitHubWireRows(t, gh, nil, map[string]*identifierRequestEffectDelta{"merge-bot": effects}, routeExchange)
 		obs := r4Observation{
 			Role:    role,
@@ -3925,10 +3634,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 	}
 }
 
-// r4NativeHoldMergeWindowLeases takes, before Dispatch starts on databaseURL, the duty leases of
-// the merge window's reconcile (delivery.WindowReconcile.Run) and evaluator (mergewindow.Run).
-// Each makes its GitHub calls in passes under its lease and skips a pass whose lease another
-// session holds (duty.Exclusive), so neither reads this case's repository beside the route.
 func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -3946,12 +3651,6 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 	}
 }
 
-// r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B d00d0711 and H, the tree under test, with paths under
-// packages/envoy/internal/dispatch), why none of the values their tables hold derives from a
-// reconcile window, so that those need no pass witness; their windows' passes are witnessed
-// (identifierObservePassWindow). r4NativeRequireNoPassValue checks it against the values each case
-// captures.
 var r4NativePerRunReadFinding = []string{
 	"delivery_runs.jobs_unfetchable_reason: reconcileRun marks a run whose jobs listing GitHub answers 404 with that listing's error " +
 		"(delivery/reconcile.go MarkRunJobsUnfetchable: :991 at W, with the listing's own text at B, through githubapp.PreparedError at H). " +
@@ -3968,9 +3667,6 @@ var r4NativePerRunReadFinding = []string{
 	"jobs_requests: a count of the jobs requests the stand-in received",
 }
 
-// r4NativeRequireNoPassValue checks r4NativePerRunReadFinding against obs: no value its tables hold
-// prints a reconcile window, a created window or a held limit (identifierFragmentPaths), which only
-// a pass witness could bind.
 func r4NativeRequireNoPassValue(t *testing.T, caseID string, obs r4Observation) {
 	t.Helper()
 	found := map[string]bool{}
@@ -3984,8 +3680,6 @@ func r4NativeRequireNoPassValue(t *testing.T, caseID string, obs r4Observation) 
 	}
 }
 
-// The prefixes of permanent-jobs' log streams of its marking pass and of the next pass, each run
-// by a process of its own (r4NativeProcessPassLogs).
 const (
 	r4NativePermanentPassPrefix = "pass/"
 	r4NativePermanentNextPrefix = "next-pass/"
@@ -4021,15 +3715,10 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		jobCalls       int64
 		proxy          identifierObservedAnswer
 		window         identifierTimeWindow
-		// windows holds the R4 window of the pass that marks the run, of the next pass, which lists
-		// the marked run and must not read its jobs again, each the one pass of a process launched
-		// for it (r4NativeReconcilePass), and of the unlisted proxy read.
-		windows    map[string]*identifierRequestEffectDelta
-		pass, next *identifierPassRecord
-		fixtures   map[string]time.Time
-		// logs holds each pass's lines, its own process's (r4NativeProcessPassLogs), under the
-		// prefix of its window's name.
-		logs map[string][]r4LogEntry
+		windows        map[string]*identifierRequestEffectDelta
+		pass, next     *identifierPassRecord
+		fixtures       map[string]time.Time
+		logs           map[string][]r4LogEntry
 	}
 	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) permObs {
 		t.Helper()
@@ -4119,15 +3808,11 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			}
 			return false
 		})
-		// The passes' process holds a live token, so the proxy read is the first read of a process
-		// that runs no pass, whose start reading's mint the stand-in refuses too: the read mints.
 		eph.restart(t, func() {
 			out.next.settle()
 			delete(eph.env, "DISPATCH_TEST_RECONCILE_AT_START")
 		})
 		proxyWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" unlisted proxy read")
-		// The proxy read is an unlisted caller, whose answer is compared whole; its access line is no
-		// producer the comparison covers, so it is not compared.
 		proxy, proxyObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/github/rest/repos/" + repo + "/pulls/1",
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d16-proxy-" + role + "-" + tc.name),
@@ -4179,7 +3864,6 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 				identifierObservePassWindow(t, &obs, "window:next-pass", o.next, map[string]*identifierPassRecord{"": o.pass})
 				return obs
 			}
-			// The head is compared with B, or in production mode, which runs no B, with W.
 			var wOut *permObs
 			var wObs, bObs *r4Observation
 			var left permObs
@@ -4255,18 +3939,13 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		reason404    string
 		reasonNoInst string
 		timeline     identifierObservedAnswer
-		// times is, by name, each time the timeline read prints that was stored or asked for before
-		// it (r4NativeBindAnswerTimes).
-		times  map[string]time.Time
-		window identifierTimeWindow
-		// The R4 windows of the pass that records both reasons, the one pass of a process launched
-		// for it (r4NativeReconcilePass), and of the timeline read.
-		windows  map[string]*identifierRequestEffectDelta
-		pass     *identifierPassRecord
-		fixtures map[string]time.Time
-		logs     map[string][]r4LogEntry
-		// answers are the stand-in's answers that the case's own handler gave (r4NativeStandInAnswers).
-		answers []r4TableRow
+		times        map[string]time.Time
+		window       identifierTimeWindow
+		windows      map[string]*identifierRequestEffectDelta
+		pass         *identifierPassRecord
+		fixtures     map[string]time.Time
+		logs         map[string][]r4LogEntry
+		answers      []r4TableRow
 	}
 	pr404Path, noInstPath := fmt.Sprintf("/repos/%s/pulls/%d", repo, prNum404), "/repos/"+deletedRepo+"/installation"
 	handled := func(path string) bool { return path == pr404Path || path == noInstPath }
@@ -4348,8 +4027,6 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		from, to := now.Add(-24*time.Hour).Truncate(time.Second), now.Add(time.Hour).Truncate(time.Second)
 		out.times["the timeline read's from"], out.times["the timeline read's to"] = from, to
 		timelineWindow := beginR4Window(t, eph.Stack.Pool, role+" unfetchable timeline read")
-		// The timeline read is the reasons' display output, compared whole beside its window; its
-		// access line is no producer the comparison covers, so it is not compared.
 		tlAns, tlObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodGet,
 			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", from.Format(time.RFC3339), to.Format(time.RFC3339)),
@@ -4641,8 +4318,6 @@ func TestIdentifierR4NativePermissionsReachTheirWindowCopies(t *testing.T) {
 		hText = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\nPERMJOBBB"
 		other = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA PERMJOBBB"
 	)
-	// observe is one side's observation: the reason it stored under the case's key, and the window
-	// row of the run holding copied after the window and, where prior is not empty, prior before it.
 	observe := func(role, stored, copied, prior string) r4Observation {
 		image := map[string]any{"operation": "added", "after": map[string]any{"jobs_unfetchable_reason": copied}}
 		if prior != "" {

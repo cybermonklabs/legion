@@ -82,11 +82,6 @@ for path in "$@"; do
     continue
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
-  # In a partial clone, which CI's checkout and the scratch are, git fetches a blob it lacks as a
-  # read reaches it, one request to origin per blob, so a base whose files a change edits by the
-  # hundred would cost as many requests, each of which can fail. A diff from the empty tree reads
-  # every file below the path, and git fetches the blobs a diff needs together before it reads any
-  # (internal/pgmigrate/gitfs does the same), so each read below finds its blob present.
   empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
   "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
     fail "could not fetch the files below $name at $commit"
@@ -99,9 +94,6 @@ for path in "$@"; do
   done < "$listing"
 done
 
-# named: every file of the whole commit whose own name matches a --name pattern, in the order git
-# lists a tree's files, which is the byte order of their paths (a tree sorts each entry by its
-# name, a directory's with / after it, as the paths below it read).
 if [ "${#patterns[@]}" -gt 0 ]; then
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" ls-tree -r -z --full-tree "$commit" > "$listing" ||

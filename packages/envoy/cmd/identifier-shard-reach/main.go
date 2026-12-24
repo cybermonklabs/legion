@@ -54,8 +54,6 @@ import (
 
 const toolName = "identifier-shard-reach"
 
-// toolSources are the directories, relative to the module's root, whose non-test Go files are the
-// tool's source, which its version digests.
 var toolSources = []string{"cmd/identifier-shard-reach", "cmd/internal/routegraph"}
 
 type evidenceFlags []string
@@ -147,8 +145,6 @@ func main() {
 		toolName, len(rep.Shards), carried, len(rep.Changes), time.Since(started).Round(time.Second), peakRSS())
 }
 
-// sourceDigest is the SHA-256 of the tool's source: each non-test Go file of toolSources, by its
-// path and its bytes, in path order.
 func sourceDigest(moduleDir string) (string, error) {
 	var files []string
 	for _, dir := range toolSources {
@@ -191,8 +187,6 @@ func git(dir string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// extract writes the tree of sha into dir: packages/envoy, the harness's script and libraries, and
-// each of paths the commit holds.
 func extract(repoDir, sha, dir string, paths []string) error {
 	listed, err := git(repoDir, append([]string{"ls-tree", "-r", "-z", "--name-only", sha, "--"}, paths...)...)
 	if err != nil {
@@ -254,8 +248,6 @@ func extract(repoDir, sha, dir string, paths []string) error {
 	return nil
 }
 
-// peakSys is the most memory the Go runtime had obtained from the system at any sample
-// (notePeakMemory), taken while each loaded program is still held.
 var peakSys uint64
 
 func notePeakMemory() {
@@ -264,8 +256,6 @@ func notePeakMemory() {
 	peakSys = max(peakSys, m.Sys)
 }
 
-// peakRSS is the process's peak resident memory, as Linux reports it (VmHWM), and the most memory
-// the Go runtime held at a sample, which a sandbox that reports no VmHWM still gives.
 func peakRSS() string {
 	notePeakMemory()
 	hwm := "unknown"

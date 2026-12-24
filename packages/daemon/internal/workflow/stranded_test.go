@@ -30,9 +30,6 @@ type strandedStore struct {
 	roleRunsCalls int
 }
 
-// Issues is the fixture's issues as the store reads them: each has no plan rows, so one that names
-// no running steps reads the one step of its phase (record.RunningOf), at the phase and the hold
-// the test left it with.
 func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	issues := make([]record.Issue, len(s.issues))
 	for i, issue := range s.issues {
@@ -44,30 +41,20 @@ func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) 
 	return issues, nil
 }
 
-// StoppedStep is the store's answer for the fixture's issues, none of whose tasks a stop holds: no
-// step a stop ended.
 func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, string) (record.RunningStep, bool, error) {
 	return record.RunningStep{}, false, nil
 }
 
-// OpenRuns is the fixture's open runs, read from a store by the test that gives them (a StepRef is
-// built only by a read of the store); a fixture that gives none has issues whose worker of each
-// role is the role's own claim.
 func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return s.runs, nil
 }
 
-// Runs is the latest run of each place Stranded reads its claims' steps from (record.Store.Runs):
-// each of the fixture's runs is open, and so the latest of its place, so it is OpenRuns' answer.
 func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
 	return s.OpenRuns(ctx, tx, issues)
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
 
-// TreeLifecycles reports a lifecycle open under the workflow for each tree the fixture gave a
-// slot: a slot now counts one issue at work, and it is the lifecycle that says a tree runs
-// (record.TreeLive), so the fixture's slots stand for the trees this store has open.
 func (s *strandedStore) TreeLifecycles(_ context.Context, _ pgx.Tx, _ string, trees []string) (map[string]treelifecycle.Lifecycle, error) {
 	open := make(map[string]treelifecycle.Lifecycle, len(trees))
 	for _, slot := range s.slots {
@@ -78,8 +65,6 @@ func (s *strandedStore) TreeLifecycles(_ context.Context, _ pgx.Tx, _ string, tr
 	return open, nil
 }
 
-// Gates and OwedStarts answer nothing: Stranded reads the live trees of the line facts and no
-// other part of them.
 func (s *strandedStore) Gates(context.Context, pgx.Tx, []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
 	return map[string]map[record.DesignStep]record.DesignGate{}, nil
 }
@@ -137,10 +122,6 @@ func strandedIssue(key, tree string, p phase.Phase) record.Issue {
 
 var strandedNow = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-// INFRA-945 R6: a released claim is the one claim Stranded judges on its pod's wakes. Nothing
-// woke it, so it waits for a delivery as a released pod is meant to and is not stranded; a wake
-// that ran out of StrandedReleaseWake with no turn of the woken role is the pod that never came
-// back, and nothing else will take that wake again.
 func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *testing.T) {
 	t.Parallel()
 	issues := []record.Issue{
@@ -195,10 +176,6 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 }
 
-// Two claims of the tester's role on an issue at testing, both failed: the claim of the open run
-// of the tester's step, an agent that started as the implementer, and the tester's own claim. Only
-// the step's worker is a worker a start of the phase brings back, so only it is stranded; the other
-// works nothing.
 func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
@@ -225,9 +202,6 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	}
 }
 
-// Two running tasks of the implementer's role strand their own failed agents, not the role's own
-// claim. Checking each claim's selected step as well as the report catches a reader that swaps the
-// tasks' runs: the report alone would still contain both claims after such a swap.
 func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -301,12 +275,6 @@ func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token
 	return runs
 }
 
-// Each claim nothing will wake is named, and every claim something will still wake, or that
-// waits correctly, is not. A retired claim is read by the same questions as a failed one
-// (INFRA-1480): it owns the phase its issue's worker works, or it is its running tree's
-// architect, and no start that would relaunch it is queued. The start executor retries a retired
-// claim, so a queued start of that phase takes it out of the report, and a tree that does not run
-// strands nothing of its own.
 func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(time.Hour)
@@ -417,18 +385,6 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 }
 
-// A phase worker the daemon or its own exit suspended is not stranded: the daemon resumes it by rule,
-// at boot (DaemonBooted) and at its phase's next start. One an operator suspended is: only the
-// operator's resume runs it again, a start queued for it included. One whose suspension predates
-// migration 0038 (unknown) is stranded while no start is queued for it, since the boot resumes no
-// such claim; a start queued for it resumes it, as on main. A tree architect is stranded whoever
-// suspended it, since no rule resumes an architect.
-//
-// A retired worker is stranded whatever its row's suspendedBy says (INFRA-1480): the rule that
-// leaves out a worker the daemon or its own exit suspended reads the suspended state itself, and
-// nothing resumes a retired claim. The one a release suspended and a close then retired keeps
-// `suspendedBy: released` on its row, so the report both names it and names its move as the
-// workflow start it needs, never as a pod still coming back from a wake.
 func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	t.Parallel()
 	issues := []record.Issue{
@@ -507,8 +463,6 @@ func tokensOf(claims []supervise.Claim) []claim.Token {
 	return tokens
 }
 
-// A large fleet has hundreds of suspended claims after an operator action. Stranded reads their
-// queued starts in bounded batches rather than issuing one outbox and one claims query per role.
 func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 	t.Parallel()
 	const claimsCount = 401

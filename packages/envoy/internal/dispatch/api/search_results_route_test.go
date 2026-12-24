@@ -86,10 +86,6 @@ func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store
 	return searchResultsCorpus{survey: survey, early: early, atlas: atlas, late: late, twin: twin, cut: cut}
 }
 
-// Each of the five members, applied on GET /api/v1/search/results and answered exactly the same
-// on GET /api/v1/search. The first half is the new path carrying the contract; the second is
-// what keeps a page served by an earlier release correct, and it fails the moment anyone takes
-// the reads out of the handler because the declaration moved.
 // If this test fails because it is brittle, delete it.
 func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *testing.T) {
 	t.Parallel()

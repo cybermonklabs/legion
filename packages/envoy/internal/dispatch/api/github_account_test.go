@@ -49,13 +49,6 @@ func (i *signInRecordingIdentity) taken() []recordedSignIn {
 
 var _ identity.PrincipalIdentity = (*signInRecordingIdentity)(nil)
 
-// A keyed disconnect signs its caller in once, before its Idempotency-Key is claimed, and reads the
-// caller's principal under the key without signing anyone in again, so the key marks the
-// disconnect alone. The principal is the one the request's own person holds: alice's disconnect
-// ends her connection and leaves bob's standing, and so does a machine credential sent beside
-// bob's person, which signs nobody in and ends nothing. Alice's repeat under her key is answered
-// from the key, signed in once more before the key, and bob's unkeyed /api/v1 disconnect signs him
-// in once and ends his own connection.
 func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincipalsConnection(t *testing.T) {
 	t.Parallel()
 	const issuer = "https://issuer.example"

@@ -10,29 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The content blockTextContent cuts from a block of a comment, a message or an ask reads as the
-// item's own parse reads what the block holds, for every text of three fixed corpora: an opening
-// line at one of eight indentations over one line of sixteen under a fence at one of nine; tabs,
-// containers, nested typed blocks and other shapes written by hand; and a fixed-seed generator of
-// blocks whose opening line stands one to three spaces in. It needs no database.
-// A text is read only where it reads as one typed block, the shape blockTextContent cuts; the
-// others it answers as they stand. Of the texts it cuts, one whose block holds only blank lines
-// has no content, and the item's block must then hold nothing (blockHoldingNothing). Every other
-// content's tree is compared with the item's node by node (sameNodes), which allows for the first
-// of the content's limits, columnsOff's: a text can hold spaces where the item's holds a tab, each
-// run as wide as columnsOff can write it. The trees may differ in two other ways, each allowed for
-// alone and counted. The limit blockTextContent names: the item's parse holds in its code the
-// lines of only spaces and tabs, one or several, that end a code block which ends the content, an
-// indented block or a fenced one its own fence does not close, and the content drops them; a text
-// whose trees are the same once those lines are taken off the item's code block is set aside. And
-// columnsOff's limit for a code span that crosses lines, one of whose ends a run written as spaces
-// decides: such a span can differ from the item's by one space or line ending at each end, either
-// way, and a text whose trees are the same once each such span is given the item's text
-// (alignSpanEnds) is counted at the span's ends. Any other difference fails. The fourth limit,
-// columnsOff's for a quote whose `>` stands four columns or more into a list item, is allowed for
-// nowhere here, since no text of these corpora reaches it; TestBlockTextContentReadsEveryShape
-// holds its shapes. Every count of each corpus is pinned, so a text that moves from one count to
-// another fails too.
 func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 	t.Parallel()
 	for _, corpus := range []struct {

@@ -83,13 +83,6 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	}
 }
 
-// TestANewDeployAnswersAnUnknownAudience: a deploy the route records owes its deploy.recorded
-// events, which the fan-out worker appends on the issues that hold a live check of the program
-// outside the request (delivery.RunDeployFanOut), so the answer of either version, and its replay
-// under its key, calls the write's audience unknown rather than nobody. The test server runs no
-// fan-out worker, so the deploy still owes its events once it is answered. A deploy that names the
-// program's current build again records nothing and owes no event, so its answer is a known empty
-// audience.
 func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {

@@ -45,12 +45,12 @@ type codeOwnersGitHub struct {
 	moved             map[int]string
 	changed           map[int]int
 	noCommit          bool
+	base              string
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
-	// codeOwnersStatus, where set, answers the CODEOWNERS read with it and codeOwnersBody.
-	codeOwnersStatus int
-	codeOwnersBody   string
+	codeOwnersStatus  int
+	codeOwnersBody    string
 }
 
 func codeOwnersRule(parameters map[string]any) map[string]any {
@@ -89,11 +89,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		base := g.base
+		if base == "" {
+			base = "base"
+		}
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			nodes := make([]any, len(g.pulls))
@@ -113,7 +117,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
 				return
 			}
-			repository := map[string]any{"root": map[string]any{"oid": "base"}}
+			repository := map[string]any{"root": map[string]any{"oid": base}}
 			if g.noCommit {
 				repository["root"] = nil
 			}
@@ -123,8 +127,8 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				if !ok || name == "owner" {
 					continue
 				}
-				if commit != "base" {
-					t.Errorf("the CODEOWNERS read asks for %q, want the base's head", expression)
+				if commit != base {
+					t.Errorf("the CODEOWNERS read asks for %q, want the base's head %q", expression, base)
 				}
 				switch text, found := g.codeOwners[path]; {
 				case found && text == "<tree>":
@@ -249,8 +253,14 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if !ok {
 				changed = max(len(g.paged[number]), len(g.files[number]))
 			}
-			mustEncode(t, w, map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed})
+			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
+				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed}
+			for _, count := range []string{"changed_files", "additions", "deletions"} {
+				if value, ok := pull[count]; ok {
+					answer[count] = value
+				}
+			}
+			mustEncode(t, w, answer)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -419,11 +429,6 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 		})
 	}
 
-	// GitHub's text in a failed CODEOWNERS read is kept as the read's unread with each lone carriage
-	// return a line feed, one the cut splits from its line feed included, whether GitHub refuses the
-	// query at a status other than 200 or names its refusal beside no data, and every other byte as
-	// the read's failure holds it. The file a read finds is an exact copy of GitHub's: its path and
-	// text keep their bytes, a lone carriage return in the text included.
 	t.Run("GitHub's text in the CODEOWNERS read", func(t *testing.T) {
 		t.Parallel()
 		const head = "window GraphQL: status 502: "
@@ -632,6 +637,7 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 		files:           map[int][]any{7: {file("skills/x/SKILL.md", "")}, 11: {file("skills/w/SKILL.md", "")}},
 		listing:         map[int][]byte{8: page("skills/y/SKILL.md", 2<<20), 9: page("big.txt", githubapp.PollResponseLimit)},
 		paged:           map[int][]any{10: eleven},
+		changed:         map[int]int{8: 1, 9: 1},
 		failOnce:        map[int][]byte{11: []byte(strings.Repeat("c", githubapp.PollResponseLimit+1))},
 		fileTimeoutOnce: 8,
 	}
@@ -719,6 +725,7 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, ""},
 		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists"},
 		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost, ""},
+		{"one file listed twice below the cap", append(manyFiles(PullRequestFilesMost-2), file("generated/0000.txt", "")), PullRequestFilesMost - 1, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

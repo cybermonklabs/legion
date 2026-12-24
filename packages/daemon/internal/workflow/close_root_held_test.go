@@ -57,14 +57,6 @@ func branchesRead(branches ...string) *intake.HeldRead {
 	return read
 }
 
-// A person decided to end a root held for a task its owner stopped before its implementer began a
-// turn (dispatch://INFRA-3570: the person's "Close it", a session's done set back by the daemon,
-// and the architect's close_root refused 409 CLOSE_AFTER_PHASE_STARTED). Its architect's close_root
-// now ends the tree, as for a root that started no phase: no worker of the root ever began a turn,
-// the route's read of GitHub shows no branch of its plan holding a commit main lacks and no open
-// pull request on one, and the record holds no open pull request of it. The reason is posted as
-// the close's status row, done is written over the status the record kept, and the tree lingers.
-// The architect's own turns are no worker's. A task on a branch of its own is read there too.
 func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -105,13 +97,6 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 	}
 }
 
-// Every other held root keeps the refusal. A worker of it began a turn, by either stamp of a
-// turn's start; a branch of its plan holds a commit main lacks; a pull request is open on one, as
-// GitHub lists it; or the record holds an open pull request of the root. Each such root ends
-// through its workflow or a person, and close_root refuses it CLOSE_AFTER_PHASE_STARTED, naming
-// what ran. A close whose route read no branch, or none of a branch the root's plan names now,
-// judges nothing it read, and is refused CLOSE_BRANCHES_UNREAD for the architect to close again.
-// Each refusal leaves the root held, and queues no close and no linger.
 func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 	t.Parallel()
 	own := branchesRead("legion/LEGION-208")

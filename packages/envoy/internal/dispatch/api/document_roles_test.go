@@ -29,10 +29,6 @@ func readIssueRoleDocuments(t *testing.T, handler http.Handler, key string) issu
 	return decodeBody[issueRoleDocuments](t, read)
 }
 
-// A document an issue holds under one of the reserved names plays that role from the moment
-// it is created, the issue read names both documents by it, and nothing else on the issue takes a
-// role. The role is the document's for life: a second upload of the same name is its next
-// version, under the row that already holds the role.
 func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -91,15 +87,6 @@ func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
 	}
 }
 
-// A decision is a `decision` block of the spec, so a new document named decisions.md, or of any
-// name whose slug is decisions-md, on an issue is refused 409 DECISIONS_ARE_NODES with a message
-// that says to write a `decision` block in the spec: an upload, a create with no content, and a
-// rename of another document to that name. A document of
-// any other name is taken, with no role, and a project document of that name is no issue's.
-// Where the issue still holds a decisions document an earlier release stored, an upload of its
-// name is that document's next version, as a client of the release before writes it, and the
-// write gives a roleless one no role. Once that document is retired, its name is refused as a
-// new one is, rather than as a retired document, and so is an edit of it by its id or its slug.
 func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

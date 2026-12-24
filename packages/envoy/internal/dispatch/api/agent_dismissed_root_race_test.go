@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first session reply holds the root for key share in its clear trigger, but is
-// not visible to the person's reply yet. Her write must wait at the root, not at its
-// insert, and mark the thread's replies read on a later snapshot that can see the session
-// reply, so her row stays in the Inbox, read.
 func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)

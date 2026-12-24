@@ -78,16 +78,6 @@ func toldCheckA(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// A merge forward of b's head asked at b's critic's step (mergeForward) asks b's implementer
-// impl-b and holds b's critic crit-b; once the merge lands on b's #45 (pullRequestSynchronized,
-// mergeForwardLanded) the landing is told to crit-b. a's checker check-a, whose step at step runs
-// first in task id order, is told neither.
-//
-// The fault it catches is b's worker selected from the first running task. The control is
-// Issue.RunWorkerAt dropping its task != "" && step.Task != task filter: it selects a's checker
-// instead of b's critic. mergeForwardAskedWorker then refuses that absent checker of task b, so
-// the required critic hold fails; it cannot silently send b's hold to a without weakening that
-// separate stored-task worker check as well.
 func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -116,15 +106,6 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 	toldCheckA(t, pool)
 }
 
-// While the implementer's ask of b's head, made at step, stands on b's #45, b's critic is held and
-// a's checker is not: the ready of a launch of crit-b holds it again (claimReady, holdSentWorker),
-// while the ready of check-a holds no one.
-//
-// The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
-// selecting a's checker instead of b's critic, under which crit-b's ready holds nothing. The
-// independent ready control is holdSentWorker passing "" instead of task to record.MergeForwardWorker:
-// the aggregate's first worker is a's checker, which does not match crit-b's role, so b's ready
-// receives no hold.
 func TestTheHoldOfOneTaskAtStepHoldsAgainThatTasksAgentAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -22,10 +22,6 @@ func liveLaunchesCompleteState() State {
 	}
 }
 
-// A caller below the live-launches-complete entry did not ask for `liveLaunchesComplete`: its band
-// serves that caller the credential without it (withoutLiveLaunchesComplete) and writes the line
-// that says so. A caller at the entry's contract, and one stating nothing from no pod, read it as
-// the source holds it, and the source is left as it was.
 func TestAnOlderContractSeesNoLiveLaunchesComplete(t *testing.T) {
 	state := liveLaunchesCompleteState()
 	const operator = "192.0.2.1:41000"

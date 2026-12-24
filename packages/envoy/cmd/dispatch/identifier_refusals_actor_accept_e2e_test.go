@@ -16,48 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Verification ("Qualified delivery-acceptance controls") lets the two delivery-acceptance rows,
-// an unbound body actor.id under a credential that proves no session, take W's and B's stored
-// later refusal as their failure control, because W accepts and stores no nonblank lone-CR form
-// of them. This family qualifies each row on W, B and H stacks of their own, seeds every owner
-// through real API and listener admission, and keeps every other assertion.
-//
-// No session that owns a delivery holds a lone CR (the inventory's noControl names the checks), so
-// a lone-CR actor.id that W's and B's request and credential checks admit - bearerSessionActor's
-// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2556-2559 at B d00d0711 - is
-// refused by the stored-data ownership check after the key layer claimed the key:
-//
-//   - POST /api/v1/messages/{id}/deliveries/{attempt}/accept. W: request_keys.go:546-547 names the
-//     key back and claims it; acceptDelivery's requireActor (message_delivery.go:209) admits the
-//     actor; acceptDeliveryAs (:214) reads the attempt (:257-271) and answers 403 ACCEPT_FORBIDDEN
-//     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:303-304,
-//     message_delivery.go:201, :206, :259-274 and :292-293, request_keys.go:331.
-//   - PUT /api/v2/messages/{id}/deliveries/{attempt}/state, state accepted. The same claim, then
-//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :644 at B) and acceptDeliveryAs
-//     (:856 at W, :665 at B) reach the same 403 (message_delivery.go:281-282 at W, :292-293 at B),
-//     stored at the same settle.
-//
-// An unkeyed request skips the claim (request_keys.go:476-481 at W, :243-248 at B) and reaches the
-// same 403 with no key row.
-//
-// The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:66-74) refusing nothing.
-// A keyed request then passes the pre-claim rule (request_keys.go:296-301; lone_cr_keyed.go:790 for
-// v1, :770 and :116 for v2), has its key named back and claimed (request_keys.go:310-311), passes
-// bearerSessionActor (server.go:2559-2561), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
-// message_delivery.go:293-294, which settleRequestKey (request_keys.go:338) stores; an unkeyed one
-// reaches the same 403 through request_keys.go:244-249. That is B's answer on this path, so
-// actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
-// status and code and, keyed, in the key named back and the row stored. Removing only the
-// pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:2559 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
-
 const (
 	actorAcceptRoleW = "W-accept"
 	actorAcceptRoleB = "B-accept"
 	actorAcceptRoleH = "H-accept"
 
-	// The commits the W and B lines above were read at; the qualification record says whether its
-	// stacks run them.
 	actorAcceptWLinesAt = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
 	actorAcceptBLinesAt = "d00d0711341df8d9c0551ca3261a506646c8ac75"
 )
@@ -72,13 +35,10 @@ func init() {
 }
 
 type actorAcceptRoute struct {
-	entryID string
-	name    string
-	state   bool
-	path    func(id string) string
-	// wantRepeat answers the owner accepting its accepted attempt again under a new key: v1 refuses
-	// it 409 ACCEPT_ALREADY_ACCEPTED (acceptDeliveryAs's taken check), and v2 answers the unchanged
-	// attempt 200 (putDeliveryStateV2's putChangesNothing).
+	entryID    string
+	name       string
+	state      bool
+	path       func(id string) string
 	wantRepeat int
 }
 
@@ -98,8 +58,6 @@ var actorAcceptRoutes = []actorAcceptRoute{
 	},
 }
 
-// actorAcceptShape is what an answer is judged by against the guard-removal mutant: its status and
-// code, whether it named the key back, and how many request_keys rows hold the key afterwards.
 type actorAcceptShape struct {
 	status  int
 	code    string
@@ -107,8 +65,6 @@ type actorAcceptShape struct {
 	keyRows int
 }
 
-// actorAcceptMutant is the mutant's answer to a nonblank lone-CR request on either row (the file
-// comment gives the lines it reaches).
 func actorAcceptMutant(keyed bool) actorAcceptShape {
 	if keyed {
 		return actorAcceptShape{status: http.StatusForbidden, code: "ACCEPT_FORBIDDEN", keyEcho: true, keyRows: 1}
@@ -116,8 +72,6 @@ func actorAcceptMutant(keyed bool) actorAcceptShape {
 	return actorAcceptShape{status: http.StatusForbidden, code: "ACCEPT_FORBIDDEN"}
 }
 
-// actorAcceptOutcome is one lone-CR request's answer on one stack, as the qualification record
-// keeps it.
 type actorAcceptOutcome struct {
 	stack, form, mode string
 	shape             actorAcceptShape
@@ -179,13 +133,6 @@ func runActorAcceptRow(t *testing.T, h *identifierRefusalsHarness, rt actorAccep
 	actorCompareSteps(t, h, "delivery-acceptance-controls/"+rt.name, steps, w, b, hs, observed)
 }
 
-// actorAcceptDrive runs one row on one stack. A first delivery takes the LF and CRLF spellings,
-// whose keyed 403s are request-key rows every later case must leave unchanged, and the compat
-// forms. Every lone-CR form the inventory lists, keyed and unkeyed, takes a delivery and an owner
-// of its own, so no accepted request names the owner it spells. A second delivery, seeded as the
-// first, takes the owner's keyed accept, its same-key replay and a repeat under a new key: an
-// accept counts only within a minute of its attempt (acceptFresh), which the probes' waits could
-// outrun.
 func actorAcceptDrive(
 	t *testing.T,
 	h *identifierRefusalsHarness,
@@ -228,7 +175,6 @@ func actorAcceptDrive(
 			seq++
 			stepSeq, mode := seq, actorAcceptMode(keyed)
 			t.Run("lone-cr-"+form+"-"+mode, func(t *testing.T) {
-				// A project of its own, so the issue its seed creates meets no near copy.
 				probeCase := *c
 				probeCase.t = t
 				probeCase.project = actorRowProjectKey(entry.ID+"|"+form+"|"+mode, baseSeq)
@@ -298,13 +244,6 @@ func actorAcceptDrive(
 	return obs, outcomes
 }
 
-// actorAcceptPrediction is the write_recipients B answers the owner's step of rt with, from the
-// route's class, never from B's answer or rows; nil for a step that answers no write of its own:
-// v1's repeat, refused 409, and the replay, which answers the audience the first accept stored
-// (actorStoredAudience). At B d00d0711 the first accept appends one message.accepted
-// (acceptDeliveryAs, api/message_delivery.go:241 and :346), which names no attempt and is none of
-// the events the person-inbox reads take, on a direct message no outbox route reaches; v2's repeat
-// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:648-661).
 func actorAcceptPrediction(rt actorAcceptRoute, step string) *identifierWToBPrediction {
 	var p identifierWToBPrediction
 	switch {
@@ -318,11 +257,6 @@ func actorAcceptPrediction(rt actorAcceptRoute, step string) *identifierWToBPred
 	return &p
 }
 
-// actorAcceptLoneCR sends one nonblank lone-CR accept and judges it by its stack. On H every
-// field-refusal and no-effect assertion must hold, the answer must differ from the mutant's, and the
-// answer and its lines must hold neither a side token nor the lone CR the request sent
-// (identifierLeakScan). On W and B the answer must be the mutant's, the later 403 after the key
-// claim, stored under the key and writing nothing else, and H's assertions must fail against it.
 func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id, label, form, mode string, req identifierBuiltRequest, extra []string) actorAcceptOutcome {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
@@ -379,8 +313,6 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 	if eventsBefore != eventsAfter {
 		t.Errorf("%s: events %d->%d, want none from a refusal", label, eventsBefore, eventsAfter)
 	}
-	// The one warning line is W's and B's request check admitting the lone-CR actor.id, the check
-	// the ownership refusal comes after.
 	actorAcceptWarnings(t, stack, id, form, req, logLines)
 	if len(violations) == 0 {
 		t.Errorf("%s: H's refusal and no-effect assertions passed against %s's later refusal; they must fail there", label, kind)
@@ -391,10 +323,6 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 	return out
 }
 
-// actorAcceptCompat sends a compat form, inside a window of its own and in a request capture of its
-// own (actorSendObserved). The only form is blank after the trim, so it is no nonblank lone-CR form:
-// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2556-2557
-// at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,
 	kind string,
@@ -440,10 +368,6 @@ func actorAcceptCompat(
 	return out, obs
 }
 
-// actorAcceptQualification is the row's qualification record: on W and B, every lone-CR form the
-// inventory lists, keyed and unkeyed, with its answer and the request_keys row it left. A missing
-// observation leaves the row unqualified, and an accepted one means the substitution does not
-// apply, so both fail.
 func actorAcceptQualification(t *testing.T, rt actorAcceptRoute, entry identifierInventoryEntry, outcomes []actorAcceptOutcome, w, b *identifierRoleStack) {
 	t.Helper()
 	t.Logf("qualification %s (%s %s, unbound body actor.id, a credential that proves no session): W runs %s (lines read at %s: %v), B runs %s (lines read at %s: %v); source bound: %s",
@@ -506,8 +430,6 @@ func actorAcceptMode(keyed bool) string {
 	return "unkeyed"
 }
 
-// actorAcceptFormValue spells form around owner: the only form is a lone CR alone, as
-// actorRowValueAndTokens spells it, and every other form is the reply family's spelling.
 func actorAcceptFormValue(t *testing.T, owner, form string) (string, []identifierSideTokenPair) {
 	t.Helper()
 	switch form {
@@ -520,8 +442,6 @@ func actorAcceptFormValue(t *testing.T, owner, form string) (string, []identifie
 	return "", nil
 }
 
-// actorAcceptSeedDelivery has a person send owner, whom the stack's listener knows, an aside: a
-// direct message whose fresh first attempt owner owns and may accept as its turn.
 func actorAcceptSeedDelivery(c *actorRowCase, owner string) string {
 	c.t.Helper()
 	c.registerListenerSession(owner, []string{})
@@ -534,9 +454,6 @@ func actorAcceptSeedDelivery(c *actorRowCase, owner string) string {
 	return id
 }
 
-// actorAcceptSeedProbeDelivery seeds a lone-CR probe's own delivery: a person's message to owner,
-// whom the stack's listener knows, on an issue in the case's project. Only its body names owner, so
-// no build logs owner, as a direct message's path would.
 func actorAcceptSeedProbeDelivery(c *actorRowCase, owner string) string {
 	c.t.Helper()
 	c.registerListenerSession(owner, []string{})
@@ -577,8 +494,6 @@ func actorAcceptBuildReq(
 	return req
 }
 
-// actorAcceptAssertAccepted reads what the owner's accept stored: its attempt accepted as the
-// user's turn, one message.accepted event naming the owner, and the key holding the answer.
 func actorAcceptAssertAccepted(t *testing.T, stack *identifierRoleStack, label, messageID, owner, key string, wantStatus int) {
 	t.Helper()
 	var accepted bool
@@ -634,8 +549,6 @@ func TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict(t *testing.T) {
 		}
 		pattern := strings.Replace(rt.path("{id}"), "/deliveries/1/", "/deliveries/{attempt}/", 1)
 		key := func(step string) string { return "ar1-ac-" + rt.name + "-1-" + step }
-		// step is one side's observation of the owner's step under idempotencyKey: W's answer, and
-		// B's with recipients, each in a window that appended events.
 		step := func(side int, idempotencyKey, recipients string, headers map[string][]string, events ...r4TableRow) actorReplyObs {
 			answer := `{"message_id":"` + item + `","attempt":1,"delivery":"aside","session_id":"` + owner + `","state":"sent","accepted_as":"user_turn"`
 			if recipients != "" {

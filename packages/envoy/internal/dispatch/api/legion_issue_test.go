@@ -322,15 +322,6 @@ func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []str
 	return disagreements
 }
 
-// TestAnIssuesLegionRead is a-c-read-route: every read row of the plan, each against literal
-// values of its seed. FULL is the full state: a daemon named, an admission row with a line of five,
-// a blocked issue and a parent in `awaiting_children` that the block names as held by its open
-// child, and a good newest read after an older failed one; FULL-5, FULL-6 and FULL-21 to FULL-27
-// wait on a person, each in one shape a stored waitingOn takes (dispatch://INFRA-4870's
-// b-c-wait-shape). FAILED's newest read failed after a good one; NOLINE recorded no admission row;
-// UNREAD's daemon never answered; NEVERREAD's was never read at all; and NODAEMON names no daemon,
-// though an earlier one left its rows. Every answer of the first five is configured, and every one
-// of NODAEMON is not.
 func TestAnIssuesLegionRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -687,11 +678,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	})
 }
 
-// TestAnIssuesLegionReadLogsAWaitItCannotRead: a read whose stored waitingOn it answers null for,
-// one whose gateVersion is a string and one that names no kind (TestAnIssuesLegionRead's W-3 and
-// W-4), logs one warning that names the issue and holds no value of the object
-// (dispatch://INFRA-4870's D3): the daemon chooses those values, and a log is no place to keep them.
-//
 //nolint:paralleltest // it makes a recorder the default logger's handler (logtest.SetDefault), which every test of the process logs through.
 func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 	records := &logtest.Recorder{}
@@ -744,10 +730,6 @@ func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 	}
 }
 
-// TestAnIssuesLegionReadCountsTheRunsRevision: the runs' revision, the count of the tuples of the
-// issue's runs (the plan's decision 4), is 0 for an issue with no run, rises with a step write
-// that makes a run, stays where it is when the same write comes again and sets nothing, and rises
-// with a rating write that alone makes a retro's record.
 func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -795,14 +777,6 @@ var notStringIssues = []issueMemberRow{
 	{"null", json.RawMessage(`null`)},
 }
 
-// TestALegionIssueViewNamesItsIssueAndNothingElse: the live kind of one issue's state names its
-// issue and nothing else (the plan's decision 7). Each shape it refuses is refused INVALID_FRAME
-// before anything is subscribed, and a view of INFRA-7 is held under its issue and the project its
-// key names. The socket's decode accepts an `issue` member of any JSON type
-// (DeliveryLiveView holds it raw), and only legion_issue's parse reads it: a legion_issue view
-// whose issue is no string is refused as one with no issue is, and every kind before it ignores
-// the member whatever its type, as it did before any kind read one, so a frame a deployed page
-// sends with one is read as the same view without it, never refused.
 func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 	t.Parallel()
 	window := DeliveryLiveWindow{Preset: new(7)}

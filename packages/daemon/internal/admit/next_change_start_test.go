@@ -96,24 +96,6 @@ func taskedStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.Supervi
 	return starts
 }
 
-// An operator's `legion claims stop` of a next change's first worker while its start waits for an
-// admission slot, then an admission pass, then the operator's `legion claims retry`, leaves the
-// worker's start naming the issue's branch for its working copy (record.StartAt), as the start the
-// stop cost it did.
-//
-// The fixture is a member on the first worker entry of its next change, owing its worker the
-// start that entry raised, which names the branch, with the worker's claim retired after that row
-// was written and never given that entry. The pass ends the waiting start, because the stop
-// outlived it (admit's stopOutlivedStart), so the issue owes no row when the retry comes, and the
-// retry's start is no replacement of the first one that could carry its place over
-// (record.Store.EnqueueStart): it is a row of its own, which the retry (workflow's restart) built.
-// Built naming no place, it would leave the worker on whatever working copy it held — the
-// generation that merged — with no task telling it to start its working copy at the branch the
-// merge moved.
-//
-// The fixture is one pool, one capped slot another tree holds, so the pass does not promote the
-// member and its start stays in the outbox where this reads it, and one pass, the controller
-// tick, between the fixture and the retry.
 func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const root, key = "LEGION-910", "LEGION-911"
@@ -159,16 +141,6 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	}
 }
 
-// An admission pass that sends a claim behind its entry the work of the first worker entry of its
-// issue's next change starts the worker's working copy at the issue's branch (record.StartAt), as
-// the change's first start does.
-//
-// The claim the fixture holds was last given an entry of the generation before and holds a task of
-// it alone, and the issue holds its slot with no start queued, so the pass's repair of a slot
-// whose worker has no task sends the role the work of the entry its run stands on (workflow's
-// SendOwedEntry). Every start of the change on the issue's own branch names the branch, and no
-// start that named it ever reached the worker, so the working copy it would work on is the
-// generation that merged.
 func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const root, key = "LEGION-940", "LEGION-941"
@@ -192,21 +164,6 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 	}
 }
 
-// A later entry of the same role in a next change names the issue's branch for its worker's
-// working copy (record.StartAt) too, though a task of the change already named it: the role
-// starts its working copy at the branch with `legion working-copy`, which moves nothing in a
-// working copy already there (workspace.StartAtBranch).
-//
-// The fixture is a walk that has given the implementer alone a task in the change's generation:
-// the change's first entry ran — its claim was given that entry and took its task — and the issue
-// then moved back into implementing, which raised a second entry of the same role (laterEntry).
-// The start of that entry, whether an admission pass's send of it to the claim behind it
-// (workflow's SendOwedEntry) or the operator's retry (workflow's restart), names the branch.
-//
-// Both rows are one pool and one admission pass, the controller tick: the send's claim is
-// suspended by the daemon in a slot its issue holds, so the pass's repair sends it the entry; the
-// retry's claim is retired, as an operator's stop leaves it, so the pass sends it nothing, and the
-// operator's retry follows the pass.
 func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -269,22 +226,6 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 	}
 }
 
-// The return of a parent on its next change out of awaiting_children (workflow's
-// ReturnFromChildren) starts its worker's working copy at the issue's branch (record.StartAt),
-// whichever way the parent came to wait.
-//
-// Each row is a root on the first worker entry of its next change and a Dispatch child of it,
-// filed after the gate opened and open, which takes the parent into awaiting_children in its own
-// way:
-//   - the admission pass finds the change's first start written and waiting for a slot, and ends
-//     it undelivered (workflow's StopForChildren);
-//   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
-//     and held there, and retires that task (StopForChildren's retire_task);
-//   - the operator's retry of the stopped worker meets the open child, and the retry holds the
-//     phase for it (workflow's retryPhase).
-//
-// Then the child closes, and the next pass takes the parent back to implementing, whose start it
-// writes on the entry after the one the wait stopped.
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"

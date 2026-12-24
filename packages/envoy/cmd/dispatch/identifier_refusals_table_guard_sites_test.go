@@ -62,19 +62,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
-// compares storage through reads of its own, not through captureEffectSnapshot: before the
-// request, the fingerprint of every table of the stack's schema public but the tables the case
-// compares.
 type identifierGuardWindow struct {
 	pool     *pgxpool.Pool
 	compared map[string]struct{}
 	before   identifierEffectSnapshot
 }
 
-// beginTableGuard opens the guard's window just before a request, after the case's own seeding:
-// compared names the tables the case reads and compares for that request, and every other table
-// must stay as it is until endTableGuard.
 func beginTableGuard(t testing.TB, pool *pgxpool.Pool, compared ...string) *identifierGuardWindow {
 	t.Helper()
 	w := &identifierGuardWindow{pool: pool, compared: map[string]struct{}{}}
@@ -85,11 +78,6 @@ func beginTableGuard(t testing.TB, pool *pgxpool.Pool, compared ...string) *iden
 	return w
 }
 
-// endTableGuard closes the window just after the request and fails t naming each table outside
-// the compared set that the request, or any background work, changed in between, each document
-// compaction that wrote in between (identifierCompactionLandings), and each pass of a sweep no
-// window may start inside (identifierWindowSweeps) that started in between
-// (identifierSweepsStartedIn).
 func (w *identifierGuardWindow) endTableGuard(t testing.TB, label string) {
 	t.Helper()
 	after := w.fingerprint(t)
@@ -125,106 +113,45 @@ func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapsh
 	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, PartitionBounds: partitionBounds, DocRows: docRows, Partitions: partitions, At: at}
 }
 
-// identifierDeclaredTables is the set the core snapshots for a built request: the default tables
-// and the request's own (identifierBuiltRequest.ExtraTables).
 func identifierDeclaredTables(req identifierBuiltRequest) []string {
 	return append(slices.Clone(defaultSnapshotTables), req.ExtraTables...)
 }
 
-// identifierR4Window is one R4 request's window: a row snapshot of every table of the stack's schema
-// public before the request, and what the stack's fronts had recorded by then. Its end is the
-// request's delta, every row inserted, updated or deleted between the window's two snapshots in any
-// table and every call the stack's fronts logged between their two readings (r4WindowFronts), which
-// the case compares on the request's observed answer (identifierObservedAnswer.RequestEffects) under
-// its W-to-B and B-to-H comparisons, with the effect bindings every request delta takes
-// (compareIdentifierRequestEffects).
-// No table is left out, and no whole table is compared across stacks: only the rows the window
-// changed. The tables whose rows a stack writes for its own process alone, its renewals, its
-// event_horizon and its worker cursors, which no row of another stack can match, are judged there
-// on that side and leave the delta once they pass (identifierJudgeR4Window), for which the window
-// keeps the images of event_horizon and the cursor tables and the count of credentials presented
-// to its database as it opened.
 type identifierR4Window struct {
-	pool        *pgxpool.Pool
-	label       string
-	before      identifierEffectSnapshot
-	images      map[string]*identifierTableImage
-	presentedAt int
-	linesAt     []int
-	// caseTables are the tables the window's case compares beside the window
-	// (identifierDeclaredTables), whose token tables the window's own-request judgment leaves to
-	// that comparison but for a token's use (identifierJudgeR4Window); nil where the window alone is
-	// compared.
-	caseTables []string
-	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
-	// is what they had recorded as the window opened, readyReports the listener_ready reports the
-	// stack's listener had logged by then, readyRead when its settle last read the next report's
-	// due time (zero where it read none), and appStarted when the process then serving the stack
-	// started with a GitHub App (githubWindowStart).
+	pool         *pgxpool.Pool
+	label        string
+	before       identifierEffectSnapshot
+	images       map[string]*identifierTableImage
+	presentedAt  int
+	linesAt      []int
+	caseTables   []string
 	stack        *identifierRoleStack
 	fronts       identifierEffectSnapshot
 	readyReports int
 	readyRead    time.Time
 	appStarted   time.Time
-	// serving is the stack serving the window's database (identifierStackOfPool), nil where none
-	// serves it; hold is the hold of the suggestion outcome sweep the window took, nil where it
-	// opened inside another window's hold, and readyAt, where a serving stack readied the window
-	// rather than it opening inside another window, when it took the hold, from which its span
-	// counts beside bound (identifierWindowSpan).
-	serving *identifierRoleStack
-	hold    *identifierSweepHold
-	readyAt time.Time
-	bound   time.Duration
-	// termTotals is what identifierReadTermTotals read as the window opened, after its before
-	// snapshot, from which its end reads the term-statistics refreshes its related checks owe.
-	termTotals map[string]bool
+	serving      *identifierRoleStack
+	hold         *identifierSweepHold
+	readyAt      time.Time
+	bound        time.Duration
+	termTotals   map[string]bool
 }
 
-// beginR4Window is beginR4WindowWithin for a window of identifierWindowSpanBound.
 func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, true, identifierWindowSpanBound)
 }
 
-// beginR4WindowWithin opens a request's window, bounded at bound, on the database at pool just
-// before the request, after the case's own seeding, and once every worker that passes each event
-// in turn has passed every event committed before it (r4AwaitCursors). The window takes the hold
-// of the suggestion outcome sweep on the database (identifierTakeSweepHold) and releases it right
-// after its closing snapshot (end); it fails before its request where no hold is taken. Where a
-// stack serves the database, the window opens as a probe's does (identifierWindowReadiness,
-// settling with r4AwaitDuePasses), and a window opened inside another window open on the database
-// only settles, under that window's hold. Where the window reads a stack's fronts, its settle also
-// waits, as the core's settle does, for a listener_ready report due within its lead
-// (r4ListenerReadyLead, r4AwaitListenerReady): the window's bound plus identifierReadyLeadMargin,
-// or the stack's previous window's time from that reading to its count plus the margin where that
-// is longer, none where the window opens inside another, and the window then waits until no
-// Dispatch process holds a broker answer (identifierBrokerCacheWait), introspection included,
-// since the window cannot see whether its request presents a broker token: each side's request
-// then asks the broker itself. Right before each opening snapshot the window reads once more what
-// its settle waited for outside another window, the agent wakes the stack's listener owes, and each
-// fact a case waited for before its windows on the database (r4RequireOpeningFacts), and fails the
-// case naming what is pending.
 func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, true, bound)
 }
 
-// beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
-// for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
-// legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
-// 6cece6d2, startup_http.go:216 and startup_late_background.go:46 at B d00d0711 and H, and the API host is a main of its own over routes.New
-// (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
-// its database with never move under it. No output its cases compare depends on either worker:
-// they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
-// fetchHolderLiveness (:202 at W, :107 at B, :108 at H), a file that names no table either worker
-// writes, their access lines, the issues, events and request_keys rows the case reads, and the
-// window's rows, which must be none (runR4APIHostPass).
 func beginR4WindowOnAPIHost(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, false, identifierWindowSpanBound)
 }
 
-// openR4Window is beginR4WindowWithin, waiting for the cursor workers where awaitCursors holds.
 func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors bool, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool), serving: identifierStackOfPool(pool), bound: bound}
@@ -301,15 +228,6 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	return w
 }
 
-// identifierSettleUntilSignInStands runs settle, the settle that readies a window, and then reads
-// how long until the sign-in confirmation of the stack's person lapses (lapse, ok false where no
-// person signed in by cookie or the settle has no lead), settling again while it lapses within
-// lead: a wait settle makes after its own reading of the confirmation, for a compaction or a
-// listener_ready report, can bring the lapse inside the window's bound by the time the window
-// opens (r4RequireOpeningFacts). The next settle waits for that lapse and refreshes it
-// (signInConfirmationBusy), and a refreshed confirmation stands for an hour, so the second pass
-// ends it; a third that still finds it lapsing within lead fails, naming the lapse. It answers how
-// many passes it ran.
 func identifierSettleUntilSignInStands(lead time.Duration, settle func(), lapse func() (time.Duration, bool, error)) (int, error) {
 	const passes = 3
 	for pass := 1; ; pass++ {
@@ -327,37 +245,6 @@ func identifierSettleUntilSignInStands(lead time.Duration, settle func(), lapse 
 	}
 }
 
-// r4AwaitDuePasses first gives every project of s's database its meaning vector partition, as the
-// core's settle does (settlePartitions), which the index build loop's next pass would otherwise
-// attach inside the window, and then waits, before a window opens on s, for the background passes
-// the core's settle waits out (quiesceResult, identifier_refusals_e2e_test.go), so that none an
-// earlier write started lands inside the window: the search coverage fold moving every delta row
-// (search_coverage_deltas empty, as quiesceResult's hasCoverageDeltas check), the search index
-// draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
-// document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
-// of an artifact not deleted, and no statement on that table running, its hasSettlements check),
-// the check states settler settling each mark due (identifierCheckStatesOwedBusy, its
-// hasCheckStatesOwed check), the kept backlink counts' worker leaving no mark, no pending row and
-// no ask without a count (identifierKeptCountsOwed, its hasKeptCounts check), the keyword spec
-// vector pass marking each replaced issue version
-// (identifierSpecVectorsBusy, its hasSpecMarks wait), each delivery attempt something running
-// ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and,
-// outside another window, each agent wake the stack's
-// listener owes for earlier work (r4OwedWakesPending), which it stores after the 9 s it holds a copy
-// left to a live session's consumer, long after the step that sent it, and the refresh of the
-// sign-in confirmation of the person the stack signed in as where it lapses within lead
-// (signInConfirmationBusy). The suggestion outcome sweep is held apart (openR4Window). Before
-// those passes, outside another window, it waits within identifierTermStatsBound for the refresh
-// each earlier related check the serving process recorded started (awaitEarlierTermStats), since a
-// seed or an earlier case may have started one, and defers each whose record does not show it.
-// Inside another window the wait would hold that window open for checks that are not its own, and
-// the window's own closing settle waits for the refreshes its checks started. A pass that
-// does not come within r4WindowSettleBound fails the case, named. It then waits for each document
-// compaction the stack's serving process will make within
-// lead (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather
-// than r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes
-// only doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those
-// passes again. A lead of 0, a window's inside another, waits for none of the wakes or compactions.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
@@ -488,14 +375,6 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 	}
 }
 
-// r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
-// idle duty's (holdIdleDuties), through the loop's own ticks: drive gives the lease back on the
-// stack's lease connection, the loop's next tick takes it and runs the pass, and inPass, which the
-// case calls from a stand-in that pass reads, queues the stack's take of the lease again before the
-// stand-in answers, so the lease comes back to the stack as that pass gives it up and every later
-// tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while another
-// session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B d00d0711 and H),
-// and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead of any later try.
 type r4OnePass struct {
 	stack *identifierRoleStack
 	lease string
@@ -509,9 +388,6 @@ func newR4OnePass(s *identifierRoleStack, lease string) *r4OnePass {
 	return &r4OnePass{stack: s, lease: lease, armed: make(chan struct{}), done: make(chan struct{})}
 }
 
-// inPass, called on a stand-in's goroutine inside the pass, takes the lease again once drive has
-// given it back, on the stack's lease connection, whose take waits behind the pass's own hold, and
-// returns once Postgres holds that take waiting on the lock or it was granted.
 func (p *r4OnePass) inPass() {
 	select {
 	case <-p.armed:
@@ -522,13 +398,10 @@ func (p *r4OnePass) inPass() {
 		conn := p.stack.dutyLeaseConn
 		go func() {
 			defer close(p.done)
-			// duty.Exclusive's two lock keys, as holdIdleDuties takes them.
 			_, p.err = conn.Exec(context.Background(), `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), p.lease)
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
-		// drive waits for this take under the same bound and fails the case where it does not
-		// come, so a give-up here leaves that failure to it.
 		_ = testwait.InHelper("r4OnePass.inPass", "the stack's take of the "+p.lease+" lease to wait on the pass's hold or be granted", func() bool {
 			if ctx.Err() != nil {
 				return true
@@ -545,9 +418,6 @@ func (p *r4OnePass) inPass() {
 	})
 }
 
-// drive gives the stack's hold of the lease back and returns once a pass has reached the stand-in
-// and the stack holds the lease again, failing the case where that does not happen within
-// r4WindowSettleBound.
 func (p *r4OnePass) drive(t *testing.T, label string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -567,13 +437,6 @@ func (p *r4OnePass) drive(t *testing.T, label string) {
 	}
 }
 
-// r4AwaitCursors waits until each cursor worker that runs on the stack (snap, the window's first
-// snapshot, holds its cursor) has passed every event committed by then (r4CursorsOwed); it answers
-// whether it waited. Before a window opens, it keeps a pass an earlier write woke out of the
-// window; after a request capture's request, it lets the capture's closing snapshot find each
-// cursor at or past every event the window wrote, as the table guard requires
-// (identifierCursorViolations). A worker that does not pass them within r4WindowSettleBound fails
-// the case, named.
 func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identifierEffectSnapshot) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -605,8 +468,6 @@ func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identif
 	return true
 }
 
-// r4CursorsOwed is each cursor worker that runs on the stack, by snap, whose cursor there stands
-// before newest, the newest event: each one r4AwaitCursors waits for.
 func r4CursorsOwed(snap identifierEffectSnapshot, newest int64) []r4CursorWorker {
 	var owed []r4CursorWorker
 	for _, cursor := range r4CursorWorkers {
@@ -617,39 +478,8 @@ func r4CursorsOwed(snap identifierEffectSnapshot, newest int64) []r4CursorWorker
 	return owed
 }
 
-// r4WindowSettleBound is how long a window's end waits for the request's own rows to settle, and
-// how long each of the window's statements may run. The coverage counts loop folds its delta rows
-// every 10 s (embedqueue.RunCounts).
 const r4WindowSettleBound = r4PreparedWait
 
-// end closes the window once every row the window wrote that a worker carries on has reached the
-// state it settles in (r4SettleRules), save the effects the stack holds on purpose as the window
-// ends (r4HoldEffects), whose held state is what is compared. It answers the window's delta: each
-// table that holds a row the window inserted, updated or deleted, and no other, so a table one
-// side's schema lacks is no difference unless a row of it changed, a partitioned table's rows under
-// its root's name (captureSchemaRows), less each table whose rows its side alone answers for and
-// whose judgment passed (identifierJudgeR4Window), a judgment that fails failing the case; and each
-// partition the window created, dropped or moved, by its name (identifierPartitionChangesTable),
-// which holds no row of its own. It also waits for each term-statistics refresh a related check the
-// window wrote started on a project without totals as the window opened, while a poll finds it
-// still owed (settleWaits); a check whose reason does not show whether it started one fails the
-// case at once, named. A row that does not settle within r4WindowSettleBound of the end's start
-// fails the case, named by its table, a digest of its key and its worker, a bound a poll that finds
-// a refresh owed moves to identifierTermStatsBound; so does a new row still to settle once the bound
-// has passed, so a stream of new rows each settled by its first reading cannot hold the window open
-// (settleEnd). Where its checks started a refresh, the end logs on an "r4-term-stats-wait:" line
-// the projects and the time from its start to its first poll that found no refresh owed, a poll
-// that also waited for every other row. A refresh of a project of an earlier related check deferred
-// on the database that wrote inside the window fails the case naming that check, as the window
-// releases its hold (identifierDeferredTermsMark). Every row a
-// window's comparison or single-build oracle (identifierOwnWriteProblems) reads passes through
-// here. Where the window reads a stack's fronts, the delta also carries what they logged
-// (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). The window releases
-// the hold it took right after its closing snapshot, and logs its span (logWindowSpan). A document
-// compaction that wrote in the window (identifierCompactionLandings) fails the case, named, and so
-// does a pass of a sweep no window may start inside (identifierWindowSweeps) that started in it
-// from its readying (identifierSweepsStartedIn): the held lease keeps the compaction sweep's out
-// (identifierIdleDuties), and the day's interval the maintenance sweep's (identifierQuietBackground).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	after, delta, refreshes, refreshHeld := w.settleEnd(t, time.Now(), r4WindowSettleBound, t.Fatalf)
@@ -708,13 +538,6 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	return delta
 }
 
-// settleEnd polls w's end, which began at began, until it owes nothing (settleWaits), and answers
-// the snapshot it closes on, the window's delta, the projects whose refresh the window's related
-// checks started, and the time from began to the first poll that found none of those still owed. A
-// related check the window wrote whose record leaves it unclear fails the case through fail, named,
-// and settleEnd then answers that poll's snapshot and delta. A row still to settle once bound has
-// passed from began fails the case, named, a deadline a poll that finds a refresh owed moves to
-// identifierTermStatsBound from began.
 func (w *identifierR4Window) settleEnd(t *testing.T, began time.Time, bound time.Duration, fail func(string, ...any)) (identifierEffectSnapshot, *identifierRequestEffectDelta, []string, time.Duration) {
 	t.Helper()
 	deadline := began.Add(bound)
@@ -757,9 +580,6 @@ func (w *identifierR4Window) settleEnd(t *testing.T, began time.Time, bound time
 	}
 }
 
-// r4WindowDelta is the delta of a window's two snapshots (captureSchemaRows): each table a row of
-// which the window inserted, updated or deleted, and no other, and each partition the window
-// created, dropped or moved (identifierPartitionChangeTables).
 func r4WindowDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
 	delta, err := identifierRequestEffectsDelta(before, after)
 	if err != nil {
@@ -774,13 +594,6 @@ func r4WindowDelta(before, after identifierEffectSnapshot) (*identifierRequestEf
 	return delta, nil
 }
 
-// r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
-// search item the window wrote copies into written_at (store/search_items.go searchItemSources) as
-// after, the window's last snapshot, holds it: an issue's created_at, the created_at of a
-// document's search row, and a message's edited_at or, never edited, its created_at; and the
-// created_at of the message each message delivery row the window wrote names, which the attempt's
-// delivery frame carries (api/message_delivery.go finishPendingMessageDelivery). An issue is named
-// by its key, a document by its issue or project and its slug, and a message by its id.
 func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]time.Time {
 	column := func(table string, key map[string]any, name string) json.RawMessage {
 		encoded, err := json.Marshal(key)
@@ -831,14 +644,8 @@ func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEf
 	return out
 }
 
-// r4ProcessLogBound is how long a window's end waits for the processes its stack stopped or
-// launched to log each registry row and hold they wrote, which each logs right after the write.
 const r4ProcessLogBound = 10 * time.Second
 
-// processLogs answers each process the stack launched on the window's database, named from its
-// own log (identifierLaunchedProcesses), once their logs name every registry row and hold a
-// process started or ended in the window (identifierProcessLogsOwed); at r4ProcessLogBound it
-// answers them as they stand, and the window's judgment names what stayed unexplained.
 func (w *identifierR4Window) processLogs(t *testing.T, after identifierEffectSnapshot) []identifierStackProcess {
 	t.Helper()
 	database := w.pool.Config().ConnString()
@@ -872,12 +679,6 @@ func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
 	return snap
 }
 
-// endFronts puts on delta what the stack's fronts logged inside the window, read once the wakes the
-// request owes the listener have settled (settleListenerWakes), as the core's capture reads them. A
-// listener_ready report the listener logged inside the window, which it publishes on its own
-// schedule and no request causes, leaves the delta's effects unexamined, as it leaves the core's;
-// a window that reaches the next App rate reading of a process serving its stack fails the case, as
-// a role stack's request that reaches it does (sendBuiltWitnessed).
 func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEffectDelta) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -900,12 +701,6 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 	}
 }
 
-// r4WindowReachesRateReading is whether a window reaches the App's next rate reading, which takes no
-// lease and no setting stops (runRateReading), githubrate.Interval after a process's start. opened
-// is when the process serving the stack as the window opened started with a GitHub App
-// (githubWindowStart), current when the one serving it at end did, later where a restart inside
-// the window stopped the first just before it, and end when the window ends. A zero start is a
-// process with no App.
 func r4WindowReachesRateReading(opened, current, end time.Time) bool {
 	due := func(started, by time.Time) bool {
 		return !started.IsZero() && !by.Before(started.Add(githubrate.Interval))
@@ -913,10 +708,6 @@ func r4WindowReachesRateReading(opened, current, end time.Time) bool {
 	return due(opened, current) || due(current, end)
 }
 
-// readFronts reads what the stack's fronts have recorded as the core's capture reads them
-// (readEffectFronts with its calls): their counters, their call logs, each call whole as the first
-// reading of it converted it (r4KeepWindowLogs), and the notification stream, whose messages the
-// snapshot reads on ctx. It reads no table: the window's rows are its own snapshots'.
 func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -929,13 +720,6 @@ func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) ident
 	return snap
 }
 
-// r4WindowFronts puts on delta, a window's changed rows, what a stack's fronts recorded between two
-// readings of them, before and after (readFronts): each counter's delta, each call log the stack
-// has a front for and the notification stream's new messages, each mint its GitHub front logged an
-// answer to by after's reading (identifierRequestEffectDelta.Minted), the host each front answers on
-// (endpoints), how the stack signs what it sends (effects), and the window's end at after's
-// reading. A log the stack has no front for stays out of Calls, so a comparison names it not
-// collected rather than reading it as an observed empty log.
 func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifierEffectSnapshot, endpoints map[string]string, effects *identifierEffectConfig) error {
 	fronts, err := identifierRequestEffectsDelta(before, after)
 	if err != nil {
@@ -947,10 +731,6 @@ func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifie
 	return nil
 }
 
-// r4WindowRoute names on delta, the window of one request of method and path whose stack's fronts
-// it read, the calls that request makes at once (identifierRouteConcurrentCalls), which its
-// comparison then compares as the core's comparison of the same request does, beside the start
-// reading of a process the window launched (identifierStartReadingApart). It answers delta.
 func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *identifierRequestEffectDelta {
 	if delta.EffectConfig != nil {
 		delta.EffectConfig.ConcurrentCalls = append(identifierRouteConcurrentCalls(method, path), identifierStartReadingApart)
@@ -958,16 +738,11 @@ func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *id
 	return delta
 }
 
-// r4WindowStacks is, by the pool a window opens on, the stack whose fronts the window reads
-// (registerR4WindowStack). A database no stack is registered on gets windows of its rows alone, as
-// the API host's, which has no front, does.
 var (
 	r4WindowStacksMu sync.Mutex
 	r4WindowStacks   = map[*pgxpool.Pool]*identifierRoleStack{}
 )
 
-// registerR4WindowStack makes s, whose Pool and Probes are set, the stack of every window opened on
-// s.Pool until t ends.
 func registerR4WindowStack(t testing.TB, s *identifierRoleStack) {
 	pool, probes := s.Pool, s.Probes
 	r4WindowStacksMu.Lock()
@@ -989,8 +764,6 @@ func registerR4WindowStack(t testing.TB, s *identifierRoleStack) {
 	})
 }
 
-// r4WindowStackOf is the stack registered on pool while the run compares effects
-// (idRefEffectCapture), since a front keeps a call's request only then; nil otherwise.
 func r4WindowStackOf(pool *pgxpool.Pool) *identifierRoleStack {
 	if !idRefEffectCapture.Load() {
 		return nil
@@ -1000,17 +773,11 @@ func r4WindowStackOf(pool *pgxpool.Pool) *identifierRoleStack {
 	return r4WindowStacks[pool]
 }
 
-// r4WindowLogs keeps, by front and log, each call as the first reading of it converted it: that
-// reading (captureIdentifierProbeCalls) lets the call's captured request go, so without the kept
-// copy a window opened inside another, whose opening reads the front, would leave the outer
-// window's calls before it without their requests.
 var (
 	r4WindowLogsMu sync.Mutex
 	r4WindowLogs   = map[r4WindowLogKey][]map[string]any{}
 )
 
-// r4WindowLogKey names one call log of one front: the proxy or broker front that logs it, or the
-// probes that hold any other log.
 type r4WindowLogKey struct {
 	front any
 	log   string
@@ -1028,8 +795,6 @@ func r4WindowLogKeyOf(probes *identifierExternalProbes, log string) r4WindowLogK
 	return r4WindowLogKey{probes, log}
 }
 
-// r4KeepWindowLogs answers calls, a reading of probes' logs, with each call an earlier reading
-// converted as that reading converted it.
 func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[string]any) map[string][]map[string]any {
 	r4WindowLogsMu.Lock()
 	defer r4WindowLogsMu.Unlock()
@@ -1048,15 +813,6 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 	return out
 }
 
-// r4AwaitListenerReady waits, before a window opens on s, for the listener_ready report s's
-// listener owes within lead (identifierListenerReadyOwed, idRefListenerReadyInterval after the last
-// it logged), so the report, which the listener publishes on its own schedule, lands before the
-// window rather than inside it. The report's line is what it waits for, and one not logged 15 s
-// past its due time fails the case, named. A lead of 0, a settle's inside an open window, waits for
-// none. A listener that has logged no report, or none whose time reads, gives no due time; a report
-// inside the window then leaves the window's effects unexamined (endFronts). It answers when it
-// last read the next report's due time, from which the window's count of reports measures how
-// long the window lay open to one (r4RecordReadyExposure), and the zero time where it read none.
 func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) time.Time {
 	t.Helper()
 	if !s.runsListener() {
@@ -1065,7 +821,6 @@ func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, le
 	return r4AwaitListenerReport(t, label, lead, s.Listener.Output.String)
 }
 
-// r4AwaitListenerReport is r4AwaitListenerReady over the listener log that read reads whole.
 func r4AwaitListenerReport(t *testing.T, label string, lead time.Duration, read func() string) time.Time {
 	t.Helper()
 	if lead <= 0 {
@@ -1087,13 +842,6 @@ func r4AwaitListenerReport(t *testing.T, label string, lead time.Duration, read 
 	return time.Now()
 }
 
-// identifierMeasuredReadyLead is the lead of the settle that readies a window bounded at bound,
-// outside another window (nested), on a stack whose previous window lay open to its listener's
-// reports for measured, zero for a stack with no window yet: bound plus identifierReadyLeadMargin
-// (identifierSettleReadyLead), or measured plus that margin where that is longer. An R4 window
-// counts the reports logged inside it only at its end, after its closing snapshot (endFronts),
-// which takes longer the more rows its database holds, so a report due past its bound can still
-// land inside it. A settle inside another window has no lead.
 func identifierMeasuredReadyLead(nested bool, bound, measured time.Duration) time.Duration {
 	lead := identifierSettleReadyLead(nested, bound)
 	if lead > 0 && measured+identifierReadyLeadMargin > lead {
@@ -1102,11 +850,6 @@ func identifierMeasuredReadyLead(nested bool, bound, measured time.Duration) tim
 	return lead
 }
 
-// r4ListenerReadyLead is the lead with which the settle that readies s's R4 window labelled label,
-// bounded at bound, waits out s's next listener_ready report (identifierMeasuredReadyLead over s's
-// own previous window, r4RecordReadyExposure). It logs the lead on a line prefixed
-// "listener-ready-lead:", beside bound plus the margin, the measured time and the window it was
-// measured on, empty where s has had none.
 func r4ListenerReadyLead(t testing.TB, s *identifierRoleStack, label string, nested bool, bound time.Duration) time.Duration {
 	s.listenerReadyMu.Lock()
 	measured, source := s.readyExposure, s.readyExposureWindow
@@ -1117,10 +860,6 @@ func r4ListenerReadyLead(t testing.TB, s *identifierRoleStack, label string, nes
 	return lead
 }
 
-// r4RecordReadyExposure keeps took, how long s's R4 window labelled label lay open to its
-// listener's reports, from its settle's last reading of the next one's due time to its count of
-// them, as the time s's next window's lead reads (r4ListenerReadyLead), and logs it on a line
-// prefixed "listener-ready-exposure:".
 func r4RecordReadyExposure(t testing.TB, s *identifierRoleStack, label string, took time.Duration) {
 	s.listenerReadyMu.Lock()
 	s.readyExposure, s.readyExposureWindow = took, label
@@ -1128,15 +867,6 @@ func r4RecordReadyExposure(t testing.TB, s *identifierRoleStack, label string, t
 	t.Logf("listener-ready-exposure: role=%s case=%s label=%q took=%s", s.Role, t.Name(), label, took.Round(time.Millisecond))
 }
 
-// r4OwedWakesPending is each agent wake s's listener owes for work done before now, and each
-// decision it owes that may store one: every send since the stack started that the listener itself
-// answered (r4ListenerAnsweredSends) and that owes its target's agent wake (identifierSendOwesWake)
-// with no acknowledged publish of it, counted by target as awaitOwedWakes counts them
-// (identifierWakesUnacked), and each message the listener's durable has yet to decide
-// (r4ListenerCopiesPending), which names the wakes of the copies Dispatch's outbox stored on a
-// session's agent subject under dispatch-<event id>, which no send names. A stack whose probes
-// leave the durable unset for quiesce is read for the durable its running listener command names.
-// It is empty once nothing is owed, and answers the agent copies whose wakes it names.
 func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []r4AgentCopy, error) {
 	var pending []string
 	var held []r4AgentCopy
@@ -1192,21 +922,11 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 	return strings.Join(pending, "; "), held, nil
 }
 
-// r4InPlaceSends is, by the proxy in front of a stack's listener (identifierListenerProxy), each
-// send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
-// every send whose answer comes back through it, but such a send never reaches the listener, and a
-// listener reports a session's agent wake only from its own send route, off its own answer
-// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :724 at B d00d0711, :725 at H), so
-// no build owes a wake for it.
 var (
 	r4InPlaceSendsMu sync.Mutex
 	r4InPlaceSends   = map[*identifierListenerProxy][]identifierListenerSend{}
 )
 
-// r4AnswersInPlace is intercept, an intercept of the fault proxy between s's Dispatch and its
-// listener, keeping each send it answers itself in r4InPlaceSends until t ends. A send is kept
-// before its answer leaves, so a reading of the proxy's sends that holds the answer finds it kept.
-// The answer leaves as intercept wrote it.
 func r4AnswersInPlace(t testing.TB, s *identifierRoleStack, intercept func(http.ResponseWriter, *http.Request) bool) func(http.ResponseWriter, *http.Request) bool {
 	proxy := s.Probes.ListenerProxy
 	t.Cleanup(func() {
@@ -1238,10 +958,6 @@ func r4AnswersInPlace(t testing.TB, s *identifierRoleStack, intercept func(http.
 	}
 }
 
-// r4ListenerAnsweredSends is sends, a reading of proxy's sends, without each one a case's intercept
-// answered in the listener's place (r4InPlaceSends), one kept send taking out one read send of the
-// same target, status and answer. The kept sends are read after sends, and each is kept before the
-// proxy records it, so every send of the reading that an intercept answered is taken out.
 func r4ListenerAnsweredSends(proxy *identifierListenerProxy, sends []identifierListenerSend) []identifierListenerSend {
 	r4InPlaceSendsMu.Lock()
 	inPlace := slices.Clone(r4InPlaceSends[proxy])
@@ -1358,24 +1074,12 @@ func TestR4OwedWakesLeaveOutSendsAnsweredInPlace(t *testing.T) {
 	}
 }
 
-// r4ListenerConsumerHold is the file of the listener build that holds a copy left to a session's
-// own consumer for consumerCopyHold and then reports the session's wake where the consumer did not
-// take it, which W's build has none of.
 const r4ListenerConsumerHold = "packages/envoy/cmd/listener/consumer_hold.go"
 
-// r4OwedWakeLogged is each stack and case whose listener build holds no copies that the owed-wake
-// line has said so for, so each says it once.
 var r4OwedWakeLogged sync.Map
 
-// r4ListenerNoHoldBuilds is, by source directory and tree id, whether a verified build has no
-// consumer copy hold; a tree id names immutable source.
 var r4ListenerNoHoldBuilds sync.Map
 
-// r4LogOwedWakes logs, for list v3's held-copy wake entry, each agent wake the settle before a
-// window on s saw owed (held, by stream sequence) and then waited for: its key and the seconds
-// from the copy's store to the wake's, both on the stream's clock, or that the copy was decided
-// with no wake. Where s's listener build has no consumer copy hold (r4ListenerConsumerHold, read
-// from the build's verified source), it says once per case that nothing held is owed there.
 func r4LogOwedWakes(t *testing.T, s *identifierRoleStack, label string, held map[uint64]r4AgentCopy) {
 	t.Helper()
 	if r4ListenerHoldsNoCopies(s) {
@@ -1413,8 +1117,6 @@ func r4LogOwedWakes(t *testing.T, s *identifierRoleStack, label string, held map
 	}
 }
 
-// r4ListenerHoldsNoCopies is whether s's build, read from its verified source tree, has no
-// consumer copy hold (r4ListenerConsumerHold); false where its source cannot be read.
 func r4ListenerHoldsNoCopies(s *identifierRoleStack) bool {
 	tree := s.Input.SourceTree
 	if tree.Dir == "" {
@@ -1433,23 +1135,10 @@ func r4ListenerHoldsNoCopies(s *identifierRoleStack) bool {
 	return actual.(bool)
 }
 
-// identifierDurableBusy reports whether a settle waits on the listener's durable, which holds
-// pending messages undelivered and ackPending unacknowledged, of which held are copies the listener
-// holds for their sessions' own consumers (r4ListenerCopiesPending). A settle inside a window passes
-// held as their count and waits for every other message alone: a held copy's decision, and the wake
-// it stores, comes consumerCopyHold after the copy (cmd/listener/consumer_hold.go), so a wait for it
-// could only bring that wake into the window, and the capture waits for it after its closing
-// snapshot instead (identifierWakeGap). Every other settle passes 0.
 func identifierDurableBusy(pending, ackPending uint64, held int) bool {
 	return pending+ackPending > uint64(max(held, 0))
 }
 
-// identifierWakeGap is what a stack stored between the end of a compared span and the end of its
-// wait for the wakes the span's held copies owe: a capture's gap after its closing snapshot, or the
-// slice a broadcast case leaves out of its probe span. It holds the stream messages the gap stored,
-// the keys of the wakes the wait named, the wake key of each agent copy the span sent
-// (identifierCopyWakeKeys), which a wake of the gap may name, and the probes, compared rows and
-// calls the gap moved, where it read them.
 type identifierWakeGap struct {
 	published []*natsgo.RawStreamMsg
 	named     []string
@@ -1459,11 +1148,6 @@ type identifierWakeGap struct {
 	calls     map[string][]map[string]any
 }
 
-// identifierWakeGapProblems names each thing a gap holds beyond the wakes of its span's held copies:
-// a stored message that is no wake on the shared wake subject of a copy the span sent, a second wake
-// of one copy, a wake the wait named that the gap did not store, a probe other than the stream head
-// that moved, a stream head that moved by other than the gap's messages, a compared row the gap
-// wrote, and a call of the gap that is no publish of one of its wakes.
 func identifierWakeGapProblems(g identifierWakeGap) []string {
 	var out []string
 	stored := map[string]int{}
@@ -1507,8 +1191,6 @@ func identifierWakeGapProblems(g identifierWakeGap) []string {
 	return out
 }
 
-// identifierStreamMessages is each message the notification stream holds after sequence from, up
-// to sequence to.
 func identifierStreamMessages(ctx context.Context, js natsgo.JetStreamContext, from, to uint64) ([]*natsgo.RawStreamMsg, error) {
 	var out []*natsgo.RawStreamMsg
 	for seq := from + 1; seq <= to; seq++ {
@@ -1524,9 +1206,6 @@ func identifierStreamMessages(ctx context.Context, js natsgo.JetStreamContext, f
 	return out, nil
 }
 
-// identifierCopyWakeKeys is the wake key of each agent copy among msgs: the key under which a
-// listener that held the copy for its session's own consumer stores the session's wake,
-// legion.wake.agent.<session>.<the copy's dedupe key> (agentWakeID, cmd/listener/wake.go).
 func identifierCopyWakeKeys(msgs []*natsgo.RawStreamMsg) map[string]bool {
 	out := map[string]bool{}
 	for _, msg := range msgs {
@@ -1539,9 +1218,6 @@ func identifierCopyWakeKeys(msgs []*natsgo.RawStreamMsg) map[string]bool {
 	return out
 }
 
-// identifierHeldWakeCalls is msgs as a delta's call log holds them: each message's subject, headers
-// and data, in the order the stream stored them. A gap's position on the stream is no value of the
-// request, so no sequence is kept.
 func identifierHeldWakeCalls(msgs []*natsgo.RawStreamMsg) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
 	for _, msg := range msgs {
@@ -1550,8 +1226,6 @@ func identifierHeldWakeCalls(msgs []*natsgo.RawStreamMsg) []map[string]any {
 	return out
 }
 
-// awaitHeldWakes waits, for at most bound, until s's listener owes no wake (r4OwedWakesPending),
-// and answers, by stream sequence, the held copies whose wakes its first reading named.
 func (s *identifierRoleStack) awaitHeldWakes(ctx context.Context, bound time.Duration) (map[uint64]r4AgentCopy, error) {
 	held := map[uint64]r4AgentCopy{}
 	first := true
@@ -1576,7 +1250,6 @@ func (s *identifierRoleStack) awaitHeldWakes(ctx context.Context, bound time.Dur
 	return held, nil
 }
 
-// identifierHeldWakeKeys is the wake key of each held copy, those that carry one.
 func identifierHeldWakeKeys(held map[uint64]r4AgentCopy) []string {
 	var out []string
 	for _, seq := range slices.Sorted(maps.Keys(held)) {
@@ -1587,13 +1260,6 @@ func identifierHeldWakeKeys(held map[uint64]r4AgentCopy) []string {
 	return out
 }
 
-// r4AwaitHeldWakeSlice waits, between two spans of a case on s whose probes are compared, for the
-// wakes s's listener owes for copies it holds (awaitHeldWakes), under the suggestion outcome sweep's
-// hold, so no such wake lands in either span, and holds the slice to them
-// (identifierWakeGapProblems), the stack's own renewals to their own rule (r4SliceRows), failing t
-// naming whatever else it holds. spanHead is the stream head at the span's start, after which the
-// copies a wake may name were sent. It answers the probes the slice moved, which the span's counts
-// leave out.
 func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, spanHead int64) map[string]int64 {
 	t.Helper()
 	if s.Probes == nil || s.Probes.NATSJetStream == nil {
@@ -1644,15 +1310,6 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 	return gap.probes
 }
 
-// r4SliceRows is the rows a slice between the snapshots before and after wrote that its gap is held
-// to, and each write to the tables of the stack's own renewals (identifierOwnRowTables) that is no
-// renewal of its own. Its processes renew their duty holds, record their leased passes and stamp
-// their registry rows on schedules of their own, in a slice as in any span, so those tables leave
-// the rows and are judged as a window judges them (identifierOwnRowChanges, under the processes
-// the stack launched): only a renewal of the stack's own holds, passes and registry rows passes,
-// and any other insert, delete, column change or holder is named. The slice ends at closed, once
-// the after snapshot is read, as an R4 window ends: a renewal that snapshot shows may have stamped
-// its now() after the snapshot began (after.At).
 func r4SliceRows(before, after identifierEffectSnapshot, closed time.Time, tables map[string][]r4TableRow, processes []identifierStackProcess) (map[string][]r4TableRow, []string) {
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
@@ -1673,7 +1330,6 @@ func r4SliceRows(before, after identifierEffectSnapshot, closed time.Time, table
 	return out, violations
 }
 
-// r4SpanProbes is the probes a span moved from before to after, less each slice left out of it.
 func r4SpanProbes(before, after map[string]int64, left ...map[string]int64) map[string]int64 {
 	out := r4ProbeDelta(before, after)
 	for _, slice := range left {
@@ -1684,23 +1340,16 @@ func r4SpanProbes(before, after map[string]int64, left ...map[string]int64) map[
 	return out
 }
 
-// r4OpeningFact is background work a case waited for before the windows on one database
-// (r4RequireAtWindows).
 type r4OpeningFact struct {
 	what    string
 	pending func(ctx context.Context) (string, error)
 }
 
-// r4OpeningFacts is, by the pool a window opens on, each fact a case waited for before its windows
-// there (r4RequireAtWindows).
 var (
 	r4OpeningFactsMu sync.Mutex
 	r4OpeningFacts   = map[*pgxpool.Pool][]*r4OpeningFact{}
 )
 
-// r4RequireAtWindows holds every window opened on pool, from now until release or t's end, to
-// pending, read right before its opening snapshot: a window that opens while what names stays
-// owed fails, named, rather than catching that work inside it.
 func r4RequireAtWindows(t testing.TB, pool *pgxpool.Pool, what string, pending func(ctx context.Context) (string, error)) (release func()) {
 	fact := &r4OpeningFact{what: what, pending: pending}
 	r4OpeningFactsMu.Lock()
@@ -1721,11 +1370,6 @@ func r4RequireAtWindows(t testing.TB, pool *pgxpool.Pool, what string, pending f
 	return release
 }
 
-// r4RequireOpeningFacts reads once more, right before a window's opening snapshot, what the window
-// waited for: the agent wakes owed on owes, the stack its settle readied outside another window
-// (r4OwedWakesPending), whether the sign-in confirmation of the person owes signed in as lapses
-// within the window's bound (identifierSignInLapseInWindow), and each fact a case waited for before
-// its windows on pool (r4RequireAtWindows). Work still owed fails t, named.
 func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes *identifierRoleStack, bound time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -1762,17 +1406,11 @@ func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes 
 	}
 }
 
-// r4WindowKeys are, by rig, the keys that verify what a stack of the rig signs, as the core's
-// comparisons take them (identifierRefusalsHarness.signingKeys): the GitHub App's key, which signs
-// each App JWT under the App's client ID, and the sign-in issuer's key set, which signs the listener
-// account token.
 var (
 	r4WindowKeysMu sync.Mutex
 	r4WindowKeys   = map[*identifierSharedRig]map[string]*rsa.PublicKey{}
 )
 
-// r4WindowTokenKeys is rig's keys (r4WindowKeys). Where the issuer's key set cannot be read, the
-// tokens it signs stay unverified, so a comparison records each that differs.
 func r4WindowTokenKeys(t *testing.T, rig *identifierSharedRig) map[string]*rsa.PublicKey {
 	t.Helper()
 	r4WindowKeysMu.Lock()
@@ -1792,15 +1430,10 @@ func r4WindowTokenKeys(t *testing.T, rig *identifierSharedRig) map[string]*rsa.P
 	return keys
 }
 
-// r4Held names the asynchronous request effects a case holds on purpose on a stack, which a
-// window's end then does not wait for.
 type r4Held uint8
 
 const (
-	// r4HeldPublication: the outbox does not publish (no NATS for the process).
 	r4HeldPublication r4Held = 1 << iota
-	// r4HeldDeliveries: the listener's answers are shaped, cut or absent, so attempts stay as the
-	// case left them.
 	r4HeldDeliveries
 )
 
@@ -1809,8 +1442,6 @@ var (
 	r4Holds   = map[*pgxpool.Pool]map[r4Held]int{}
 )
 
-// r4HoldEffects records that the case holds held on the stack whose database is at pool, until
-// release.
 func r4HoldEffects(pool *pgxpool.Pool, held r4Held) (release func()) {
 	r4HoldsMu.Lock()
 	defer r4HoldsMu.Unlock()
@@ -1840,12 +1471,6 @@ func r4HeldOf(pool *pgxpool.Pool) r4Held {
 	return held
 }
 
-// r4SettleRule is how a row a worker carries on settles: unsettled reads the row as the window
-// left it, beside the rest of the window's last snapshot (after), and settled is the SQL condition,
-// on that row as it stands, of its settled state; a row the worker deletes as it settles it (gone)
-// settles once it is gone. A rule of the keyword spec vector pass (specLeft) takes both from the
-// left predicate of the build serving the window's database (r4SpecVectorOwes,
-// r4SpecVectorSettledSQL). worker names the worker in a wait's name.
 type r4SettleRule struct {
 	worker    string
 	held      r4Held
@@ -1855,19 +1480,6 @@ type r4SettleRule struct {
 	specLeft  bool
 }
 
-// r4SettleRules are the request effects a worker carries on after the request answers, by the
-// table of the row that starts it: the outbox's publication of an event, each cursor worker
-// passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
-// coverage counts' fold, a document's settlement while its timer may be armed
-// (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue), the
-// keyword spec vector pass's mark of each issue version a keyword row replaced
-// (r4SpecVectorOwes), and the kept backlink counts' worker deleting each mark and pending row as it
-// counts, and counting each ask a window added (r4AskUncounted). The window's end reads the
-// term-statistics refresh a related check started by the shared rule (identifierTermStatsOwed).
-// A pending event is not in flight, but one backing off to a later attempt is: it retries and can
-// land in a later window, and the poll of a window's end is that window's only exit. The core's
-// settle leaves a backed-off event out, so that a case that makes one does not hang the settle
-// (quiesceResult).
 var r4SettleRules = map[string][]r4SettleRule{
 	"events": {
 		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') is not distinct from 'true'",
@@ -1893,9 +1505,6 @@ var r4SettleRules = map[string][]r4SettleRule{
 		settled: "exists (select from public.backlink_counts c where c.target_kind = 'ask' and c.target_id = asks.id::text)"}},
 }
 
-// r4AskUncounted is whether an ask's row, on a database whose window read backlink_counts (B's and
-// H's; W has none), has no count there yet: the kept backlink counts' worker counts each ask after
-// the commit that marked it (refs/kept_counts_worker.go at B).
 func r4AskUncounted(row map[string]any, after identifierEffectSnapshot) bool {
 	counts, kept := after.Rows["backlink_counts"]
 	id, ok := identifierLeafText(row["id"])
@@ -1915,32 +1524,9 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 	return row["state"] == "pending"
 }
 
-// identifierDeliveryOwedSQL holds for a pending delivery attempt, a comment_deliveries or
-// message_deliveries row, that something running ends. On W that is one a sender holds, its claim
-// written within the claim lease (comment_create.go:1164 and message_delivery.go:774 at W 6cece6d2
-// open their attempts claimed, and a mention sender writes its claim again while the send waits on
-// its lane), or one a write opened with no claim within the lease, which its worker has yet to claim
-// (messages.go:681 and broadcasts.go:564 at W); any other pending attempt, free of a claim past the
-// lease, is W's delivery sweep's alone (owedMessageAttempt, delivery_sweep.go:118 at W). B d00d0711
-// and H open every attempt claimed (messages.go:477-479, broadcasts.go:361-362,
-// message_delivery.go:526-528 and delivery_intents.go:65-66 at B; :478-480, :365-366, :527-529 and
-// :65-66 at H), and their relay writes the attempt's claim again each time it takes the attempt's
-// intent (intentClaimMirrorSQL, relay_intent.go:447-463); their delivery sweep settles only the
-// owed attempts nothing can send any more (settleOwedDeliveries, delivery_sweep.go:46-60). The
-// maintenance sweep runs the delivery sweep once a day on a comparing stack
-// (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
-// fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
-// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3532): the
-// setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
-// harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
-// :3520 at B and H).
 var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
-// identifierOwedDeliveriesQuery counts the attempts of table, comment_deliveries or
-// message_deliveries, that something running ends (identifierDeliveryOwedSQL), less, on a database
-// with delivery_intents (intents), each whose intent waits for a later try
-// (identifierIntentWaitsSQL).
 func identifierOwedDeliveriesQuery(table string, intents bool) string {
 	query := `select count(*) from ` + pgx.Identifier{"public", table}.Sanitize() + ` d where ` + identifierDeliveryOwedSQL
 	if intents {
@@ -1949,12 +1535,6 @@ func identifierOwedDeliveriesQuery(table string, intents bool) string {
 	return query
 }
 
-// identifierIntentWaitsSQL holds for the attempt of table, comment_deliveries or
-// message_deliveries, that ref names whose delivery intent is pending with its next try after now.
-// B's relay dates that try when a try fails (recordIntentRetry, api/relay_intent.go:420-434 at B
-// d00d0711) and renews the attempt's claim while the intent waits (intentClaimMirrorSQL, :447-463),
-// so nothing ends the attempt before that time and no settle may wait for it; the renewals a later
-// window catches are judged there (identifierRelayRenewals).
 func identifierIntentWaitsSQL(table, ref string) string {
 	match := map[string]string{
 		"comment_deliveries": `i.post_kind = 'comment' and i.post_id = %[1]s.comment_id and i.target = %[1]s.target and i.attempt = %[1]s.attempt`,
@@ -1963,10 +1543,6 @@ func identifierIntentWaitsSQL(table, ref string) string {
 	return `exists (select from public.delivery_intents i where ` + fmt.Sprintf(match, ref) + ` and i.state = 'pending' and i.next_attempt_at > now())`
 }
 
-// r4NativeAttemptIdleSQL is the expression, over a message attempt named d, that holds where no
-// send of it is under way: the attempt unclaimed, as a build that waits for a role holder leaves
-// it, or, where pool's database has delivery_intents, claimed by B's relay while its intent waits
-// for a later try (identifierIntentWaitsSQL).
 func r4NativeAttemptIdleSQL(t *testing.T, pool r4FactReader) string {
 	t.Helper()
 	var intents bool
@@ -2017,11 +1593,6 @@ func TestIdentifierWaitingIntentStatementsReadTheHeadsSchema(t *testing.T) {
 	}
 }
 
-// identifierPendingDeliveriesBusy is the busy reason of a database that holds delivery attempts
-// something running ends (identifierOwedDeliveriesQuery), where the case does not hold them on
-// purpose (r4HeldDeliveries): an earlier write's attempt whose end, and the comment watermark it
-// moves (comment_side_table_watermark, 20261213074229_comment_list_marks.up.sql:106-125 at B
-// ccd91893), would land in the next window.
 func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	if held&r4HeldDeliveries != 0 || pending == 0 {
 		return "", false
@@ -2029,8 +1600,6 @@ func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	return fmt.Sprintf("delivery attempts something running still ends: %d", pending), true
 }
 
-// r4RelatedChecksOf is each related_checks row of delta as the window left it: its project, its
-// reason, "" for none, and whether it recorded the terms a pick answered.
 func r4RelatedChecksOf(delta *identifierRequestEffectDelta) []identifierRelatedCheck {
 	var checks []identifierRelatedCheck
 	for _, row := range delta.Tables["related_checks"] {
@@ -2046,8 +1615,6 @@ func r4RelatedChecksOf(delta *identifierRequestEffectDelta) []identifierRelatedC
 	return checks
 }
 
-// termStatsWait is the wait of w's end for the term-statistics refreshes of owed, each from w's
-// opening (identifierTermStatsWaiting), read against the log of the stack serving w's database.
 func (w *identifierR4Window) termStatsWait(owed []string) r4SettleWait {
 	checks := identifierChecksSince(owed, w.before.At)
 	return r4SettleWait{name: "term-statistics refreshes of projects " + strings.Join(owed, ", ") + " (related checks)", read: func(ctx context.Context) (bool, error) {
@@ -2060,9 +1627,6 @@ func (w *identifierR4Window) termStatsWait(owed []string) r4SettleWait {
 	}}
 }
 
-// openBefore reads w's before snapshot and then, as openCapture does for a request's window, the
-// projects holding term statistics (openTermStats), from which its end reads the refreshes its
-// related checks owe.
 func (w *identifierR4Window) openBefore(t *testing.T) {
 	t.Helper()
 	w.before = w.snapshot(t)
@@ -2071,26 +1635,12 @@ func (w *identifierR4Window) openBefore(t *testing.T) {
 	}
 }
 
-// openTermStats reads the projects holding term statistics (identifierReadTermTotals) into w.
 func (w *identifierR4Window) openTermStats(ctx context.Context) error {
 	totals, err := identifierReadTermTotals(ctx, w.pool)
 	w.termTotals = totals
 	return err
 }
 
-// settleWaits answers what w's end, which began at began, waits for on a poll that read delta from
-// after: each row a worker has yet to carry on (r4UnsettledRows), and, while one is still owed, the
-// wait for the term-statistics refreshes the window's related checks started (identifierTermStatsOwed
-// over termTotals, none where the database keeps no term statistics; termStatsWait). A refresh is
-// owed while after, which the window closes on once nothing is owed, holds no totals row of its
-// project and the serving process has logged no failure of it since the window opened
-// (identifierChecksWaiting), so the window never closes before the rows the refresh commits. It
-// answers too the projects those checks started a refresh of and whether one is still owed, and
-// moves deadline to began plus identifierTermStatsBound on a poll that finds one owed where that is
-// later, as quiesceResult moves a closing settle's. The poll that reads none still owed settles
-// those projects' deferred checks on the window's database (identifierDeferredSet.settle); a poll
-// that finds one owed settles none. A check whose reason does not show whether it started a
-// refresh is an error naming it.
 func (w *identifierR4Window) settleWaits(t *testing.T, delta *identifierRequestEffectDelta, after identifierEffectSnapshot, began time.Time, deadline *time.Time) ([]r4SettleWait, []string, bool, error) {
 	t.Helper()
 	var specLeft func() (identifierSpecVectorLeft, error)
@@ -2132,53 +1682,25 @@ func (w *identifierR4Window) settleWaits(t *testing.T, delta *identifierRequestE
 	return append(waits, w.termStatsWait(refreshes)), refreshes, true, nil
 }
 
-// r4SettlementArmedFor is how young a document's pending-settlement row is while a settle timer may
-// still be armed for it, the bound the core's settle gives that row (quiesceResult): the timer
-// fires after the settle delay (docs.DefaultSettle, 2 s) and its settlement deletes the row
-// (docs' clearSettlementPending). A row no timer is armed for, the one a rebuild names its actor
-// on (docs.recordLatestEditSource), stays past it, and the settlement-resumption lease the harness
-// holds keeps any timer from waking for it inside the window.
 const r4SettlementArmedFor = 5 * time.Second
 
-// r4SettlementArmed is whether a pending-settlement row as the window left it is younger than
-// r4SettlementArmedFor at after's time; a marked_at that is no time is waited for.
 func r4SettlementArmed(row map[string]any, after identifierEffectSnapshot) bool {
 	text, _ := identifierLeafText(row["marked_at"])
 	marked, err := time.Parse(time.RFC3339Nano, text)
 	return err != nil || after.At.Sub(marked) < r4SettlementArmedFor
 }
 
-// r4CheckStateMarkDue is whether a check state mark as the window left it was due at after's time:
-// the check states settler deletes a mark due in the transaction that publishes its issue's states
-// (identifierCheckStatesOwedBusy), so the window waits until it is gone. A mark due later, which a
-// settle leaves to read a CI record again, is no worker's yet; a due_at that is no time is waited
-// for.
 func r4CheckStateMarkDue(row map[string]any, after identifierEffectSnapshot) bool {
 	text, _ := identifierLeafText(row["due_at"])
 	due, err := time.Parse(time.RFC3339Nano, text)
 	return err != nil || !due.After(after.At)
 }
 
-// r4SpecVectorSettledSQL is the settled condition of a keyword row (r4SpecVectorOwes): no version
-// of the row's issue is one the keyword spec vector pass of left's build owes a mark
-// (identifierSpecVectorOwedSQL), and a row of another kind is settled. The wait reads it from the
-// table unaliased (r4UnsettledRows), so search_text_versions inside the subquery, whose own read of
-// the table is aliased k, names the waited row. It is never null, so the wait's coalesce reads no
-// row settled that the pass still owes.
 func r4SpecVectorSettledSQL(left identifierSpecVectorLeft) string {
 	return `search_text_versions.kind <> 'issue' or not exists (select from search_text_versions k
 	where k.id = search_text_versions.id and ` + identifierSpecVectorOwedSQL(left) + `)`
 }
 
-// r4SpecVectorOwes is whether, as after holds the keyword table, its marks and the spec versions,
-// the keyword spec vector pass of left's build owes a mark to a version of the issue whose keyword
-// row this is (identifierSpecVectorOwedSQL), as r4SpecVectorSettledSQL reads the tables as they
-// stand. The row a window's write adds is its issue's newest version, and the version the pass owes
-// is the one that row replaced, which the window's delta holds only where the pass narrows it, in
-// the statement that writes its mark (textversions' sweepNarrowQuery); so the rule reads the issue's
-// versions, not the row alone. A mark that lands after a window's closing snapshot falls outside
-// every window. A spec version the build's pass leaves for a later sweep is owed nothing
-// (identifierSpecVectorLeft.holds).
 func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot, left identifierSpecVectorLeft) bool {
 	if kind, _ := identifierLeafText(row["kind"]); kind != "issue" {
 		return false
@@ -2241,10 +1763,6 @@ func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot, left i
 	return false
 }
 
-// holds is whether spec, a snapshot's artifact_versions row, is a version l's build leaves for a
-// later sweep: one with no vector that holds markdown or, where the build counts a form row's text
-// form (Forms), whose artifact_version_forms row in after records one. It reads the same columns
-// l.SQL reads.
 func (l identifierSpecVectorLeft) holds(spec map[string]json.RawMessage, after identifierEffectSnapshot) bool {
 	if !r4SnapshotNull(spec, "search") {
 		return false
@@ -2264,8 +1782,6 @@ func (l identifierSpecVectorLeft) holds(spec map[string]json.RawMessage, after i
 	return false
 }
 
-// r4SnapshotLeaf is the text of a scalar column of a snapshot row as identifierLeafText writes it,
-// and false for a null, an absent column or a value that is no scalar.
 func r4SnapshotLeaf(row map[string]json.RawMessage, column string) (string, bool) {
 	raw, ok := row[column]
 	if !ok {
@@ -2280,40 +1796,21 @@ func r4SnapshotLeaf(row map[string]json.RawMessage, column string) (string, bool
 	return identifierLeafText(value)
 }
 
-// r4SnapshotNull is whether a snapshot row holds null, or nothing, in column, read without decoding
-// the value.
 func r4SnapshotNull(row map[string]json.RawMessage, column string) bool {
 	raw := bytes.TrimSpace(row[column])
 	return len(raw) == 0 || string(raw) == "null"
 }
 
-// r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
-// keyColumn is key, passes every event up to the log's safe horizon in turn, its position column
-// naming the last event it passed.
 type r4CursorWorker struct {
 	worker, table, keyColumn, key, position string
 }
 
-// The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, :216
-// at B d00d0711 and H) is woken by each event's commit (its Config.Events) and moves the one row of
-// search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
-// advanceCursorQuery, written at :556; the row is made at :658 and :700; at W, and :375, :560, :711
-// and :753 at B and H). The Legion facts loop (legionfacts.Run, started at
-// cmd/dispatch/startup_late_background.go:32 at W, :46 at B and H) is woken by the same commits
-// (legionfacts/consumer.go:291 at W, :335 at B and H) and moves issue_facts_cursor's events row over
-// every event up to the safe horizon (legionfacts/feeds.go readEventPage :271 at W, :280 at B and H;
-// advanceCursors :948 at W, :982 at B and H).
 var (
 	r4KeywordFillCursor = r4CursorWorker{worker: "keyword fill", table: "search_text_versions_fill", keyColumn: "id", key: "1", position: "event_id"}
 	r4LegionFactsCursor = r4CursorWorker{worker: "Legion facts", table: "issue_facts_cursor", keyColumn: "name", key: "events", position: "position"}
 	r4CursorWorkers     = []r4CursorWorker{r4KeywordFillCursor, r4LegionFactsCursor}
 )
 
-// at is where the cursor stands in snap, and whether snap holds the cursor at all: a stack whose
-// snapshot holds none runs no such worker. A snapshot that does not compare the cursor's table, as
-// a request capture's, holds its row in the table guard's image (identifierSnapshotImage), keyed
-// as the worker keys it. A position that is no number stands at -1, before every event, for the
-// settled condition to read.
 func (c r4CursorWorker) at(snap identifierEffectSnapshot) (int64, bool) {
 	rows := identifierSnapshotRowsOf(snap, c.table)
 	if _, compared := snap.Rows[c.table]; !compared {
@@ -2335,8 +1832,6 @@ func (c r4CursorWorker) at(snap identifierEffectSnapshot) (int64, bool) {
 	return 0, false
 }
 
-// owes is whether an event row stands past the cursor as after holds it: the worker has yet to
-// pass it.
 func (c r4CursorWorker) owes(row map[string]any, after identifierEffectSnapshot) bool {
 	text, ok := identifierLeafText(row["id"])
 	event, err := strconv.ParseInt(text, 10, 64)
@@ -2347,16 +1842,11 @@ func (c r4CursorWorker) owes(row map[string]any, after identifierEffectSnapshot)
 	return runs && position < event
 }
 
-// passed is the SQL condition that the cursor stands at or past the event id the expression event
-// names.
 func (c r4CursorWorker) passed(event string) string {
 	return fmt.Sprintf("exists (select from %s c where c.%s::text = '%s' and c.%s >= %s)",
 		pgx.Identifier{"public", c.table}.Sanitize(), pgx.Identifier{c.keyColumn}.Sanitize(), c.key, pgx.Identifier{c.position}.Sanitize(), event)
 }
 
-// r4SettleWait is one thing a window's end waits for: a row, named by its table, a digest of its key
-// and the worker that settles it, whose state query reads, or work read reads where read is not
-// nil, such as a term-statistics refresh, which also ends on a log line (termStatsWait).
 type r4SettleWait struct {
 	name   string
 	query  string
@@ -2381,10 +1871,6 @@ func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
 	return settled
 }
 
-// r4UnsettledRows is each row of delta, as after holds it, that a worker has yet to carry on, of
-// an effect the stack does not hold. specLeft answers the keyword spec vector pass's left predicate
-// of the build serving the window's database, which a spec vector rule reads (r4SettleRule.specLeft);
-// a row such a rule must read where specLeft is nil, or answers an error, fails naming it.
 func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held, specLeft func() (identifierSpecVectorLeft, error)) ([]r4SettleWait, error) {
 	var waits []r4SettleWait
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
@@ -2440,7 +1926,6 @@ func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffect
 	return waits, nil
 }
 
-// r4UnsettledRowsOf is r4UnsettledRows of a delta no spec vector rule reads, failing t on its error.
 func r4UnsettledRowsOf(t testing.TB, delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
 	t.Helper()
 	waits, err := r4UnsettledRows(delta, after, held, nil)
@@ -2450,10 +1935,6 @@ func r4UnsettledRowsOf(t testing.TB, delta *identifierRequestEffectDelta, after 
 	return waits
 }
 
-// r4ObserveWindow puts a window's delta on the observed answer name of obs, which the case's
-// comparison then compares with the other side's, with the build of the stack the window read it
-// on. A request whose case keeps no answer of its own gets an answer named window:<name> that
-// holds the delta alone.
 func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEffectDelta) {
 	if obs.Answers == nil {
 		obs.Answers = map[string]identifierObservedAnswer{}
@@ -2470,19 +1951,6 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 	obs.Answers[name] = answer
 }
 
-// captureSchemaRows is a row snapshot of every table of pool's schema public in two statements: the
-// catalog's list of the tables with their primary keys (identifierGuardedTable), and one statement
-// that reads every row of them with its xmin beside it (identifierSnapshotTable.XMin), each
-// artifact_versions row also with its render stamp witness, as captureEffectTables reads it
-// (identifierEffectSnapshot.RenderStamps), and each token row with the expiry its mint's default
-// gives it (identifierEffectSnapshot.TokenLifetimeEnds). A partitioned table's rows are read through it, every
-// partition's under the root's name and key. A third statement then reads the rows a document
-// compaction writes with their xmin (readIdentifierDocRows), by which a window names one
-// (identifierCompactionLandings), a fourth each decision keep's document and block
-// (identifierReadDecisionBlocks), and then the partitions with their roots and bounds
-// (readIdentifierPartitionBounds) and each project's meaning vector partition
-// (readProjectPartitions), by which a window names each partition it created, dropped or moved
-// (identifierPartitionChanges).
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -2584,8 +2052,6 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			}
 		}
 	}
-	// The keyword fill's one cursor row (id 1) is among the rows read: its token is the one each
-	// search_text_versions_spec row of its passes carries (identifierEffectSnapshot.FillToken).
 	for _, row := range snap.Rows["search_text_versions_fill"].Rows {
 		if string(row["id"]) != "1" {
 			continue
@@ -2612,8 +2078,6 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	return snap, nil
 }
 
-// identifierSchemaRow is one row of a whole-schema snapshot's statement (captureSchemaRows): the
-// index of its table there, its xmin and render stamp witness, and its columns under its key.
 type identifierSchemaRow struct {
 	at    int
 	line  string
@@ -2623,14 +2087,8 @@ type identifierSchemaRow struct {
 	cols  map[string]json.RawMessage
 }
 
-// identifierSchemaDecodeBatch is how many rows a decoder of identifierDecodeSchemaRows takes at once.
 const identifierSchemaDecodeBatch = 1024
 
-// identifierDecodeSchemaRows reads every row of rows, a whole-schema snapshot's statement, and keys
-// each with decode, which answers the row's key and columns from its table's index and its JSON.
-// Decoding a row costs several times reading it, so one decoder per CPU keys the rows, a batch at
-// a time, while the statement still sends them. It answers the batches in the order the statement
-// sent them, or else the error that order meets first.
 func identifierDecodeSchemaRows(rows pgx.Rows, decode func(at int, line string) (string, map[string]json.RawMessage, error)) ([][]identifierSchemaRow, error) {
 	type batch struct {
 		rows []identifierSchemaRow
@@ -2694,17 +2152,10 @@ func identifierDecodeSchemaRows(rows pgx.Rows, decode func(at int, line string) 
 	return out, nil
 }
 
-// identifierRouteWordRe is a path segment that names a route, not a resource: `v1`, `issues`,
-// `status-change`.
 var identifierRouteWordRe = regexp.MustCompile(`^(v[0-9]+|[a-z]+(-[a-z]+)*)$`)
 
-// identifierColumnDefaultRe is a column default that is a constant: a quoted literal with its cast,
-// a number or a boolean. A default that calls a function (now(), nextval, gen_random_uuid) is no
-// constant: its value is a time the clock rule judges or an id the answer must name.
 var identifierColumnDefaultRe = regexp.MustCompile(`^(?:'((?:[^']|'')*)'::[a-z][a-z0-9 _"]*(?:\[\])?|(-?[0-9]+(?:\.[0-9]+)?)|(true|false))$`)
 
-// readColumnDefaults answers, by table and column of schema public, the text of each constant
-// column default, as identifierLeafText writes the value it gives.
 func readColumnDefaults(ctx context.Context, pool *pgxpool.Pool) (map[string]map[string]string, error) {
 	rows, err := pool.Query(ctx, `SELECT table_name::text, column_name::text, column_default FROM information_schema.columns
 		WHERE table_schema = 'public' AND column_default IS NOT NULL`)
@@ -2734,10 +2185,6 @@ func readColumnDefaults(ctx context.Context, pool *pgxpool.Pool) (map[string]map
 	return defaults, nil
 }
 
-// identifierDefaulted answers a column's constant default where a row's stored value of it can be
-// the schema's and not the handler's: the default as the stack's own schema holds it
-// (readColumnDefaults), of a column the stack's build never writes in its own source, src
-// (identifierBuildWrites).
 func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, src identifierSourceTree) func(table, column string) (string, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -2755,18 +2202,11 @@ func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, src identifierSourceT
 	}
 }
 
-// identifierSourceTree is the source one role's build was built from, as the wrapper resolved it
-// (scripts/e2e/dispatch-identifier-refusals.sh, resolve_tree): Dir holds the files of the role's
-// commit and nothing else, and TreeID is the git tree id of that commit. Every read of it first
-// computes Dir's own git tree id from its files (identifierGitTreeID) and refuses a directory whose
-// id differs, so no reader of one build reads another build's source.
 type identifierSourceTree struct {
 	Dir    string
 	TreeID string
 }
 
-// requireSourceTree is the source tree the wrapper names under env (the directory) and env_ID (the
-// git tree id of owner's commit); a missing or malformed one fails before any case runs.
 func requireSourceTree(t *testing.T, env, owner string) identifierSourceTree {
 	t.Helper()
 	id := strings.TrimSpace(os.Getenv(env + "_ID"))
@@ -2794,7 +2234,6 @@ type identifierSourceTreeCheck struct {
 
 var identifierSourceTreeChecks sync.Map
 
-// verify answers nil once Dir's git tree id is TreeID, computed once for each directory and id.
 func (s identifierSourceTree) verify() error {
 	v, _ := identifierSourceTreeChecks.LoadOrStore(s.Dir+"\x00"+s.TreeID, &identifierSourceTreeCheck{})
 	check := v.(*identifierSourceTreeCheck)
@@ -2810,7 +2249,6 @@ func (s identifierSourceTree) verify() error {
 	return check.err
 }
 
-// readFile is the file at path, slash-separated from the repository's root, of the verified tree.
 func (s identifierSourceTree) readFile(path string) ([]byte, error) {
 	if err := s.verify(); err != nil {
 		return nil, err
@@ -2818,11 +2256,6 @@ func (s identifierSourceTree) readFile(path string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(path)))
 }
 
-// identifierGitTreeID is the git tree id of dir as git writes it for a commit of every file there
-// (git add -A -f, then git write-tree), with no git repository of its own: each regular file a blob
-// of mode 100644, or 100755 where its owner may execute it, each symbolic link a blob of its
-// target (120000), each directory that holds any of them a tree (40000), entries in git's order
-// (a directory's name sorts as though it ended in a slash), and no entry named .git.
 func identifierGitTreeID(dir string) (string, error) {
 	id, _, err := identifierGitTree(dir)
 	return hex.EncodeToString(id), err
@@ -2910,11 +2343,8 @@ func identifierGitBlobID(path string, size int64) ([]byte, error) {
 
 var identifierBuildWritesSeen sync.Map
 
-// identifierBuildWriteDirs are the directories whose Go and SQL files the write scan reads.
 var identifierBuildWriteDirs = []string{"packages/envoy/internal/dispatch", "packages/envoy/cmd/dispatch"}
 
-// identifierBuildWrites is each column of table that the build's own source, src, writes
-// (identifierBuildWritesIn); a tree it cannot read, or one that is not its build's, fails t.
 func identifierBuildWrites(t *testing.T, src identifierSourceTree, table string) map[string]bool {
 	t.Helper()
 	key := src.Dir + "\x00" + src.TreeID + "\x00" + table
@@ -2929,13 +2359,6 @@ func identifierBuildWrites(t *testing.T, src identifierSourceTree, table string)
 	return written
 }
 
-// identifierBuildWritesIn is each column of table that the source tree src writes: one an INSERT
-// into table names in its column list, or an UPDATE of table, or an INSERT's ON CONFLICT DO UPDATE,
-// sets, in any Go or SQL file of identifierBuildWriteDirs but tests (a _test.go file, or a file
-// under a testdata directory, which the go tool builds into nothing), migrations' trigger functions
-// among them. Each statement is read from the line that names its keyword and table to 40 lines
-// past the last such line within reach (identifierMatchContexts); one whose table name and keyword
-// stand on different lines, or a column list built at run time, is not read.
 func identifierBuildWritesIn(src identifierSourceTree, table string) (map[string]bool, error) {
 	if err := src.verify(); err != nil {
 		return nil, err
@@ -2989,8 +2412,6 @@ func identifierBuildWritesIn(src identifierSourceTree, table string) (map[string
 	return written, nil
 }
 
-// identifierMatchContexts is each run of lines from a line re matches to after lines past it, as
-// grep -A prints them: a match within or just past a run's lines extends that run.
 func identifierMatchContexts(lines []string, re *regexp.Regexp, after int) []string {
 	var chunks []string
 	start, end := -1, -1
@@ -3012,16 +2433,8 @@ func identifierMatchContexts(lines []string, re *regexp.Regexp, after int) []str
 	return chunks
 }
 
-// identifierKeyedLayerTables are the tables the keyed layer writes as it stores an answer under a
-// request's Idempotency-Key.
 var identifierKeyedLayerTables = []string{"request_keys", "request_key_steps", "message_send_request_keys"}
 
-// identifierMayChange is the one decision of which tables one request's window may change, for a
-// window judged on its own (identifierOwnRowProblems, identifierOwnWriteProblems): an accepted
-// request the tables the core declares for it (identifierDeclaredTables); a refused one nothing,
-// save the keyed layer's record of its own Idempotency-Key where storesRefusal, the existing rule
-// that a form refused before this release has its 4xx stored. A newly refused lone-CR form stores
-// nothing: its no-row requirement takes in request_keys and its recovery rows.
 func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefusal bool) []string {
 	switch {
 	case ans.status >= 200 && ans.status <= 299:
@@ -3032,20 +2445,6 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 	return nil
 }
 
-// identifierRequestFacts is what one request and its answer name, which a window judged on its own
-// reads its rows against: identifiers, each resource segment of the request's path, each value of
-// one of its route's parameters and what B derives from them (identifierRouteIdentifiers), each
-// value it sent in one of its route's identifier slots (slots), each session B's act records for
-// it (sessions), its Idempotency-Key and each answer value that names a resource
-// (identifierNamesResource); input, each value of the request's body, query, path and headers and
-// each identity its credential carries; sent, each value of its own path, query and body alone;
-// logins, each identity its credential carries; answered, each value of the answer's status, body
-// and headers; and slots, each value the request sent in one of its route's identifier slots
-// (identifierSlotValues). pathID is what the request sent in its route's {id} parameter, which a
-// node route reads as the node's `dispatch://` address (identifierNodeOfPath). credential and
-// bearer are the request's credential and the bearer token its own headers carry, and actors and
-// projects each act B records for the request where its credential is a personal token and the
-// project of each issue or ask it named, which a window's images give (identifierActedAs).
 type identifierRequestFacts struct {
 	identifiers, input, sent, logins, answered, slots map[string]bool
 	pathID                                            string
@@ -3122,9 +2521,6 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	return facts, nil
 }
 
-// identifierRouteOf is req's route among entries: the entries whose method is req's and whose
-// pattern its path matches with the most literal segments, with the path's unescaped segments and
-// its parsed URL. ok is false for a path that does not parse.
 func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) (route []identifierInventoryEntry, segments []string, target *url.URL, ok bool) {
 	target, err := url.Parse(req.Path)
 	if err != nil {
@@ -3151,13 +2547,6 @@ func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifier
 	return route, segments, target, true
 }
 
-// identifierRouteIdentifiers is each value req's path holds in one of its route's parameters,
-// whatever it looks like, since the route's pattern, not the value's shape, makes it a name the
-// request looks up; and what B derives from those values as the store keys of the resources they
-// name. A {key} and a {slug} together name the document whose ref key ArtifactRefKey forms as
-// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B d00d0711). A
-// value `<kind>/<id>` names the node of that kind whose store id is id, as decodeNodeAddress reads
-// a node route's {id} (api/node_address.go:88-92 at B).
 func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
 	values := map[string]bool{}
 	params := identifierRouteParams(req, entries)
@@ -3173,8 +2562,6 @@ func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]i
 	return values
 }
 
-// identifierRouteParams is, by parameter name, the unescaped value req's path holds in each
-// parameter of its route's pattern (identifierRouteOf); nil where req has no route among entries.
 func identifierRouteParams(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]string {
 	route, segments, _, ok := identifierRouteOf(req, entries)
 	if !ok || len(route) == 0 {
@@ -3189,10 +2576,6 @@ func identifierRouteParams(req identifierBuiltRequest, entries map[string]identi
 	return params
 }
 
-// identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
-// entries name for its route (identifierRouteOf). A field is a JSON body member path (actor.id,
-// items[].actor.id, labels[]), a query parameter (?session), a path parameter (path:session_id) or
-// a multipart field (form:actor).
 func identifierSlotValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
 	values := map[string]bool{}
 	route, segments, target, ok := identifierRouteOf(req, entries)
@@ -3228,12 +2611,6 @@ func identifierSlotValues(req identifierBuiltRequest, entries map[string]identif
 	return values
 }
 
-// identifierActSessions is each session B's act records for req where it records one (acts,
-// identifierRecordsAct), as B derives it from what req sent in a session slot of its route: the
-// ?session parameter's first value trimmed, or, where that is empty or absent, own, the session
-// req's credential proves itself (actingPerson, api/server.go:3148-3165 at B d00d0711), and for a
-// body actor of kind session at an actor.id slot, its id trimmed, or that session again where the
-// trim is empty (actSessionFromBody, :3225-3245 at B). A route with no session slot gets none.
 func identifierActSessions(req identifierBuiltRequest, entries map[string]identifierInventoryEntry, own string, acts bool) []string {
 	route, _, target, ok := identifierRouteOf(req, entries)
 	if !acts || !ok {
@@ -3269,10 +2646,6 @@ func identifierActSessions(req identifierBuiltRequest, entries map[string]identi
 	return sessions
 }
 
-// identifierRecordsAct reports whether B records an act for req's credential: one carrying a token
-// or proving a session does, a person's browser cookie does not (actingPerson,
-// api/server.go:3148 at B d00d0711), and a request sent with no credential of the stack's does
-// where its own headers carry one.
 func identifierRecordsAct(req identifierBuiltRequest) bool {
 	switch req.Credential {
 	case credPersonCookie:
@@ -3283,9 +2656,6 @@ func identifierRecordsAct(req identifierBuiltRequest) bool {
 	return true
 }
 
-// identifierPatternMatch reports whether segments, a path's unescaped segments, match pattern's,
-// a {name} segment matching any one that is not empty, and how many of pattern's segments are
-// literal.
 func identifierPatternMatch(pattern string, segments []string) (literal int, ok bool) {
 	parts := strings.Split(pattern, "/")
 	if len(parts) != len(segments) {
@@ -3306,8 +2676,6 @@ func identifierPatternMatch(pattern string, segments []string) (literal int, ok 
 	return literal, true
 }
 
-// identifierJSONFieldValues calls found with each string node holds at the member path steps, a
-// step ending in [] stepping into each element of that member's array.
 func identifierJSONFieldValues(node any, steps []string, found func(string)) {
 	identifierJSONFieldNodes(node, steps, func(leaf any) {
 		if text, ok := leaf.(string); ok {
@@ -3316,8 +2684,6 @@ func identifierJSONFieldValues(node any, steps []string, found func(string)) {
 	})
 }
 
-// identifierJSONFieldNodes calls found with each node node holds at the member path steps, as
-// identifierJSONFieldValues walks them.
 func identifierJSONFieldNodes(node any, steps []string, found func(any)) {
 	if len(steps) == 0 {
 		found(node)
@@ -3338,8 +2704,6 @@ func identifierJSONFieldNodes(node any, steps []string, found func(any)) {
 	}
 }
 
-// identifierMultipartValues is the value of each part of req's multipart body named name, or of
-// every part where name is empty.
 func identifierMultipartValues(req identifierBuiltRequest, name string) []string {
 	_, params, err := mime.ParseMediaType(req.Headers.Get("Content-Type"))
 	if err != nil || params["boundary"] == "" {
@@ -3360,17 +2724,6 @@ func identifierMultipartValues(req identifierBuiltRequest, name string) []string
 	}
 }
 
-// identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
-// outside may changes no row, and each changed row is the request's own
-// (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
-// and is named by no own row: an extra row, or a row on another resource. A partitioned table's rows
-// are its root's, as may names it (captureSchemaRows), and a partition the window created, dropped
-// or moved (identifierPartitionChangesTable) fails by its name whatever may holds. It calls each,
-// where given, with every changed row of a table in may. What the request's own credential wrote,
-// whatever its answer (identifierOwnRequestTables: the proof it spent, its sign-in's refresh, and
-// a token row whose only change is its last use), is held to that credential at the window's end
-// (identifierJudgeR4Window) and not judged again here; any other change of a token row is judged
-// here as any row is.
 func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
 	var problems []string
 	allowed := map[string]bool{}
@@ -3436,31 +2789,11 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 	return append(problems, identifierDecisionKeepProblems(rows, own, delta)...)
 }
 
-// identifierChangedRow is one row of a window's delta: its table, its key as the window wrote it,
-// its images before and after the window, and its name in a problem.
 type identifierChangedRow struct {
 	table, key, name string
 	before, after    map[string]any
 }
 
-// identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
-// own: a row that holds, at any depth, an identifier of the request or its answer, or whose every
-// primary-key column holds one, a value of the request's own path, query or body, or a login its
-// credential holds (identifierKeyOfRequest); then, to a fixed point, a row each column of whose
-// primary key holds a value one own row holds as a resource name (identifierJoinValues), but for
-// its table's qualifier columns (identifierQualifierColumns), or the key its build forms from such
-// a value (identifierKeyHeld), a row of a table with no key or a serial one whose owner column
-// holds such a value or an identifier (identifierOwnerColumns), a search_term_queue row of an own
-// comment, ask or message (identifierOwnQueueItem), a text_trees row that stores the
-// tree of a text an own row holds (identifierOwnTextTree), and a meaning vector owner repair queued
-// for an own row's post (identifierOwnOwnerRepair). A graph node is also own where the request's
-// route names it by its `dispatch://` address in its {id} parameter (identifierNodeOfPath). A graph
-// tuple is judged by its nodes alone, and a from node may be an own decision keep's block that an
-// own event reached (identifierOwnGraphTuple, identifierOwnDecisionBlocks). A row joins from the
-// own row that names it and never the other way, so a row that only names an own row stays apart,
-// and only this window's rows take part. A class counter and a delivery_changes row name no row, so
-// each is judged last and on its own table (identifierCoverageCountsOwn,
-// identifierDeliveryChangesOwn).
 func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, delta *identifierRequestEffectDelta) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
@@ -3516,11 +2849,6 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 	return own
 }
 
-// identifierKeyOfRequest reports whether each column of row's primary key holds an identifier of
-// the request or its answer, a value of the request's own path, query or body (sent), or a login
-// its credential holds (logins): a row the request keyed by what it named and who sent it, as
-// user_issue_state's (login, issue_key) for the issue a me-marks item names
-// (internal/dispatch/api/state.go:199-207 at B d00d0711).
 func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFacts) bool {
 	key, ok := identifierPrimaryKeyValues(row)
 	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
@@ -3528,11 +2856,6 @@ func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFac
 	})
 }
 
-// identifierActedEvent reports whether row is an events row the window added whose actor is,
-// field for field, an act B records for the request (facts.actors) and whose project is the project
-// of an issue or ask the request named (facts.projects): the event of a write a personal token made
-// with no session to record, as a me-marks write's user_state.updated (api/v2_me.go:1127-1148 at B
-// ccd91893), which names neither the request's issue nor any value it sent.
 func identifierActedEvent(row identifierChangedRow, facts identifierRequestFacts) bool {
 	if row.table != "events" || row.before != nil || row.after == nil {
 		return false
@@ -3541,10 +2864,6 @@ func identifierActedEvent(row identifierChangedRow, facts identifierRequestFacts
 	return facts.projects[project] && slices.ContainsFunc(facts.actors, func(actor map[string]any) bool { return jsonEqualExact(actor, row.after["actor"]) })
 }
 
-// identifierActedAs gives facts the project of each issue or ask the request named, as the
-// window's images hold it (identifierRequestEffectDelta.Projects), and, where its credential is a
-// personal token whose row those images hold (identifierPresentedToken), the act B records for it
-// with each session it records, or with none (identifierPersonalAct).
 func identifierActedAs(facts *identifierRequestFacts, delta *identifierRequestEffectDelta) {
 	facts.projects = map[string]bool{}
 	for _, named := range []map[string]bool{facts.identifiers, facts.sent} {
@@ -3567,10 +2886,6 @@ func identifierActedAs(facts *identifierRequestFacts, delta *identifierRequestEf
 	}
 }
 
-// identifierPresentedToken is the personal token row of tokens the request presented: the one whose
-// hash is that of the bearer token its own headers carry, else the token of idRefPersonEmail the
-// stack minted at its start for its personal credential, under the name its scope gives
-// (signInAndMintTokens): idref-person, idref-read and idref-settings.
 func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierWindowToken) (identifierWindowToken, bool) {
 	sum := sha256.Sum256([]byte(facts.bearer))
 	name := map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read", credPersonalSettings: "idref-settings"}[facts.credential]
@@ -3586,12 +2901,6 @@ func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierW
 	return tokens[i], true
 }
 
-// identifierPersonalAct is, field for field, the actor B records for a request a personal token's
-// credential sent: the person the token's row names, proven, acting with the token's id, name and
-// scopes, a read-only token's without read and none for a credential holding legion-status
-// (personalTokenActor, api/agent_tokens.go:571-579,619-621, actScopes, api/server.go:2485-2490, and
-// actingPerson, :3138-3173, at B d00d0711), and session where B records one, which a personal
-// token never proves itself.
 func identifierPersonalAct(token identifierWindowToken, session string) map[string]any {
 	scopes := token.Scopes
 	if token.ReadOnly {
@@ -3613,14 +2922,6 @@ func identifierPersonalAct(token identifierWindowToken, session string) map[stri
 	return map[string]any{"kind": "user", "id": model.CanonicalLogin(token.Owner), "proven": true, "act": act}
 }
 
-// identifierQualifierColumns are the primary-key columns, by table, that qualify the resource
-// another key column names rather than naming one: graph_nodes.kind beside the node's id
-// (20261109013400_graph_store.up.sql:37-47 at B d00d0711), refs_grammar_owed.kind, artifact or
-// scope, beside the document's id (20261103205037_refs_grammar_owed.up.sql:33-37), the version
-// number of document_indexed_versions (0121_block_graph.up.sql:85-88) and of doc_updates
-// (0001_init.up.sql:31-33) beside the artifact's id, and search_term_stats.lexeme beside the
-// project's key (0139_related_checks.up.sql:97-102). A key joins on its other columns, of which one
-// at least must be held (identifierKeyHeld).
 var identifierQualifierColumns = map[string][]string{
 	"graph_nodes":               {"kind"},
 	"refs_grammar_owed":         {"kind"},
@@ -3629,12 +2930,6 @@ var identifierQualifierColumns = map[string][]string{
 	"search_term_stats":         {"lexeme"},
 }
 
-// identifierOwnerColumns are the columns, by table, that name the owner of a row of a table with no
-// primary key or a serial one, which no own row can name by its key: question_document_revisions'
-// and question_version_revisions' document (20261203165018_question_map_revisions.up.sql:151-181
-// at B d00d0711), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
-// and search_term_queue's document or issue (20261101182508_search_term_queue.up.sql:36-60). Such a
-// row joins only through these columns (identifierOwnerHeld).
 var identifierOwnerColumns = map[string][]string{
 	"question_document_revisions": {"artifact_id"},
 	"question_version_revisions":  {"artifact_id"},
@@ -3642,9 +2937,6 @@ var identifierOwnerColumns = map[string][]string{
 	"search_term_queue":           {"artifact_id", "issue_key"},
 }
 
-// identifierOwnerHeld reports whether one of row's owner columns (identifierOwnerColumns) holds, in
-// either image, an identifier of the request or its answer or a value one own row holds as a
-// resource name (named).
 func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, identifiers map[string]bool) bool {
 	for _, column := range identifierOwnerColumns[row.table] {
 		for _, image := range []map[string]any{row.before, row.after} {
@@ -3660,16 +2952,8 @@ func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, iden
 	return false
 }
 
-// identifierQueueItemTables names, by its kind, the table of the item a search_term_queue row of a
-// comment, an ask or a message queues, which is its own id there (item_id): the table's comment,
-// 20261101182508_search_term_queue.up.sql:50-52 at B d00d0711, and the item tables' triggers,
-// 20261101182522_search_term_queue_triggers.up.sql:83-139.
 var identifierQueueItemTables = map[string]string{"comment": "comments", "ask": "asks", "message": "messages"}
 
-// identifierOwnQueueItem reports whether row, a search_term_queue row, queues an own row's item:
-// its kind names the item's table (identifierQueueItemTables) and its item_id is the id of an own
-// row of that table. A broadcast's message has no issue, so its queue row's owner columns hold
-// nothing (identifierOwnerHeld).
 func identifierOwnQueueItem(row identifierChangedRow, rows []identifierChangedRow, own []bool) bool {
 	if row.table != "search_term_queue" {
 		return false
@@ -3697,13 +2981,6 @@ func identifierOwnQueueItem(row identifierChangedRow, rows []identifierChangedRo
 
 const identifierGraphTuplesTable = "graph_tuples"
 
-// identifierOwnGraphTuple reports whether row, a graph_tuples row, is the request's own: its from
-// node (from_kind, from_id) is an own graph_nodes row of rows or has an identifier of the request
-// or its answer for its id, or is a block whose address is one of blocks
-// (identifierOwnDecisionBlocks) and the tuple's source_event is an own events row of rows; and its
-// to node (to_kind, to_id), where a graph_nodes row of rows created it in the window, is own too,
-// so an edge to a new node of another owner fails. A tuple's key is its serial seq, which no own
-// row holds (20261109013400_graph_store.up.sql:52-61 at B d00d0711).
 func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers, blocks map[string]bool) bool {
 	image := row.after
 	if image == nil {
@@ -3749,13 +3026,6 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 	return fromOwn && (!created || ownNode(toKind, toID))
 }
 
-// identifierOwnDecisionBlocks is the block address of each own decision keep of rows, as B forms a
-// keep's block node from its document's ref key and its block id (refs.BlockAddress,
-// block_nodes.go:27 at W 6cece6d2, B d00d0711 and H; its keep tuples, api/decisions.go:300-322 at B):
-// a keep of a document the request named, by its id or its issue's key, at a block id the request
-// sent, where the read beside the window's snapshots (identifierRequestEffectDelta.DecisionBlocks)
-// found that document holding the block. A window that changed artifacts or document_blocks gives
-// none, and its own keeps are named (identifierDecisionKeepProblems).
 func identifierOwnDecisionBlocks(rows []identifierChangedRow, own []bool, facts identifierRequestFacts, delta *identifierRequestEffectDelta) map[string]bool {
 	if identifierDocumentsMoved(delta) {
 		return nil
@@ -3775,10 +3045,6 @@ func identifierOwnDecisionBlocks(rows []identifierChangedRow, own []bool, facts 
 	return blocks
 }
 
-// identifierDecisionKeepProblems names each own decision keep of rows whose block address the
-// window cannot give as the request found it: every one, where the window changed a row of
-// artifacts or document_blocks, which the table guard then does not hold unchanged; else one whose
-// document no snapshot read (identifierReadDecisionBlocks).
 func identifierDecisionKeepProblems(rows []identifierChangedRow, own []bool, delta *identifierRequestEffectDelta) []string {
 	var problems []string
 	moved := identifierDocumentsMoved(delta)
@@ -3796,7 +3062,6 @@ func identifierDecisionKeepProblems(rows []identifierChangedRow, own []bool, del
 	return problems
 }
 
-// identifierDecisionKeepOf is row's artifact_id and block_id, where row is a decision_keeps row.
 func identifierDecisionKeepOf(row identifierChangedRow) (artifact, block string, ok bool) {
 	if row.table != "decision_keeps" {
 		return "", "", false
@@ -3810,16 +3075,10 @@ func identifierDecisionKeepOf(row identifierChangedRow) (artifact, block string,
 	return artifact, block, true
 }
 
-// identifierDocumentsMoved reports whether delta changed a row of artifacts or document_blocks.
 func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
 	return len(delta.Tables["artifacts"]) > 0 || len(delta.Tables["document_blocks"]) > 0
 }
 
-// identifierNodeOfPath reports whether row is the graph node a node route names by its
-// `dispatch://` address in its {id} parameter, pathID: the node settle and state routes read that
-// address and find the node row, keyed by its kind and bare id (node_state.go:329-347 at B
-// ccd91893), so the row is the request's own where the store reference of its kind and id
-// (refs.StoreRef, reasoning_nodes.go:345 at W 6cece6d2, :368 at B and H) equals pathID.
 func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
 	if row.table != "graph_nodes" || pathID == "" {
 		return false
@@ -3835,10 +3094,6 @@ func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
 
 const identifierCoverageCountsTable = "search_coverage_counts"
 
-// identifierCountedKinds is each class of search_coverage_counts that search_coverage_count_rows
-// keeps for a table no search index holds, by the table whose statements' rows it counts, plus one
-// for each row inserted and minus one for each deleted, with an empty model and matched and dead
-// false (20261124011834_search_coverage_counts.up.sql:352-363, triggers :461-509 at B d00d0711).
 var identifierCountedKinds = map[string]string{
 	"document_version": "artifact_versions",
 	"component":        "components",
@@ -3846,20 +3101,8 @@ var identifierCountedKinds = map[string]string{
 	"handoff":          "handoffs",
 }
 
-// identifierCoverageIssuesTable is the table whose rows hold each issue's coverage class, which
-// search_coverage_issue_classes moves the issue class counters by: for each row it changes, minus
-// one for its old class and plus one for its new, each only where that image has text
-// (20261124011834_search_coverage_counts.up.sql:274-295, trigger :512, at B d00d0711 and H).
 const identifierCoverageIssuesTable = "search_coverage_issues"
 
-// identifierCoverageCountsOwn marks each search_coverage_counts row whose change is exactly the
-// request's own: a class whose items alone moved, and by exactly what the request's own rows move
-// it by. A class of identifierCountedKinds moves by the own rows of its table the window added less
-// those it deleted; a class of the issue kind by the class moves of the own search_coverage_issues
-// rows (identifierIssueClassMove). The opening settle waits until no delta row is left and the
-// closing one until the window's own are gone (r4AwaitDuePasses, r4SettleRules), so a fold inside
-// the window folds only its own; a recount, which replaces a class's count by the rows committed
-// (embedqueue/counts.go recountStatement at B), moves a true count by the same.
 func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
 	items := func(image map[string]any) (int64, bool) {
 		if image == nil {
@@ -3905,10 +3148,6 @@ func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
 	}
 }
 
-// identifierIssueClassMove is how far the own search_coverage_issues rows of rows move the issue
-// class of counter, a search_coverage_counts image: minus one for each such row's old image and plus
-// one for its new image that has text and stands in counter's (model, matched, dead), as
-// search_coverage_issue_classes writes its deltas (identifierCoverageIssuesTable).
 func identifierIssueClassMove(counter map[string]any, rows []identifierChangedRow, own []bool) int64 {
 	inClass := func(image map[string]any) bool {
 		return image != nil && image["has_text"] == true && jsonEqualExact(image["model"], counter["model"]) &&
@@ -3929,12 +3168,6 @@ func identifierIssueClassMove(counter map[string]any, rows []identifierChangedRo
 	return move
 }
 
-// identifierJoinValues is each value a row holds in either image that names a resource
-// (identifierNamesResource), and so can be another row's primary key. A number under a sequence
-// member counts a log's events, so it joins no row. A string holding whitespace is free text and
-// joins none either, unless it is byte for byte a value the request sent in one of its identifier
-// slots (slots), line ending included: a session a body named with its form's CR or LF, which the
-// rows naming that session keep as sent.
 func identifierJoinValues(row identifierChangedRow, slots map[string]bool) map[string]bool {
 	held := map[string]bool{}
 	for _, image := range []map[string]any{row.before, row.after} {
@@ -3951,14 +3184,8 @@ func identifierJoinValues(row identifierChangedRow, slots map[string]bool) map[s
 	return held
 }
 
-// identifierKeyPart is one column of a row's primary key and the value the row's image holds there.
 type identifierKeyPart struct{ column, value string }
 
-// identifierPrimaryKeyValues is each column of row's primary key with its value, as the row's own
-// image holds it. The window wrote the key as column=value for each column of the primary key the
-// stack's own catalog gives the table (captureSchemaRows, identifierRequestEffectsDelta), so the
-// columns are the ones whose parts, joined by commas in some order, give exactly the key; a key no
-// columns of the image give is a table with no primary key, whose row joins nothing.
 func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, bool) {
 	image := row.after
 	if image == nil {
@@ -3991,13 +3218,6 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, 
 	return match(row.key, map[string]bool{})
 }
 
-// identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
-// embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
-// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B d00d0711 and H the
-// insert writes $1 (refs/blocks.go:1351 at W, :1404 at B and H): DocumentWindowKind (:1141, written
-// with the artifact id at :1201 at W, :1247 at B and H), or ItemKind.WindowKind
-// (refs/item_blocks.go:114-119, written at :332, and at :1352 at W, :1581 at B and H) with
-// ItemKind.WindowOwnerKey's `<kind>/<uuid>` (:135-137).
 var identifierEmbeddingWindowKinds = map[string]string{
 	"document_block": "",
 	"comment_block":  "comment",
@@ -4005,11 +3225,6 @@ var identifierEmbeddingWindowKinds = map[string]string{
 	"ask_part":       "ask",
 }
 
-// identifierKeyHeld reports whether key, a row of table's primary key, is one held, the values of
-// one own row, names: each column's value held, but for the table's qualifier columns
-// (identifierQualifierColumns), and at least one column held; or, for an embedding_window_states
-// row whose kind is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key
-// held or formed as that build forms it from that kind and a held id (identifierWindowOwnerHeld).
 func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bool) bool {
 	if table == "embedding_window_states" && len(key) == 2 {
 		values := map[string]string{key[0].column: key[0].value, key[1].column: key[1].value}
@@ -4030,10 +3245,6 @@ func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bo
 	return resources > 0
 }
 
-// identifierWindowOwnerHeld reports whether held, the values of one own row, names owner, an item's
-// owner under kind as refs' windows and the meaning vector triggers both write it: a document's
-// artifact id held, or the `<kind>/<uuid>` formed from kind's item and a held id
-// (identifierEmbeddingWindowKinds).
 func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
 	item, written := identifierEmbeddingWindowKinds[kind]
 	if !written {
@@ -4043,12 +3254,6 @@ func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
 	return held[owner] || (item != "" && formed && held[id])
 }
 
-// identifierOwnOwnerRepair reports whether row is a meaning_vectors_owner_repairs row the request
-// added for a post an own row holds: meaning_vectors_owner_changed inserts one in the post's own
-// transaction as a delete takes the post out of its project, under the post's window kind and the
-// owner the window names, `comment/<uuid>` or `message/<uuid>` (meaning_vectors_owner_changed,
-// migration 20261215213326:69-103 at B d00d0711 and H). Its key is an identity of its own, which no
-// own row holds.
 func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool) bool {
 	if row.table != "meaning_vectors_owner_repairs" || row.before != nil || row.after == nil {
 		return false
@@ -4058,13 +3263,6 @@ func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool)
 	return slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierWindowOwnerHeld(kind, owner, held) })
 }
 
-// identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
-// row holds (texts): its key is the text's address as that build computes it, the sum pmdoc.TextSum,
-// the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of the text in
-// that mode (texttrees/texttrees.go:149-153, and the insert storeTreesQuery at :226-231, run at :217,
-// at B ccd91893 and H; :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move
-// of the lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30),
-// so this package's reading is theirs; W's version 8 is not, and no row of it is own here.
 func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
 	if row.table != "text_trees" || row.before != nil || row.after == nil {
 		return false
@@ -4088,13 +3286,6 @@ func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool
 
 const identifierDeliveryChangesTable = "delivery_changes"
 
-// identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
-// table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
-// 6cece6d2, B d00d0711 and H), so its rows are judged on their own table, kind by kind: an insert
-// of the one row delivery_change_log writes, of its kind and every other column null (0100:31-37),
-// with a seq past seqBefore, the highest the snapshot before the window held, for each own change
-// its trigger logs (identifierDeliveryChangeKinds). Where a kind's inserts are not exactly one for
-// each such change, none of that kind is own.
 func identifierDeliveryChangesOwn(rows []identifierChangedRow, own []bool, seqBefore int64) {
 	for kind, loggedChange := range identifierDeliveryChangeKinds {
 		changes := 0
@@ -4118,13 +3309,6 @@ func identifierDeliveryChangesOwn(rows []identifierChangedRow, own []bool, seqBe
 	}
 }
 
-// identifierDeliveryChangeKinds reports, by the kind delivery_change_log writes, whether a row's
-// change is one its trigger logs: session_group for every insert and delete of a
-// delivery_session_groups row (its trigger, 0104:3-4) or a delivery_session_group_members row
-// (0105:4-5; a group's delete deletes its members by cascade, 0093:27), and an update that moves a
-// column other than updated_at (0100_delivery_changes.up.sql:88-92); settings for every insert and
-// delete of the delivery_settings row, and an update that moves a column other than its freshness
-// columns (0156_delivery_settings_notify.up.sql:15-22, its trigger 0106:4-5).
 var identifierDeliveryChangeKinds = map[string]func(identifierChangedRow) bool{
 	"session_group": func(row identifierChangedRow) bool {
 		return (row.table == "delivery_session_groups" || row.table == "delivery_session_group_members") && identifierChangeMoves(row, "updated_at")
@@ -4134,8 +3318,6 @@ var identifierDeliveryChangeKinds = map[string]func(identifierChangedRow) bool{
 	},
 }
 
-// identifierChangeMoves reports whether row was inserted or deleted, or moved a column other than
-// ignored.
 func identifierChangeMoves(row identifierChangedRow, ignored ...string) bool {
 	if row.before == nil || row.after == nil {
 		return true
@@ -4148,8 +3330,6 @@ func identifierChangeMoves(row identifierChangedRow, ignored ...string) bool {
 	return false
 }
 
-// identifierDeliveryChangeRow reports whether row is an insert of the change row of kind
-// delivery_change_log writes, with a seq past seqBefore.
 func identifierDeliveryChangeRow(row identifierChangedRow, kind string, seqBefore int64) bool {
 	if row.before != nil || row.after == nil || row.after["kind"] != kind {
 		return false
@@ -4163,16 +3343,6 @@ func identifierDeliveryChangeRow(row identifierChangedRow, kind string, seqBefor
 	return err == nil && seq > seqBefore
 }
 
-// identifierOwnRowProblems is main-control's judgment of the rows one request changed in its
-// window (delta), a whole-schema window of B no other build's window is compared with: rows change
-// only in may, the tables its caller lets this request change (identifierMayChange), so a refused
-// form changes nothing beyond the keyed layer's stored refusal and a change in any other table,
-// one no snapshot of the case names among them, fails; and each changed row is the request's own
-// (identifierJudgeOwnRows), the identities its credential carries (r4CredentialIdentities) among
-// what it names. The values a changed row holds are not judged here: refusal-build sends
-// every form main-control runs to B and compares B's rows with W's column by column under the
-// comparator's bindings (identifierRefusalBuildComparesWToB), which a one-sided rule could only
-// repeat without them.
 func identifierOwnRowProblems(req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, may []string) []string {
 	facts, err := identifierRequestFactsOf(req, r4CredentialIdentities(req.Credential), ans)
 	if err != nil {
@@ -4181,15 +3351,6 @@ func identifierOwnRowProblems(req identifierBuiltRequest, ans httpAnswer, delta 
 	return identifierJudgeOwnRows(facts, ans, delta, may, nil)
 }
 
-// identifierOwnWriteProblems judges an H-only request's window (r4RequireOwnWrites), which no other
-// build's window is compared with: the table and own-row rules (identifierJudgeOwnRows), and each
-// value the request wrote, every column of an added row and each changed column of an updated
-// one, at any depth of a JSON column, is a value of the request's input or of its answer
-// (identifierRequestFacts), the request's or the answer's exact bytes, a time or UTC day inside
-// the window (the clock rule), or, in a row the request added, exactly the column's constant
-// default where defaulted answers one (identifierDefaulted): a column the build itself writes, even
-// with a constant, is the handler's and not the default. A problem names its table and column and
-// the row by a digest of its key, never a value.
 func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
 	facts, err := identifierRequestFactsOf(req, credential, ans)
 	if err != nil {
@@ -4200,8 +3361,6 @@ func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string,
 	}
 	explained := func(def string, hasDef bool, leaf any) bool {
 		if raw, ok := leaf.(identifierRawJSONBytes); ok {
-			// A stored answer's bytes: equal to the answer's, or JSON whose every value the
-			// payload's decoded sibling (identifierEffectPayload) has judged one by one.
 			return exactBytes(raw) || json.Valid(raw)
 		}
 		text, ok := identifierLeafText(leaf)
@@ -4248,9 +3407,6 @@ func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string,
 	return append(problems, valueProblems...)
 }
 
-// identifierNamesResource reports whether an answer's value names a resource the request may have
-// written: a string that is neither a route word nor a time, or a number under a member that holds
-// an id or a sequence.
 func identifierNamesResource(member, leaf string) bool {
 	if _, err := strconv.ParseInt(leaf, 10, 64); err == nil {
 		return member == "id" || member == "seq" || strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
@@ -4262,15 +3418,11 @@ func identifierNamesResource(member, leaf string) bool {
 	return err != nil
 }
 
-// identifierUTCDay reports whether s is a date as Postgres writes a date column: YYYY-MM-DD.
 func identifierUTCDay(s string) bool {
 	day, err := time.Parse(time.DateOnly, s)
 	return err == nil && day.Format(time.DateOnly) == s
 }
 
-// identifierLeaves calls leaf with the text of each scalar of v at any depth (a string, a number as
-// JSON writes it, a boolean) and the name of the member that holds it, or of the nearest member
-// above an array.
 func identifierLeaves(member string, v any, leaf func(member, text string)) {
 	switch node := v.(type) {
 	case map[string]any:
@@ -4300,9 +3452,6 @@ func identifierLeafText(v any) (string, bool) {
 	return "", false
 }
 
-// identifierWrittenValues calls written with each value a column was given, at its path below the
-// column: the column's own scalar, or each scalar and byte string inside it. A null is no value
-// written.
 func identifierWrittenValues(path string, v any, written func(path string, leaf any)) {
 	switch node := v.(type) {
 	case nil:
@@ -5073,8 +4222,6 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 		}
 		failsOnly(t, "another session's event", marks("sess-other", "IDRF8"), named("events", "id=100"), named("projects", "key=IDRF8"))
 
-		// B's act records the session it trims from ?session, or, where the trim is empty, the
-		// session the credential proves, and a personal token's act records none of its own.
 		acted := func(sent string, credential identifierCredentialKind) identifierBuiltRequest {
 			return identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v2/me/marks?session=" + url.QueryEscape(sent), Credential: credential,
 				Body:        body(t, map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "IDRF7-1", "pinned": true}}}),
@@ -5329,7 +4476,6 @@ func TestIdentifierR4WindowEndWaitsForTheRefreshesItsChecksStarted(t *testing.T)
 	t.Logf("must-fail control an unclear check in the end's own polls: %s", failed[0])
 }
 
-// identifierDeferredChecksOf is the related checks set holds (identifierDeferredSet.list).
 func identifierDeferredChecksOf(set *identifierDeferredSet) []identifierRelatedCheck {
 	var checks []identifierRelatedCheck
 	for _, d := range set.list() {
@@ -5338,8 +4484,6 @@ func identifierDeferredChecksOf(set *identifierDeferredSet) []identifierRelatedC
 	return checks
 }
 
-// identifierControlDeferredSet is the deferred set of the database at databaseURL, failing t where
-// its URL does not parse.
 func identifierControlDeferredSet(t *testing.T, databaseURL string) *identifierDeferredSet {
 	t.Helper()
 	set, err := identifierDeferredOn(databaseURL)
@@ -5603,8 +4747,6 @@ func TestIdentifierStackHoldsTheFillFromBeforeItsLaunch(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logged, nil))
-	// tick stands in for a process's start: the fill's first tick, under its lease, at the moment
-	// the process starts (duty.TickAtStart), whose pass sets ran.
 	tick := func(leases *pgxpool.Pool, ran *bool) func() *dispatchProcess {
 		return func() *dispatchProcess {
 			duty.Exclusive(ctx, logger, leases, identifierFillDuty, time.Now(), time.Hour, func(context.Context) { *ran = true })
@@ -6016,12 +5158,6 @@ func TestRecoveryCopyReadsTheDeferredChecksBeforeItGivesBackTheHold(t *testing.T
 	}
 }
 
-// identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
-// compares B's answer and request effects with the ones warning-build stored for W, column by column
-// under the comparator's bindings (compareWarningAnswer): in complete mode, the one mode that runs
-// W, B and H, warning-build stores W's answer and effects for every form it runs, applicable or not,
-// and each class's refusal-build case sends the form to B and compares B's with W's; outside collect
-// mode a difference, or a W answer warning-build did not store, fails the case.
 func identifierRefusalBuildComparesWToB(mode string, class identifierFormClass) bool {
 	if mode != idRefModeComplete {
 		return false
@@ -6083,10 +5219,6 @@ func TestIdentifierMainControlFormsAreComparedInRefusalBuild(t *testing.T) {
 	}
 }
 
-// r4RequireOwnWrites holds an H-only request's window, which no other build's window is compared
-// with, to the H-only oracle: only identifierMayChange's tables change, each changed row is the
-// request's own and each value it wrote its own (identifierOwnWriteProblems), with the defaults of
-// s's own build (identifierDefaulted).
 func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, storesRefusal bool) {
 	t.Helper()
 	defaulted := identifierDefaulted(t, s.Pool, s.Input.SourceTree)
@@ -6342,9 +5474,6 @@ func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *tes
 		t.Fatalf("open the wait's database: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	// The wait reads on connections that send each query in one round trip, so a read that
-	// queues behind a hold keeps its lock from its parse to its end, and a hold the test takes
-	// after letting that read through waits for it to end.
 	waits, err := pgxpool.ParseConfig(database)
 	if err != nil {
 		t.Fatalf("read the wait's database URL: %v", err)
@@ -6437,8 +5566,6 @@ func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *tes
 			if err := factsHold.Rollback(ctx); err != nil {
 				return err
 			}
-			// The lock is granted once the read just let through has ended, which read the facts
-			// cursor behind.
 			again, err := hold("issue_facts_cursor")
 			if err != nil {
 				return fmt.Errorf("hold the facts cursor's table again: %w", err)
@@ -6756,8 +5883,6 @@ func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T)
 		}
 		return snap
 	}
-	// added is the delta of a window whose write gave each issue, and the comment, its newest
-	// version, each row as snap holds it.
 	added := func(t *testing.T, snap identifierEffectSnapshot) *identifierRequestEffectDelta {
 		t.Helper()
 		var rows []r4TableRow
@@ -6804,9 +5929,6 @@ func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T)
 		t.Fatalf("the image check must open a wait for each issue the pass owes a mark and for no other; it reads these otherwise: %v", misread)
 	}
 
-	// owing is after's keyword table with an unmarked version 0 of each issue beside its own, and no
-	// marks or spec versions, so the image check opens the wait of each issue, whose settled SQL
-	// then reads the tables as they stand.
 	keyword := after.Rows["search_text_versions"]
 	forged := maps.Clone(keyword.Rows)
 	for id := range issues {
@@ -7180,8 +6302,6 @@ func TestIdentifierR4WindowRejectsAnAppRateReading(t *testing.T) {
 	}
 }
 
-// identifierTestWake is a wake report's notification as a gap's held-wake log holds it: the shared
-// wake subject, its key as Nats-Msg-Id, and an envelope keyed from the key, drawn trace and report.
 func identifierTestWake(key, trace string, report map[string]any) map[string]any {
 	text, err := json.Marshal(report)
 	if err != nil {
@@ -7291,8 +6411,6 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 			}}
 		}
 		before := snapshot(0, []map[string]string{hold("dispatch-outbox", "h-1", 4), hold("search-text-versions-fill", "h-2", 10)}, -1)
-		// The outbox's hold renewed at 6 s with its 6 s TTL, the fill's at 7 s with its 15 s, and the
-		// registry row's heartbeat at 5 s, inside the slice's 9 s.
 		renewed := []map[string]string{hold("dispatch-outbox", "h-1", 12), hold("search-text-versions-fill", "h-2", 22)}
 		ownTables := map[string][]r4TableRow{"duty_holds": {wtobFxRow("name=dispatch-outbox", "changed", nil, nil)}, "server_processes": {wtobFxRow("instance=i-1", "changed", nil, nil)}}
 		judge := func(after identifierEffectSnapshot, closed int, extra map[string][]r4TableRow) string {
@@ -7306,8 +6424,6 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 		if problems := judge(snapshot(9, renewed, 5), 9, map[string][]r4TableRow{"messages": nil}); problems != "" {
 			t.Fatalf("a slice whose stack renewed its own holds and registry row holds nothing else: %q", problems)
 		}
-		// The outbox's hold renewed at 10 s, after the after snapshot began at 9 s and before it
-		// closed at 11 s.
 		late := []map[string]string{hold("dispatch-outbox", "h-1", 16), renewed[1]}
 		if problems := judge(snapshot(9, late, 5), 11, nil); problems != "" {
 			t.Fatalf("a renewal stamped while the after snapshot was read is the stack's own: %q", problems)
@@ -7664,8 +6780,6 @@ func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T
 			t.Error(err)
 		}
 	}
-	// Each stack's listener last reported so that its next report is due 40 s on: past the bound
-	// plus the margin, within the measured time plus the margin.
 	stack := func(role string) (*identifierRoleStack, *cmdtest.LockedBuffer) {
 		output := &cmdtest.LockedBuffer{}
 		report(output, time.Now().Add(40*time.Second-idRefListenerReadyInterval))
@@ -7678,8 +6792,6 @@ func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T
 	if lead != base {
 		t.Fatalf("a stack's first window has the lead %s, want its bound plus the margin, %s", lead, base)
 	}
-	// counted reads W's log as the settle does, counting the reads, and closes its channel at the
-	// second: the settle reads again only where it found the next report owed.
 	counted := func() (func() string, *atomic.Int32, chan struct{}) {
 		reads := &atomic.Int32{}
 		again := make(chan struct{})
@@ -7764,14 +6876,6 @@ func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
 	}
 }
 
-// identifierDrainKeptCounts runs the kept backlink counts' worker (refs.KeptCounts) on database
-// until it has no unit to run, for a test of a database every migration made that no process
-// serves: such a database holds the pending rows its migrations leave (20261222135742 marks
-// everything at B'), which no worker drains, and a settle waits until none stands
-// (identifierKeptCountsOwed). Its bound, 500 units, is main's fill of a test database
-// (askCountFill, api/ask_kept_count_test.go). It first marks a pending row as the triggers mark
-// one and fails unless that row is owed, the control that an undrained row holds a settle, and
-// fails where the passes leave any work owed.
 func identifierDrainKeptCounts(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	owed := func() []string {
@@ -7859,8 +6963,6 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the closing settle once the mark is gone", done)
-	// The settle counts its wait up to its last poll that found the mark, a poll interval (25 ms)
-	// and a read at most before the mark went.
 	if least := held - 100*time.Millisecond; got.err != nil || !got.kept.read || got.kept.marks != 1 || got.kept.waited < least || got.closing["kept_counts_marks"] < least {
 		t.Fatalf("the settle must wait for the mark, read as marks=1, at least %s, got %s waits=[%s], %v", least, got.kept, got.closing, got.err)
 	}
@@ -7890,8 +6992,6 @@ func TestIdentifierClosingSettleWaitsForTheNodeBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The request writes an issue with no node; the deletes stand in for the search index and the
-	// coverage fold, which drain what its triggers queued.
 	if _, err := pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('FNBF', 'Backfill', 'bob') returning key

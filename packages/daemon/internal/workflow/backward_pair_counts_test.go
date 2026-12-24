@@ -119,25 +119,6 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	}
 }
 
-// Every move back is counted under its own "<from>-<to>" pair, and the pass the daemon has always
-// kept rises with all of them.
-//
-// Four moves are driven here, each of a different pair: a tester's fail (testing-implementing),
-// the review App's request for changes (reviewing-implementing), the architect's own move back to
-// the implementer (accepting-implementing) and the architect's move back to the plan
-// (accepting-planning). Each pair's count is read on its own, so a build that kept one number for
-// every move back reads 4 under the first pair and nothing under the others, and a build that
-// counted only the moves that end in implementing reads nothing under accepting-planning. The
-// architect's two moves are the same role's, made from the same phase: what tells them apart is
-// the phase they send the work to, which is half of what a pair is.
-//
-// The fifth move is the review App's request for changes, made while the daemon's merge request
-// of the head is open: the reviewer completed its technical review at the confirmed conflict, and
-// the read after it asked the implementer to merge main forward (asksMergeAfterTechnicalReview).
-// It raises no pair (recordPass). The pass still rises because the phase completion key uses it.
-//
-// A review that requests changes sends the work back as any other move does, and the daemon
-// counts no review rounds of its own.
 func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -200,10 +181,6 @@ func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phas
 		Reason: "the change needs another pass first"})
 }
 
-// A move back out of reviewing counts its pair whoever makes it: a review that requested changes
-// (TriggerReviewRejected), and the reviewer's own backward moves (TriggerBackward,
-// request_backward_move), one to each phase before reviewing in today's line: planning,
-// implementing and testing (backwardRows). Each counts a pass and its own pair (recordPass).
 func TestAReviewersOwnMoveBackCountsItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -238,13 +215,6 @@ func testerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: to, Reason: "the review missed a case"})
 }
 
-// A move back is counted by the task's own order, not by phase.Order: with the steps
-// `implementer reviewer tester`, the reviewer's approval moves the task on from reviewing to
-// testing and counts nothing, though testing comes before reviewing in phase.Order, and the
-// tester's move back to reviewing is a move back of the task and counts its pair, testing-reviewing,
-// and a pass. The tester's fail after it adds its own pair. The twin: an issue on today's plan
-// (seedWorkBackIssue) walks today's line, where the tester's pass into reviewing counts nothing and
-// the reviewer's move back to testing counts reviewing-testing.
 func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -281,10 +251,6 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	}
 }
 
-// The hook a deployment that writes no `hooks:` key runs fires at the fifth move back of a task in
-// another order, and its message lists each count under its own pair, the move back that is a
-// forward pair of phase.Order among them: `testing-reviewing=4`. The fifth move is the tester's
-// move back to reviewing, which the prompt names.
 func TestAHookNamesAMoveOfAnyOrderAtItsFifthReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

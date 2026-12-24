@@ -1,11 +1,3 @@
-// write_advice_count_test.go holds session_writes_since_human's read
-// (sessionWritesSinceHumanQuery) to what it answers and to what it reads. It answers the calling
-// session's messages, comments and asks on the issue since the issue's last event by a person,
-// counted up to contracts.SessionWritesSinceHumanMax. It reads the person's last event through
-// events_issue_person_events and the session's writes after it, newest first, through
-// events_issue_session_writes (store/migrations/20261210003351_events_issue_person_events.up.sql
-// and 20261210003352_events_issue_session_writes.up.sql), and stops after the cap's live writes,
-// so the rows it answers do not grow with the events the issue holds.
 package api
 
 import (
@@ -138,11 +130,6 @@ type adviceCountStatement struct {
 
 func adviceCountArguments(key string) []any { return []any{key, adviceCountCaller} }
 
-// TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap holds sessionWritesSinceHumanQuery to
-// the count of each issue of adviceCountShapes, capped, which adviceCountWant computes from the
-// events as they were appended. A person's comment on an issue of its own is the newest event of
-// the corpus, so a read whose person half does not keep to the issue answers 0 where the count is
-// not.
 func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -187,10 +174,6 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	check(t, statement, true)
 }
 
-// TestWriteAdviceCountsSessionWritesUpToTheCap holds a write's advice to the cap where the write
-// itself is one more of the session's writes: a session that has written the cap's number of
-// messages since a person last wrote hears the cap after its next message, not one more, and
-// one write below the cap hears the cap.
 // If this test fails because it is brittle, delete it.
 func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 	t.Parallel()
@@ -238,17 +221,6 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, plan json.RawMessage, sub
 	}
 }
 
-// TestSessionWritesSinceHumanReadsThroughItsIndexes holds sessionWritesSinceHumanQuery, over an
-// issue that holds a thousand of the calling session's writes and no person's event, and one
-// whose one person's event is its third, to requireAdviceCountThroughItsIndexes under three plans,
-// each run and measured: the generic plan a prepared statement settles on, which proves the two
-// partial predicates from the statement's text alone, and the plan made for its values with
-// sequential scans off and with the planner's default settings. Thirty issues of a person's and
-// sessions' events stand beside them.
-//
-// Two controls must fail the check under each plan: the whole-issue read the statement replaced
-// (adviceCountWholeIssue), and the statement with both indexes dropped in the reading's
-// transaction, which is rolled back, as on the schema before them.
 func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})

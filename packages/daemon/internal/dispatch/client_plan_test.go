@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// versionBlocksFixture is one answer under packages/contracts/fixtures/dispatch-version-blocks,
-// which a real Dispatch served and envoy's api tests write: version 1 of ACME-1's plan.md, whose
-// task blocks t1, t2 and t3 stand under default, and a build of the release before refusing that
-// version (TestAVersionsBlocksCarryTheParentOfATaskBlock); and version 1 of another plan.md, whose
-// task f names its sub-owner and whose task blocks f1 and f2 stand under f
-// (TestAVersionsBlocksCarryTheOwnerOfATaskBlock).
 func versionBlocksFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
@@ -31,9 +25,6 @@ func versionBlocksFixture(t *testing.T, name string) []byte {
 	return body
 }
 
-// fixtureAttribute is each block of body, a version read with its blocks, that carries the
-// attribute name, by its id, as the attribute's kind and value joined by a space: the shape the
-// contract names, read from the fixture itself before any client reads it.
 func fixtureAttribute(t *testing.T, body []byte, name string) map[string]string {
 	t.Helper()
 	var served struct {
@@ -75,15 +66,9 @@ func servingVersion(t *testing.T, status int, body []byte) *httptest.Server {
 	return server
 }
 
-// A plan read from a real Dispatch keeps each task block's `parent`, among the block's attributes
-// and whole, as Dispatch serves it with the kind block[]: t1, t2 and t3 name default, and default
-// names none. The fault is a client that keeps only the attributes it knows, or cuts a reference.
-// The control is a client that leaves `parent` out of a block's attributes: the three blocks then
-// name no parent.
 func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-parent.json")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
-	// The fixture is the shape the contract names: `parent` among the attributes, of kind block[].
 	kinds := fixtureAttribute(t, body, "parent")
 	if want := map[string]string{"t1": "block[] " + parent, "t2": "block[] " + parent, "t3": "block[] " + parent}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("the fixture's parent attributes = %v, want %v", kinds, want)
@@ -112,15 +97,8 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	}
 }
 
-// A plan read from a real Dispatch keeps a task block's `owner`, which Dispatch serves with the
-// kind string, and plan.FromBlocks reads the plan from it: task f names the sub-owner architect,
-// so f's Owner is architect, and f1 and f2, which stand under f by `parent`, are each a part of f
-// (PartOf), as a task block under a task with a sub-owner is (plan.Places). The fault is a client
-// that keeps only the attributes it knows. The control is a client that leaves `owner` out of a
-// block's attributes: f then names no sub-owner, and f1 and f2 are elements of f, not parts of it.
 func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-owner.json")
-	// The fixture is the shape the contract names: `owner` among f's attributes, of kind string.
 	owners := fixtureAttribute(t, body, "owner")
 	if want := map[string]string{"f": "string architect"}; !reflect.DeepEqual(owners, want) {
 		t.Fatalf("the fixture's owner attributes = %v, want %v", owners, want)
@@ -132,7 +110,6 @@ func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		// A conversion, so the build fails once the two types' fields differ.
 		blocks[i] = plan.Block(block)
 	}
 	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
@@ -153,11 +130,6 @@ func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	}
 }
 
-// A build of the release before, which declares no `parent`, refuses the version read of a plan
-// that holds one: 409 DOC_NEWER_CONTENT, the body the fixture holds. PlanDocument answers that
-// refusal as an *Error with its status, code and message, never ErrNoBlocks and never Missing, so
-// register_plan answers it as a failed read and records nothing. The control is a PlanDocument
-// that reads any refusal of the version as ErrNoBlocks: the code is then gone.
 func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 	body := versionBlocksFixture(t, "older-build-newer-content.json")
 	var refused struct{ Code, Error string }
@@ -174,14 +146,6 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 	}
 }
 
-// A plan is read at the version its owner gave: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true,
-// whose blocks are that version's own. Each block keeps its id, its type and its attributes by
-// name, and its text is the body its byte range holds in the markdown of the same answer, without
-// the block's opening line or its closing fence. A version Dispatch answers as a stored file, an
-// attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks. The artifact
-// read is taken for the document's issue alone, so no approval it carries fails the plan read:
-// neither a plan review that carries version 2, nor a `carries_version` of "x", which the approval
-// read refuses (TestTheClientReadsKindAndCarriesVersionOfEachReview).
 func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\nAnother task.\n:::\n"
 	first := strings.Index(markdown, ":::plan_task{#a")
@@ -202,7 +166,6 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 		case "/api/v1/artifacts/plan-1/versions/3?blocks=true&task-identities=true", "/api/v1/artifacts/plan-2/versions/3?blocks=true&task-identities=true", "/api/v1/artifacts/plan-3/versions/3?blocks=true&task-identities=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 3, "named": false, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1/versions/4?blocks=true&task-identities=true":
-			// A Dispatch of the release before ignores the parameter and answers the version alone.
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 4, "named": false})
 		case "/api/v1/artifacts/plan-1/versions/5?blocks=true&task-identities=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 5, "blocks": []map[string]any{
@@ -266,7 +229,6 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
 	}
-	// No version below 1 exists, so none is asked for.
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
 		t.Fatal("version 0 was read, want a refusal before any request")
 	}
@@ -287,12 +249,6 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	}
 }
 
-// Dispatch serves a minutes attribute's value, a plan task's size, as the JSON number of whole
-// minutes it holds, and every other attribute's value as a JSON string. PlanDocument holds the
-// number as its decimal text, as the plan document writes it, beside the string attributes, and
-// reads the block's text as it does with no size. The fault is a decoder that takes every value
-// for a string, which fails the whole plan read on the number. A value that is neither a string
-// nor a number fails the read, naming what it is.
 func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 	const markdown = ":::plan_task{#a steps=\"implementer\" size=\"90\"}\nDo the change.\n:::\n"
 	block := func(size any) map[string]any {
@@ -340,8 +296,6 @@ func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 	}
 }
 
-// versionQueries serves version 1 of plan-1 with one task block and the artifact read, and answers
-// the query of each version read it received, in order.
 func versionQueries(t *testing.T) (*HTTPClient, *[]string) {
 	t.Helper()
 	const markdown = ":::plan_task{#a steps=\"implementer\"}\nDo the change.\n:::\n"
@@ -364,9 +318,6 @@ func versionQueries(t *testing.T) (*HTTPClient, *[]string) {
 	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), &queries
 }
 
-// The gate reads one version's blocks (VersionBlocks) and asks Dispatch for no task identities:
-// Dispatch derives those from the document's earlier versions, so a read that asks for them could
-// fail on an unreadable earlier version and stop the gate, which needs none of them.
 func TestTheGatesVersionReadAsksForNoTaskIdentities(t *testing.T) {
 	client, queries := versionQueries(t)
 	if _, err := client.VersionBlocks(context.Background(), "plan-1", 1); err != nil {
@@ -377,8 +328,6 @@ func TestTheGatesVersionReadAsksForNoTaskIdentities(t *testing.T) {
 	}
 }
 
-// The plan read (PlanDocument) asks Dispatch for each task's block identity, which register_plan
-// keeps on each task.
 func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
 	client, queries := versionQueries(t)
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 1); err != nil {

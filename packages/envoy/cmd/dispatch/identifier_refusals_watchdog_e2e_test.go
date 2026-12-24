@@ -19,24 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// identifierSilenceBound is how long the live run may print nothing before its watchdog ends it.
-// The mem line alone prints every 30 s (identifierMemTicker), so only a run whose ticker or whose
-// output is stuck reaches it.
 const identifierSilenceBound = 10 * time.Minute
 
-// identifierWatchdogWriteBound is how long the watchdog waits for standard error and standard
-// output to take its dump and its failure line before it ends the process anyway: a blocked
-// standard output is one of the hangs it names.
 const identifierWatchdogWriteBound = time.Minute
 
 func init() { watchTestOutput = watchIdentifierRunOutput }
 
-// identifierRunWatchdog is the watchdog TestMain put in place (watchIdentifierRunOutput), which
-// TestIdentifierRefusalsLive starts; nil where the run has no evidence directory for its dump.
 var identifierRunWatchdog *identifierWatchdog
 
-// identifierWatchdog ends a run that prints nothing for its bound: it writes every goroutine's stack
-// to a file in dir, then to stderr, then fails the run by name on stdout, and calls exit.
 type identifierWatchdog struct {
 	bound      time.Duration
 	writeBound time.Duration
@@ -46,9 +36,8 @@ type identifierWatchdog struct {
 	mark       func() *identifierCaseMark
 	exit       func(code int)
 	start      time.Time
-	// heard is when forward last got a byte to its output, as time since start.
-	heard atomic.Int64
-	stop  chan struct{}
+	heard      atomic.Int64
+	stop       chan struct{}
 }
 
 func newIdentifierWatchdog(bound time.Duration, dir string, stdout, stderr io.Writer) *identifierWatchdog {
@@ -65,24 +54,6 @@ func newIdentifierWatchdog(bound time.Duration, dir string, stdout, stderr io.Wr
 	}
 }
 
-// watchIdentifierRunOutput puts one pipe in place of os.Stdout and os.Stderr, and of the log
-// package's output where that is os.Stderr, whose reader forwards each byte to the real standard
-// output (identifierWatchdog.forward). go test hands the test binary one pipe as both its outputs,
-// so one pipe keeps every write whole and in the order it was made, as the testing package's own
-// -v=json does; a reader for each output would let a line of one cut into a line of the other once
-// go test's pipe is full.
-//
-// So the watchdog hears every byte the process's Go code writes: the testing package takes
-// os.Stdout as its writer when m.Run starts the tests, after this; every other writer reads
-// os.Stdout or os.Stderr as it writes, or hands it to a child that then writes to the pipe itself;
-// and the log package, which took os.Stderr when it was initialized, writes to the pipe from here.
-// Only the runtime's own reports, such as a crash's, go to file descriptor 2 unheard, and a crash
-// ends the process with whatever the reader had not yet forwarded.
-//
-// It does so only where the run has an evidence directory, which the wrapper gives every run of the
-// live test, to keep the dump. The func it returns puts the real outputs back and waits until the
-// reader has forwarded every byte. The watchdog runs until then, so a process that still holds the
-// pipe cannot keep the run waiting past the bound.
 func watchIdentifierRunOutput() (drain func()) {
 	dir := strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv))
 	if dir == "" {
@@ -117,15 +88,12 @@ func watchIdentifierRunOutput() (drain func()) {
 	}
 }
 
-// identifierArmWatchdog starts the watchdog TestMain put in place, so that from here on a run that
-// prints nothing for identifierSilenceBound fails t by name and ends.
 func identifierArmWatchdog(t *testing.T) {
 	if w := identifierRunWatchdog; w != nil {
 		go w.watch(t.Name())
 	}
 }
 
-// forward copies src to dst until src ends, noting each write that reached dst as heard.
 func (w *identifierWatchdog) forward(dst io.Writer, src io.Reader) {
 	buf := make([]byte, 32<<10)
 	for {
@@ -141,8 +109,6 @@ func (w *identifierWatchdog) forward(dst io.Writer, src io.Reader) {
 	}
 }
 
-// watch fails the run as name once no byte has reached either output for the bound, counted from
-// the last one, or from the watchdog's start before the first, until stop is closed.
 func (w *identifierWatchdog) watch(name string) {
 	for {
 		silence := time.Since(w.start) - time.Duration(w.heard.Load())
@@ -160,8 +126,6 @@ func (w *identifierWatchdog) watch(name string) {
 	}
 }
 
-// fire writes the dump to its file first, since the outputs may be the blocked pipe that silenced
-// the run, and gives them writeBound before it calls exit.
 func (w *identifierWatchdog) fire(name string, silence time.Duration) {
 	var mark identifierCaseMark
 	if m := w.mark(); m != nil {
@@ -195,15 +159,11 @@ func (w *identifierWatchdog) fire(name string, silence time.Duration) {
 	w.exit(1)
 }
 
-// identifierWatchdogParked is the goroutine the control parks on a channel and then looks for by
-// name in the dump.
 func identifierWatchdogParked(parked chan<- struct{}, release <-chan struct{}) {
 	close(parked)
 	<-release
 }
 
-// identifierBlockingWriter takes no write until release is closed, as a pipe nobody reads;
-// entered is closed at its first write.
 type identifierBlockingWriter struct {
 	entered chan struct{}
 	once    sync.Once
@@ -273,7 +233,6 @@ func TestIdentifierWatchdogNamesASilentRun(t *testing.T) {
 			t.Errorf("the dump's first line %q does not hold %q", head, want)
 		}
 	}
-	// A test binary names this package's functions by its import path, not as main.
 	const parkedFrame = "cmd/dispatch.identifierWatchdogParked("
 	if !strings.Contains(stacks, parkedFrame) {
 		t.Errorf("the dump holds no stack of the goroutine parked in %s:\n%s", parkedFrame, stacks)

@@ -45,6 +45,10 @@ func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []rec
 	if at != phase.Step {
 		return false, nil
 	}
+	return conflictWorkerLeft(s, at, owner, runs)
+}
+
+func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
 		slot, _ := owner.Slot()
@@ -112,7 +116,6 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt judges the named pull request's own scope and the claim that works its step.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
@@ -130,14 +133,12 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	if notice.Phase == phase.Step {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, nil, err
-		}
-		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
-			return nil, nil, err
-		}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, nil, err
+	}
+	if left, err := conflictWorkerLeft(s, notice.Phase, token, runs); err != nil || left {
+		return nil, nil, err
 	}
 	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
@@ -269,10 +270,6 @@ func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
 
-// ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
-// the old row was still queued. The caller finishes the leased row under the same fact lock. The
-// pull request is the row the notice names by its repository and number and must belong to key;
-// its task's scope gives the phase its step stands at, as ConflictNoticeAt reads it.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {

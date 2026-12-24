@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// AuthCallout is a NATS server's authorization callout: every client that is not one of the
-// authorization's keyed users is admitted, or refused, by the auth service (dispatch://INFRA-840),
-// which reads the client's token and answers with that connection's grant. The server runs in
-// config mode, with no accounts block, so the service places each client in the global account,
-// $G, beside the static users.
 type AuthCallout struct {
 	Issuer      string `json:"issuer"`
 	XKey        string `json:"xkey"`
@@ -112,23 +107,6 @@ func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 	return "", "", false
 }
 
-// CalloutLines is every line Render's text holds because of the callout, "" without one, for an
-// authorization Validate accepts: the auth_callout block inside the authorization block, then the
-// ping lines and, beside PrivateProjects, the server tag's lines that end the text (calloutParts,
-// which Render writes from too). nats-server v2.15.1 refuses a whole reload that changes its
-// callout ("config reload not supported for AuthCallout": server/reload.go diffOptions has no case
-// for it), so a server takes a changed block only when it restarts. The ping lines come and go
-// only with that block, so the one reload of them the server would take is an edit of
-// calloutPingLines itself (reload.go:1751-1754), which each connection applies when its timer next
-// re-arms, within one interval of 20 s (reload.go:670-672 only logs; client.go:6037-6050). A change
-// of the server tag alone does reload, and each reload decides every callout connection again
-// (privateProjectsTagLines). A component that reloads its servers rolls them when this text
-// changes, so every server takes a change at one known moment, its restart, after the component
-// has written the new text (the clustered hub's ConfigMap), with each connection's timer started
-// fresh; a reload of the tag comes whenever the file on a server changes (the kubelet's update of
-// a mounted ConfigMap), which nothing orders. The clustered hub's pin of its routes' ping (gcp
-// clusteredHubCluster) appears and goes with the callout, so it always arrives with such a roll.
-// auth_users is in it, so a keyed user added or removed changes it.
 func (a Authorization) CalloutLines() string {
 	block, tail := a.calloutParts()
 	return block + tail

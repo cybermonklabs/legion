@@ -59,11 +59,6 @@ func approveThenChange(t *testing.T, handler http.Handler, title, extra string, 
 
 var waveBlock = map[string]string{"wave": "How many regions take the first wave?"}
 
-// (a) The agent edits the approved spec by accident and undoes the edit: version 3's text is
-// version 1's, byte for byte, so version 3 carries alice's approval of version 1 - one approved
-// review in her name at version 3 with the restore's reason and no ask, and its artifact.approved
-// before version 3's own artifact.version. The undo supersedes no approval, so its advice names
-// none, and a request for approval returns the approval and opens nothing.
 func TestAVersionRestoringTheApprovedTextCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -115,9 +110,6 @@ func TestAVersionRestoringTheApprovedTextCarriesTheApproval(t *testing.T) {
 	}
 }
 
-// An approval request the agent opened on the accidental version follows the document to the
-// undo's version, and the restore then answers it Approve in alice's name with the restore's
-// reason, so the review names it and she is asked nothing.
 func TestAnOpenApprovalRequestIsAnsweredByTheVersionRestoringTheApprovedText(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -139,8 +131,6 @@ func TestAnOpenApprovalRequestIsAnsweredByTheVersionRestoringTheApprovedText(t *
 	}
 }
 
-// A version written over an approved document that changed nothing - a named version, which the
-// versions route writes whatever changed - holds the approved text, so the approval stays current.
 func TestANamedVersionThatChangesNothingKeepsTheApprovalCurrent(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -156,9 +146,6 @@ func TestANamedVersionThatChangesNothingKeepsTheApprovalCurrent(t *testing.T) {
 	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 2, 1, restoreSentence(1), nil)
 }
 
-// The upload route writes its version itself, outside the document service's version write, and
-// restores an approval as the edit route does: an agent that undoes its edit by uploading the
-// approved text again gets version 3 approved in alice's name, and the upload supersedes nothing.
 func TestAnUploadOfTheApprovedTextCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -210,14 +197,6 @@ func storeRespelled(t *testing.T, database *store.Store, artifactID string, numb
 	storeVersionAs(t, database, artifactID, number, respelled, stamp)
 }
 
-// A renderer change (pmdoc.RendererVersion) leaves every version stored before it in its
-// renderer's spelling of the document, so the restore compares an approved version that another
-// renderer version stored as this build renders it (docs.restoresApprovedText). alice approves
-// version 1, stored in such a spelling of its loose list, and the agent changes the paragraph at
-// version 2 and opens an approval request there. The agent's upload of version 1's stored text
-// with one item changed is a change, version 3, and carries nothing; its upload of version 1's
-// stored text itself writes version 4 in this build's spelling, which is not version 1's bytes,
-// and carries her approval to it, answering the request Approve in her name.
 func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -264,10 +243,6 @@ func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(
 	}
 }
 
-// A named version over an approved document that changed nothing holds the approved text when
-// another renderer version stored that text, or none stamped it, as this build renders it: the
-// approval stays current, carried to the named version, though its bytes are not the approved
-// version's.
 func TestANamedVersionKeepsCurrentAnApprovalOfATextAnotherRendererVersionStored(t *testing.T) {
 	t.Parallel()
 	another := pmdoc.RendererVersion - 1
@@ -341,13 +316,6 @@ func requireApprovedTextRestored(t *testing.T, handler http.Handler, database *s
 	}
 }
 
-// The approved text over a block decided since is still the approved text: bob answered the block
-// alice approved open, whose state that writes into the block (R3), which R5's case carries her
-// approval across; bob deleted the block, and the agent inserts its approved markdown again.
-// Version 4 is version 1 byte for byte, and its block agrees with its row and its node - it shows
-// no answer state, and asks the wording the row was decided on - so R5's case carries alice's
-// approval to it, and answers the approval request the agent opened at version 3; the settlement
-// after it writes the block's kept state back, and her approval is carried to that version too.
 func TestTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -361,9 +329,6 @@ func TestTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *testing.T) {
 	}
 }
 
-// The upload route holds the blocks to their rows as the edit route does, and so carries alike: an
-// upload of version 1's text over the block bob decided since restores the approved text, and
-// carries alice's approval.
 func TestAnUploadOfTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -379,9 +344,6 @@ func TestAnUploadOfTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *te
 	requireApprovedTextRestored(t, handler, database, document)
 }
 
-// (b) The undo misses by one character: version 3 is version 1 with its period an exclamation
-// mark, which is a change, so the approval stays stale, the undo supersedes nothing (the approval
-// was already stale) and a request for approval opens one.
 func TestAVersionOneCharacterFromTheApprovedTextLeavesTheApprovalStale(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -402,10 +364,6 @@ func TestAVersionOneCharacterFromTheApprovedTextLeavesTheApprovalStale(t *testin
 	}
 }
 
-// (c) Version 3 holds version 1's text outside its ask block, restored, and an ask block
-// changed since. Such a version is judged by the carry's cases (docs.carryVerdict), which carry
-// the server-owned attributes of an ask block and no word of its question: an agent's reword of
-// the open block is a change, so the approval stays stale.
 func TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -418,10 +376,6 @@ func TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale
 	requireNoCarry(t, handler, artifactID, 1, "stale")
 }
 
-// (c) Text restored around the approver's own answer: alice answers the open block while the
-// paragraph is still changed, which writes version 3, the block's kept state alone (R3), and the
-// agent then restores the paragraph. Version 4 is version 1's text but for what a version keeps of
-// her answer - the block's state, answerer and time - so R5's case carries her approval to it.
 func TestARestoredTextAroundTheApproversOwnAnswerIsTheApprovedText(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)

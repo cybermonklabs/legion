@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An ask whose row names no node holds its answer on its row alone: a block ask on a document
-// whose key is past the store's bound (graphstore.MaxAddressBytes) is created with no node marker
-// (graphstore.AskRowNode), the boot step's backfill leaves such a row unmarked, and the answer
-// route writes its answer to the row alone (asks.Settle). The text routes and their successors at
-// /api/v2 read such an ask's answer off its row, as every ask read does (asks.NodeAnswer.ApplyTo):
-// the ask and a copy of it on another document of its issue each read answered, with the answer's
-// person, time, selection and words, in the asks member a reader of asks is served
-// (`Dispatch-Asks: 1`), and with the state, the person and the time on the kept form's block.
 func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

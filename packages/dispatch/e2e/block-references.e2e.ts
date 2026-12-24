@@ -16,28 +16,12 @@ import {
 import { blockId } from "./editor";
 import { expect, type Locator, type Page, test } from "./test";
 
-// Every row seeds through the real API and reads the real server: a block's id comes from
-// `GET /api/v1/artifacts/<id>/blocks`, never from a guess. Its helpers live in this file, in
-// `editor.ts` (`blockId`) and in `api.ts` (`getArtifactBlocks`, which `blockId` reads), so a run at
-// the base, where none of this exists, copies those three files.
-//
-// What is left here is the rows whose claim is a write read back: a pinned link across two more
-// versions, an upload that re-mints nothing, and the three that wait on a live event.
-
-// `editArtifact` writes its version inside the request, so the version read below is true within
-// a round trip: Playwright's default intervals, `[100, 250, 500, 1000]`, look again at 100, 350
-// and 850 ms and then every second, and this ladder at 50, 100, 200 and 400 ms and then every
-// half second.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-// The project every row of this file seeds into. The reset and alice's sign-in are the `test`
-// this file imports (e2e/test.ts), so what is left here is the seeding alone.
 test.beforeEach(async () => {
   await createProject({ key: "CORE", name: "Core" });
 });
 
-/** Opens the hover card of `link` from the keyboard, which every project can do (the phone
- *  project has no hover), and answers the card. */
 async function openCard(page: Page, link: Locator): Promise<Locator> {
   await page.keyboard.press("Escape");
   await page.mouse.move(0, 0);
@@ -47,6 +31,39 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
   return card;
 }
+
+test("the Spec names a block without fetching the block's backlinks", async ({ page }) => {
+  const target = await createIssue({
+    project: "CORE",
+    spec: "The staging run is required.\n",
+    title: "Target specification",
+  });
+  const paragraph = await blockId(target.primary_artifact_id, "The staging run is required.");
+  const ref = `dispatch://${target.key}/spec#b-${paragraph}`;
+  const linking = await createIssue({
+    project: "CORE",
+    spec: `The release follows ${ref}.\n`,
+    title: "Release specification",
+  });
+  const requested: (string | null)[] = [];
+  page.on("request", (request) => {
+    const outer = new URL(request.url());
+    const members =
+      outer.pathname === "/api/v1/reference-reads"
+        ? outer.searchParams.getAll("read").map((read) => new URL(read, outer))
+        : [outer];
+    for (const member of members) {
+      if (member.pathname === "/api/v1/references" && member.searchParams.get("to") === ref) {
+        requested.push(member.searchParams.get("view"));
+      }
+    }
+  });
+  await page.goto(`/issues/${linking.key}/spec`);
+  const citation = page.getByRole("link", { name: "The staging run is required." });
+  await expect(citation).toHaveAttribute("data-dispatch-href", ref);
+  expect(requested.length, "the browser must actually request this block").toBeGreaterThan(0);
+  expect([...new Set(requested)]).toEqual(["node"]);
+});
 
 test("a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version", async ({
   page,
@@ -129,9 +146,6 @@ test("a block reference a person made keeps resolving after an upload that leave
   });
   const before = await latestVersion(specId);
 
-  // A whole document posted under the document's own name is a new version of it through
-  // `docs.ReplaceText`, the path `dispatch artifact` takes. This one holds the document's own
-  // text with one other paragraph changed, so the cited paragraph is left exactly as it was.
   const { markdown, token } = await getArtifactText(specId);
   const uploaded = markdown.replace(
     "The rollout waits on review.",
@@ -139,8 +153,6 @@ test("a block reference a person made keeps resolving after an upload that leave
   );
   expect(uploaded).not.toBe(markdown);
   expect(uploaded).toContain(cited);
-  // The upload replaces the whole document, so it names the token of the version it replaces: the token this same
-  // read answered.
   if (token === undefined) {
     throw new Error(`${spec.name} answers no document token`);
   }
@@ -151,15 +163,11 @@ test("a block reference a person made keeps resolving after an upload that leave
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(before + 1);
 
-  // The reference still names a block of the live document, so it reads that paragraph's text and
-  // opens the document at it.
   await page.goto(`/issues/${issue.key}/conversation`);
   const link = page
     .getByRole("list", { name: "Conversation turns" })
     .getByRole("link", { name: cited });
   await expect(link).toHaveAttribute("href", `/issues/${issue.key}/spec#b-${citedId}`);
-  // The id the comment names is still the id `GET /api/v1/artifacts/{id}/blocks` gives that
-  // paragraph, not one the upload re-minted.
   expect(await blockId(specId, cited)).toBe(citedId);
 
   await link.click();
@@ -167,10 +175,6 @@ test("a block reference a person made keeps resolving after an upload that leave
   await expect(page.getByRole("textbox", { name: "Document editor" })).toContainText(cited);
 });
 
-// A link to a block of a comment reads the block's graph read, which is fetched again only by an
-// event that can change it (`blockQuery`, staleTime Infinity). The comment's own edit is one: the
-// open card shows the reworded paragraph with no reload. The link itself reads as the block's
-// citation, its issue's key, its kind and the comment's author, which the edit leaves as it is.
 test("a link to a block of a comment shows the block's new text once its author edits it, with no reload", async ({
   page,
 }) => {
@@ -180,9 +184,6 @@ test("a link to a block of a comment shows the block's new text once its author 
     body: `The detail is in dispatch://${issue.key}/comment/${cited.id}#b-b2 today.`,
   });
 
-  // The first events subscription resumes from the sign-in check's head, so once the live socket
-  // opens, every write after this reaches the page. The card's refetch for such an event is held
-  // to one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   const stream = page.waitForEvent(
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
@@ -198,7 +199,6 @@ test("a link to a block of a comment shows the block's new text once its author 
   await expect(card).toContainText("Comment · alice");
   await expect(card).toContainText("Beta as first written.");
 
-  // The author rewords the cited paragraph; b1 stays, so the reworded paragraph keeps b2.
   await editComment(cited.id, { body: "Alpha first.\n\nBeta as reworded." });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).toContainText("Beta as reworded.", { timeout: 5_000 });
@@ -210,10 +210,6 @@ test("a link to a block of a comment shows the block's new text once its author 
   await expect(turns).not.toContainText("as first written");
 });
 
-// The author's edit that deletes the cited paragraph is an edit too: the open card stops showing
-// the paragraph's text without a reload, and the link reads as a freshly loaded page reads the
-// same link: no text of a paragraph the comment no longer holds, and no citation of a block
-// Dispatch answers is gone, but the words its writer wrote, with no link (R8).
 test("a link to a block of a comment stops showing the block's text once its author deletes it, with no reload", async ({
   page,
 }) => {
@@ -223,8 +219,6 @@ test("a link to a block of a comment stops showing the block's text once its aut
     body: `The detail was in dispatch://${issue.key}/comment/${cited.id}#b-b2 today.`,
   });
 
-  // The card's refetch for a live event is held to one per second (`MIN_REFETCH_INTERVAL_MS`):
-  // a page timer the page's own clock fires.
   const stream = page.waitForEvent(
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
@@ -245,17 +239,7 @@ test("a link to a block of a comment stops showing the block's text once its aut
   await expect(turns).toContainText(`dispatch://${issue.key}/comment/${cited.id}#b-b2`);
 });
 
-// A link to a block of a document reads the same block read, which a version of the document
-// fetches again: a document edit that deletes the cited block makes it answer 404, and the open
-// card and the link stop showing the block's text without a reload, reading as a freshly loaded
-// page reads the same link (no text of a block the document no longer holds). The reference then
-// reads the address its author wrote, with no link: the reference rule, which replaces the link
-// an earlier rule kept, says "A reference whose target Dispatch cannot resolve … reads as a named
-// state rather than an error: the words the writer wrote, with no link." The hover card the
-// reader opened before the delete is not the reference's own words: it heads with the route's
-// short form, as it does for every target it has not read yet.
 // SLOW(>=2s): the second load is the claim - a freshly loaded page reads the same link the same
-// way - so this row pays two document loads.
 test("a link to a block of a spec stops showing the block's text once a document edit deletes it, with no reload", async ({
   page,
 }) => {
@@ -271,8 +255,6 @@ test("a link to a block of a spec stops showing the block's text once a document
     body: `The detail was in dispatch://${issue.key}/spec#b-${paragraph} today.`,
   });
 
-  // The card's refetch for a live event is held to one per second (`MIN_REFETCH_INTERVAL_MS`):
-  // a page timer the page's own clock fires.
   const stream = page.waitForEvent(
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
@@ -300,7 +282,6 @@ test("a link to a block of a spec stops showing the block's text once a document
   await expect(turn).toContainText(`The detail was in ${written} today.`);
   await expect(turns.getByRole("link", { exact: true, name: written })).toHaveCount(0);
 
-  // A freshly loaded page reads the same reference the same way.
   await page.reload();
   const fresh = page.getByRole("list", { name: "Conversation turns" });
   await expect(fresh.locator(":scope > li").filter({ hasText: "The detail was in" })).toContainText(

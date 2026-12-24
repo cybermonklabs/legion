@@ -29,9 +29,6 @@ var permissionRows = []permissionRow{
 	{"AssumeRoleWithWebIdentity", "sts:AssumeRoleWithWebIdentity"},
 }
 
-// refusedWords is what a form prints of a refusal of the row's call that names its permission,
-// as AWS writes it, beside a made-up secret: AWS's AccessDenied, in AWS's words (STS's own "Not
-// authorized to perform" for a web identity).
 func refusedWords(row permissionRow, planted string) string {
 	message := "User: arn:aws:iam::111122223333:user/x is not authorized to perform: " + row.permission + " on resource: x; echo: " + planted
 	if row.call == "AssumeRoleWithWebIdentity" {

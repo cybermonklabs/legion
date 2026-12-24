@@ -37,9 +37,8 @@ func init() {
 		stand := modeltest.New(t,
 			modeltest.Rule{
 				Contains: actRowRewritePrompt,
-				// A rewrite case's own call takes the held rule the case scripts (actRowHoldRewrite).
-				Match: func(r modeltest.Request) bool { return !strings.Contains(r.Text, actRowRewriteHoldMark) },
-				Reply: modeltest.Reply{Text: actRowRewriteReply},
+				Match:    func(r modeltest.Request) bool { return !strings.Contains(r.Text, actRowRewriteHoldMark) },
+				Reply:    modeltest.Reply{Text: actRowRewriteReply},
 			},
 			modeltest.Rule{
 				Contains: "You define words for a reader.",
@@ -62,12 +61,8 @@ func init() {
 }
 
 const (
-	actRowSideLeft  = "ACTCRLEFTA"
-	actRowSideRight = "ACTCRRIGHTB"
-	// actRowControlLeft and actRowControlRight are the side tokens of the ordinary, LF and CRLF
-	// values, which no lone-CR value shares: H logs an accepted value (the access log's caller, an
-	// interrupt's acting_session), and each enforcement build's stop scans its stderr for
-	// actRowSideLeft and actRowSideRight.
+	actRowSideLeft     = "ACTCRLEFTA"
+	actRowSideRight    = "ACTCRRIGHTB"
 	actRowControlLeft  = "ACTOKLEFTA"
 	actRowControlRight = "ACTOKRIGHTB"
 
@@ -159,8 +154,6 @@ func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) 
 		actRowNoteTokenName(stack, "actrow-approve")
 		stack.noteTokenExpiry(t, "actrow-approve", out.Token)
 	}
-	// Touch last_used_at before the refusal effect snapshot so authentication within the
-	// one-minute update window does not mutate agent_tokens during a refused request.
 	if time.Since(st.personalApproveWarmedAt) > 30*time.Second {
 		h := http.Header{
 			"Authorization": {"Bearer " + st.personalApproveToken},
@@ -239,15 +232,9 @@ func actRowBrokerSessionFor(needsApprove bool) string {
 	return idRefBrokerSession
 }
 
-// actRowOwnSessionLoneCRReason is why a broker-own-session row's leading and trailing forms carry
-// no side token (identifierBuiltRequest.UnprotectedLoneCR).
 const actRowOwnSessionLoneCRReason = "the value is the caller's own session id with a lone CR beside it, which every build logs as the request's caller, " +
 	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:257 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
 
-// actRowOwnSessionLoneCR is actRowOwnSessionLoneCRReason for value, a broker-own-session form's,
-// once it holds that value with its lone CR removed is the session the broker answers for the
-// request's credential: the rig's broker token's (identifierSharedRig.brokerAnswer), or the
-// approve-only token's (actRowEnsureApproveBrokerToken).
 func actRowOwnSessionLoneCR(t testing.TB, stack *identifierRoleStack, needsApprove bool, value string) string {
 	t.Helper()
 	proved := stack.Rig.brokerAnswer.Session
@@ -288,24 +275,11 @@ func actRowApplyCredential(t *testing.T, stack *identifierRoleStack, req *identi
 	}
 }
 
-// actRowSettingsWrite reports whether entry's route is a write of B's settings scope
-// (identifierSettingsWrites); every act-family entry of PATCH /api/v2/projects/{key} writes
-// default_assignee or proven_sessions, the two fields of it B puts behind that scope.
 func actRowSettingsWrite(entry identifierInventoryEntry) bool {
 	route := entry.Method + " " + entry.Pattern
 	return identifierSettingsWrites[route] || route == "PATCH /api/v2/projects/{key}"
 }
 
-// actRowApplySettingsCredential is actRowApplyCredential for a write of B's settings scope. The
-// personal branch presents idref-settings, the one personal token that holds settings on B and H.
-// A broker branch's project names the broker token's session as its controller, seeded before the
-// window on every stack, so that B's controller rule admits the token as main at 298a7f84 admitted
-// it by its person scope (OAuthAlternative: controllerRule, route_api_v1_projects_{key}_default-assignee+put.go:23,
-// route_api_v1_projects_{key}_proven-sessions+delete.go:21 and
-// route_api_v1_projects_{key}_spec-sources_{owner}_{repo}+delete.go:16, Alternative: controllerRule,
-// route_api_v2_projects_{key}+patch.go:55,57 at B d00d0711; the rule's read,
-// api/project_controller.go:73,84-98 there). W gates these writes by the person scope alone, which
-// the broker token holds, so the seeded row changes no answer of W's.
 func actRowApplySettingsCredential(t *testing.T, stack *identifierRoleStack, req *identifierBuiltRequest, kind actRowCredKind) {
 	t.Helper()
 	actRowEnsureBrokerRelays(t, stack)
@@ -508,32 +482,14 @@ func actRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack) st
 	return actRowInterruptTarget
 }
 
-// identifierAgentRelay watches one session's conversation on a hook stack's in-memory agent relay
-// (agentstream.Memory) through the agent view of a live socket a signed-in page holds
-// (api.relayAgentConversation). The publish hook hands a frame only to the views attached when it
-// runs and keeps none, so a frame no view took is an effect nothing else can read. It keeps each
-// agent frame the view sends after its first answer, in order, as the agent-relay call log, and
-// keeps the view open until its stack stops: where Dispatch closes the socket at its age, it opens
-// the view again at once, as a page does.
-//
-// Nothing marks a frame's delivery. The publish answers, and writes its access line, once every
-// process serving the database has handed the frame to each attached view's queue
-// (api.runTestHookEverywhere, accesslog's deferred write), and each view writes its queue to its
-// socket on a goroutine of its own (api.relayAgentConversation). So a snapshot settles the view
-// for a quiet period, and records what it read as a mark that a later frame is held to
-// (reportLate).
 type identifierAgentRelay struct {
 	session  string
 	role     string
 	database string
 	dial     func(ctx context.Context) (*gws.Conn, error)
-	// output is the log of the process the view is on, whose access lines name each publish it
-	// answered.
-	output func() string
-	// owner fails the test that started the stack, which outlives every case on it.
-	owner func(format string, args ...any)
-	// arrived holds at most one signal: its reader reads the frames and the end under mu.
-	arrived chan struct{}
+	output   func() string
+	owner    func(format string, args ...any)
+	arrived  chan struct{}
 
 	mu        sync.Mutex
 	conn      *gws.Conn
@@ -542,34 +498,25 @@ type identifierAgentRelay struct {
 	closed    bool
 	ended     error
 	frames    []map[string]any
-	// published counts the frame events among frames, the session's own frames: a publish hands
-	// a view one at most.
 	published int
 	marks     []*identifierAgentRelayMark
 	watched   map[identifierAgentRelayCase]bool
 
-	// checkMu serializes reportLate, which alone reads and sets a mark's late.
 	checkMu sync.Mutex
 
-	// scanMu guards the scan of output for publishes: how far it has read, and where each
-	// publish's access line ends.
 	scanMu    sync.Mutex
 	scanned   int
 	publishes []int
 }
 
-// identifierAgentRelayMark is what one snapshot read of a relay viewer: the frame events that had
-// reached it, how far each process serving its database had logged, and the case that took it.
 type identifierAgentRelayMark struct {
 	label  string
 	frames int
 	logged map[*identifierAgentRelay]int
-	// owner is the case that took the snapshot while it runs, and nil once it has ended.
-	owner identifierAgentRelayCase
-	late  bool
+	owner  identifierAgentRelayCase
+	late   bool
 }
 
-// identifierAgentRelayCase is the test a snapshot runs in.
 type identifierAgentRelayCase interface {
 	Name() string
 	Errorf(format string, args ...any)
@@ -578,27 +525,20 @@ type identifierAgentRelayCase interface {
 
 type identifierAgentRelayCaseKey struct{}
 
-// identifierAgentRelayCaseContext is ctx naming c as the case the snapshots it reaches run in.
 func identifierAgentRelayCaseContext(ctx context.Context, c identifierAgentRelayCase) context.Context {
 	return context.WithValue(ctx, identifierAgentRelayCaseKey{}, c)
 }
 
-// identifierAgentRelays is each relay viewer by its stack's database: a publish on any process
-// serving a database reaches the views on all of them (api.runTestHookEverywhere).
 var identifierAgentRelays = struct {
 	mu   sync.Mutex
 	byDB map[string][]*identifierAgentRelay
 }{byDB: map[string][]*identifierAgentRelay{}}
 
-// identifierPublishRoutes are the publish hook's routes as an access line names them, at W, B and
-// H (api.testHookV2Pattern derives the second from the first).
 var identifierPublishRoutes = map[string]bool{
 	"/api/v1/agents/{session_id}/stream/_test/publish": true,
 	"/api/v2/_test/agents/{session_id}/stream/publish": true,
 }
 
-// identifierLiveAgentFrame is a live socket's frame as a relay viewer reads it: an agent frame
-// (api.LiveAgentFrame), the end of its view (api.LiveEnded) or a refusal (api.LiveError).
 type identifierLiveAgentFrame struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -611,26 +551,12 @@ type identifierLiveAgentFrame struct {
 const identifierAgentRelaySub = "idref-agent-relay"
 
 const (
-	// identifierAgentRelayAnswerWait outlasts the wait for a session's replay (api
-	// agentStreamReplayTimeout, 2 s) that comes before a view's first answer.
-	identifierAgentRelayAnswerWait = 15 * time.Second
-	// identifierAgentRelaySettleBound bounds a settle of a viewer's frames as settleListenerWakes's
-	// bound bounds its own.
-	identifierAgentRelaySettleBound = 10 * time.Second
-	// identifierAgentRelayRefreshGrace is how long past a lapse of the viewer's sign-in
-	// confirmation a settle waits for the viewer's heartbeat to refresh it: the live socket's
-	// heartbeat (api defaultStreamHeartbeat, 15 s at W, B and H) and as long again.
+	identifierAgentRelayAnswerWait   = 15 * time.Second
+	identifierAgentRelaySettleBound  = 10 * time.Second
 	identifierAgentRelayRefreshGrace = 30 * time.Second
-	// identifierSignInConfirmationAge is how long a person's sign-in confirmation stands
-	// (identity.MembershipMaxAge, an hour at W, B and H). The first request after it lapses
-	// refreshes it and writes the person's people row, and a live socket's heartbeat resolves its
-	// cookie again (api.whileCallerResolves), so a viewer's heartbeat inside a window would write
-	// that row there.
-	identifierSignInConfirmationAge = time.Hour
+	identifierSignInConfirmationAge  = time.Hour
 )
 
-// newIdentifierAgentRelay is a viewer of session's conversation on the process role names, which
-// serves database and logs to output, not yet open.
 func newIdentifierAgentRelay(session, role, database string, output func() string, owner func(format string, args ...any)) *identifierAgentRelay {
 	r := &identifierAgentRelay{
 		session: session, role: role, database: database, output: output, owner: owner,
@@ -642,8 +568,6 @@ func newIdentifierAgentRelay(session, role, database string, output func() strin
 	return r
 }
 
-// watchAgentRelay opens a viewer of session's conversation on s, a hook stack, before any case
-// opens a window on s.
 func (s *identifierRoleStack) watchAgentRelay(t *testing.T, session string) *identifierAgentRelay {
 	t.Helper()
 	cookie := s.Creds.PersonCookie
@@ -667,7 +591,6 @@ func (s *identifierRoleStack) watchAgentRelay(t *testing.T, session string) *ide
 	return relay
 }
 
-// open subscribes a new live socket to r's session's agent view, and makes it r's socket.
 func (r *identifierAgentRelay) open(ctx context.Context) error {
 	conn, err := r.dial(ctx)
 	if err == nil {
@@ -699,8 +622,6 @@ func (r *identifierAgentRelay) open(ctx context.Context) error {
 	return nil
 }
 
-// subscribe subscribes conn to r's session's agent view and reads up to the view's first answer,
-// its responder verdict, which the view sends once its subscription to the relay is in place.
 func (r *identifierAgentRelay) subscribe(ctx context.Context, conn *gws.Conn) error {
 	if err := conn.WriteJSON(map[string]any{
 		"type": "subscribe", "sub": identifierAgentRelaySub, "view": map[string]string{"kind": "agent", "session_id": r.session},
@@ -729,8 +650,6 @@ func (r *identifierAgentRelay) subscribe(ctx context.Context, conn *gws.Conn) er
 	}
 }
 
-// read takes each frame Dispatch sends conn's agent view until conn ends, and opens the view again
-// where take found it closed at its age.
 func (r *identifierAgentRelay) read(conn *gws.Conn) {
 	for {
 		var frame identifierLiveAgentFrame
@@ -754,10 +673,6 @@ func (r *identifierAgentRelay) read(conn *gws.Conn) {
 	}
 }
 
-// take keeps frame, an agent frame of conn's view, or ends the viewer on err or on any other frame
-// of the view. Where Dispatch closed the socket at its age (contracts.LiveSocketMaxAgeClose, on
-// which a page opens it again at once) the viewer is opening again instead, which a settle waits
-// through. It answers whether conn is still the viewer's socket and open.
 func (r *identifierAgentRelay) take(conn *gws.Conn, frame identifierLiveAgentFrame, err error) bool {
 	r.mu.Lock()
 	if r.conn != conn || r.closed {
@@ -790,10 +705,6 @@ func (r *identifierAgentRelay) signal() {
 	}
 }
 
-// settle waits until no frame has reached the viewer for identifierWakeSettle, through any opening
-// of the view again. Nothing Dispatch writes marks that a published frame has reached a view (see
-// identifierAgentRelay), so the wait is a quiet period. A viewer that ended fails the settle: a
-// frame published after its end reached no view.
 func (r *identifierAgentRelay) settle(ctx context.Context) error {
 	r.mu.Lock()
 	kept := len(r.frames)
@@ -828,10 +739,6 @@ func (r *identifierAgentRelay) settle(ctx context.Context) error {
 	}
 }
 
-// probe settles r, reports its earlier snapshots' late frames, and marks this snapshot: it writes
-// r's counts into probes, the frames it kept and how many times it subscribed, so that a window
-// across which it subscribed again reads as changed. The case ctx names checks its own snapshots
-// again as it ends.
 func (r *identifierAgentRelay) probe(ctx context.Context, probes map[string]int64) error {
 	if err := r.settle(ctx); err != nil {
 		return err
@@ -843,8 +750,6 @@ func (r *identifierAgentRelay) probe(ctx context.Context, probes map[string]int6
 		name = c.Name()
 	}
 	m := &identifierAgentRelayMark{label: fmt.Sprintf("%s (snapshot at %s)", name, time.Now().UTC().Format(time.RFC3339Nano)), owner: c, logged: map[*identifierAgentRelay]int{}}
-	// Each log's length is read before the frames: a publish logged in between then counts as
-	// after the snapshot, which can only hide a late frame, never invent one.
 	for _, p := range r.peers() {
 		m.logged[p] = len(p.output())
 	}
@@ -870,8 +775,6 @@ func (r *identifierAgentRelay) peers() []*identifierAgentRelay {
 	return slices.Clone(identifierAgentRelays.byDB[r.database])
 }
 
-// scan reads the access lines r's process has logged since the last scan, and keeps where each
-// publish it answered 200 ends.
 func (r *identifierAgentRelay) scan() {
 	r.scanMu.Lock()
 	defer r.scanMu.Unlock()
@@ -887,8 +790,6 @@ func (r *identifierAgentRelay) scan() {
 	}
 }
 
-// publishedAfter counts the publishes of the last scan whose access line ends past offset of r's
-// log.
 func (r *identifierAgentRelay) publishedAfter(offset int) int {
 	r.scanMu.Lock()
 	defer r.scanMu.Unlock()
@@ -896,12 +797,6 @@ func (r *identifierAgentRelay) publishedAfter(offset int) int {
 	return len(r.publishes) - i
 }
 
-// reportLate fails, naming it, each case whose snapshot a frame published before it reached only
-// afterwards. A publish hands a view one frame at most, so where more frames reached the view after
-// a snapshot than the processes serving its database answered publishes since, one of them was
-// published before the snapshot. A keyed replay of a publish logs the same answer and hands no view
-// a frame, which can only hide a late frame. The case fails while it runs, and the stack's test
-// fails naming it once it has ended.
 func (r *identifierAgentRelay) reportLate() {
 	r.checkMu.Lock()
 	defer r.checkMu.Unlock()
@@ -935,8 +830,6 @@ func (r *identifierAgentRelay) reportLate() {
 	}
 }
 
-// endCase reports late frames, after a settle, while c still runs, and leaves later ones of c's
-// snapshots to the stack's test.
 func (r *identifierAgentRelay) endCase(c identifierAgentRelayCase) {
 	_ = r.settle(context.Background())
 	r.reportLate()
@@ -956,8 +849,6 @@ func (r *identifierAgentRelay) calls() []map[string]any {
 	return append([]map[string]any{}, r.frames...)
 }
 
-// close reports late frames, after a settle, and then closes the view: it runs as the test that
-// started the stack ends, once every case on the stack has.
 func (r *identifierAgentRelay) close() {
 	_ = r.settle(context.Background())
 	r.reportLate()
@@ -970,22 +861,10 @@ func (r *identifierAgentRelay) close() {
 	}
 }
 
-// identifierSignInConfirmationOwed reports whether the settle before a window waits on a person's
-// sign-in confirmation that lapses in lapse: from lead before the lapse until a refresh has renewed
-// it, so the refresh's write falls outside the window.
 func identifierSignInConfirmationOwed(lapse, lead time.Duration) bool {
 	return lapse <= lead
 }
 
-// signInConfirmationBusy is what the settle before a window on s still waits for of the sign-in
-// confirmation of the person s signed in as, "" where nothing, with how long until it lapses. Where
-// it lapses within lead (identifierSignInConfirmationOwed), a stack with a relay viewer waits until
-// the viewer's heartbeat refreshes it, and a stack with none, once it has lapsed, sends one cookie
-// request of its own outside any window (refreshSignInConfirmation): Dispatch refreshes a lapsed
-// confirmation on the first cookie request it serves (identity.Membership.Confirm), so a request a
-// window compares would otherwise make that refresh, its people row write and the statements it
-// counts on the request's access line, on one side and not the other. A stack that signed no
-// person in owes none.
 func (s *identifierRoleStack) signInConfirmationBusy(ctx context.Context, lead time.Duration) (string, time.Duration, error) {
 	relay := s.Probes != nil && s.Probes.AgentRelay != nil
 	if s.Creds.PersonCookie == nil && !relay {
@@ -1008,8 +887,6 @@ func (s *identifierRoleStack) signInConfirmationBusy(ctx context.Context, lead t
 	return "a cookie request outside the window refreshed the person's lapsed sign-in confirmation, to be read again", lapse, nil
 }
 
-// refreshSignInConfirmation sends GET /api/v1/whoami with s's person cookie, which Dispatch
-// serves only once it has confirmed the person's membership, refreshing a lapsed confirmation.
 func (s *identifierRoleStack) refreshSignInConfirmation(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Process.url("/api/v1/whoami"), nil)
 	if err != nil {
@@ -1030,9 +907,6 @@ func (s *identifierRoleStack) refreshSignInConfirmation(ctx context.Context) err
 	return nil
 }
 
-// identifierSignInLapseInWindow is the failure of a window that opens on a stack whose person's
-// sign-in confirmation lapses within the window's bound, nil where it does not: a cookie request
-// the window compares would refresh it there.
 func identifierSignInLapseInWindow(role string, lapse, bound time.Duration) error {
 	if lapse > bound {
 		return nil
@@ -1040,10 +914,6 @@ func identifierSignInLapseInWindow(role string, lapse, bound time.Duration) erro
 	return fmt.Errorf("%s: the person's sign-in confirmation lapses in %s, inside the window's bound %s, so a cookie request the window compares would refresh it there", role, lapse.Round(time.Millisecond), bound)
 }
 
-// signInConfirmationLapse is how long until the sign-in confirmation of the person s signed in as
-// lapses, on the database's clock, read as Dispatch reads its age: now() - confirmed_at as an
-// interval scanned to the microsecond (peoplestore's Membership), so a lapse of 0 or less is a
-// confirmation Dispatch refreshes on the next cookie request (identifierSignInLapseOf).
 func (s *identifierRoleStack) signInConfirmationLapse(ctx context.Context) (time.Duration, error) {
 	var age *time.Duration
 	if err := s.Pool.QueryRow(ctx, `SELECT now() - confirmed_at FROM people WHERE email = $1`, idRefPersonEmail).Scan(&age); err != nil {
@@ -1055,8 +925,6 @@ func (s *identifierRoleStack) signInConfirmationLapse(ctx context.Context) (time
 	return identifierSignInLapseOf(*age), nil
 }
 
-// identifierSignInLapseOf is how long until a confirmation of age lapses: 0 or less once Dispatch's
-// rule, an age below identity.MembershipMaxAge stands (identity/membership.go), no longer holds.
 func identifierSignInLapseOf(age time.Duration) time.Duration {
 	return identifierSignInConfirmationAge - age
 }
@@ -1162,7 +1030,6 @@ func TestIdentifierSettleUntilSignInStandsRefreshesALapseALaterWaitBroughtNear(t
 	}
 }
 
-// identifierFakeLog is a process log a test writes.
 type identifierFakeLog struct {
 	mu   sync.Mutex
 	text string
@@ -1180,7 +1047,6 @@ func (l *identifierFakeLog) String() string {
 	return l.text
 }
 
-// identifierFakeRelayCase is a case a test ends itself, keeping what it was failed with.
 type identifierFakeRelayCase struct {
 	name     string
 	mu       sync.Mutex
@@ -1211,7 +1077,6 @@ func (c *identifierFakeRelayCase) end() {
 	}
 }
 
-// failedNaming reports whether c was failed with a report naming the case name took a snapshot in.
 func (c *identifierFakeRelayCase) failedNaming(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1589,11 +1454,6 @@ func actRowSeedEmptyIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, nam
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode seeded empty issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	// The upload appends artifact.created and then writes the document's graph node with that event
-	// as its cause (api/artifacts.go:843-870 at B d00d0711, :856-883 at H: graphstore.QueueCaused
-	// over LatestEvent, which graphstore/append.go:262 at B and H writes as the id the events
-	// sequence last drew), so the node's before image in the delete's window names this event on
-	// each side.
 	var eventID string
 	if err := env.Stack.Pool.QueryRow(context.Background(),
 		`SELECT id::text FROM events WHERE type = 'artifact.created' AND payload->'artifact'->>'id' = $1`, out.Artifact.ID).Scan(&eventID); err != nil {
@@ -1653,8 +1513,6 @@ func actRowSeedAsk(t *testing.T, env *identifierCaseEnv, issueKey, question stri
 	return out.ID
 }
 
-// actRowSeedAnswer answers the ask askID as the person in the browser and returns the id of the
-// ask.answered event that records the answer, the id an agreement with it names.
 func actRowSeedAnswer(t *testing.T, env *identifierCaseEnv, askID string) int64 {
 	t.Helper()
 	body := actRowMustJSON(t, map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil})
@@ -1668,8 +1526,6 @@ func actRowSeedAnswer(t *testing.T, env *identifierCaseEnv, askID string) int64 
 		`SELECT id, (payload->'answer'->>'at')::timestamptz FROM events WHERE type = 'ask.answered' AND payload->>'id' = $1 ORDER BY id DESC LIMIT 1`, askID).Scan(&eventID, &answeredAt); err != nil {
 		t.Fatalf("%s read the answer event of ask %s: %v", env.Stack.Role, askID, err)
 	}
-	// An agreement with the answer stores the answer's at as answer_at (api's answer_agreements.go),
-	// a time from before the request, so that copy binds to it (actRowBindSeedTimes).
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
 		next := make(map[string]time.Time, len(r.SeedTimes)+1)
 		maps.Copy(next, r.SeedTimes)

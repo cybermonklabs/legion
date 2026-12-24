@@ -141,10 +141,6 @@ func (f *rolePushFixture) gitRebaseWork() (base, c rolePushChange, made string) 
 	return base, c, made
 }
 
-// A git rebase of a branch under @, git alone, of an unpushed commit that the reviewer made with
-// the implementer's trailer, onto a commit of the implementer's (gitRebaseWork), then a push that
-// names the rebased commit by its id: the remote gets that commit with the implementer's author,
-// and the commit below it as it is (rolePushGitMade).
 func TestAPushAfterAGitRebaseOfAnotherRolesCommitSetsTheTrailersAuthor(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -154,11 +150,6 @@ func TestAPushAfterAGitRebaseOfAnotherRolesCommitSetsTheTrailersAuthor(t *testin
 	})
 }
 
-// A git commit --amend, on jj's detached HEAD, of an unpushed commit that the reviewer made with
-// the implementer's trailer, with a file of its own, then a push that names the amended commit by
-// its id: the remote gets that commit with the implementer's author (rolePushGitMade). The
-// amended commit keeps the change id of the one jj made, which stays visible, so jj's import
-// alone makes that change divergent.
 func TestAPushAfterAGitCommitOnTheDetachedHeadSetsTheTrailersAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -172,13 +163,6 @@ func TestAPushAfterAGitCommitOnTheDetachedHeadSetsTheTrailersAuthor(t *testing.T
 	})
 }
 
-// A git rebase of the branch work, git alone, of an unpushed commit that the reviewer made with
-// the implementer's trailer, onto a commit of the implementer's (gitRebaseWork), then a git
-// checkout of the commit it rebased, detached, where jj had left git's HEAD: git moved work and
-// left HEAD on @'s first parent. The step's comparison of git's branches with jj's @git bookmarks
-// finds the branch git moved (spec v35 R1), so the step takes its one snapshot before its first
-// read of what the push sends (checkSnapshotFirst), which imports the rebased commit: `jj git push
-// -b work` sends it with the implementer's author, and the commit below it as it is.
 func TestAPushAfterAGitRebaseThatMovesOnlyABranchSetsTheTrailersAuthor(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -208,10 +192,6 @@ func TestAPushAfterAGitRebaseThatMovesOnlyABranchSetsTheTrailersAuthor(t *testin
 	})
 }
 
-// A push from a workspace with no git working tree, such as an issue workspace under jj 0.38,
-// which colocates none (here `jj workspace add` with git.colocate = false, which makes none under
-// jj 0.38, 0.45 and 0.46 alike), goes on as from a colocated one: it exits 0, and the remote gets
-// the commit that the reviewer made with the implementer's trailer with the implementer's author.
 func TestAPushFromAWorkspaceWithNoGitWorkingTreeSendsTheTrailersAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer

@@ -17,13 +17,6 @@ const subjectChecks = ":::check{#k5 when=\"after_merge\" subject=\"production\" 
 	"The server builds.\n" +
 	":::\n"
 
-// A check block names what it reads in `subject` (code, production or graph) and the deployed
-// program it reads in `program`, and GET /api/v1/issues/{key}/results serves each as
-// `checks[].subject` and `checks[].program`, as stored, leaving the key out where the block names
-// none; a subject outside the three is refused as markdown outside the schema. This build writes
-// both marks and serves them, so the document is written and read under the build's own schema.
-// TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne (pmdoc/manifest_test.go) holds the version
-// boundary: which version reads the marks and which writes them.
 func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -45,13 +38,6 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	requireCheckMember(t, checks, "k1", "program", "")
 }
 
-// An author marks a check they wrote before: the Verification document uploaded again whole,
-// naming the token it stood at after a pass of the check was recorded, with `subject` and
-// `program` added to the check's opening line, is taken under this build's own schema, with no
-// manifest raised. The results read then serves the check's subject and program, and its serves,
-// surface, run, when and negative_control as they were before the edit. A check's digest covers
-// its whole block, its opening line included, so the pass recorded before the edit reads
-// check_words_moved true.
 func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

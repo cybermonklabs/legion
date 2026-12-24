@@ -38,23 +38,6 @@ type keyedBookkeepingOperation struct {
 	expired func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder)
 }
 
-// The keyed layer's bookkeeping - the claim before the handler, and the settlement or the release
-// of the key after it - runs on past a client that went away, bounded by keyedBookkeeping on the
-// server's clock. Each case holds the request_keys row its operation writes, cancels the client's
-// context, and starts the operation on a store of one connection, so the wait for that
-// connection's backend to queue behind the hold (WaitForQueuedBehind) watches that call alone, and
-// a call that returns before it queues fails. The operation arms its deadline before its statement,
-// so once its backend has queued the deadline is already pending on the fake standing still, and
-// the case reads it there at once: a deadline on another clock is never pending on the fake, and
-// waiting for one would only delay that failure to the test binary's deadline.
-//
-// In the freed cases the holder releases the key, the operation makes its write, and its end
-// cancels its deadline, so nothing is left pending on the fake. In the expired cases the fake moves
-// to the deadline while the key is still held, and the operation ends without its write. pgx then
-// cancels the backend's statement with a CancelRequest that can reach the server before or after
-// the call has returned, so the holder keeps the key until that backend has left the queue, and the
-// row is read again after the holder's rollback: a statement that still waited then would have made
-// its write.
 func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 	t.Parallel()
 	for _, operation := range keyedBookkeepingOperations() {

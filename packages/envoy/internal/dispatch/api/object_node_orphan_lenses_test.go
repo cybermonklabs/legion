@@ -129,28 +129,6 @@ func (d lensedDocument) requireRemovedBehindNoRow(t *testing.T, state string) {
 	}
 }
 
-// The orphan sweep takes every lens on a document the release before this one removed to gone,
-// and all that stands under each, and nothing else beneath the document's node (spec requirement
-// r-proposed, c-settle): the lenses are stale from the removal on, since the row LO recorded no
-// longer stands at the document's address, and the sweep is what takes them gone in the store. On
-// c-settle's rig (settleRig), alice makes a document of the spec's issue by typing a title, invokes
-// a trade-off analysis LO on it with one finding FO, and the second agent invokes a lens LP on FO,
-// reserved for itself (lensedDocument). She also uploads a document X with a heading and one
-// paragraph; through one graphstore.Write the test retracts the part_of of X's first block, X#b,
-// to X's node and asserts one to the document's node (movePartOf), so X#b stands under the
-// document while its address still names X, and alice invokes a trade-off analysis LK on X#b's
-// address, which records X's row: the store's artifact_id value of LK reads X's id
-// (recordedArtifactID). The test removes the document as the release before this one removes it
-// (removeAsTheReleaseBefore), which states no node gone, so the document's node stands live behind
-// no row. Before the sweep, alice's GET /api/v1/lenses?on= LO and GET /api/v1/references?to= LO,
-// and the second agent's same two reads of LP, already answer what the read of a lens nobody wrote
-// answers, 404 NOT_FOUND, byte for byte once the id is substituted, because LO, FO and LP are
-// stale. The test then runs the sweep as the block-index tick runs it:
-// graphcensus.StateOrphanedGone on the document's address, after which the document's node reads
-// gone and LO, FO and LP still read live, since it states nothing beneath the node gone; then
-// graphcensus.StateStaleLensesGone. The rows of the document's node, LO, FO and LP then each read
-// gone, the four reads still answer 404 NOT_FOUND, and X#b and LK still read live: each belongs to
-// X, whose row stands, and neither statement takes a node that is not a stale lens or under one.
 func TestTheOrphanSweepTakesEveryLensOnItsDocumentGone(t *testing.T) {
 	t.Parallel()
 	removed := newLensedDocument(t, "Notes a release before removes.md")
@@ -204,20 +182,6 @@ func TestTheOrphanSweepTakesEveryLensOnItsDocumentGone(t *testing.T) {
 	}
 }
 
-// The sweep takes gone the lenses on a document a build removed that stated the document's node
-// gone and took nothing beneath it gone (spec requirement r-proposed): the sweep takes every stale
-// lens gone, whatever the state of the document's node, so LO, FO and LP do not stay live in the
-// store on a gone node behind no row. On lensedDocument's document, in one transaction the test
-// states the document's node gone, deletes its row as removeAsTheReleaseBefore deletes it, appends
-// an artifact.removed event and takes no lens gone (removeAsABuildStatingTheNodeGone). Before the
-// sweep the document's node reads gone behind no row and LO, FO and LP live in the store, while
-// alice's two reads of LO and the second agent's two reads of LP already answer what a lens nobody
-// wrote answers, because each is stale. The test then runs the orphan sweep as the block-index
-// tick runs it (sweepAsTheTick: graphcensus.OrphanedDocumentNodes, graphcensus.StateOrphanedGone
-// on each address that read answers, then graphcensus.StateStaleLensesGone). The read answers no
-// address, since the document's node reads gone and it answers no gone node, so the sweep states
-// no node gone; then LO, FO and LP each read gone in the store, and the four reads still answer
-// 404 NOT_FOUND.
 func TestTheSweepTakesTheLensesOnADocumentAnotherBuildStatedGone(t *testing.T) {
 	t.Parallel()
 	removed := newLensedDocument(t, "Notes another build states gone.md")

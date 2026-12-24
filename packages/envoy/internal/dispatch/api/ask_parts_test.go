@@ -194,12 +194,6 @@ func answerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login stri
 	return decodeBody[model.Ask](t, response)
 }
 
-// An ask the part index has never reached - every ask stored before migration 20261101143212,
-// which seeds each of them owed at revision 0 - takes its first index from whichever write lands
-// first. When that write is an edit, its parts were made at a time the ask never recorded, so
-// each records none, as a comment's blocks do at the first indexing of a comment already edited.
-// The edit's own update of edited_at is queued and has not run when the plan reads the index, so
-// the ask is planned as edited from the edited_at the route holds on its row.
 // If this test fails because it is brittle, delete it.
 func TestAnEditThatFirstIndexesAnAsksPartsRecordsNoMakingTime(t *testing.T) {
 	t.Parallel()
@@ -248,9 +242,6 @@ func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *
 	return made
 }
 
-// A decided ask an earlier release reworded gets its decided wording back with no event of any
-// kind (restoreWordings), and its parts move with its row: the restoration is a write of the
-// ask's question and options, so it indexes them, and leaves nothing owed.
 // If this test fails because it is brittle, delete it.
 func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	t.Parallel()
@@ -343,9 +334,6 @@ func askEditedEvents(t *testing.T, database *store.Store, askID string) int {
 	return count
 }
 
-// A part is a text of its own, so a link written in an option is an edge out of that option and
-// out of nothing else. A link the question alone holds is written by the ask's row and by its
-// question part, and the target counts it once either way.
 // If this test fails because it is brittle, delete it.
 func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 	t.Parallel()
@@ -376,8 +364,6 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 }
 
-// An answer is a part, so its text reaches the graph, and the ask.answered event the answer
-// appends names what the answer moved: the targets its own text mentions.
 func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -426,10 +412,6 @@ func askPartTime(t *testing.T, database *store.Store, askID, blockID string) tim
 	return made
 }
 
-// A part of an ask is a node a reference names: a comment citing an option holds one mention of
-// that part and of nothing else, the ask's own read lists the mention at the part holding it, and
-// the ask's card counts it. Each current part is part_of the ask, so an answer adds one. A part
-// the ask does not hold answers 404 naming the part and the ask.
 func TestAnAskOptionIsAddressable(t *testing.T) {
 	t.Parallel()
 	const option = "Monday — Ship at the start of the week."
@@ -492,10 +474,6 @@ func TestAnAskOptionIsAddressable(t *testing.T) {
 	}
 }
 
-// R12 for an ask's parts: a part carries the six facts of every node, read by its own reference
-// and as the other end of an edge. The ask's author made its question and its options, at the
-// revision that first held each; the answerer made the answer part, at the answer's time; each is
-// part of its ask at the revision its text last changed in.
 func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -533,10 +511,6 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	})
 }
 
-// A15 for an ask's parts: a link pinned to revision N of an ask reads the part as N recorded it,
-// and says how it stands now: unchanged, changed (after an edit rewords the option) or removed
-// (after the edit that drops it, with the revision that removed it). The unpinned link reads the
-// current text, or 404 once the part is gone; a pin past the ask's revision answers 404.
 func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -607,12 +581,6 @@ func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
 	requireNotFound("a pin to the revision that dropped it", optionRef+"@v3", `no part \"b3\" in ask `+ask.ID+" at revision 3")
 }
 
-// The answer's part rows are stamped with the ask.answered event that carried them (refs.Stamp),
-// so a ?since= read of the ask lists the edges the answer wrote, each stamped with that event,
-// and no older one; an unstamped row is invisible to every such read. The server runs on a
-// clocktest.Held fake the test never moves, so each since read waits out a held-back horizon
-// rather than answering short at referencesSinceWait, and its one answer is final
-// (wholeSinceRead).
 func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -666,10 +634,6 @@ func askOptionIDs(ask model.Ask) []string {
 	return ids
 }
 
-// An ask's own read names every part it shows: each option carries the part id its reference
-// uses, so the reader writes `dispatch://KEY/ask/<id>#b-<that id>` from the ask's JSON rather
-// than guessing it, the answer carries its own id, and the ask carries the revision of its parts
-// that `@v<N>` pins.
 func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
 	t.Parallel()
 	const monday = "Monday — Ship at the start of the week."
@@ -707,9 +671,6 @@ func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
 	}
 }
 
-// A part id is the index's to mint: an option a write sends back with an id of its own is stored
-// without it, so no caller mints a part id or moves one, and the ask's parts keep the ids they
-// were minted with.
 func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -727,10 +688,6 @@ func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 	}
 }
 
-// An ask whose stored parts are behind its row carries no id for an option no part stands for,
-// rather than the id of the part that stood in its place: a part is matched to an option by its
-// own text and type, never by its place among them. The option the rewording left alone keeps
-// its part, and the revision the ask's parts have reached is still its own.
 func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -754,10 +711,6 @@ func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 	}
 }
 
-// An event payload names the parts its own options stand for, and no others: an ask.opened of an
-// ask whose options an edit has reworded carries no id, the text it shows being no part's now,
-// where the edit's own event, whose options are the ask's, carries each option's part id. Both
-// carry the revision the ask's parts have reached, which is the ask's own fact.
 func TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -814,9 +767,6 @@ func askEventOptions(t *testing.T, handler http.Handler, issueKey, eventType, as
 	return nil, 0
 }
 
-// An ask carries the same part ids wherever it is listed: the issue detail's open_asks and the
-// human Inbox name each option as the ask's own read names it, so a reader cites an option from
-// the list in front of it.
 func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -852,14 +802,6 @@ func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
 	}
 }
 
-// A reply whose request names an ask names the part of it that it answers: `ask_id` with
-// `reply_to_block`, which is checked against the ask's own parts, the reply stores that part's
-// node id, every read of the reply carries it and ?to= the part lists the reply. The ask's
-// referenced-by count leaves the reply out, since a clarification thread is never what
-// "referenced by" means (refs.AskBacklinkExclusions); an edit that drops the option leaves the
-// reply reading the part removed, with the last text it held, as a removed comment block's reply
-// reads; a part the ask does not hold is refused; and a reply an older build wrote under the
-// ask, with no block at all, still reads under it naming none.
 func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	t.Parallel()
 	const monday = "Monday — Ship at the start of the week."
@@ -955,11 +897,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+reply.ID)
 }
 
-// A reply names a block of the item its own request named, never of the item at the head of its
-// thread: with reply_to, a block of that comment, which a reply in an ask's thread names as any
-// other reply does; with ask_id, a part of that ask. The comment the reply joins is the same
-// either way - the thread hangs under the ask - and each refusal names the item the request
-// named.
 func TestAReplyNamesABlockOfTheItemTheRequestNamed(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

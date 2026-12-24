@@ -1,6 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: the read-back glue for a
-// docs package whose editBatch.readBack takes the written node and its rendering.
-// The selector in dispatch-blocks-glue.ts chooses this declaration-specific form.
 package docs
 
 import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -14,7 +11,6 @@ func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.
 	return outcome, nil
 }
 
-// SkillScenariosWritten is the written member the edit route answers.
 func SkillScenariosWritten(outcome EditOutcome) (string, bool) {
 	return outcome.Written, true
 }

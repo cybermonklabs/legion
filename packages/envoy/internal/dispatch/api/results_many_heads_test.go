@@ -21,7 +21,6 @@ type manyHead struct {
 	commit string
 }
 
-// String is the head as a failure names it.
 func (h manyHead) String() string {
 	return fmt.Sprintf("%s#%d at %s", h.repo, h.number, h.commit)
 }
@@ -40,16 +39,6 @@ func manyHeads() []manyHead {
 	return heads
 }
 
-// TestTenOpenHeadsInThreeRepositoriesAreEachASubject reads, through the route, an issue whose work
-// is in ten open pull requests (manyHeads), where k1 holds a pass at each head and its sibling k3 a
-// pass at each head but the tenth, the last of acme/infra. Each check compares with exactly the ten
-// heads and names each of them as a subject, by repository, number and commit; k1 answers yes, and
-// k3 no, its tenth head no for want of a result and each other yes. A read at one head, the second
-// of acme/tools (`?at=`), compares each check with that commit alone and answers for that head,
-// where k3 holds a pass: yes, never the whole issue's no, and no subject.
-//
-// The control is the list of heads the test expects: with one head dropped from it, or one subject
-// dropped from the answer the test reads, the test fails.
 func TestTenOpenHeadsInThreeRepositoriesAreEachASubject(t *testing.T) {
 	t.Parallel()
 	heads := manyHeads()

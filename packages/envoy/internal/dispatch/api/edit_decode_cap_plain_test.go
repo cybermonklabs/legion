@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A document whose stored history stands just under the decode cap takes no edit that carries its
-// live state past it while a room of the document is open: the edits route answers 413
-// CAP_EXCEEDED, names the way on (close the document in every browser and edit again), and leaves
-// the document as it was. The text of the document is far below the cap: its live state keeps
-// every item its earlier versions deleted. With the room evicted, the same edit is taken: the
-// history is rebuilt, and the route answers the edit, its token and its version.
-//
 //nolint:paralleltest // the room and the edit's fork each hold a history of a million items.
 func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{documentSocket: true, settle: time.Hour})

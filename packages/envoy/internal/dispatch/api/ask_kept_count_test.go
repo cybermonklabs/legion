@@ -347,18 +347,6 @@ func (k *keptServers) requireNewStorage(kept string, since time.Time, when strin
 	}
 }
 
-// Each route write that changes what an ask's count reads - a comment citing it, edited and
-// deleted, a message, another ask citing it, edited, and a document citing it, edited - leaves the
-// ask read and each list of asks that answers its count (the issue's asks, the Inbox, the issue
-// read, the Decisions page and the issue's /api/v2 asks), on two servers of one database and
-// before and after their workers count the write, answering what a process started after the
-// write answers with its count live. Then one list holds the spec's four asks at once - one
-// stored, one marked by a write the workers have not counted, one with no count and one counted
-// under another build's definition - and every list, the issue's event feed among them, still
-// answers as that process does. The marked ask's and the other build's stored counts stand 100
-// too high, which a read that skipped the mark or the definition check would answer; and with the
-// stored ask's set 100 too high each list answers that, so it read that ask's stored count beside
-// the three it counted live. A read at a cut answers no count, as before.
 func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	k := newKeptServers(t)
@@ -441,22 +429,6 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	}
 }
 
-// Two servers of one database answer every read of an ask's count as a server started after the
-// last write does, across a pg_restore --clean of a dump taken before later writes, restored while
-// both run. Each of two trials first writes through server 1 a comment citing the ask, lets the
-// workers count it, and reads every route through both. In the first, both are read after the
-// restore before any write, then again with the ask's row as it stood before the restore, its
-// count and its storage, put back over the restored one, which a read that skipped the storage
-// check would answer. In the second, nothing is read after the restore until a write citing the
-// ask has been counted; then both are read, and again before and after one more write is counted.
-//
-// A stored count's change marker is the storage identity it was counted under, and a restore gives
-// every table a new oid, so the identity the restored database answers differs from every one a
-// row was counted under before it: each row a worker counts after a restore holds a storage other
-// than the one the ask's row held before it, and no write brings the marker back to the value a
-// row kept. That invariant stands in place of the read at an equal marker with other rows;
-// refs' case "pg_restore --clean of a dump that left the marks' rows out" is the unit that holds
-// it.
 func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
 	t.Parallel()
 	k := newKeptServers(t)

@@ -313,10 +313,22 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrEarlierPageRefused) {
+		writeError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
+		return
+	}
+	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
+		writeError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
+		return
+	}
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
+		return
+	}
+	if refusal := transactionTimeoutError(r, err); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -408,7 +420,6 @@ func (a *errorAnswer) Header() http.Header         { return a.header }
 func (a *errorAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
 func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
 
-// Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 type ambiguousTargetError struct {

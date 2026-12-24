@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, useId } from "react";
 
 import type { TextRewrite } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
@@ -25,6 +26,8 @@ const REWRITING = "Rewriting…";
 const FAILED = "Rewrite failed";
 const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
+const TRY_AGAIN = "Try again (r)";
+const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
 
 const ON_PAGE = {
   failed: `${pageHairBorder} ${pagePaperBg} ${pageFailedText} hover:border-page-failed`,
@@ -44,7 +47,7 @@ export function RewriteBadge({
 }: {
   onRetry?: () => void;
   onToggle: () => void;
-  rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
+  rewrite: Pick<TextRewrite, "instructions" | "reason" | "state"> | undefined;
   running?: boolean;
   showingOriginal: boolean;
   toggleKey?: string;
@@ -76,14 +79,18 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const tip = told(onRetry === undefined ? reason : `${reason} Try again (r)`);
+    const tip = told(
+      onRetry === undefined
+        ? reason
+        : `${reason} ${rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS}`
+    );
     return (
       <>
         <button
           {...tip.props}
           className={HIT}
           data-ask-rewrite="failed"
-          onClick={onRetry}
+          {...(onRetry === undefined ? {} : heldPress(false, onRetry))}
           type="button"
         >
           <span
@@ -105,8 +112,10 @@ export function RewriteBadge({
     : showingOriginal
       ? ON_PAGE.original
       : ON_PAGE.rewritten;
+  const reason = rewrite.reason;
+  const kept = reason === undefined ? "" : `${reason} `;
   const tip = told(
-    showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`
+    `${kept}${showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`}`
   );
   return (
     <>
