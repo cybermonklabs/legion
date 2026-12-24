@@ -47,8 +47,16 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := tokensOf(shown)
-	for name, read := range map[string]func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error){
-		"State": r.src.State, "ObservedState": r.src.ObservedState,
+	for _, tc := range []struct {
+		name          string
+		read          func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error)
+		answersClaims bool
+	}{
+		{name: "State", read: r.src.State, answersClaims: true},
+		{name: "ObservedState", read: func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+			observed, err := r.src.ObservedState(ctx, tx)
+			return observed, nil, err
+		}},
 	} {
 		meter := pgplan.New(t, "claims")
 		var claims []supervise.Claim
@@ -58,19 +66,19 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 					return err
 				}
 				var err error
-				_, claims, err = read(ctx, meter.Tx(tx))
+				_, claims, err = tc.read(ctx, meter.Tx(tx))
 				return err
 			}); err != nil {
-			t.Fatalf("%s: %v", name, err)
+			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if got := tokensOf(claims); !slices.Equal(got, want) {
-			t.Errorf("%s answered %d claims, want %d shown claims in token order", name, len(got), len(want))
+		if got := tokensOf(claims); tc.answersClaims && !slices.Equal(got, want) {
+			t.Errorf("%s answered %d claims, want %d shown claims in token order", tc.name, len(got), len(want))
 		}
 		every := 0
 		for _, statement := range meter.Statements() {
 			for _, measured := range statement.Measured {
 				if seq := pgplan.SeqScans(t, measured.Plan, "claims"); len(seq) > 0 {
-					t.Errorf("%s's %s plan of\n%s\nscans claims whole", name, measured.Form, statement.SQL)
+					t.Errorf("%s's %s plan of\n%s\nscans claims whole", tc.name, measured.Form, statement.SQL)
 				}
 			}
 			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.over") {
@@ -78,7 +86,7 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 			}
 		}
 		if every != 1 {
-			t.Errorf("%s read shown claims in %d statements, want one", name, every)
+			t.Errorf("%s read shown claims in %d statements, want one", tc.name, every)
 		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -67,7 +66,6 @@ type Options struct {
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
-	CallerPod               func(addr netip.Addr) (runtime.CallerPod, bool)
 	Ready                   func() bool
 	Stopping                context.Context
 	ProjectReleaseHolds     func() bool
@@ -138,7 +136,6 @@ type server struct {
 	stateBound               time.Duration
 	consumerLag              func(ctx context.Context) []intake.ConsumerLag
 	giveUps                  GiveUps
-	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor               Supervisor
 	awaitStream              func(ctx context.Context, token claim.Token)
 	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
@@ -235,7 +232,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		stateBound:               opts.StateReadBound,
 		consumerLag:              opts.ConsumerLag,
 		giveUps:                  opts.Intake,
-		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
 		streamPoint:              opts.StreamPoint,
@@ -540,11 +536,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	var caller *runtime.CallerPod
-	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
-		caller = &pod
-	}
-	issue, recorded, claims, ok := s.recordState(w, r, key, caller, claim.Token(r.URL.Query().Get("claim")))
+	issue, recorded, ok := s.recordState(w, r, key, claim.Token(r.URL.Query().Get("claim")))
 	if !ok {
 		return
 	}
@@ -552,7 +544,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
+	s.writeAnswer(w, r, AnswerIssueRecord, http.StatusOK, issue)
 }
 
 func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {

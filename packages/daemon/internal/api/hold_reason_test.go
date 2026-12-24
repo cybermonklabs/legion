@@ -112,8 +112,6 @@ func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 	}{
 		{"a caller stating the contract", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract)), newer},
 		{"a caller stating the contract before it", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract-1)), older},
-		{"a pod stating nothing at the contract before shapedAnswersContract",
-			holdsServed(t, stateFrom(t, state, statePodAddr+":41000", podClaims(shapedAnswersContract-1))), older},
 	} {
 		for key, hold := range tc.want {
 			if tc.served[key] != hold {
@@ -174,10 +172,6 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 		body []byte
 	}{
 		{"a caller stating the contract before it", stateStating(t, handler, remote, OwnerPlanContract-1)},
-		{"a pod stating nothing at the contract before shapedAnswersContract",
-			stateFrom(t, state, statePodAddr+":41000", podClaims(shapedAnswersContract-1))},
-		{"a pod recording the floor and the contract before shapedAnswersContract",
-			stateFrom(t, state, statePodAddr+":41000", mixedPodClaims(ServingFloor, shapedAnswersContract-1))},
 	} {
 		below := heldRowsServed(t, tc.body)
 		for _, key := range []string{childrenIssue, stoppedInMerge} {

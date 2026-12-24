@@ -208,7 +208,6 @@ go_test(
         "pod_end_reading_test.go",
         "pod_end_test.go",
         "pod_wait_test.go",
-        "podat_test.go",
         "podcontract_test.go",
         "podimage_test.go",
         "probe_test.go",

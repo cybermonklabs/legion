@@ -30,59 +30,30 @@ func stepsServed(t *testing.T, body []byte) (calls []string, views int) {
 
 func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(stallRecordContract))
+	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(ServingFloor))
 	wantCalls, wantViews := stepsServed(t, full)
 	if len(wantCalls) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a step record; this test proves nothing", full)
 	}
-	_, olderViews := stepsServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
 		name   string
 		remote string
 		claims []supervise.Claim
-		stall  bool
-		roles  bool
 	}{
-		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract - 1)},
-		{name: "a pod below PodUpdateContract, below every one of them", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
-		{name: "the same pod asking over IPv6", remote: "[::ffff:" + statePodAddr + "]:41000", claims: podClaims(stallRecordContract - 1)},
-		{name: "a pod at stallRecordContract", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract), stall: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), stall: true, roles: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(stallRecordContract - 1), stall: true, roles: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0)},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 			calls, views := stepsServed(t, body)
-			if want := map[bool]int{true: wantViews, false: olderViews}[tc.roles]; views != want {
-				t.Fatalf("the state %s carries %d claim views, want %d", body, views, want)
-			}
-			if !tc.stall {
-				if len(calls) > 0 {
-					t.Errorf("the state %s names the calls %v; the reader before stallRecordContract refuses the key", body, calls)
-				}
-				return
+			if views != wantViews {
+				t.Fatalf("the state %s carries %d claim views, want %d", body, views, wantViews)
 			}
 			if len(calls) != len(wantCalls) {
 				t.Errorf("the state %s names the calls %v, want the fixture's %v", body, calls, wantCalls)
 			}
 		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
-	handler := stateServer(t, populatedState(t), podClaims(stallRecordContract-1))
-
-	behind := stateAsked(t, handler, statePodAddr+":41000")
-	operator := stateAsked(t, handler, "192.0.2.1:41000")
-
-	if calls, _ := stepsServed(t, behind); len(calls) > 0 {
-		t.Fatalf("the pod before the contract was served the calls %v, want no step record: %s", calls, behind)
-	}
-	if calls, _ := stepsServed(t, operator); len(calls) == 0 {
-		t.Fatalf("the operator after it was served %s, want the step records the source answered", operator)
 	}
 }
 

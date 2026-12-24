@@ -35,21 +35,21 @@ func TestACallerInNoPodStatingNoContractIsServedTheP0Holders(t *testing.T) {
 		t.Fatal("the populated state holds no number of P0 holders, so this test proves nothing")
 	}
 	handler := stateServer(t, state, podClaims(ServingFloor))
-	admissionServed := func(remote string) map[string]json.RawMessage {
+	admissionServed := func(contract int) map[string]json.RawMessage {
 		t.Helper()
 		var body struct {
 			Admission map[string]json.RawMessage `json:"admission"`
 		}
-		if err := json.Unmarshal(stateAsked(t, handler, remote), &body); err != nil {
-			t.Fatalf("decode the state served %s: %v", remote, err)
+		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", contract), &body); err != nil {
+			t.Fatalf("decode the state served at %d: %v", contract, err)
 		}
 		return body.Admission
 	}
 
-	if _, carried := admissionServed(statePodAddr + ":41000")["p0Holders"]; carried {
-		t.Fatalf("the caller of a pod at contract %d is served admission.p0Holders, want none below the P0 start's entry: this test proves nothing", ServingFloor)
+	if _, carried := admissionServed(ServingFloor)["p0Holders"]; carried {
+		t.Fatalf("a caller stating contract %d is served admission.p0Holders, want none below the P0 start's entry: this test proves nothing", ServingFloor)
 	}
-	raw, carried := admissionServed("192.0.2.1:41000")["p0Holders"]
+	raw, carried := admissionServed(0)["p0Holders"]
 	if !carried {
 		t.Fatal("a caller in no pod stating no contract is served no admission.p0Holders, want this daemon's own body, which carries it")
 	}

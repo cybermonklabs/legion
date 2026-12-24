@@ -17,7 +17,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -39,12 +38,13 @@ func (p0BoundState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-func (p p0BoundState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return p.State(ctx, tx)
+func (p p0BoundState) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := p.State(ctx, tx)
+	return state, err
 }
 
-func (p0BoundState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
+func (p0BoundState) ObservedState(context.Context, pgx.Tx) (api.State, error) {
+	return api.State{}, nil
 }
 
 func (p0BoundState) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise.Claim, bool, error) {

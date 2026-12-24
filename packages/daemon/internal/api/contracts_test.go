@@ -26,13 +26,13 @@ const (
 
 func laterEntry() contractEntry {
 	return contractEntry{id: laterTestContract, slug: "later", bands: []stateNarrowing{
-		{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "claimsToRefresh, the later test entry's key"},
+		{contract: laterTestContract, state: withoutIntakeGiveUps, dropped: "intakeGiveUps, the later test entry's key"},
 	}}
 }
 
 func earlierEntry() contractEntry {
 	return contractEntry{id: earlierTestContract, slug: "earlier", bands: []stateNarrowing{
-		{contract: earlierTestContract, state: withoutWakesWaiting, dropped: "wakesWaiting, the earlier test entry's key"},
+		{contract: earlierTestContract, state: withoutDispatchCredential, dropped: "dispatchCredential, the earlier test entry's key"},
 	}}
 }
 
@@ -199,10 +199,10 @@ func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 		{LastNumberedContract + 2, true, true},
 	} {
 		body := stateStating(t, handler, "127.0.0.1:40000", tc.contract)
-		_, carriesA := claimsToRefreshServed(t, body)
-		_, carriesB := wakesServed(t, body)
+		_, carriesA := keysOf(t, body)["intakeGiveUps"]
+		_, carriesB := keysOf(t, body)["dispatchCredential"]
 		if carriesA != tc.carriesA || carriesB != tc.carriesB {
-			t.Errorf("a caller at %d is served A's claimsToRefresh: %t and B's wakesWaiting: %t, want %t and %t",
+			t.Errorf("a caller at %d is served A's intakeGiveUps: %t and B's dispatchCredential: %t, want %t and %t",
 				tc.contract, carriesA, carriesB, tc.carriesA, tc.carriesB)
 		}
 		var marked struct {
@@ -223,9 +223,9 @@ func everyTableEntry() contractEntry {
 	return contractEntry{
 		id: laterTestContract, slug: "every-table",
 		bands: []stateNarrowing{
-			{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "the every-table entry's band"}},
+			{contract: laterTestContract, state: withoutIntakeGiveUps, dropped: "the every-table entry's band"}},
 		valueStrips:     []valueStrip{{state: withoutUnadmittedHeldWords, dropped: "the every-table entry's strip"}},
-		standIns:        []standIn{{contract: laterTestContract, state: withMaxFixAttempts}},
+		standIns:        []standIn{{contract: laterTestContract, state: withReviewRoundCap}},
 		answers:         []Answer{{ID: everyTableAnswer, Routes: []string{"POST /legion/v1/every-table"}, Since: laterTestContract}},
 		answerRoutes:    []answerRoutes{{answer: AnswerEmptyObject, routes: []string{"POST /legion/v1/every-table/empty"}}},
 		identityAnswers: []AnswerID{everyTableAnswer},

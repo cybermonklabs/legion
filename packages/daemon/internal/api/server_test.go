@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -38,15 +37,16 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 	return f.state, f.claims, nil
 }
 
-func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
-	return f.State(ctx, tx)
+func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
+	state, _, err := f.State(ctx, tx)
+	return state, err
 }
 
-func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
+func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, error) {
 	if f.err != nil {
-		return State{}, nil, f.err
+		return State{}, f.err
 	}
-	return f.observed, f.claims, nil
+	return f.observed, nil
 }
 
 func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {

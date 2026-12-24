@@ -40,13 +40,11 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	}{
 		{name: "a caller stating the contract just below", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion()), stated: entryNumber(gateBasisContract) - 1,
 			phase: phase.Admitted, held: record.HeldChildrenFirst},
-		{name: "a pod at the newest contract a pod reading places", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1),
-			phase: phase.Admitted, held: record.HeldChildrenFirst},
-		{name: "a caller stating the contract that added the phase", remote: "192.0.2.1:41000", claims: podClaims(shapedAnswersContract - 1), stated: entryNumber(gateBasisContract),
+		{name: "a caller stating the contract that added the phase", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), stated: entryNumber(gateBasisContract),
 			phase: phase.AwaitingChildren, held: record.HeldAwaitingChildren},
 		{name: "a pod at the contract that added the phase", remote: statePodAddr + ":41000", claims: podClaims(entryNumber(gateBasisContract)),
 			phase: phase.AwaitingChildren, held: record.HeldAwaitingChildren},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(shapedAnswersContract - 1),
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor),
 			phase: phase.AwaitingChildren, held: record.HeldAwaitingChildren},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
