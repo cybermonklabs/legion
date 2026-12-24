@@ -22,6 +22,10 @@ A worker that stops while it holds a request answers it with 503 and `Retry-Afte
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
 The service serves once one worker has loaded the read model.
 `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
+At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
+While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
+Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after any read past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache.
+Below 90 %, it reads the file in order again; meanwhile data requests answer 503 `warming`, and `/healthz` answers 200 `warming`, so the service stays in rotation and the browser waits.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.

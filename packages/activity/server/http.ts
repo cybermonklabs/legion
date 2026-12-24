@@ -145,8 +145,14 @@ export type Health =
 export const healthPath = "/healthz";
 const warmingRetrySeconds = 5;
 
-/** Serves while the read model loads: assets and the preview work, data requests wait. */
-export function warmingHandler(options: HandlerOptions & { progress: () => number }) {
+/**
+ * Serves while the read model loads: assets and the preview work, data requests wait. At start,
+ * `/healthz` answers 503 so that no traffic arrives; when the service reads its file again
+ * (`serving`), it answers 200, because its data requests already answer 503 with Retry-After.
+ */
+export function warmingHandler(
+  options: HandlerOptions & { progress: () => number; serving?: true }
+) {
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
     const percent = Math.floor(Math.min(1, Math.max(0, options.progress())) * 100);
@@ -154,7 +160,9 @@ export function warmingHandler(options: HandlerOptions & { progress: () => numbe
     if (path === healthPath)
       return Response.json(
         { state: "warming", progress: percent / 100 },
-        { status: 503, headers: { ...jsonHeaders, ...retry } }
+        options.serving
+          ? { headers: jsonHeaders }
+          : { status: 503, headers: { ...jsonHeaders, ...retry } }
       );
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(","))

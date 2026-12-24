@@ -1,13 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
 import * as readPool from "./read-pool";
+import * as residency from "./residency";
 import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture";
 import * as warm from "./warm";
 
 const temp = temporaryDirectories("activity-warm");
+const entries = temporaryDirectories("activity-warm-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const chunk = 8 * 1024 * 1024;
 
@@ -49,9 +52,9 @@ test("a stop during warm-up ends the read before the next chunk", async () => {
 });
 
 /** Starts the service with a store that returns no rows. The caller stops both. */
-async function startWithStore() {
+async function startWithStore(extra: Record<string, string> = {}) {
   const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
-  const settings = await serviceSettings(await temp(), store.url);
+  const settings = { ...(await serviceSettings(await temp(), store.url)), ...extra };
   const service = await start(settings, await serviceEntry());
   return {
     settings,
@@ -169,5 +172,112 @@ test("a stop while read workers start waits for their start to end", async () =>
     pool.mockRestore();
     warmUp.mockRestore();
     await running.stop();
+  }
+}, 20_000);
+
+test("when the read model leaves the page cache, data requests answer 503 warming while the service reads it again", async () => {
+  const realWarm = warm.warmFile;
+  const gate = Promise.withResolvers<void>();
+  let warms = 0;
+  const warmUp = spyOn(warm, "warmFile").mockImplementation(async (path, onProgress, signal) => {
+    warms++;
+    if (warms === 2) {
+      onProgress(0.3);
+      await gate.promise;
+    }
+    await realWarm(path, onProgress, signal);
+  });
+  // Half the file left the page cache after the start, and it is back after the second read.
+  const resident = spyOn(residency, "fileResidency").mockImplementation(() =>
+    warms === 1 ? 0.5 : 1
+  );
+  const warnings = spyOn(console, "warn").mockImplementation(() => undefined);
+  const running = await startWithStore({ ACTIVITY_RESIDENCY_CHECK_SECONDS: "1" });
+  try {
+    await running.service.ready;
+    await until("the second read of the file", () => warms === 2);
+    const waiting = await running.get("/api/eager");
+    expect([
+      waiting.status,
+      waiting.headers.get("Retry-After"),
+      (await waiting.json()).error.code,
+    ]).toEqual([503, "5", "warming"]);
+    // The service stays in rotation: its data requests already tell the browser to wait.
+    const health = await running.get("/healthz");
+    expect([health.status, await health.json()]).toEqual([
+      200,
+      { state: "warming", progress: 0.3 },
+    ]);
+    gate.resolve();
+    await until(
+      "data requests to answer again",
+      async () => (await running.get("/api/eager")).status === 200
+    );
+    expect(warms).toBe(2);
+  } finally {
+    gate.resolve();
+    resident.mockRestore();
+    warmUp.mockRestore();
+    warnings.mockRestore();
+    await running.stop();
+  }
+}, 20_000);
+
+test("a read past its deadline checks the page cache at once", async () => {
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const entryPath = join(await entries(), "entry.ts");
+  // A surface whose route holds its worker past the request deadline, as a cold read does.
+  await Bun.write(
+    entryPath,
+    `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+const cold = {
+  routes: () => [
+    defineRoute({
+      path: "/api/cold",
+      schema: z.int(),
+      handle() {
+        const end = performance.now() + 6_000;
+        while (performance.now() < end);
+        return 1;
+      },
+    }),
+  ],
+};
+const entry = await serviceEntry();
+await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] });
+`
+  );
+  let warms = 0;
+  const warmUp = spyOn(warm, "warmFile").mockImplementation(async () => {
+    warms++;
+  });
+  const resident = spyOn(residency, "fileResidency").mockImplementation(() =>
+    warms === 1 ? 0.5 : 1
+  );
+  const quiet = [spyOn(console, "warn"), spyOn(console, "error")].map((spy) =>
+    spy.mockImplementation(() => undefined)
+  );
+  const settings = {
+    ...(await serviceSettings(await temp(), store.url)),
+    // The timer never fires in this test, so only the timed-out read can start the check.
+    ACTIVITY_RESIDENCY_CHECK_SECONDS: "3600",
+  };
+  const entry = await serviceEntry();
+  const service = await start(settings, { ...entry, path: entryPath });
+  try {
+    await service.ready;
+    expect(resident).not.toHaveBeenCalled();
+    const late = await fetch(new URL("/api/cold", service.server.url), { headers });
+    expect(late.status).toBe(504);
+    await until("the file to be read again", () => warms === 2);
+  } finally {
+    resident.mockRestore();
+    warmUp.mockRestore();
+    for (const spy of quiet) spy.mockRestore();
+    await service.stop();
+    await store.stop(true);
   }
 }, 20_000);
