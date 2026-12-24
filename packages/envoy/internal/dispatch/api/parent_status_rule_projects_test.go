@@ -107,6 +107,54 @@ func TestCrossProjectReopenWaitsForTheLowerProjectBeforeTakingTheHigher(t *testi
 	rig.requireIssue(t, parent, "in_progress", "")
 }
 
+func TestStatusBoundaryUsesDeploymentLockOnlyForListedCloseOrParentBasis(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	unlistedParent := rig.fileIn(t, ruleUnlistedProject, "Unlisted parent", "todo", "")
+	open := rig.fileIn(t, ruleUnlistedProject, "Unlisted open child", "todo", unlistedParent)
+	closed := rig.fileIn(t, ruleUnlistedProject, "Unlisted closed child", "done", unlistedParent)
+	listed := rig.fileIn(t, ruleProject, "Listed root", "todo", "")
+	listedParent := rig.fileIn(t, ruleProject, "Listed parent", "todo", "")
+	cross := rig.fileIn(t, ruleUnlistedProject, "Open child of listed parent", "todo", listedParent)
+	for _, row := range []struct {
+		key, status string
+		wait        bool
+	}{
+		{open, "done", false},
+		{closed, "todo", false},
+		{listed, "done", true},
+		{cross, "done", true},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			ctx := t.Context()
+			gate, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback(ctx)
+			if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
+				t.Fatal(err)
+			}
+			handler, pid := oneConnectionHandler(t, rig.deps)
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answer <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+row.key, map[string]string{"status": row.status}, "alice")
+			}()
+			response, finished := storetest.WaitForQueuedBehind(t, gate, pid, answer)
+			if err := gate.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !finished {
+				response = testwait.Receive(t, "status write after deployment dependency lock release", answer)
+			}
+			requireTaken(t, "status boundary written", response, http.StatusOK)
+			if waited := !finished; waited != row.wait {
+				t.Errorf("waited on deployment dependency lock = %t, want %t", waited, row.wait)
+			}
+		})
+	}
+}
+
 func TestOpenStatusWriteDoesNotTakeTheDeploymentLock(t *testing.T) {
 	t.Parallel()
 	rig := newListedRuleRig(t)

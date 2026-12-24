@@ -343,17 +343,26 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	planParentBasis := s.deps.ParentStatusRule.On() && (parentProvided || held != nil)
+	var statusBoundary bool
 	var checkStatusRights bool
 	var project string
 	if dependencyWrite || ruleStatus || input.Rank != nil {
 		var wasClosed bool
-		if err := tx.QueryRow(ctx, `select project_key, status = 'done' from issues where key = $1`, key).Scan(&project, &wasClosed); err != nil {
+		var hadParent bool
+		if err := tx.QueryRow(ctx, `select project_key, status = 'done', parent_key is not null from issues where key = $1`, key).Scan(&project, &wasClosed, &hadParent); err != nil {
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		statusBoundary := ruleStatus && (wasClosed != closes || call.forceStatusBoundary)
-		dependencyWrite = dependencyWrite || statusBoundary
-		planParentBasis = planParentBasis || statusBoundary
+		statusBoundary = ruleStatus && (wasClosed != closes || call.forceStatusBoundary)
+		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
+		if statusBoundary && !dependencyWrite && hadParent {
+			parents, err := s.closeBasisParents(ctx, tx, key, nil)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			dependencyWrite = len(parents) > 0
+		}
+		planParentBasis = planParentBasis || (statusBoundary && dependencyWrite)
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -432,7 +441,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	var chain []string
 	if held == nil {
 		if input.Status != nil || parentProvided {
-			chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+			chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, statusBoundary && !planParentBasis, named...)
 		} else {
 			err = lockPatchOwners(ctx, tx, key, named...)
 		}
@@ -460,7 +469,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		before = held.before
 	}
 	if ruleStatus && !planParentBasis && (before.Status == "done") != closes {
-		return issueWriteResult{}, errIssueStatusBoundaryMoved
+		if !statusBoundary {
+			return issueWriteResult{}, errIssueStatusBoundaryMoved
+		}
+		if before.Parent != nil {
+			parents, err := s.closeBasisParents(ctx, tx, key, nil)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			if len(parents) > 0 {
+				return issueWriteResult{}, errIssueStatusBoundaryMoved
+			}
+		}
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)

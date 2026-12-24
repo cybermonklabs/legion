@@ -241,8 +241,8 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
-	checkChain := chainOnReopen || authorityChain
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, fullChain bool, named ...string) ([]string, error) {
+	checkChain := chainOnReopen || authorityChain || fullChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
 		var (
@@ -254,6 +254,9 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		read := lockChainRead
 		if authorityChain {
 			read = authorityLockChainRead
+		}
+		if fullChain {
+			read = fullPatchChainRead
 		}
 		if checkChain {
 			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
@@ -267,7 +270,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if parent != nil {
 			rows = append(rows, *parent)
 		}
-		chainLocked := authorityChain || closed
+		chainLocked := fullChain || authorityChain || closed
 		if chainLocked {
 			rows = append(rows, chain...)
 		}
@@ -284,7 +287,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
-		chainNeeded := authorityChain || lockedClosed
+		chainNeeded := fullChain || authorityChain || lockedClosed
 		chainHeld := !chainNeeded || (chainLocked && slices.Equal(chain, lockedChain))
 		if stringPointersEqual(parent, lockedParent) && chainHeld {
 			return lockedChain, attempt.Commit(ctx)
@@ -304,6 +307,10 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 
 var lockChainRead = `select i.parent_key, i.closed_at is not null,
 	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end
+	from issues i where i.key = $1`
+
+var fullPatchChainRead = `select i.parent_key, i.closed_at is not null,
+	` + refs.IssueAncestorsTerm("i.parent_key") + `
 	from issues i where i.key = $1`
 
 var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
