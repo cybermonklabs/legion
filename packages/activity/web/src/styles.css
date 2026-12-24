@@ -771,6 +771,7 @@ h1 {
     padding-inline-start: 2px;
   }
   .shell-controls {
+    flex-wrap: wrap;
     margin: 0 0 9px;
     justify-content: space-between;
   }

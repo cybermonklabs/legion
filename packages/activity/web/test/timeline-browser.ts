@@ -187,8 +187,19 @@ try {
     ),
     true
   );
+  // Production root keys are longer than the fixture's; the scope label must not push the window off screen.
+  await browser(
+    "open",
+    `${origin}/timeline?root=TEST-50030&related=TEST-50110&from=2026-01-01T03:04:00.000Z&to=2026-01-02T03:04:00.000Z`
+  );
+  await find('[aria-label="Edit custom dates"]');
+  assert.equal(
+    await evaluate("document.documentElement.scrollWidth - innerWidth"),
+    0,
+    "Custom dates and their Edit control fit a 390 px screen"
+  );
   console.log(
-    "PASS /timeline: 390 px layout, scope and window history, empty and invalid scope controls, virtual issue pages"
+    "PASS /timeline: 390 px layout, custom dates, scope and window history, empty and invalid scope controls, virtual issue pages"
   );
 } finally {
   await browser("close");
