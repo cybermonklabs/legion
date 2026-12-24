@@ -157,7 +157,10 @@ func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T)
 // refusal under too_large or under the hold's reason, which no reason list names, so it would
 // count under other, and no receipt or completion; the copy sent after it decides the message. The
 // relay sends the message again no sooner than relayNakDelayMax, 30 s, after the nak, its nak delay
-// set past that cap (relayNakDelayFor), so the row's counts hold no second copy. Control: the
+// set past that cap (relayNakDelayFor), so the row's counts hold no second copy. A fence reads the
+// answer: a later message's frame, which the stand-in answers done alone on the same connection
+// after the held answer, so the relay reads it after that answer (onReply runs one at a time); the
+// fence's frame is a copy sent, its receipt received and its completion done. Control: the
 // notice's marked answer read as a withheld refusal under the hold's reason counts one under other
 // and no nak.
 func TestAHeldNoticesMarkedNakCountsANakAndNoRefusal(t *testing.T) {
@@ -171,9 +174,11 @@ func TestAHeldNoticesMarkedNakCountsANakAndNoRefusal(t *testing.T) {
 	if err := rig.standIn.conn.PublishMsg(held); err != nil {
 		t.Fatalf("answer the notice as a holding edge socket does: %v", err)
 	}
-	want := rig.after(outcomeCounts{sentOutcome: 1, nakOutcome: 1, awaitingReceiptMetric: 1})
+	fence, _ := rig.storeNext(t)
+	rig.standIn.reply(fence, bus.RelayReplyDone)
+	want := rig.after(outcomeCounts{sentOutcome: 2, receivedOutcome: 1, doneOutcome: 1, nakOutcome: 1, awaitingReceiptMetric: 1})
 	want[refusalSeries(metrics.Other)] = 0
-	awaitCounts(t, met, want.of(nakOutcome))
+	awaitCounts(t, met, want.of(sentOutcome, doneOutcome))
 	requireCounts(t, met, want)
 }
 
