@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,23 +51,56 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
-// KeptSweepSubject holds the kept-role sweep's walk start: the record each completed pass of any
+// KeptSweepSubject holds the kept-role sweep's state: the record each completed pass of any
 // listener writes (KeptSweepStart), which a listener that starts reads back.
 const KeptSweepSubject = KeptTopicPrefix + "sweep"
 
-// KeptSweepStart is where the kept-role sweep's next walk starts in the stream named Stream: every
-// kept copy below From was passed by its lane's cursor when the pass that wrote it read the lane,
-// and that pass walked every kept message through Through. ThroughAt is the store time of the
-// message at Through, and Mark and MarkAt a kept message the pass rested on: a reader reads both
-// back to tell that the stream still holds what the pass read, since a stream restored under the
-// same identity can hold other messages at those sequences.
+// KeptSweepStart is the kept-role sweep's state in the stream named Stream, as the pass that
+// wrote it left it: that pass read every kept message through Through, and Held names, by exact
+// sequence, every copy at or below Through that the lane's cursor had not passed when the pass
+// read the lane. A lane whose copies in Open through OpenThrough are not all named carries that
+// range: a reader reads the lane there by subject. ThroughAt is the store time of the message at
+// Through, which a reader reads back to tell that the stream still holds what the pass read, since
+// a stream restored under the same identity can hold other messages at that sequence.
 type KeptSweepStart struct {
-	Stream    string    `json:"stream"`
-	From      uint64    `json:"from"`
-	Through   uint64    `json:"through"`
-	ThroughAt time.Time `json:"through_at"`
-	Mark      uint64    `json:"mark,omitempty"`
-	MarkAt    time.Time `json:"mark_at"`
+	Stream    string          `json:"stream"`
+	Through   uint64          `json:"through"`
+	ThroughAt time.Time       `json:"through_at"`
+	Held      []KeptSweepLane `json:"held,omitempty"`
+}
+
+// KeptSweepLane is one lane's held copies in a KeptSweepStart.
+type KeptSweepLane struct {
+	Subject     string          `json:"subject"`
+	Open        uint64          `json:"open,omitempty"`
+	OpenThrough uint64          `json:"open_through,omitempty"`
+	Copies      []KeptSweepCopy `json:"copies,omitempty"`
+}
+
+// KeptSweepCopy is one held copy: its sequence, store time and keep window.
+type KeptSweepCopy struct {
+	Seq    uint64        `json:"seq"`
+	Stored time.Time     `json:"stored"`
+	Window time.Duration `json:"window"`
+}
+
+// KeptLaneSubjects lists the subject of every kept role lane the stream holds, from the
+// stream's per-subject index alone (filtered STREAM.INFO), so the list loads no message block.
+func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
+	var subjects []string
+	for _, filter := range [...]string{KeptRoleSubject(">"), KeptRoleForSubjects(">")} {
+		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
+		}
+		for subject := range info.State.Subjects {
+			subjects = append(subjects, subject)
+		}
+	}
+	slices.Sort(subjects)
+	return subjects, nil
 }
 
 // PublishKeptSweepStart stores start on KeptSweepSubject.

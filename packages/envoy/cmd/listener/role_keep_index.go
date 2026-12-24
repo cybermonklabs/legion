@@ -12,13 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// keptLaneIndex is the kept copies the listener's last sweep pass held, by exact sequence, which
+// a drain and the wake scan read instead of reading a lane by subject from its cursor: a read by
+// subject walks every block from its start to the lane's next copy under the stream's read lock.
 type keptLaneIndex struct {
 	mu        sync.Mutex
-	ready     bool
 	stream    string
 	through   uint64
 	throughAt time.Time
-	copies    map[keptLane][]uint64
+	walk      keptCopyWalk
+	published bool
 }
 
 type keptIndexView struct {
@@ -27,6 +30,7 @@ type keptIndexView struct {
 	through   uint64
 	throughAt time.Time
 	copies    []uint64
+	open      keptOpenRange
 }
 
 func newKeptLaneIndex() *keptLaneIndex {
@@ -37,13 +41,9 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, throughAt tim
 	if x == nil {
 		return
 	}
-	copies := make(map[keptLane][]uint64)
-	walk.each(func(lane keptLane, walked walkedKeptCopy) {
-		copies[lane] = append(copies[lane], walked.seq)
-	})
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.ready, x.stream, x.through, x.throughAt, x.copies = stream != "", stream, through, throughAt, copies
+	x.published, x.stream, x.through, x.throughAt, x.walk = true, stream, through, throughAt, walk
 }
 
 func (x *keptLaneIndex) clear() {
@@ -52,7 +52,7 @@ func (x *keptLaneIndex) clear() {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.ready, x.stream, x.through, x.throughAt, x.copies = false, "", 0, time.Time{}, nil
+	x.published, x.stream, x.through, x.throughAt, x.walk = false, "", 0, time.Time{}, keptCopyWalk{}
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
@@ -61,7 +61,10 @@ func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return keptIndexView{ready: x.ready, stream: x.stream, through: x.through, throughAt: x.throughAt, copies: x.copies[lane]}
+	if !x.published {
+		return keptIndexView{}
+	}
+	return x.walk.view(lane, x.stream, x.through, x.throughAt)
 }
 
 func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time.Time) (bool, error) {
@@ -78,25 +81,45 @@ func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time
 	return stored.Time.Equal(at), nil
 }
 
-func recordedWalkStart(ctx context.Context, client *bus.Client, stream string, last uint64) (uint64, walkedKeptCopy, error) {
+type keptSweepState struct {
+	held      keptCopyWalk
+	through   uint64
+	throughAt time.Time
+}
+
+// recordedSweep is the state the last completed sweep pass of any listener recorded
+// (bus.KeptSweepStart), found when it names stream, ends at or before last, and the stream still
+// holds at its Through the message that pass read there.
+func recordedSweep(ctx context.Context, client *bus.Client, stream string, last uint64) (keptSweepState, bool, error) {
 	start, found, err := client.ReadKeptSweepStart(ctx)
-	if err != nil || !found || stream == "" || start.Stream != stream || start.Through > last || start.From == 0 || start.From > start.Through+1 {
-		return 0, walkedKeptCopy{}, err
+	if err != nil || !found || stream == "" || start.Stream != stream || start.Through == 0 || start.Through > last {
+		return keptSweepState{}, false, err
 	}
 	stands, err := storedAtStands(ctx, client, start.Through, start.ThroughAt)
 	if err != nil || !stands {
-		return 0, walkedKeptCopy{}, err
+		return keptSweepState{}, false, err
 	}
-	mark := walkedKeptCopy{seq: start.Mark, stored: start.MarkAt}
-	if mark.seq != 0 {
-		stands, err := readBackStands(ctx, client, mark)
-		if err != nil || !stands {
-			return 0, walkedKeptCopy{}, err
+	state := keptSweepState{through: start.Through, throughAt: start.ThroughAt}
+	for _, held := range start.Held {
+		lane, ok := keptLaneOf(held.Subject)
+		if !ok {
+			continue
+		}
+		for _, kept := range held.Copies {
+			if kept.Seq != 0 && kept.Seq <= start.Through {
+				state.held.add(lane, walkedKeptCopy{seq: kept.Seq, stored: kept.Stored, window: kept.Window})
+			}
+		}
+		if held.Open != 0 && held.Open <= held.OpenThrough && held.OpenThrough <= start.Through {
+			state.held.openLane(lane, keptOpenRange{from: held.Open, through: held.OpenThrough})
 		}
 	}
-	return start.From, mark, nil
+	return state, true, nil
 }
 
+// nextKeptCopy is lane's first copy past after. It reads the copies the sweep held by exact
+// sequence, a lane's open stretch by subject, and past the sweep's end by subject from there; with
+// no sweep state for the stream it reads by subject from after.
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64) (bus.StoredMessage, error) {
 	subject := lane.subject()
 	stream, first, last, err := cfg.client.StreamPosition(ctx)
@@ -114,22 +137,28 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		index.ready = false
 	}
 	if !index.ready {
-		from, _, err := recordedWalkStart(ctx, cfg.client, stream, last)
+		state, found, err := recordedSweep(ctx, cfg.client, stream, last)
 		if err != nil {
 			return bus.StoredMessage{}, err
 		}
-		return cfg.client.NextStoredMessage(ctx, subject, max(after+1, from))
+		if !found {
+			return cfg.client.NextStoredMessage(ctx, subject, after+1)
+		}
+		index = state.held.view(lane, stream, state.through, state.throughAt)
+	}
+	if index.open.from != 0 && after < index.open.through {
+		return cfg.client.NextStoredMessage(ctx, subject, max(after+1, index.open.from))
 	}
 	for _, seq := range index.copies {
-		if seq <= after {
+		if seq <= after || seq < first {
 			continue
 		}
 		stored, err := cfg.client.StoredMessageAt(ctx, seq)
 		switch {
-		case errors.Is(err, nats.ErrMsgNotFound) && seq < first:
-			continue
 		case errors.Is(err, nats.ErrMsgNotFound):
-			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d, which the sweep found and the stream still spans: the stream answers none there (%v)", lane.role, seq, err)
+			// The stream removed the copy from inside its range, or cannot read the block that holds
+			// it: a read by subject from there finds the lane's next copy, and fails on such a block.
+			return cfg.client.NextStoredMessage(ctx, subject, seq)
 		case err == nil && stored.Subject != subject:
 			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
 		}
