@@ -1,4 +1,5 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -423,14 +424,14 @@ function PagedReferenceDisclosure({
               retrying={page.isFetching}
             />
           ) : page.hasNextPage ? (
-            <button
-              className={`min-h-11 px-3 text-sm ${linkText}`}
-              disabled={page.isFetching}
+            <Button
               onClick={() => void page.fetchNextPage()}
+              pending={page.isFetching}
               type="button"
+              variant="ghost"
             >
               Show more references
-            </button>
+            </Button>
           ) : null}
         </section>
       ) : null}
