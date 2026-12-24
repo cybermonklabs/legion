@@ -57,7 +57,7 @@ func TestMergeBotGroupSizesSetting(t *testing.T) {
 func TestMergeBotStagingSizeWorkerBoundAtBoot(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"off", "print", "stage", "land"} {
-		for _, size := range []string{"64", "65", "2147483648"} {
+		for _, size := range []string{"43", "44", "2147483648"} {
 			t.Run(mode+"/"+size, func(t *testing.T) {
 				raw := "acme/widgets=" + size
 				boot, err := resolveBootConfig(bootEnvironment(map[string]string{
@@ -67,7 +67,7 @@ func TestMergeBotStagingSizeWorkerBoundAtBoot(t *testing.T) {
 					"DISPATCH_MERGE_BOT_GROUP_SIZES":   raw,
 				}))
 				active := mode == "stage" || mode == "land"
-				if active && size != "64" {
+				if active && size != "43" {
 					if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_GROUP_SIZES") ||
 						strings.Contains(err.Error(), size) || strings.Contains(err.Error(), raw) {
 						t.Fatalf("worker-size refusal did not name only its setting and bound: %v", err)

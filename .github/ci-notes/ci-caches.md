@@ -27,11 +27,9 @@ A leg of a matrix that fails leaves the other running (`fail-fast: false`, in ev
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
 other's.
 
-ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
-of docs-site.yaml, which it calls. Nor the Bun cache: .github/actions/setup-bun reads and writes it
-on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
-entries it fills that are no Go family are in
-.github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
+The workflows that run on main use `.github/actions/setup-bun` to read and write the Bun cache,
+including ci-caches.yaml's dispatch-builds job.
+See [the entries that are no Go family](#the-entries-that-are-no-go-family) for the other caches.
 
 ## When the workflow runs, and why it has no paths
 
@@ -44,7 +42,7 @@ or, for go-envoy-infra, the hash of the infra workspace's module files, not a fi
 so what the push touched decides nothing for them.
 
 A release is tagged minutes after its push to main (release-envoy-listener.yaml builds first), so
-the push's own fill resolves the release before it, and the pull requests and merge groups after the
+the push's own fill resolves the release before it, and the merge groups and trains after the
 tag ask the release-comparison targets for the new one. So that workflow's release_publish job, once it has
 tagged a release, dispatches ci-caches.yaml on main with `only: dispatch-builds`, which runs the
 dispatch-builds jobs and the prepush-strace lookup alone: every other job's `if:` leaves that run out,
@@ -78,19 +76,14 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Six Go families are keyed on the runner's OS and architecture and the Go version the family's
-module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
-
-- go-daemon: ci.yaml's test legs, for targets that run host Go, and release.yaml's `legion_build`.
-- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs.
-- go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
-  job, which builds the previous release's Dispatch server with cgo enabled.
-- go-envoy-race: ci.yaml's arm64 test legs, for the forced-order targets' and the stale-bound
-  session test's host-Go race builds and the connection sizing program (#the-go-envoy-race-family).
-- go-envoy-infra: the release-envoy-infra build, and ci.yaml's test legs that need the infra
-  module's host-Go darwin vet (test-arm64) or provider build (host_pulumilive_test, test-x86_64).
-- go-envoy-darwin-vet: the test-x86_64 leg whose part holds //packages/envoy:go_vet_darwin, for that
-  vet alone (#what-the-go-envoy-darwin-vet-fill-builds).
+The Go families are keyed on the runner's OS and architecture and the Go version the family's
+module installs; go-envoy-infra also keys on the hash of its module files. A family's readers are
+the jobs that restore it. This command prints each `actions/cache/restore` step of go-envoy-test,
+and the fill's save, whose key ends in `${{ github.sha }}`:
+`git grep -n 'key: go-envoy-test-${{ runner.os' -- .github/workflows .github/actions`.
+The step's name or the comment above it says what of its job reads the entry, and a YAML alias of
+such a step (`*restore-go-envoy-test`) restores it in another job of the same file. This note
+keeps no list of them.
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -99,24 +92,18 @@ textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go S
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
 test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
-daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
-harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
-on PATH.
+daemon_plugin_pack_test runs the declared Oh My Pi, Bun and jq, and tar, in the sandbox, and no go;
+the harnesses' harness_test targets hold no go_test, and those whose harness names go put a
+stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
-objects. So a family is filled on the architectures its readers run on: go-envoy-race on
-ubuntu-24.04-arm alone, go-envoy-darwin-vet on ubuntu-24.04 alone, and go-daemon, go-envoy,
-go-envoy-test and go-envoy-infra on each runner
-of their fill job's matrix. A leg builds what that runner's readers build: go-daemon's arm64
-readers are the test-arm64 legs, whose host-Go tests load the daemon module
-(#what-the-go-daemon-fill-builds-on-each-leg); go-envoy-test's arm64 leg leaves the parser's
-`-trimpath` build to the x86_64 leg (#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath);
-and go-envoy-infra's x86_64 leg builds the release's vet and test binaries, and its arm64 leg the
-darwin vet (#the-go-envoy-infra-fill-and-the-hash-in-its-key).
+objects. So a family is filled on the architectures its readers run on, which the `runs-on` of its
+fill job in ci-caches.yaml names, and a leg builds what that runner's readers build, which the
+family's own section below says.
 
-One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy,
-go-envoy-test, go-envoy-race and go-envoy-darwin-vet; the infra module's for go-envoy-infra.
+One Go setup per leg: the fill job's setup-go reads the go.mod of the module its family keys on
+(`go-version-file`).
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -124,6 +111,32 @@ that version's text starts with this one's (go1.27.30 for go1.27.3), and Go keys
 its build cache on the toolchain that compiled it, so such an entry costs only its download. No
 entry carries the readers' key itself, so GitHub's matching gives a reader the newest entry whose
 key starts with it: the last fill's.
+
+## Which legs restore the host Go caches
+
+A test leg of ci.yaml restores go-daemon, go-envoy-test and go-envoy-race (go-envoy-race on test-arm64 alone), go-envoy-infra and go-envoy-darwin-vet only where `ci-leg.sh restores` writes `host-go=true`: the part holds a label and the leg's ordinary run executes more than its fast tests, which is every route but `pull_request`.
+A pull request's ordinary run passes `--test_timeout_filters=short,moderate --test_tag_filters=-external` (`ci-leg.sh`'s `fast_only`), and every test that runs the job's host go over the job's module cache is external: it runs in the checkout (`no-sandbox`, as api_census_test and the forced-order targets do) or fetches modules (`requires-network`), and the test macros add `external` to a `requires-network` test and to a `no-sandbox` or `local` one that is not `cacheable` (`bazel/sh/defs.bzl`).
+So no test on a pull request reads the module cache.
+The Go build-tag and test-name checks use the declared Go SDK in the sandbox. They do not require the job's module cache.
+
+What a skipped restore changes is speed alone, never a key or a result.
+The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` (with `GOROOT`) and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
+Cached tests that invoke `go` or `gofmt` declare the tool in their Bazel target.
+Go keys each build cache entry by its inputs, and setup-bazel makes `GOCACHE` and `GOMODCACHE` writable paths of the sandbox, so a test whose host go finds an empty build cache compiles what a restore would have given it and gets the same result.
+
+In the pull request legs read on 2026-12-20 (the 12 test-arm64 and 15 test-x86_64 legs of run 50631154220, the one run among the last 30 completed ci.yaml runs of the `pull_request` event whose test legs set up; its selection placed external tests in parts, which #10768's selection no longer does), those restores took these times of each leg's setup:
+
+| Leg | Restores skipped | Their time, from the steps' logs |
+| --- | --- | --- |
+| test-x86_64 | go-daemon (1,414 MB), go-envoy-test (1,210 MB) | 47 s and 40 s in job 156230780448; the step's p50 was 39 s |
+| test-arm64 | go-daemon (777 MB), go-envoy-test (685 MB), go-envoy-race (535 MB) | 19 s, 33 s and 24 s in job 156230780400 |
+
+Per leg, those restores and the chmods between them (with buildx on test-x86_64) came to 96 s at the median of the 15 test-x86_64 legs (64 to 109 s) and 60 s at the median of the 12 test-arm64 legs (47 to 80 s, in two groups: six legs 47 to 49 s and six 71 to 80 s).
+Leg 4 of test-arm64 also restored go-envoy-infra (24 s and a 1 s chmod), which counted in raises that leg's total to 74 s and the median to 72.5 s; on #10768's selection no pull request part holds go-envoy-infra's readers, so that restore was already gone and this change saves none of it.
+
+Each restore spends most of its time extracting, not downloading: go-daemon's 1,414 MB downloaded in 6 s and extracted in 41 s on test-x86_64.
+The repository cache serves analysis inputs that the remote action cache does not serve.
+Test images serve the `requires-docker` tests that can run on pull requests.
 
 ## Why each fill builds on the newest entry of its family
 
@@ -160,71 +173,35 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on packages/daemon/go.mod's Go, which its readers set Go up from: the test-arm64 and
-test-x86_64 legs of .github/workflows/ci.yaml, for the targets that run the host go, and the
-legion_build job of .github/workflows/release.yaml on ubuntu-24.04. One leg per runner, because the key carries the
-runner's architecture. Each push fills it again from its newest
+go-daemon keys on packages/daemon/go.mod's Go, the module every job that restores it sets Go up
+from ([its readers](#the-go-families-their-readers-and-their-runners)). One leg per runner,
+because the key carries the runner's architecture. Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build the readers'
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
 objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
-The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
-internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
-builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's one host-go reader is the daemon
-module's forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in
-ci.yaml's test-x86_64 legs):
-forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a
-copy of go.work with absolute `use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves.
-
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
-the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
-requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
-run whichever fill.
+The fill's x86_64 leg also builds the test binary of every package that has tests (`go test -c -o /dev/null ./...`).
+It was a build of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel
+targets now, whose objects Bazel's own caches hold. The test binaries are compiled and never run
+(`go test -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj,
+Oh My Pi, uv, container images and a Postgres service, and the build cache this entry holds is
+what a compile leaves.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
-go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
-Each push fills it again from its newest entry
-(.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
-runner: its readers are ci.yaml's pr-title job, for the quality report, on ubuntu-24.04-arm, and
-dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's re-record job, on ubuntu-24.04.
+go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from
+([its readers](#the-go-families-their-readers-and-their-runners)). Each push fills it again from
+its newest entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
+One leg per runner its readers run on.
 
-The envoy job builds the three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local: the
-listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
-the buckets a listener copies. An -o ending in a separator names a directory, as
-packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages build in one
-command. The test-arm64 leg's stack tests build none of them with the host go: they start Bazel's
-build, //packages/envoy:envoy_stack_binaries (.github/scripts/ci-leg.sh prepare).
+The envoy job builds the listener, the in-process NATS server's natsd and fixturebuckets, which
+provisions that server with the buckets a listener copies. An `-o` ending in a separator names a
+directory, as packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages
+build in one command. `//packages/envoy/scripts:e2e_local` uses Bazel-built binaries instead
+(:e2e_local_binaries), as the test-arm64 leg's Bazel stack tests use
+//packages/envoy:envoy_stack_binaries.
 
 On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
 The envoy-darwin-vet fill restores this entry for its module cache (#what-the-go-envoy-darwin-vet-fill-builds), and its vet downloads each tagged-test module source the entry lacks.
@@ -285,22 +262,24 @@ fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
-go-envoy-race holds the race test binaries of the packages its readers build under -race and the
-plain build of the connection sizing program (`go run ./internal/dispatch/store/cmd/connections`).
+go-envoy-race holds the race test binary of a package its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets,
-and for `.github/scripts/pg-connection-ceiling.sh`'s
-`go run` of the sizing program. Bazel's own caches hold the objects of the targets Bazel builds.
+ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
+`forced_order_linked_test` uses the declared Go tool and caches of its own.
+Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
+that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
+`bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
+cache serves. Before, it ran `go run` of that program, so the fill built the program too, and on a
+test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go-envoy-test: with
+neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
+CPUs of a dev box, against 2 s on a warm leg.
 
-The following forced-order reader analysis and measurements predate the graph-only job cut.
-The forced-order targets
-(`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
-`forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
-`./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
+The forced-order targets that run the host go read the race standard library, reusable objects
+from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags odatrace
+-race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
+`forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
+`forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
+That `go test` is the one host-go race reader of this family. Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
 that import one cannot share an entry with a build of the checkout: they compile in each run,
 whatever the fill built.
@@ -328,19 +307,32 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
-This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked target also compiles `./internal/dispatch/legion/`, and the linked and v2.15.3 targets compile `./internal/bus/` and `./consumernames/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
+The forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
+This entry gives the host-go targets the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
+
+What the fill builds. The race test binary of consumernames, with `go test -count=1 -race -run
+'^$'`. hooktest and hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh
+they have no test binary. What the readers share with the checkout is each package of their
+`go list -race -tags odatrace -deps -test` that neither belongs to nats-server nor imports it and
+has the same files without the tag: 268 packages, the standard library included. consumernames'
+race build compiles 266 of them, in 283 packages; the other two are hooktest and skiponly
+themselves, which no build of the checkout compiles as the readers do. Until
+`forced_order_linked_test` took the declared Go, the fill also built the race test binaries of
+internal/bus, cmd/listener, internal/dispatch/legion and internal/topology, which that target
+named: 1,342 packages, which compiled the same 266. Measured with Go 1.27.3 on linux/amd64, not
+on the arm64 runner.
+
+The readers' own runs agree. In a 7-CPU linux/amd64 build Job (2026-12-21), each fill ran from an
+empty build cache, and then forced-order.sh ran the two readers' packages with `-timeout 20s`
+(v2.10.29 on hooktest and consumernames, then hooktest and skiponly), counting the files each run
+added to the build cache. On an empty cache they added 2,533 and 184. After the five-package fill
+(574 s, 1,622 MiB) they added 144 and 169; after the consumernames fill (112 s, 226 MiB) they
+added the same 144 and 169.
+
+The analysis and measurements below predate the graph-only job cut and the declared Go of
+`forced_order_linked_test`; they are of the package lists the fill then built.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
-
-What the fill builds. The race test binaries of the packages the envoy module's forced-order
-targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`, then the sizing program. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
 
 Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
 forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run
@@ -348,15 +340,12 @@ in a 2-CPU pod from an empty cache as a trial: it took 166 s and left 736 MiB of
 `go build` writes no vet facts, which a `go test` leaves for the packages it compiles and their
 dependencies. The linked-server run of forced-order.sh on that cache (`go test -list` of hooktest
 and cmd/listener, as the script builds them) found 898 build actions cached and ran 22, then ran
-916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU; the daemon
-module's run (see #what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s.
-For the `v2.15.3` target, 35 of the 638 packages outside the standard library (those in or
-importing the four modules v2.15.3 raises) compile again in that run whichever fill.
+916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU.
 
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, each fill from an empty build cache.
 The broader list took 332 s and left 2,986 MB of build cache in 3,697 output files; the readers' list took 279 s and left 2,188 MB in 3,437.
 After each, forced-order.sh's run of `forced_order_linked_test`'s six packages (with `-timeout 20s`, which cut its tests short) wrote 88 and 87 new output files, against 3,085 on an empty cache.
-The stale-bound test's race build of internal/session and the sizing program's `go run` wrote none after either fill; on the empty cache, after that forced-order run, they wrote 29 and 371.
+The stale-bound test's race build of internal/session and the sizing program's `go run` (which the fill then also built) wrote none after either fill; on the empty cache, after that forced-order run, they wrote 29 and 371.
 With internal/session planted out of the readers' list, that race build wrote 6, so the count sees a package the fill leaves out.
 Not measured: the entry's size and the fill's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
 
@@ -380,24 +369,41 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 
 Who reads what.
 The test legs read this fill's package objects and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
-In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, pack_envoy_binaries, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
-The test variants this `go test` compiles have one reader, the `go-checks` job of ci-results.yaml, which runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
+In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)):
+
+- docs/site's build
+- smoke_test
+- the builds of the pi-legion suite
+- the two-build wrappers
+
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
-A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`) and gofmt targets are such targets, so the fill builds none of them.
+A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`, so the fill builds none of these, one a line:
+
+- the counted coverage builds of internal/dispatch/api, specform and pmdoc
+- the envoy module's gofmt targets
+- the envoy module's tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`)
+- the envoy module's textcheck targets
+- the listener archive's license discovery (`pack_envoy_binaries` uses Bazel-built binaries)
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
 The trial's total build time was 450 s.
 What the trial leaves out is the compile of every other package's test variant and test main.
 The download the smaller entry would save on a runner remains unmeasured.
-That smaller plain-fill trial still waits for runner evidence before replacing the broad build on x86_64, whose go-checks reader runs `go test`.
+That smaller plain-fill trial still waits for runner evidence before replacing the broad build on x86_64.
 So the x86_64 leg stays one `go test` of every package.
 
 ## Why the arm64 go-envoy-test fill builds no test binary
 
 The arm64 leg builds every package of the envoy module once in its plain build, `go build -o /dev/null ./...`, and builds and starts no test binary.
 Its readers build commands of the module with the host go and run no `go test` or `go vet` of it.
-In the test-arm64 legs they are e2e_local's listener, natsd and fixturebuckets (scripts/e2e-local.sh), callout_check_stack_test's nine commands (`dev-stack.sh --callout`), core_natslive_test's Dispatch and listener and gcp_natslive_test's listener (cmdtest.BuildCommand), and readme_guard's Dispatch server; in ci-results.yaml's formal-models, also on ubuntu-24.04-arm, the `go run` of cmd/spec-check.
+In the test-arm64 legs they are, one a line:
+
+- callout_check_stack_test's nine commands (`dev-stack.sh --callout`)
+- core_natslive_test's Dispatch and listener (cmdtest.BuildCommand)
+- gcp_natslive_test's listener (cmdtest.BuildCommand)
+
+readme_guard reads declared builds of its Dispatch servers (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl) and runs no go.
 The envoy module's tag vets, which vetted each package with its tests and so read its test variant, run the declared Go SDK now.
 A plain build compiles each package those commands import, and each command's main package, as the commands build them: cgo on, no `-trimpath`, no tag.
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, from an empty build cache: `go build -o /dev/null ./...` took 192 s and left 1,732 MB of build cache.
@@ -405,31 +411,6 @@ After it, each reader's build, run as the reader runs it, compiled its own main 
 The `go test -count=1 -run '^$' ./...` the arm64 leg ran before, measured the same way from another empty cache, left 3,890 MB; after it dev-stack.sh's build, run first this time, compiled its nine main packages and no other package, since a `go test` compiles a command's package only as its test variant.
 Its 825 s ran beside other work on the devbox and is not comparable with the 192 s.
 Not measured: the arm64 entry's size and the leg's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
-
-## Why the go-envoy-test fill builds the parser's closure under -trimpath
-
-The pi-legion suite's skill scenarios answer Dispatch's blocks through Dispatch's own parser, which they build with `go build -overlay … -trimpath` in packages/envoy (`packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts#buildDispatchBlocks`): at module load of a dozen test files (`repositoryParser`, dispatch-fixtures.ts) and again at each served commit the cases name.
-One build per commit and source digest is kept under a lock (`keptDispatchBlocks`), so one bun worker builds it while every other worker whose file loads it polls that lock every 250 ms.
-`-trimpath` changes every action ID, the standard library's included, so neither go-daemon nor go-envoy-test, both filled without it, holds one object of that build, and each run compiled it from nothing: in the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070), approval-paths.test.ts spent 300.5 s and split-world.test.ts 299.2 s outside their rows, one compiling and one blocked on the lock.
-
-The flag stays, because it is what lets those builds share a cache at all (dispatch-blocks.ts says so beside the flag): Go keys a package outside the module cache on its directory when `-trimpath` is off, and the suite's packages/envoy is never the directory a fill builds in.
-The Bazel lane runs the suite in a copy at `$TEST_TMPDIR/ws` (bazel/bun/runner.sh), and each served commit is a checkout of its own, so without the flag the 127 envoy packages of the parser's closure would compile in each of them.
-Nothing the suite runs reads the paths the flag strips.
-
-So the x86_64 leg builds, under `-trimpath`, the five packages the parser's program imports from the envoy module (internal/dispatch/api, docs, model, pmdoc and routes) and with them their whole closure: 970 packages on main 747715948 with cgo on, as CI builds them, 242 of the standard library, 601 of other modules and 127 of the envoy module (`go list -deps` of the five).
-The parser's overlay adds files to api, docs, pmdoc and routes, so those four and the packages of the closure above them compile again in the suite; the rest come from the entry.
-The test-x86_64 legs, on ubuntu-24.04, are the build's readers: the pi-legion suite runs there, and each leg restores go-envoy-test after go-daemon (.github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon), so the arm64 leg builds none of it.
-The step builds without `-overlay`: the overlay's files are the suite's (the glue forms its selector chooses), and they reach only the packages that compile again anyway.
-
-Measured on 2026-12-12 in build pods of 4 CPUs, each on an empty `GOCACHE`, with the suite's own `repositoryParser()` run from a copy of the tree at another path, as the Bazel lane runs it.
-From an empty cache the parser's build took 86.8 s, and after this step it took 17.7 to 28.4 s.
-The same step without `-trimpath` saved nothing: the parser's build after it took 92.7 s.
-The x86_64 entry grows by 118.7 MB compressed (+15.8%), and extracting it takes 1.6 to 1.9 s longer.
-Not measured: the step's time on a warm leg, and the download's added time in each reader.
-
-Beside `-trimpath`, the hit needs both jobs to use the same `GOMODCACHE`.
-The cgo package `github.com/pganalyze/pg_query_go/v6/parser` names `-I<GOMODCACHE>/…/parser/include` in its `CFLAGS`, so its key, and with it the key of each package that imports it, carries that path even under `-trimpath`.
-The fill builds with `~/go/pkg/mod`, and `.bazelrc`'s ci configuration passes the suite the `GOMODCACHE` that `go env` gives on the same runner, which is that path.
 
 ## What the go-envoy-darwin-vet fill builds
 
@@ -558,19 +539,18 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
-which the forced-order targets run in ci.yaml's test legs, the daemon module's over go-daemon and
+which the forced-order targets ran in ci.yaml's test legs, the daemon module's over go-daemon and
 the envoy module's over go-envoy-race. The script took nats-server's tree from
 `go mod download -json`, which fetches the zip whenever the cache holds none
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
-zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
-for go-daemon, go-envoy, go-envoy-test and go-envoy-race, and its zips command alone for
-go-envoy-infra, which builds from nothing and runs no begin. The go-envoy-darwin-vet fill runs end
-too, on the go-envoy entry it restores for its module cache; its save holds only its own darwin
-build cache directory, so the zips it deletes are in no entry and the delete changes nothing it
-saves.
+2.10.29 runs). So every fill that saves a module cache deletes its
+zips before the save: a fill that runs the begin command of .github/scripts/go-cache-working-set.sh
+runs its end command, which does it, and the go-envoy-infra fill, which builds from nothing and
+runs no begin, runs its zips command alone. A fill whose save holds only a build cache directory of
+its own, as go-envoy-darwin-vet's does, runs end too, on the entry it restores for its module cache,
+so the zips it deletes are in no entry and the delete changes nothing it saves.
 A job that does need a zip downloads it again, as it downloads a module the entry never held.
 
 go-envoy-test's were measured first, in its scratch runs above: 160 zips and 272 MB of the arm64
@@ -632,8 +612,8 @@ seven to ten minutes a leg.
 
 ## The entries that are no Go family
 
-The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
-job restores, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
+The entries ci-caches.yaml fills outside the Go families include the elan home the test-arm64 legs
+restore, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
 release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder (`prepush-strace`) is described in [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).
@@ -646,7 +626,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-envoy, go-envoy-test, go-envoy-race and go-envoy-darwin-vet that the fills replaced are
+The entries of each Go family the refill-superseded job's matrix names, that the fills replaced, are
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
@@ -676,6 +656,12 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
+The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of an SDK consumer in the x86_64 legs (`TestLiveGoConsumersCanUseTheSDK`), which compiles the Pulumi SDK.
+`ci-caches.yaml`'s envoy-infra fill builds that vet on arm64 and the module's test binaries on x86_64.
+Without the entry a host-go build of the provider (`plugin_schema`'s, which Bazel builds now, as it builds the live tests' plugin) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
+The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes first.
+Only a leg whose part holds one of those two tests restores it (`ci-leg.sh restores`).
+
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
 own. Unlike the other families, its key also carries the hash of the workspace and module files
@@ -694,7 +680,8 @@ module-file hash), and runs only after a fill.
 
 Each leg builds what that runner's readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
 On ubuntu-24.04 it runs release-envoy-infra.yaml's vet with the live-test tags and compiles the test binaries of that workflow's plain `go test ./...`, without running them.
-The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it: its pulumitest.Plugin builds the provider with the host go and links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
+The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it. The live tests run the provider plugin Bazel built (`pulumi-resource-envoy-infra-live`), and only `TestLiveGoConsumersCanUseTheSDK` runs the host go: its `go build` of a program on the SDK the plugin generates compiles the Pulumi SDK packages that the fill's test binaries compiled.
+In scratch run 50465558881 (ubuntu-24.04, the leg's go-daemon and go-envoy-test restores, the plugin and test binary built in caches of their own) that test took 4.8 s with the entry and 31.9 s without it, and the restore took 29 s, so leaving the restore out of the leg saves nothing.
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing (7.3 GB at the leg's lowest memory), and plugin_schema's host-go build of the same provider passed its 900 s timeout; plugin_schema now reads a provider Bazel built.
 On ubuntu-24.04-arm the leg runs the darwin vet as `//packages/envoy/infra:go_vet_darwin` runs it, and the test-arm64 leg whose part holds that vet reads that entry for it.
 The fill makes no other build, because no host go reads one.
@@ -704,7 +691,7 @@ The release's darwin targets add one module to the module closure of the x86_64 
 The moved infra race and live targets are Bazel runs under `--config=race` and `--config=natslive`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into this host-Go entry,
 so the fill makes neither of those test builds.
-`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra:go_vet_darwin` and `//packages/envoy/infra/host:host_pulumilive_test` alone, so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or host-go builds of the envoy module's commands (core_natslive_test, gcp_natslive_test), which go-envoy-test serves.
+`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra:go_vet_darwin` and `//packages/envoy/infra/host:host_pulumilive_test` alone, and only where it writes host-go=true ([which legs restore the host Go caches](#which-legs-restore-the-host-go-caches)), so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or host-go builds of the envoy module's commands (core_natslive_test, gcp_natslive_test), which go-envoy-test serves.
 The entry's size since the fill split its builds by runner is unmeasured; before the split it was 1,167,226,291 bytes on x64 and 1,594,620,716 on arm64 ([the zips table](#why-the-fills-delete-the-module-zips)).
 
 ## What envoy-infra-superseded deletes
@@ -727,14 +714,16 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The release-comparison targets in the `test-x86_64` legs of ci.yaml use earlier Dispatch builds
-beside this tree. The fill resolves `previous`, `first-rollout`, `base` and `retry-rollback` through
+The browser cross-build and multiprocess targets of `//packages/dispatch` and the two builders of
+`//packages/envoy/scripts` build an earlier Dispatch build from git history. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
-main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE_COMMIT` and `RETRY_ROLLBACK_COMMIT` lines of
-`dispatch-build-pins.txt`.
+main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-pull request and merge group reads.
+merge group and train reads. The cacheable two-build targets hold their releases as Bazel
+outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
+release, the keyed-write rollback build and the rank-first build, which only those targets read,
+have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
@@ -748,10 +737,8 @@ The dispatch-builds job runs on each push to main and again once release-envoy-l
 tagged a release ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)).
 It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
-The keyed-write rollback build (`retry-rollback`) uses the previous-build cache family and path, because the cache version includes the path, so the `test-x86_64` legs restore it with the previous-build key of its commit and move it aside, as the fill does after a miss saves it, so the previous build's own restore and build start from an empty path.
-Where the previous release is that commit, the previous build's entry serves both.
-One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
-At most four builds miss in one run.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
+At most two builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 
@@ -762,43 +749,128 @@ run that resolved a newer release beside this one saved (a release's dispatch-bu
 a push's). It deletes the main entries created before it, of an older release or an older script,
 and every entry of that build, runner and architecture on any other ref, which only that ref's runs
 could read: the entries dispatch-two-builds saved in its runs' own refs before it stopped saving.
-That is a retention choice, not a proof that nothing reads them: a pull request whose merge base is
-older than main's newest release still resolves the older release, misses, and builds it (107 s at
-the median), as most runs did before. A run that is downloading a deleted entry at that moment gets
-a cache miss: actions/cache/restore warns and the job builds the release, slower but not failed.
+That is a retention choice, not a proof that nothing reads them: a run of a branch whose merge base
+is older than main's newest release, such as a dispatch of it, still resolves the older release,
+misses, and builds it (107 s at the median), as most runs did before. A run that is downloading a
+deleted entry at that moment gets a cache miss: actions/cache/restore warns and the job builds the
+release, slower but not failed.
 Main alone: dispatch-builds saves nothing on another branch. None is deleted unless the kept key is
 among main's entries and has the shape dispatch-builds gives it (the build, the runner's OS and
 architecture, the script's 64-hex hash, the 40-hex commit), from which the job's delete step takes
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh).
+same reasons (cache-superseded.sh). The two builds are `previous` and `first-rollout`, the shape's
+only builds: the keyed-write rollback build's last entry is a previous-build entry of an older
+release, which the previous build's cleanup deletes, and the base release's entries, which nothing
+saves or reads now, leave the cache as GitHub evicts an entry no run has read for 7 days.
 
 ## The elan home
 
-Two restores read the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run, and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
-restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
+run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
+ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
+key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use.
+The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
 
-## The fuzz corpus family
+The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
+nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a
+toolchain the pin moved off: GitHub evicts it once no run has read it for 7 days.
 
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read.
+## The zsh packages
 
-Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so the family holds about a week of entries for each ref
-that saves.
+`.github/actions/install-zsh` installs Ubuntu's two zsh packages on every test-arm64 leg of ci.yaml,
+whose runner image has no zsh. It downloaded them from ports.ubuntu.com on every leg. Between
+00:10Z and 00:12Z on 2026-12-17 eight legs of runs 49935975828, 49936824290, 49936828904 and
+49937316107 failed in that step before any test ran: curl could not resolve or reach
+ports.ubuntu.com, and the step's 22-second limit on a download ended it. Each such failure costs a
+rerun of the leg.
+
+So the leg reads the packages from an Actions cache entry first. ci-caches.yaml's zsh-debs job
+downloads them on main when the entry is missing, and the key is the SHA-256 of
+`packages.txt` (`install.sh --pins`), so a new pin gets a new entry. The action holds a restored
+file to its pin as it holds a downloaded one, and refuses one with other bytes. Only an exact hit
+is read: a restore that fails part way reports a miss, and the action removes what it left.
+
+Where the entry is missing, as on a pull request that changes a pin, the leg downloads the
+packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`), with
+20 seconds an attempt. Where ports.ubuntu.com does not serve a package, the leg reads it from
+Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files,
+and asks Launchpad first for the packages after it, so an outage of either host costs one ladder.
+Bytes other than the pin are no outage, so no other source is read after them.
+
+Launchpad is Canonical's, as ports is, so one outage can reach both: the cache entry, not the second
+source, is what keeps such an outage from failing a leg. Neither source is a row of
+`.github/ci-tools.yaml`, so tool-fallback.yaml reads Launchpad in a job of its own, daily
+(.github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source).
+
+Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
+7 days.
+
+`LEGION_PLATFORM` covers the remaining system programs that a cacheable test may use.
+
+## A Bazel job's host go is Bazel's Go SDK
+
+A job that runs `.github/actions/setup-bazel` and runs a host `go` gives setup-bazel `host-go: 'true'` and runs no actions/setup-go.
+Its host go runs in the graph checks' `go list`, each leg's `go tool test2json`, setup-bazel's `export-go-env`, the steps that build with `go` or run `go run`, and the tests outside the sandbox, which find it on the PATH and GOROOT that `.bazelrc` passes them.
+
+The host go is the Go SDK Bazel already uses.
+rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256 MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel restores first.
+The extension also writes the repository go_host_compatible_sdk_label, whose defs.bzl names the first SDK that runs on the host.
+`.github/actions/setup-bazel/host-go.sh` finds that repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads the output base with `bazel info`.
+None of the three loads or analyses a target, so the step adds no analysis for a later Bazel command to discard.
+They pass no startup option, and every later Bazel command of the job reads the same rc startup line (`.bazelrc`'s `startup --host_jvm_args`), so the server they start serves the rest of the job and none replaces it.
+The usual way to reach that SDK, `bazel run @rules_go//go -- env GOROOT`, builds go_bin_runner, so it analyses targets that the job's next Bazel command, with other options, discards.
+
+The step runs after the repository cache's restore, so the SDK comes from that cache, and before the sandbox step, which reads the `GOCACHE` and `GOMODCACHE` that `export-go-env` exports from the host go, and the identity step, which hashes the `go` and `gofmt` on PATH.
+It exports `GOROOT` as the SDK repository's path, `external/<repository>` under the output base, and not the path that resolves to: go takes its root from its executable's resolved path, and a repository contents cache moves the SDK into a directory with a new name for each entry.
+`GOROOT` and `PATH` are in each test's key (`.bazelrc`'s `test:ci --test_env=GOROOT` and `test --test_env=PATH`), so when a job first takes its host go from Bazel each cacheable test of its legs runs once more, and the keys then stay put.
+A missing SDK, a failed command or a version that differs from go.work's fails the step with its cause; no job falls back to the runner image's Go, which is another version.
+
+Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole toolchain in each such job, on the critical path of each test leg: in merge-group run 50323644911 at `main` `faa4b347`, 35 jobs ran setup-go for 257 s in all, 4 to 10 s each, and each of them then ran setup-bazel, whose Bazel fetches the same archive.
+
+What it changes for the Go families: nothing in their keys.
+In a job where a key reads `steps.setup-go.outputs.go-version`, the step with the id setup-go runs `.github/actions/setup-bazel/go-version.sh --output`, which reads the version from go.work as go_sdk.from_file does, its toolchain line first, and gives it in setup-go's form, `1.27.3`.
+It downloads nothing and starts no Bazel, so it keeps setup-go's place before the Go cache restores, and each key reads the text of the key its fill saved.
+It refuses a version with no patch number.
+Go keys a compile on the compiler's own build ID and hides GOROOT for a package of the standard library (cmd/go/internal/work/exec.go, buildActionID), and the two Go installs are one archive, so a restored object is a hit; a link's key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked again, from the restored objects.
+
+A job that runs no setup-bazel keeps setup-go, because it would otherwise start Bazel only to get Go.
 
 ## The entry the targets job restores
 
 `targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
 `.github/scripts/ci-targets/impacted.sh` runs bazel-diff between base and head on the pull_request route and stores no diff result between runs; the other routes select every test.
+
+## The Linux Bazel runner image
+
+Linux Bazel actions use the compiler, linker, and glibc headers and libraries
+from the Zig toolchain pinned in `MODULE.bazel`. Bazel does not configure a
+host C/C++ compiler on Linux. Cache entries are still specific to the target
+architecture.
+
+The row built from `.github/runner-image/runner.Dockerfile` in [the CI image manifest](../ci-images.yaml)
+pins the published `linux/amd64` and `linux/arm64` image. It contains Bazelisk,
+the verified Bazel binary, Git, Go, Bun, and the Zig archive for that architecture.
+No CI job uses this image yet.
+
+From a checkout readable by UID 1001, run:
+
+```sh
+registry=$(yq -r '.registry' .github/ci-images.yaml)
+digest=$(yq -r '.images[] | select(.built == ".github/runner-image/runner.Dockerfile") | .digest' .github/ci-images.yaml)
+docker run --rm -v "$PWD:/src:ro" -w /src "$registry@$digest" \
+  bazel build --config=ci --spawn_strategy=processwrapper-sandbox \
+  //packages/envoy/internal/dispatch/boardrank:boardrank_test
+```
+
+To rebuild it, dispatch the **Build CI Image** workflow for
+`.github/runner-image/runner.Dockerfile` with `.github/runner-image` as its
+context. Record its published digest in the manifest. When changing a
+Bazel, Bazelisk, or Zig pin, update the image's version and download digest
+alongside the Bazel configuration.
 
 ## The Bazel caches
 
@@ -807,7 +879,7 @@ Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-b
 `.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-platforms`, `bazel-repository` and `bazel-superseded`.
 
 No job sets, restores or saves a Bazel disk cache.
-The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
+The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups, trains and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
 Rule 14's `check_no_bazel_disk_cache`, which `check_cache_round_trip` calls, refuses an `actions/cache` step of any workflow or local action that names a Bazel disk cache: a key of the bazel-disk family, or the path `/tmp/legion-bazel/disk-cache`.
 It reads the key and the path as written, and with each `${{ inputs.<name> }}` replaced by the input's default or by the value a call gives it.
 
@@ -817,18 +889,21 @@ A job whose build needs an external repository the shared entry lacks downloads 
 The repository cache is restore-only outside the fill: merge groups, pull requests, schedules and dispatches restore it and save nothing.
 
 `bazel-platforms` runs `bazel/cache-fill.sh platforms`, which follows ci.yaml's jobs and locally called workflows for one `(os, arch, runner)` leg per distinct OS and architecture of a job whose setup-bazel step restores the cache.
-`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `targets` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `targets`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and then `--nobuild` over that platform's class population (the tests of each class whose test job runs there, without those tagged ci-inner), then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //...`, then, on the platform the `targets` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `targets`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and then `--nobuild` over that platform's class population (the tests of each class whose test job runs there, without those tagged ci-inner or ci-service-inner), then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+The analysis skips explicitly requested targets incompatible with the platform, but still fails on other analysis errors.
 `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps what these commands read.
 `bazel-superseded` needs `bazel-platforms` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
 
 ### The downloader config
 
-`.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
-Its two `rewrite` rules match one URL alone, the GitHub release asset that the `rules_jvm_external` 6.3 [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names: the first sends the download to `mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+The workspace `.bazelrc` selects `.github/actions/setup-bazel/downloader.cfg`, so build-cluster jobs use the same public mirrors as GitHub Actions.
+CI's `home-rc.sh` copies that file to `$RUNNER_TEMP/bazel-downloader.cfg` and sets its absolute path in `~/.bazelrc`, so the same rules apply in detached base worktrees.
+The Zig 0.15.2 rule tries two community mirrors before `ziglang.org`. The Zig 0.17.1 archives in `bazel/archives.MODULE.bazel` list community mirrors directly for both Linux architectures. Both versions keep their pinned SHA-256 checksums.
+The `rules_jvm_external` 6.3 rules send the GitHub release asset named by the [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) to `mirror.bazel.build/` first and then to the original GitHub URL.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
 Neither replacement names a scheme, so Bazel gives each the URL's own (`UrlRewriter.prefixWithProtocol`): `https` for the registry's URL.
-Bazel's downloader tries the two in that order, the order of Bazel's own [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg), and every other URL stays as it is.
+Bazel tries the URLs in that order; the rules leave unrelated URLs unchanged.
 The module is in the dependency graph, that registry entry names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
 Bazel holds the bytes of either URL to that integrity, and a download that succeeds logs nothing.
@@ -845,7 +920,9 @@ When a change makes the graph select another version of `rules_jvm_external` and
 Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
-`.github/actions/setup-bazel/downloader-config.test.sh`, a harness the `test-arm64` legs run after their `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
+`//.github/actions/setup-bazel:downloader_config_test` checks this routing and integrity with the
+pinned Bazel in a fixture checkout and worktree. The test's pinned registry metadata and archives
+are declared inputs; its fixture proxy uses loopback, and the test fetches nothing from the internet.
 
 ### Test-result inputs and execution evidence
 
@@ -854,10 +931,9 @@ The Go, shell and Bun test macros add `external` to `requires-network` and, by d
 The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `local`; the Bun macros cannot.
 This also covers the network-only image-package check, both moves-tool suites and the sessions Bun suite, whose remote dependencies are not represented by the sandbox.
 Runtime inputs come from the declared producers, not a hash of the caller workflow.
-`runtime-inputs runner` records actual host executable and resolved-library bytes, including the
-host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
-libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
-The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
+`bazel/sh/platform-identity.sh` records accessible system program and library bytes as `LEGION_PLATFORM`.
+The search path is fixed in CI, and managed tool names are refused unless the test declares them.
+The service step of `.github/scripts/ci-leg.sh` calls `runtime-inputs services` over the
 job's own container alone (test-browser's image and options; a host leg passes none), which every
 test of a container job runs in.
 It records it as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
@@ -866,7 +942,7 @@ The job's services are not passed: a test that reads one is
 re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
 No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
 Bazel keys what an option line changes in a test's action, a tool a test runs from the runner is in
-`LEGION_RUNNER_TOOLS` or a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
+`LEGION_PLATFORM` or a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
 and the pinned Oh My Pi and uv are installed at a path that names the pinned bytes, which only the
 targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neither is on PATH, the
 runner's identity is the same in a leg that installs one and a leg that does not, so a test leg
@@ -896,58 +972,36 @@ That `external` may come from the target's own declaration, from the target a pa
 A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
-A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
-Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
+A sandboxed test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
+Such a sandboxed target reads no job's server. One tagged `requires-network` keeps `external`, as does one tagged `local` unless it opts into caching with every input declared. A service owner tagged `no-sandbox` stays `external` even with that opt-out.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
+The daily run with no cache runs every test that may be served from the cache again from nothing and names each whose result differs ([The daily run with no cache](#the-daily-run-with-no-cache)).
 A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
-The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
+The two service identities use `v1:sha256:<64 lowercase hex>`.
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
 `//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
-`//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
-
-- In a job that uses the remote cache, after restoring the repository cache and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
-  It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus the identities of no services to `GITHUB_ENV`.
-  A job that uses no remote cache skips this build: it reuses no test result from another run, so its tests need no identity.
-  Query-only and installation-check jobs use none, and neither does a run from a fork or Dependabot, which gets no cache secret.
-  A fresh runner's first read of each of the 1,600 to 2,000 files `runner` reads waits on the disk, 3.1 to 8.3 s in all (runs 49516468842 and 49521914460), so in a job that is to use the remote cache `setup-bazel` starts `warm-runner-inputs.sh` in the background right after its cache decision: it reads the programs `runner_tools.txt` names, their libraries and the PostgreSQL programs' libraries, GCC's `cc1` and `lto1`, the PostgreSQL trees and the locale data while Bazel installs and the caches restore.
-  The identities step does not wait for it: both read through one page cache, so a file both read comes from the disk once.
-  `runner` then took 0.4 to 1.1 s (run 49521914460).
-  The warm-up changes no key: `runner` reads every byte itself, and a file the warm-up missed is read from the disk.
-  `runner_tools.txt` holds one name to a line, each line ended by a newline, so that `runner.go`, which splits on any white space, and the warm-up, which reads a line at a time, read the same names; `TestRunnerToolsListHoldsOneNameALine` fails on any other line.
-  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's explicitly resolved helper programs and support objects, the files the runner's python3 loads for `import yaml` (each PyYAML module's source, and the cached bytecode python3 runs in its place) and for the libpq that `ctypes.util.find_library("pq")` names (the file holding the `PQconninfoParse` that `scripts/e2e/lib/loopback-dsn.py` calls), with their libraries, and the host's PostgreSQL (`host_postgresql`).
-  The programs are the names in `tools/bazelci/runtimeinputs/runner_tools.txt`, which `runner.go` embeds as `runnerTools`: the host programs that a census of the call sites found a test whose result may be reused running, where no declared tool supplies them, and every program a PATH-shim observation of every cacheable test (runs 49518198959, 49518205898 and 49518213053) saw run, whether or not it could tie the call to a test, since a test that starts a program with an environment of its own hides its name from the observation; from those of the shared wrappers (`bazel/go/wrapper.sh` runs `tee`, `bazel/sh/harness.sh` runs `cp` and `date`, and Bazel's own `test-setup.sh` runs `whoami` and `file` in every test) to those of one check (`database-skips.sh` runs `comm` and `paste`), and the `ldd` the runner code itself runs.
-  `mise` is left out although that observation saw it run: `//scripts:stage1_skeleton_test` runs it only when the first `tmux` on `PATH` is a script (`scripts/e2e/stage1-skeleton.sh:175-183`), which the observation's own `tmux` shim was, and CI's first `tmux` is a binary.
-  A program that is not on the runner is null, so a runner without it and one with it have different keys: a test that skips where the program is missing (`workspace_test` without `codegraph`) is not served on a runner that has it.
-  A copy first on `PATH` with the same bytes gives the same key, so a rerun reuses its results; one changed byte gives another key.
-  A test that starts to run another host program adds it to that list or declares it as a tool (`bazel/tools/defs.bzl`): the key holds no program the list does not name.
-  `host_postgresql` holds what Debian's and Ubuntu's `postgresql-<major>` packages put off `PATH`, for each major: the programs of `/usr/lib/postgresql/<major>/bin` with their libraries, and the files of `/usr/lib/postgresql/<major>/lib` and `/usr/share/postgresql/<major>/extension`.
-  `/usr/bin/psql` is postgresql-common's `pg_wrapper`, which runs the newest major's `psql`, so the name `psql` alone keys only the wrapper.
-  `host_locales` holds the files of `/usr/lib/locale`, glibc's `locale-archive` and each locale's own directory: what `locale -a` lists, which an `initdb` on the runner (`dev_postgres_test`'s and `legion-testpg`'s, both of the pinned PostgreSQL 18 of `//bazel/postgres`, and the Dispatch e2e shards') turns into one collation for each locale, so which collations a test's database has, and how it sorts with them, is in the key.
-  The magic database that `file` reads is not keyed: Bazel's `test-setup.sh` runs `file` only for the MIME column of a test's undeclared-outputs manifest, which decides no result.
-  It does not scan every system library, walk GCC's entire directory or read python3's standard library, which ships in one package version with the python3 binary whose bytes it holds; Git's hard-linked helper aliases share one content read.
-  A program that is a script holds only the script's own bytes: `npm` is a 54-byte entry point into npm's tree, which the runner images install with the `node` whose bytes the key holds, and `shasum` is a perl script whose `Digest::SHA` moves with the hashed `perl` the same way.
-  The terminfo database that `tput` and `tmux` read is not walked either: Ubuntu's `ncurses-base`, which installs it, and `libtinfo6`, whose bytes the key holds as their library, are built from one `ncurses` source version, so the key moves with it only through that library.
-  The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
-  This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
-  These identities record actual content, not version banners or a weekly runner image name.
+`setup-bazel` exports `LEGION_PLATFORM` when the job may read cached results.
+It also copies `runtime-inputs` to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs` for the service and browser steps.
 
 - `services` takes a job's service containers by name with `--services-json` (CI's legs pass none) and prints `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
+  The service step of `.github/scripts/ci-leg.sh` calls `services` over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without).
   Its ordinary test command reads the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  Browser shard jobs build the program in their own step and call `browser <lane>` to record
-  browser service identities in `GITHUB_ENV` before their configured run.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
-  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
+
+- The service step of a Playwright test-browser leg, `.github/workflows/dispatch-browser.yaml` and the off-box browser Job share `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+  It builds and runs `runtime-inputs browser` from the checkout root and validates both identities before writing them to `runtime.bazelrc` or returning them to the workflow for `GITHUB_ENV`.
+  The command reads the container's image and options, the contracts, the generated API files, the leg's tools and the container's PostgreSQL server.
+  The web app and the Go programs are Bazel outputs the targets declare, so the command reads neither.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   A target must not override a frozen key with `env_inherit`: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value.
@@ -955,26 +1009,64 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
-It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
+It never lifts the `external` of a target tagged `requires-network`.
 A test of a job's server keeps `external` until its target starts that server itself.
-The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a leg's Bazel flags pass them to a test, so a target whose result may be reused reads none.
+The macros add the job's server URLs (`bazel/go/services.bzl#JOB_URLS`) to the `env_inherit` of an `external` target without its own services. A Go target tagged `no-test-services` takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` do so; neither `.bazelrc` nor a leg's Bazel flags pass them to a test.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
 A Go result is a `go_test`'s, or that of a public shell, `service_test` or `timed_service_test` wrapper whose data holds a ci-inner `go_test`; the leg's `go-tests` file lists those labels (`.github/scripts/ci-leg.sh`, `go_tests`), and a shell `service_test`, which holds none, is not among them.
-The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
+
+### The daily run with no cache
+
+The cache serves a stored result whenever a target's declared inputs match, so a test, or an action it builds, that reads an input it does not declare can be served a stale pass.
+The daily run with no cache finds such a test: each day it runs every test that the cache may serve from nothing on `main`, compares each result with the result the same run got with the cache, and names each target whose two results differ.
+
+Which runs owe it.
+The scheduled run of `main` (ci.yaml's `schedule`), and a dispatch whose input `daily-comparison` is true, which proves the run on a branch before it reaches `main`.
+ci.yaml's workflow-level `CI_DAILY_PAIR` says so: `.github/scripts/ci-targets/targets.py` gives each leg the pair's time limit by it (the `pair_minutes` of each test job in `.github/ci/test-times.json`), and the verdict of `.github/scripts/ci-leg.sh` requires the pair by it.
+Each leg's daily step and the `daily-report` job write the same two cases in their `if:`, since a job's `if:` reads no `env`; `.github/scripts/ci-route.test.sh` (`DailyPair`) holds the three equal, with a broken copy that must disagree.
+
+Which tests.
+Each leg's daily set is every label of its part not tagged `external` and not withheld (`targets.py`, the manifest's `daily`).
+A test tagged `external` executes on every run, so the cache holds no result of it to compare, and the report lists it as not compared.
+A test not tagged `external` that inherits a variable naming what the leg's prepare step builds with the cache (the listener images, `LEGION_ENVOY_STACK_BIN`; `targets.py`'s `PREPARED_VARIABLES`) is withheld by name, with why, in the manifest's `daily_withheld`: the run from nothing would run that cached build too, so a stale output there could not show. The report lists each.
+So a test that loses `external`, as one whose target starts its own servers from declared inputs does ([Test-result inputs and execution evidence](#test-result-inputs-and-execution-evidence)), joins the daily run with no other change; no tag selects it.
+
+The run from nothing.
+After the ordinary run, which reads and writes the cache, the leg's daily step (`ci-leg.sh daily`) runs its daily set again with the same frozen runtime rc file and:
+
+- `--output_base=$RUNNER_TEMP/bazel-from-nothing`, an output base no other invocation of the job uses, so its action cache is empty and every action of the set executes: a stale build output shows as a difference, not only a stale test result;
+- `--remote_cache=`, `--noremote_accept_cached` and `--noremote_upload_local_results`, so it reads nothing from the remote cache and writes nothing to it, and `--nocache_test_results`;
+- `--experimental_convenience_symlinks=ignore`, so `bazel-testlogs` and the other links still point at the ordinary run's output base, where the verdict and the comparator run.
+
+`leg-evidence.sh`, keeping the run's evidence, writes `leg/fresh/cache-hits.txt` from the run's build metrics: one line for each runner that took an action from a cache (`remote cache hit`, `disk cache hit`) and for any hit in the output base's action cache, and one line when the BEP is missing or holds no metrics or no action summary to show it.
+The leg's verdict fails on any line of it, so a run a cache served is never read as one from nothing.
+`bazel-cache daily` then compares each target of the set, its summary and each run, shard and attempt, and writes each target's `comparison.json`: its `result` (`same`, `differs` or `unknown`, the last where a side's evidence is missing, incomplete or reused), both summary statuses, and `cachedOrigin`, whether the cache served the ordinary run's results (`cache`, `executed` or `mixed`). The verdict also requires the run from nothing to pass, so two equal failures never pass.
+
+The report.
+The `daily-report` job (`.github/workflows/ci-job-daily-report.yaml`) runs after every test job and reads the selection and each leg's `bazel-bep-<job>-<leg>` artifact with `.github/scripts/daily-report.sh`.
+It reads each target from those fields, never from the problems' wording, and counts the tests selected, compared, tagged `external` and withheld, and the compared ones in four kinds: the same with the cache serving the ordinary result (a cached result checked), the same with both sides executed (no cached result to check, listed by name), failed on both sides (a failure is never served from the cache), and differing.
+It names each target that differs or failed on both sides, and each it could not compare: a leg whose artifact is missing, whose daily step never ran, whose set is not the selection's, whose run a cache served, or a target with no comparison record or no result in it.
+A run that compared no target, or whose compared results none came from the cache, checked no cached result and is UNKNOWN, never a pass.
+It fails on any difference, failure on both sides or UNKNOWN, writes `report.json` and `report.md` to the artifact `daily-comparison-report`, kept 90 days, and to the job's summary.
+Its token reads the contents alone: it reads only its own run's artifacts.
+`ci-ok` needs it, so the scheduled run's `ci-ok` fails on a difference and the repository's owners see it.
+
+A difference means the target reads an input it does not declare, or is flaky; `skill://developing-ci` asks for the fix, declaring the input or fixing the flake, within a day.
+The scheduled run is held to no time bar, as no change waits on it.
 
 ### The sandbox
 
 Each CI job that builds or tests runs Bazel's sandboxed actions under linux-sandbox: `.github/actions/setup-bazel` allows the unprivileged user namespaces it needs, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`, and once it has one it adds the option lines of its `sandbox.bazelrc` to `~/.bazelrc` (`build --spawn_strategy=worker,linux-sandbox,local` and the socket blocks below).
-Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none passes `--nohome_rc` or `--ignore_all_rc_files`: a leg's tests and builds, `bazel run` steps, `.github/scripts/ci-targets/targets.py`'s queries, and bazel-diff's `info`, `query` and `mod` in `.github/scripts/ci-targets/impacted.sh`'s worktree of the base commit.
+Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none passes `--nohome_rc` or `--ignore_all_rc_files`: a leg's tests and builds, the `build` job's build, `bazel run` steps, `.github/scripts/ci-targets/targets.py`'s queries, and bazel-diff's `info`, `query` and `mod` in `.github/scripts/ci-targets/impacted.sh`'s worktree of the base commit.
 The base commit's commands read the lines harmlessly: a Bazel over any tree accepts plain options, and those commands run no sandboxed action (the case `test_base_hashes_with_head_home_rc_and_refuses_an_undefined_config` of `.github/scripts/ci-targets/targets.test.sh` hashes, through `impacted.sh`, a base that defines none of the head's lines under the job's home rc).
 They are plain option lines, not a config of the checkout's `.bazelrc`, for two readers: a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md`), on machines with no linux-sandbox, where the pin would stop every command at its start; and a CI job runs Bazel over older trees too (`impacted.sh`'s hashing of its base, an older commit's build), whose `.bazelrc` defines no config of this change, and a `--config` that names an undefined config stops Bazel there.
 `.bazelrc` disables network access by default for sandboxed build and test actions. Under linux-sandbox, an untagged action and one tagged `block-network` each get a network namespace whose one interface is its own loopback.
-Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`; a Go service owner that names `job_services` gets that tag automatically and remains `external`.
+Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`.
 An action tagged `no-sandbox` or `local` runs under `local`.
 linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, `setup-bazel` writes `--sandbox_writable_path` for each to `~/.bazelrc`: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
 A read-only mount stops no `connect()` on a socket, so `sandbox.bazelrc` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
@@ -999,10 +1091,10 @@ Their container options in `.github/workflows/dispatch-browser.yaml` add three, 
 `//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host. `//tools/testservices/sandboxcanary:default_network_canary_test` runs the same checks without `block-network`, so it checks the sandbox's default.
 Each fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
 Both are tagged `external`, since what they observe is the runner, which no key holds, and `manual`, so that no wildcard of `bazel test` runs them on a machine whose Bazel runs no linux-sandbox, where they fail with nothing wrong.
-CI's selection, a query of `tests(//...)`, keeps manual tests (`.github/scripts/ci-targets/targets.test.sh` selects an independent manual test on the scheduled full route), so a test leg runs both on every merge group and daily run, and on a pull request whose change reaches them.
+CI's selection, a query of `tests(//...)`, keeps manual tests (`.github/scripts/ci-targets/targets.test.sh` selects an independent manual test on the scheduled full route), so a test leg runs both on every merge group, train and daily run; a pull request leaves them out, as it leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 
 A test tagged `requires-docker` (`bazel/sh/defs.bzl`, `docs/testing/running-tests-with-bazel.md#tests-that-start-containers`) runs in the sandbox with `requires-network`, so it shares the runner's network namespace, where a Docker daemon answers and publishes its containers' ports; it is cached, since the images it starts are `oci_load` targets in its data.
-In a test leg whose part holds a requires-docker test (targets.py's `docker` fact, which `ci-leg.sh restores` puts out as `docker`, and `setup-bazel`'s `test-docker` input reads), `setup-bazel` runs `.github/actions/setup-bazel/test-docker.sh start` beside the sandbox lines, and that script makes the rest of its key true on the runner. Targets also gives the fact to one leg of the canary's class wherever the route keeps the canary (a change that reaches it) and no leg of that class has the fact already, so a change to the canary alone still runs it, on an empty leg if need be. Every other leg and job, the `targets` job among them, starts no second daemon.
+In a test leg whose part holds a requires-docker test (targets.py's `docker` fact, which `ci-leg.sh restores` puts out as `docker`, and `setup-bazel`'s `test-docker` input reads), `setup-bazel` runs `.github/actions/setup-bazel/test-docker.sh start` beside the sandbox lines, and that script makes the rest of its key true on the runner. Targets also gives the fact to one leg of the canary's class wherever the route keeps the canary and no leg of that class has the fact already, so the canary runs, on an empty leg if need be; a pull request leaves the canary out, as it is `external`, and runs it only as the step of a leg whose part holds a requires-docker test. Every other leg and job, the `targets` job among them, starts no second daemon.
 
 - A Docker of its own, with its own containerd, data root and configurations (a `daemon.json` that sets only the cgroupfs driver and the containers' cgroup, below, and a containerd `config.toml` with the CRI plugin off), at `$RUNNER_TEMP/legion-test-docker/docker.sock`. The job's own Docker, its image builds and its `services:` are untouched, and this daemon's image store holds only what the job's requires-docker tests loaded, which they all share; `docker_refusal` refuses a test whose `images` name a loader outside `bazel/images/tags.bzl`, or whose `env` names the tag of a loader its `images` do not.
 - No pull: the daemon runs in a cgroup under the job's own, and an `iptables` and an `ip6tables` rule reject every packet that cgroup's subtree sends but on loopback and to the daemon's own networks (`10.210.0.0/15`), so an image no `oci_load` gave it cannot start.
@@ -1013,7 +1105,7 @@ In a test leg whose part holds a requires-docker test (targets.py's `docker` fac
 - Loopback narrowed to one port range: on loopback, two rules for the `tests` child leave open only TCP to ports of the local port range (`ip_local_port_range`, from which Docker's port allocator publishes and the kernel binds a port-0 listener). That is any TCP listener on loopback in the range, not only the test's own containers' ports: the containers of the job's other requires-docker tests and those the job's own Docker published on a port it picked, the Bazel server's command port, and the ports svcinit gives the rules_itest services of tests running at the same time. The first rule also opens the test Docker's networks (`10.210.0.0/15`) to the whole cgroup, so a test reaches every container of the job's other requires-docker tests by its address. The job's servers on fixed ports (its Postgres on 5432, NATS on 4222, bazel-remote on 9092 and 9093) and the resolver on 127.0.0.53 are closed. IPv6 gets the same rules.
 
 The script prints `LEGION_TEST_DOCKER_HOST` and `LEGION_TEST_NET_CGROUP`, which `setup-bazel` adds to the job's environment and such a test inherits (`DOCKER_ENV` in `bazel/sh/defs.bzl`), so both are in its key; each is the same on every runner of one image. with-tools.sh makes the first `DOCKER_HOST`, and a requires-docker test in a CI job with neither fails there.
-A runner without `dockerd` gets neither, and `start` says so and succeeds; a second `start` adds no rule twice and starts no second daemon. `test-docker.test.sh` runs `start` and `stop` with stand-ins for the privileged commands.
+A runner without `dockerd` gets neither, and `start` says so and succeeds; a second `start` adds no rule twice and starts no second daemon.
 `//packages/envoy/internal/dockercanary:dockercanary_test` fails where the declared image does not start, where an undeclared one does, where the test reaches the internet, a resolver or 127.0.0.1:5432 or :9092, where a bridged container reaches the internet or the runner's address on its bridge, where a container on the runner's own network reaches the internet or those two ports, and where a container that bind-mounts the job Docker's or containerd's socket finds a socket there; each refused reach stands beside one by the same means that must succeed, and a reach the rules refuse is rejected at once, with a two-second bound for a runner that drops it. Its subject is the runner, so the leg runs it as the step right after `setup-bazel` ("Check the test Docker's contract", ci.yaml) before any test relies on that Docker: tagged `external`, no cache serves it, and tagged `ci-step`, no leg's selection holds it (targets.py's `population`).
 
 ### Native evidence readers
@@ -1037,10 +1129,13 @@ A nonempty native `BuildStarted` command must match `--command`, which defaults 
 A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
 Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
 Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+A `BuildFinished` exit other than 0, 1 and 3 leaves the invocation incomplete, also beside a confirmed failure: Bazel ends with 1 (`BUILD_FAILURE`) or 3 (`TESTS_FAILED`) only where every target it asked for ran to a result, and an exit such as 34 (remote), 36 (local environment), 37 (internal) or 39 (remote cache eviction) says one did not. The report names that exit as `infrastructure_exit`, absent for any other run, so `merge-bot-check failed-targets` marks the leg's file infrastructure.
 In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
 In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
 Where test execution is present, either mode judges all its native results.
 A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
+Each target whose own build failed carries `failure`: its `class`, the category and code of the failure detail of its `TargetCompleted` (`spawn.NON_ZERO_EXIT`, or the category alone where it names no code), and its `log`, the first line that holds text of the stderr of the failed action the event names as its root cause, cut to 500 bytes, empty where that stderr cannot be read.
+Bazel writes that stderr under `bazel-out/_tmp/actions`, which the next command of the output base empties, so `--action-logs DIR` reads each from `DIR` by its base name, where `leg-evidence.sh` keeps them; without it, and with `--follow`, each is read where the BEP names it.
 A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
 An empty requested file does not prove that selection completed.
 Reasons use native statuses and identities, not diagnostic matching.
@@ -1132,7 +1227,7 @@ No other bucket stands in for R2.
 Until pull request #9457 the cache was in S3, which billed each byte a runner downloaded; R2 bills none, and setup-bazel's fallback to S3 is removed.
 The `targets` job and the test jobs of ci.yaml pass the four cache secrets by name to their setup-bazel steps, never `inherit`.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare no secret.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare the four secrets under `on.workflow_call.secrets` with `required: false`, which rule 8 of `.github/scripts/check-workflow-files.sh` reads as running without them on purpose.
 No list of refs narrows the cache: the one R2 key serves every run that receives it.
 Setup reports `remote-cache=true` only after bazel-remote starts.
 
@@ -1149,7 +1244,7 @@ Its check of an action result's outputs stays on (its default; no `--disable_grp
 It keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download.
 Bazel sends and reads uncompressed blobs (no `--remote_cache_compression`): bazel-remote runs on the runner, so compressing between them saves no byte to the bucket.
 Bazel gets `--remote_upload_local_results=true`, a 120-second timeout for each remote call (the read of one blob is one call), three retries with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
-Every job that runs setup-bazel also gets `--jobs=64`, as described in [How many actions Bazel runs at once](#how-many-actions-bazel-runs-at-once).
+Every job that runs setup-bazel also gets `--jobs=64`, and each Bazel command of a job that uses the cache holds at most 100 calls to it at once (`--remote_max_connections=1` and `--remote_max_concurrency_per_connection=100`), as described in [How many actions Bazel runs at once](#how-many-actions-bazel-runs-at-once).
 
 A failing cache does not always leave a job to run its actions on the runner.
 A lookup that misses or fails runs the action on the runner (`RemoteSpawnCache.lookup`).
@@ -1158,11 +1253,11 @@ A hit is different.
 Bazel keeps its default `--remote_download_outputs=toplevel`, since steps execute binaries that a preceding `bazel build` produced, and `--remote_download_regex=.*testlogs/.*` downloads each test's testlogs for the report readers.
 Every other output of a hit stays in the cache until an action on the runner needs it as an input.
 If that download fails, `AbstractActionInputPrefetcher` reports the input lost and `AbstractSpawnStrategy` throws `LostInputsExecException`.
-With `--rewind_lost_inputs`, one of the `build:ci` lines of `.bazelrc`, Bazel runs the actions that make the lost input again inside the same command and goes on; without it, the command fails with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)" (failure code `LOST_INPUT_REWINDING_DISABLED`, exit 1), and every test it had not yet run goes unjudged.
+With `--rewind_lost_inputs`, one of the `build:ci` lines of `.bazelrc`, Bazel runs the actions that make the lost input again inside the same command and goes on; without it, the action that needed the input fails with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)" (failure code `LOST_INPUT_REWINDING_DISABLED`), and every target it reaches fails to build; under `build:ci --keep_going` every other test still runs.
 Run 49183301731 failed that way in five of its seven legs, on the GoLink of infra's host, render and pulumilive tests, which read the Pulumi AWS and GCP SDKs' archives (`ec2.a`, 721,691,088 bytes, and `compute.a`, 315,842,090 bytes), and on daemon_group1_test's link.
 A command Bazel restarts after a lost input (`--experimental_remote_cache_eviction_retries`, 5 by default) opens `--build_event_json_file` anew on each attempt, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`), so a test that failed before the restart would leave no trace in the BEP the verdict reads.
 So a test leg's ordinary run sets that to 0: rewinding recovers the input inside the one command, and the BEP holds every result of the run.
-A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the command, and the verdict reads which tests it left unjudged.
+A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the action, and the verdict reads each target it reaches as FAILED TO BUILD, of the class `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`, which `merge-bot-check failed-targets` lists as infrastructure, so it names no member of a group.
 
 bazel-remote runs until the runner ends the job's processes after its last step: no step stops it, and an upload still queued then is lost.
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.
@@ -1194,11 +1289,12 @@ A fresh job has an empty output base and bazel-remote directory, so reusable act
 In [job 151938845001](https://github.com/cybermonklabs/legion/actions/runs/49369251668/job/151938845001), the test result was cached, but Bazel reported 1,221 remote cache hits and the step took 154.5 seconds, compared with 133.5 seconds in [a run that executed the test](https://github.com/cybermonklabs/legion/actions/runs/49366755893/job/151930248721).
 Bazel's default local CPU budget is `HOST_CPUS`; its local RAM budget is `HOST_RAM*.67`.
 These are scheduler estimates, not hard limits on process CPU or memory use.
-Input prefetch happens before local resource acquisition, so up to 64 waiting actions can download inputs at once, outside the CPU budget.
-Each blob read has a 120-second deadline, and each retryable failure counts toward the failure circuit breaker.
-Bazel 8.9.0 defaults `--remote_max_connections` to 100 and `--remote_max_concurrency_per_connection` to 100 for gRPC.
+Input prefetch happens before local resource acquisition, so up to 64 waiting actions can download inputs at once, outside the CPU budget, and each one asks for every input it lacks at once (`AbstractActionInputPrefetcher.prefetchFiles`).
+Each blob read has a 120-second deadline, which starts once the read holds a slot of a connection, and each retryable failure counts toward the failure circuit breaker.
+Bazel 8.9.0 defaults `--remote_max_connections` to 100 and `--remote_max_concurrency_per_connection` to 100 for gRPC, so it can hold 10,000 remote calls at once.
 Those flags limit connections and requests per connection, not the number of actions that Bazel schedules.
-The cache configuration does not change either flag.
+`remote-cache.sh start` sets `--remote_max_connections=1` and `--remote_max_concurrency_per_connection=100`, so each Bazel command of a job holds at most 100 calls to the cache at once, and a call past them waits for a slot; uploads, `FindMissingBlobs` and action cache calls share the 100. It sets the second to Bazel 8.9.0's default so that a Bazel upgrade that changes the default does not move the bound.
+bazel-remote keeps buffers for each blob read in flight, and on 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64 legs that swapped and lost their runner ([the arm64 job's memory notes](ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions)).
 
 A [baseline](https://github.com/cybermonklabs/legion/actions/runs/49391083819) and a [64-job comparison](https://github.com/cybermonklabs/legion/actions/runs/49395644484) used a workflow limited to three jobs, with a warm build cache; the largest of these jobs downloaded about 190 MB from the bucket.
 The commits differed in the resource flags and a timestamp added to the probe's memory sampler; they were not identical trees.
@@ -1250,7 +1346,7 @@ That leaves no steady 30.9 GB of free room:
 - A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 0.46 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
   When the two refills overlap, the total peaks at about 28.4 GB.
 
-- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
+- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap`, `index-worker-image` and `go-agent-secrets` (release-envoy-listener.yaml's release_build, about 0.45 GB for each change of the module files, about two a day; [its family](release-envoy-listener.md#go-agent-secrets-release_builds-own-go-cache)).
   `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 5.6 days, and stay there.
 
 - At the limit, GitHub evicts the entries read least recently first.
@@ -1267,6 +1363,7 @@ Who can raise the limit, and what it costs:
 
 go-envoy-darwin-vet adds one entry of about 0.77 GB (774,511,255 bytes in scratch run 49633076529), and two for the minutes between a fill's save and refill-superseded's delete ([the family](#what-the-go-envoy-darwin-vet-fill-builds)).
 On 2026-12-15 at 19:44:30Z the repository held 40,671,978,649 bytes in 549 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), main's last entry of the deleted job's family (1,012,960,314 bytes) among them, which refill-superseded deletes after the first fill: with the new entry in its place that reading is about 40.43 GB, 9.6 GB under the 50 GB limit, and past the limit GitHub evicts first the entries read least recently, as above.
+On 2026-12-17 at 13:40:53Z the repository held 44,738,564,578 bytes in 1,136 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), 5.3 GB under the limit.
 
 ## The prepush strace recorder
 
@@ -1288,7 +1385,7 @@ The shorter platform field keeps the existing `cache-superseded.sh hash` mode fr
 The fill's `lookup-only: true` restore has no `restore-keys`.
 Only an exact miss runs the shared installer and saves its complete output directory under the lookup's `cache-primary-key`.
 The action also has no `restore-keys` and saves nothing on a pull request or merge group.
-A miss builds from the single verified Launchpad archive, including on a cold pull request before merge.
+A miss builds from the single verified Launchpad archive, including on a pull request, a merge group or a train before main has filled the key.
 A hit verifies the recorded inputs, platform and actual binary hash and fails on a mismatch.
 Version `6.8` alone is insufficient.
 Each image rollout builds from source until main fills that image's key.
@@ -1299,7 +1396,7 @@ Other image keys remain available during an image rollout and expire under GitHu
 The cache directory is `${{ runner.temp }}/prepush-strace` on both sides.
 No consumer runs in a container.
 The installer verifies the exact archive size and SHA-256 before extraction, applies only the upstream C correction with zero fuzz, and publishes a complete identity and binary through same-parent staging.
-It compiles with `CFLAGS=-O2` and no `-g`: debug info would record the run's random build directory and the build-id would hash it, so each cold leg would build a binary of its own, and that binary's hash is in the key of every test those legs run, through `LEGION_RUNNER_TOOLS` ([the daemon-go notes](ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup)).
+It compiles with `CFLAGS=-O2` and no `-g` so the build ID does not include the installer's temporary directory.
 Two builds of one recipe into different directories on one platform give one SHA-256; the hosted proofs' `recorders` step checks it.
 See [the recorder guide](../../docs/testing/prepush-strace-recorder.md).
 

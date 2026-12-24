@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  Beside a listener that marks records, Dispatch's CI reconcile now stamps a head from its own read
+  where GitHub's answer shows that later CI reaches the head without a read, though no webhook
+  marked its record: the read was whole, no commit status in the answer is pending, the record,
+  read from the bucket's leader after the read's writes, waits on no end and holds no verify stop,
+  and either every check run and check suite in the answer names the head's pull request in the
+  repository read, in the order the listener reads them (it lists that pull request with the
+  repository read as its base, or it lists no pull request and it is, or runs in, a suite on
+  `refs/pull/<number>/head`), or GitHub answered no check run, no check suite and no commit
+  status.
+  Before, a read could never stamp such a head, so each open head was read again on an in-process
+  wait that every restart forgot: on 17 Dec 20:00-24:00Z the pass read 3,141 heads with 10,594
+  REST requests and changed 34 records.
+
+  The stamp's deadline is the record's expiry, or, where the bucket holds no record, the database's
+  `now()` plus the bucket's `MaxAge` (seven days where the bucket keeps records for ever), so the
+  head is read once more at that deadline and survives a restart. A fork's head whose answer holds
+  a run or a suite that names no pull request, a head whose run or suite lists only other pull
+  requests, a head named only by another repository's pull request, a head whose CI still runs, and
+  a head with a pending status, a failed status listing or, where the token holds Commit statuses,
+  statuses alone keep the wait; a fork's head GitHub answered nothing for is stamped, so a run that
+  starts on it later with no push is read at the deadline. Each stamp writes `ci reconcile stamped
+  a head from its read` at INFO with `repository`, `pr`, `sha`, `answer` (`names_pull_request` or
+  `empty`) and `expires`; the pass line gains `heads_answered`, and `heads_waiting` no longer
+  counts those heads.
+time: 2026-12-18T03:48:46Z
+custom:
+    Issue: INFRA-3663

@@ -1,0 +1,101 @@
+package cancel
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type RunRecord struct {
+	Repo, Workflow             string
+	ID                         int64
+	Attempt                    int
+	Event, HeadBranch, HeadSHA string
+	Status                     string
+	UpdatedAt                  time.Time
+}
+
+const recordRun = `
+	insert into merge_group_cancel_runs (repo, workflow, run_id, run_attempt, event, head_branch, head_sha, status, updated_at, received_at)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	on conflict (repo, workflow, run_id) do update
+	set run_attempt = excluded.run_attempt, event = excluded.event, head_branch = excluded.head_branch,
+		head_sha = excluded.head_sha, status = excluded.status, updated_at = excluded.updated_at,
+		received_at = excluded.received_at
+	where (excluded.run_attempt, excluded.updated_at, excluded.status = 'completed')
+		> (merge_group_cancel_runs.run_attempt, merge_group_cancel_runs.updated_at, merge_group_cancel_runs.status = 'completed')`
+
+func RecordRun(ctx context.Context, db DB, run RunRecord, receivedAt time.Time) (bool, error) {
+	tag, err := db.Exec(ctx, recordRun, run.Repo, run.Workflow, run.ID, run.Attempt, run.Event, run.HeadBranch, run.HeadSHA,
+		run.Status, run.UpdatedAt, receivedAt)
+	if err != nil {
+		return false, fmt.Errorf("record run %d of %s (%s) for the merge-group cancel: %w", run.ID, run.Repo, run.Workflow, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+type storedRun struct {
+	id     int64
+	status string
+}
+
+const (
+	askingRows = `select run_id, status from merge_group_cancel_runs
+		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and event = 'merge_group'
+		order by run_id`
+	headRows = `select run_id, status from merge_group_cancel_runs
+		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and event in ('merge_group', 'workflow_dispatch')
+		order by run_id`
+	groupRows = `select run_id, status from merge_group_cancel_runs
+		where repo = $1 and workflow = $2 and strpos(head_branch, $3) > 0 and status <> 'completed'
+			and event in ('merge_group', 'workflow_dispatch')
+		order by run_id`
+)
+
+func readStoredRuns(ctx context.Context, db DB, sql string, args ...any) ([]storedRun, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the merge-group cancel's stored runs: %w", err)
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedRun, error) {
+		var run storedRun
+		return run, row.Scan(&run.id, &run.status)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the merge-group cancel's stored runs: %w", err)
+	}
+	return runs, nil
+}
+
+func unfinished(runs []storedRun) []int64 {
+	var ids []int64
+	for _, run := range runs {
+		if run.status != "completed" {
+			ids = append(ids, run.id)
+		}
+	}
+	return ids
+}
+
+func storedIDs(runs []storedRun) []int64 {
+	out := make([]int64, len(runs))
+	for i, run := range runs {
+		out[i] = run.id
+	}
+	return out
+}
+
+func groupSegment(branch string) (string, bool) {
+	i := strings.LastIndex(branch, "/pr-")
+	if i < 0 {
+		return "", false
+	}
+	number, _, ok := strings.Cut(branch[i+len("/pr-"):], "-")
+	if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+		return "", false
+	}
+	return "/pr-" + number + "-", true
+}

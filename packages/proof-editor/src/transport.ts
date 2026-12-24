@@ -1,162 +1,185 @@
-/**
- * `@legion/proof-editor/transport`: a Dispatch document's live connection - its Yjs document, the
- * Hocuspocus provider and socket that sync it with the server, and the store of the edits the
- * server has not taken yet (`./pending-edits.ts`, `./pending-sync.ts`).
- *
- * It is an entry apart from the editor (`.`), so a host loads it as a chunk of its own, with the
- * first document that connects: Hocuspocus and Yjs, without Milkdown. A host draws the editor over
- * the connection's `doc` and `awareness`.
- */
-
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import {
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_REBUILT_CLOSE_REASON,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+} from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { openPendingEdits, type RowWriter } from "./pending-edits";
-import { type PendingState, type PendingSync, startPendingSync } from "./pending-sync";
+import { showUnsavedInput } from "./editing-session";
+import { openPendingEdits } from "./pending-edits";
+import type { RowWriter } from "./pending-rows";
+import {
+  NOTHING_DROPPED,
+  type PendingState,
+  type PendingSync,
+  type RefusalOutcome,
+  type SaveOutcome,
+  startPendingSync,
+  unsavedEntriesOfRows,
+} from "./pending-sync";
+import type { UnloadRow } from "./unload-fallback";
 
-export { type KeptEntry, keptEntries } from "./kept-text";
+export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
+  const byDocument = new Map<string, UnloadRow[]>();
+  for (const row of rows) {
+    if (row.login !== undefined && row.login !== login) continue;
+    byDocument.set(row.artifactId, [...(byDocument.get(row.artifactId) ?? []), row]);
+  }
+  for (const [artifactId, kept] of byDocument) {
+    showUnsavedInput(artifactId, unsavedEntriesOfRows(kept));
+  }
+}
+
+export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
+export { openPendingEdits } from "./pending-edits";
 export {
-  openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RestoredEdit,
   type RowWriter,
-} from "./pending-edits";
+} from "./pending-rows";
 export {
   type PendingState,
   type PendingSync,
   type PendingSyncOptions,
+  type RefusalOutcome,
+  type SaveOutcome,
   startPendingSync,
+  type UnsavedEntry,
 } from "./pending-sync";
 
-/** What the connection reports of its socket: the provider's status, with its `disconnected`
- *  read as `offline`. */
+declare global {
+  interface Window {
+    __dispatchHoldSocketSends?: boolean;
+  }
+}
+
 export type ConnectionStatus = "connecting" | "connected" | "offline";
 
 export interface DocumentConnection {
   readonly awareness: Awareness;
   readonly doc: Doc;
   destroy(): void;
-  /**
-   * Has the server decide a read-only admission again: the server decides a socket's admission
-   * once, as it connects, so this closes a socket admitted read-only, the provider reconnects as
-   * it does after any close the server makes, and the new socket's admission reaches
-   * `onAdmission` and the pending sync. A socket admitted writable keeps its admission. A socket
-   * the server has not answered yet may be one the provider opened after the server's own close,
-   * which the server admits as it decides now, so its answer decides: a read-only one closes it,
-   * unreported. Closing that socket regardless would cost a second reconnect, and its draw.
-   */
   readmit(): void;
+  /**
+   */
+  saved(): Promise<SaveOutcome>;
+  /**
+   */
+  onUnsavedChanged(listener: () => void): () => void;
+  /**
+   */
+  unsavedRows(): UnloadRow[];
 }
 
 export interface ConnectionCallbacks {
-  /** V, the schema version of the editor this connection serves: its manifest's `version`. */
   schemaVersion: number;
-  /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
   /**
-   * How many times the document had been deleted when the admission's read of its text answered
-   * (`ArtifactText.delete_count`), sent with every socket this connection opens, so the server
-   * refuses a socket whose count is below the document's: the document was deleted after this
-   * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
-   * document's to store. `undefined` when that answer carried none, a server of the build
-   * before; the socket then sends none and the server admits it as before.
    */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
-  /**
-   * Fires when the server refuses the socket because the stored document is outside the Proof
-   * schema. The connection has stopped reconnecting; a fresh read decides what comes next.
-   */
   onOutsideSchema(): void;
+  onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
   /**
-   * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
-   * deleted after this connection's read of it, or the socket joined a room that did not hold the
-   * document that read answered. The connection has stopped reconnecting, since the provider would
-   * send the same count, and the same copy of the document, again; the host drops the connection
-   * and its copy and reads the document again, which opens a new connection with the count of that
-   * read. That connection keeps the rows the browser kept at a lower count and sends none of them
-   * (`restoreRows`).
    */
+  readUnreadInput?(): void;
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;
-  /** Reports browser-held edits as IndexedDB changes or this admission's restore completes. */
   onPending(state: PendingState): void;
-  /** Fires once, when the server's first sync completes after admission. */
   onSynced(): void;
-  /** What each row this connection's page writes records: the signed-in login, whose rows alone,
-   *  with the rows of no login, the connection restores and counts, and the document. */
   writer: RowWriter;
 }
 
 export interface DocumentConnectionOptions {
-  /** The document's artifact: the room the provider joins, and the key its stored edits live under. */
   artifactId: string;
-  /** The document's socket address. */
   url: string;
-  /** The wait in milliseconds before reconnect attempt `attempt`; the connection asks for attempt
-   *  0, the first after a connection was lost, each time a socket opens. */
   reconnectDelayMs: (attempt: number) => number;
   callbacks: ConnectionCallbacks;
 }
 
-/**
- * Opens a document's live connection: a fresh Yjs document, a Hocuspocus provider over a socket of
- * its own, and the pending sync that stores what the server has not taken yet. It connects
- * synchronously, so a host has one place to react to the connection.
- */
+export function refusalSeed(payload: string): Map<number, number> | undefined {
+  let pairs: unknown;
+  try {
+    pairs = JSON.parse(payload);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(pairs) || pairs.length === 0) {
+    return undefined;
+  }
+  const seed = new Map<number, number>();
+  for (const pair of pairs) {
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      !pair.every((value) => Number.isSafeInteger(value) && value >= 0)
+    ) {
+      return undefined;
+    }
+    const [client, clock] = pair as [number, number];
+    seed.set(client, Math.min(clock, seed.get(client) ?? clock));
+  }
+  return seed;
+}
+
+function isUpdateRefusedClose(event: { code: number; reason: string }): boolean {
+  return (
+    event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
+    event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
+  );
+}
+
 export function createDocumentConnection({
   artifactId,
   url,
   reconnectDelayMs,
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
-  const doc = new Doc();
+  let sync: PendingSync | undefined;
+  const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
-  // Whether any admission has been handed to the pending sync: the first one's restore ends in
-  // the host's `onSynced`.
   let announced = false;
   let provider: HocuspocusProvider;
-  // `connect: false` below means this class cannot instantiate a socket until `sync` is assigned
-  // after the provider exists; the explicit `websocket.connect()` is deliberately last.
-  let sync: PendingSync | undefined;
-  // The socket the server last answered (its Authenticated frame), and whether it admitted that
-  // socket read-only.
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
-  // The socket a readmit found unanswered: a read-only answer closes it (`readmit`). It may name
-  // a socket that closed before it answered; no later socket can equal that one, so each later
-  // socket is judged by its own admission, as if no readmit had found it.
   let readmitOnAnswer: WebSocket | undefined;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
-        // The provider waits `initialDelay` before the first try of every `connect()`, and
-        // calls `connect()` again whenever a socket the server had answered closes: the
-        // server's close (a restart or roll closes every tab's socket at the same moment) and
-        // the provider's own silent-socket check alike. So the page's first connect waits
-        // nothing, and once a socket has opened, the reconnect after it waits a fresh draw of
-        // the spread. The provider refuses a fractional delay. Tries that fail inside one
-        // `connect()` keep the provider's own jittered backoff.
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
         sync?.socketOpened();
+      });
+      this.addEventListener("close", (event) => {
+        if (isUpdateRefusedClose(event)) {
+          websocket.shouldConnect = false;
+        }
       });
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
-      super.send(data);
-      if (data instanceof Uint8Array) {
-        sync?.frameWritten(data);
+      if (typeof window !== "undefined" && window.__dispatchHoldSocketSends === true) {
+        return;
       }
+      if (!(data instanceof Uint8Array)) {
+        super.send(data);
+        return;
+      }
+      const outgoing = sync === undefined ? data : sync.filterOutgoing(data);
+      if (outgoing === undefined) {
+        return;
+      }
+      super.send(outgoing);
+      sync?.frameWritten(outgoing);
     }
   };
-  // The server decides admission from these when it accepts the socket. A server that predates
-  // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
-  // that one. The count is left out, not sent as a word, when the read that opened this
-  // connection answered none: the server then admits the socket as it did before the parameter.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
@@ -164,19 +187,10 @@ export function createDocumentConnection({
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
+      [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
     },
     url,
   });
-  // Every admission's restore waits for its own socket's authentication and SyncStep2 alike,
-  // whichever comes last; Dispatch's server queues its SyncStep2 before it reads the socket's
-  // token, so the authentication does. A writable admission restores the rows other tabs stored,
-  // judging each against this document; before the reconnect's sync applies, the document lacks
-  // what the server took meanwhile, so a row that builds on it would look as if it were typed
-  // against a rebuilt history and be dropped. The provider reports each once per socket: `synced`
-  // only as `isSynced` changes, which a close resets, and `authenticated` once per Authenticated
-  // frame, which the server sends once in answer to the one token each socket sends. So this
-  // hands the pending sync one admission per socket, and `synced()` takes a repeated one as a
-  // no-op all the same.
   const notifyAdmitted = () => {
     if (!provider.isSynced || !provider.isAuthenticated) {
       return;
@@ -198,14 +212,11 @@ export function createDocumentConnection({
     document: doc,
     name: artifactId,
     onAuthenticated: () => {
-      // The scope the server's Authenticated frame names.
       const readOnly = provider.authorizedScope === "readonly";
       const socket = websocket.webSocket;
       if (socket !== null && socket === readmitOnAnswer) {
         readmitOnAnswer = undefined;
         if (readOnly) {
-          // A read-only answer on a socket the readmit found unanswered: the provider
-          // reconnects, and the next socket's admission is the one the host is told of.
           socket.close();
           return;
         }
@@ -213,20 +224,27 @@ export function createDocumentConnection({
       if (socket !== null) {
         admitted = { readOnly, socket };
       }
-      // Whether the admission is read-only decides from here on whether the editor takes typing
-      // and whether the pending sync stores a local update as a person's edit.
       sync?.authenticated(readOnly);
       callbacks.onAdmission(readOnly);
       notifyAdmitted();
     },
     onClose: ({ event }) => {
-      // Hocuspocus answers every other close by reconnecting. These two are the server's
-      // decisions, so the provider stops here and the host reads the document again: the
-      // stored document is outside the Proof schema (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was
-      // deleted after this connection's read of it (`DOCUMENT_DELETED_CLOSE_CODE`), whose
-      // count a reconnect would send again.
+      if (isUpdateRefusedClose(event)) {
+        provider.disconnect();
+        callbacks.readUnreadInput?.();
+        callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
+        return;
+      }
       if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
         provider.disconnect();
+        if (event.reason === DOCUMENT_REBUILT_CLOSE_REASON) {
+          void (sync?.rebuilt() ?? Promise.resolve()).then(() => {
+            if (!destroyed) {
+              callbacks.onOutsideSchema();
+            }
+          });
+          return;
+        }
         callbacks.onOutsideSchema();
       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
         provider.disconnect();
@@ -238,17 +256,19 @@ export function createDocumentConnection({
         void sync?.frameReceived(new Uint8Array(event.data));
       }
     },
+    onStateless: ({ payload }) => {
+      if (!payload.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)) {
+        return;
+      }
+      const seed = refusalSeed(payload.slice(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX.length));
+      if (seed === undefined) {
+        console.error("The document server's refusal message names no update", payload);
+      }
+      sync?.refusalSeen(seed);
+    },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
-    // The provider sets `isSynced` before it reports a change: `true` once the socket's
-    // SyncStep2 has been applied, `false` as the socket closes, before `onClose` above runs.
     onSynced: notifyAdmitted,
-    // Each document owns its socket. A transport's destroy closes this provider and then the
-    // websocket itself, so its connection checker and reconnect attempt cannot outlive it.
     preserveConnection: false,
-    // The server decides admission again from the token when the provider authenticates, and
-    // that answer replaces the first. A server that predates `schema_creatable` compares the
-    // whole token with its own schema version, so the token stays the version alone: any other
-    // token would make every socket of that server read-only.
     token: String(callbacks.schemaVersion),
     websocketProvider: websocket,
   });
@@ -259,13 +279,18 @@ export function createDocumentConnection({
     doc.destroy();
     throw new Error("Dispatch document provider did not create awareness.");
   }
+  const unsavedListeners = new Set<() => void>();
   sync = startPendingSync({
+    artifactId,
     doc,
-    onChange: callbacks.onPending,
+    onChange: (state) => {
+      callbacks.onPending(state);
+      for (const listener of [...unsavedListeners]) listener();
+    },
     remoteOrigin: provider,
-    // The store holds every row it restores to the count of deletes the read that opened this
-    // connection answered: a row stamped below it is kept and never sent (`restoreRows`). Each
-    // row this page writes names the signed-in login and the document (`writer`).
+    send: (update) => provider.documentUpdateHandler(update, sync),
+    deleteCount: callbacks.deleteCount,
+    writer: callbacks.writer,
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
   });
   void websocket.connect();
@@ -284,7 +309,6 @@ export function createDocumentConnection({
     doc,
     readmit() {
       const socket = websocket.webSocket;
-      // With no socket, the provider's next one connects after this call.
       if (destroyed || socket === null) {
         return;
       }
@@ -295,6 +319,24 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    onUnsavedChanged(listener: () => void) {
+      unsavedListeners.add(listener);
+      return () => unsavedListeners.delete(listener);
+    },
+    saved() {
+      return sync?.saved() ?? Promise.resolve({ unsaved: [] });
+    },
+    unsavedRows() {
+      return (sync?.unconfirmed() ?? []).map(({ at, update }) => ({
+        artifactId,
+        at,
+        clientId: doc.clientID,
+        deletes: callbacks.deleteCount,
+        document: callbacks.writer.document,
+        login: callbacks.writer.login,
+        update,
+      }));
     },
   };
 }

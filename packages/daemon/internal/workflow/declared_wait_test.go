@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func claimRunOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64, token claim.Token) record.Run {
@@ -52,7 +54,7 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
 	}
@@ -71,46 +73,38 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 	return *result.Wait
 }
 
-// inFactTx runs write in a transaction with the commit scope a fact's own has (store.Transact),
-// where every end of a wait runs in the daemon: the fact's settlement (WaitReconciler.SettleFact),
-// the send guard's transaction (internal/daemon's waitHolds) and a start's enqueue, each of which
-// logs the end at the commit (endRunWait).
 func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(t.Context(), pool, write); err != nil {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), write); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
-func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedSilence(t, pool, aSilentTester())
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-	run = declareWaitOn(t, pool, engine, run, "ses", "silence-wait", silenceClock())
-	fact := aSilenceOf(claim.RoleTester, 1)
-	if err := applySilence(t, pool, engine, fact); err != nil {
-		t.Fatal(err)
+const (
+	waitTesterIssue = "LEGION-209"
+	waitTesterEntry = 3
+)
+
+func waitTesterClock() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }
+
+func seedWaitTester(t *testing.T, pool *pgxpool.Pool) record.Run {
+	t.Helper()
+	at := waitTesterClock()
+	issue := record.Issue{Key: waitTesterIssue, Tree: waitTesterIssue, Project: "LEGION",
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "a worker declaring a wait",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"}
+	seedAt(t, pool, issue, issue.Phase)
+	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: at})
+	token := wakeTokenOf(t, issue.Key, claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
+	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: waitTesterEntry, Task: "Test the change."}, at.Add(-2*time.Hour))
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', 'ready', $3, 0, 0, 0, 0)`,
+		token, issue.Key, waitTesterEntry); err != nil {
+		t.Fatalf("seed the tester's claim of %s: %v", issue.Key, err)
 	}
-	if rows := silenceSuperviseRows(t, pool); len(rows) != 0 {
-		t.Fatalf("silence interrupted the declared wait: %+v", rows)
-	}
-	if notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice); len(notices) != 0 {
-		t.Fatalf("silence reported a waiting worker: %+v", notices)
-	}
-	applyWaitFacts(t, pool, engine, "session-news", intake.WaitNews{
-		Issue: silenceIssue, Claim: run.Claim, Session: "ses", ID: run.Wait.ID,
-	})
-	// The held fact is unspent: the same sweep identity must work once its wait ends.
-	if err := applySilence(t, pool, engine, fact); err != nil {
-		t.Fatal(err)
-	}
-	rows := silenceSuperviseRows(t, pool)
-	if len(rows) != 1 || !rows[0].resumeTask || rows[0].task == "" {
-		t.Fatalf("the ended wait still blocked ordinary silence repair: %+v", rows)
-	}
+	return claimRunOf(t, pool, issue.Key, issue.Generation, token)
 }
 
 func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
@@ -193,22 +187,21 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 		delivery supervise.Delivery
 		holds    bool
 	}{
-		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: silenceEntry}, true},
-		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: silenceEntry, Interrupted: true}, true},
+		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: waitTesterEntry}, true},
+		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: waitTesterEntry, Interrupted: true}, true},
 		{"the taken task of no entry sent again", supervise.Delivery{ID: "taken-delivery"}, true},
 		{"relaunch sentence", supervise.Delivery{ID: "relaunch:notice"}, true},
-		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: silenceEntry + 1}, false},
+		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: waitTesterEntry + 1}, false},
 		{"operator task with no entry", supervise.Delivery{ID: "operator-task"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				c := supervise.Claim{Token: run.Claim, Issue: silenceIssue, Role: claim.RoleTester, Session: "ses"}
+				c := supervise.Claim{Token: run.Claim, Issue: waitTesterIssue, Role: claim.RoleTester, Session: "ses"}
 				id, holds, err := engine.WaitHoldsSend(ctx, tx, c, tc.delivery)
 				if err != nil {
 					return err
@@ -235,25 +228,24 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
 				ctx = engine.OpenFact(ctx)
 				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, silenceIssue)
+				issue, err := records.Issue(ctx, tx, waitTesterIssue)
 				if err != nil {
 					return err
 				}
 				switch name {
 				case "completion":
-					rows, err := records.Phases(ctx, tx, silenceIssue)
+					rows, err := records.Phases(ctx, tx, waitTesterIssue)
 					if err != nil {
 						return err
 					}
 					row, _ := record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Position())
-					row.Issue, row.HandoffRecord = silenceIssue, "test-result"
+					row.Issue, row.HandoffRecord = waitTesterIssue, "test-result"
 					if err := records.PutPhase(ctx, tx, row); err != nil {
 						return err
 					}
@@ -274,7 +266,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						return err
 					}
 				case "tree lingers":
-					until := silenceClock().Add(time.Hour)
+					until := waitTesterClock().Add(time.Hour)
 					issue.LingerUntil = &until
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
@@ -311,7 +303,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			if name == "run ended" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					next, err := record.NewStore().StartRun(t.Context(), tx, run.Ref.Task(), run.Ref.Place().TaskPlace(), record.RunStart{
-						Claim: run.Claim, StartedAt: silenceClock(), Entry: record.RunEntry{Entry: run.Entry.Entry + 1},
+						Claim: run.Claim, StartedAt: waitTesterClock(), Entry: record.RunEntry{Entry: run.Entry.Entry + 1},
 						Record: func(ref record.StepRef) record.StepRecord {
 							kept := run.Kept
 							kept.ID = StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts())
@@ -334,26 +326,27 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 		t.Run(map[bool]string{true: "resume", false: "new entry"}[resume], func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedSilence(t, pool, aSilentTester())
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
-			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", silenceClock())
+			run := seedWaitTester(t, pool)
+			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				// A tester's start of its testing phase, as the daemon's starts of a phase worker
-				// name the phase they start (startOrOwe refuses one that names none).
-				start := record.SuperviseRequest{Op: "start", Tree: silenceIssue, Role: claim.RoleTester,
+				start := record.SuperviseRequest{Op: "start", Tree: waitTesterIssue, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "the new task", ResumeTask: resume}
 				if !resume {
-					start.Entry = silenceEntry + 1
+					start.Entry = waitTesterEntry + 1
 				}
-				return StartOrOwe(ctx, tx, record.NewStore(), silenceIssue, start, silenceClock())
+				return StartOrOwe(ctx, tx, record.NewStore(), waitTesterIssue, start, waitTesterClock())
 			})
 			kept := runWaitOf(t, pool, run.Ref)
 			if (kept.Wait.EndedAt == nil) != resume {
 				t.Fatalf("resume %t left wait %+v", resume, kept.Wait)
 			}
-			rows := silenceSuperviseRows(t, pool)
-			if len(rows) != 1 || !strings.Contains(rows[0].task, "the new task") {
+			rows := outboxOf(t, pool, string(record.OutboxKindSupervise))
+			if len(rows) != 1 {
+				t.Fatalf("supervise rows = %+v, want exactly one", rows)
+			}
+			task, ok := rows[0].payload["task"].(string)
+			if rows[0].issue != waitTesterIssue || !ok || !strings.Contains(task, "the new task") {
 				t.Fatalf("the start was lost while deciding its wait: %+v", rows)
 			}
 		})

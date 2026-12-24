@@ -13,12 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// rollForwardWithoutPlan runs the step-record ways back, then models the issue-plan way back's
-// loss of key's plan and its step-row stamps at that historical schema boundary. That way back
-// also clears task-stopped and children reasons and removes the outbox rows the older release
-// cannot read. The real roll forward then supplies the default plan before the next boot.
 func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	rollBackStepRecords(t, pool)
@@ -33,8 +30,6 @@ func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	rollForwardStepRecords(t, pool)
 }
 
-// stepRunsOf is each run of key in step_starts, `<task> <kind> <place> <starts> <run>`, by its place
-// and its count.
 func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run
@@ -57,16 +52,6 @@ func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return runs
 }
 
-// A run whose place no step of the walk of its run holds ends at the next settle of its issue,
-// stopped, and the daemon logs why. The way back of a rollback dropped the plan rows of task a
-// while the implementer ran task a's step 1, so after the roll forward the issue walks today's
-// line, where no step is task a's: no start and no end of that line names the place, and the
-// settle, which reads every open run of the issue a fact touched, is where it ends. Its end is the
-// record its start wrote, ended, under the id of that start, and it names the session and the
-// model of the daemon's read of the implementer at that end, as every end of a run does. The runs
-// of today's line go on as any run does: the boot opens implementing's, the move to testing ends
-// it and starts testing's, which stays open. The control is the same issue with its plan rows
-// kept: task a's step 1 ends passed with the move, naming the same read, and nothing is logged.
 func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{true, false} {
@@ -124,11 +109,6 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
-// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
-// root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent held for its children applies and starts no retro. Each control
-// keeps its plan rows and the reason of the hold, which its plan holds.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -174,9 +154,6 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 				}
 				return
 			}
-			// The release of a plain hold starts the phase's role again and queues that phase's
-			// status (releaseHeldRoot's retryPhase); the stop's own path, which takes a task back to
-			// its first step, writes none.
 			if now := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got.Phase != phase.Testing || got.Hold != nil || now != statuses+1 {
 				t.Fatalf("%s stands in %s (hold %+v) with %d status writes after the todo (before %d), want testing released with its status written", root.Key, got.Phase, got.Hold, now, statuses)
 			}
@@ -200,7 +177,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			}
 			done := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
 				Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-			if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
 				t.Fatalf("the last child's done fails its fact: %v", err)
 			}
 			parent := issueOf(t, pool, engine, root.Key)

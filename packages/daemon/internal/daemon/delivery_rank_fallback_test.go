@@ -15,19 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// rankLineProject is the project of the three roots rankLineAtBoot files, which wait for its one
-// slot. Each order of them starts a different one first: key order and board rank alone start
-// RANK-1, the order before the reader release (priority, then board rank) starts RANK-3, and
-// rankLineDecision, the decision Dispatch serves in TestADeliveryRankDecisionOrdersTheLine,
-// starts RANK-2.
 const rankLineProject = "RANK"
 
 var rankLine = []struct {
@@ -40,19 +37,15 @@ var rankLine = []struct {
 	{"RANK-3", record.P1, "b"},
 }
 
-// rankLineDecision is the order Dispatch decides for the line: RANK-2, RANK-3, then RANK-1.
 var rankLineDecision = []string{"RANK-2", "RANK-3", "RANK-1"}
 
-// rankLineAtBoot is a daemon's admission at its boot over the three roots of rankLine, with a cap
-// of one, and no decision read yet: the boot asked for one, which startFixtureRankReader's reader
-// takes from the client the test sets.
 func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log, workflowtest.Core)
 	a := admit.New(records, engine, 1, rankLineProject, log)
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, root := range rankLine {
 			if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: root.key, Tree: root.key, Project: rankLineProject,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: root.key, Status: "todo",
@@ -69,9 +62,6 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 		bootID: "test", log: log}
 }
 
-// rankLineUnread waits until the stored rank state holds reason as its unread reason, and returns
-// the slot holders then. The read's fact writes that state and runs the admission pass in one
-// transaction, so the holders are those that pass left.
 func rankLineUnread(t *testing.T, w *workflowRuntime, reason string) []string {
 	t.Helper()
 	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the unread reason "+reason, func() bool {
@@ -86,7 +76,6 @@ func rankLineUnread(t *testing.T, w *workflowRuntime, reason string) []string {
 	return slotHolders(t, w.pool)
 }
 
-// rankLineWaiting is the project's waiting line, in its order, as the admission judgement reads it.
 func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 	t.Helper()
 	waiting, err := store.ReadOnly(t.Context(), w.pool, "judge the line", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
@@ -104,8 +93,6 @@ func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 	return waiting
 }
 
-// A decision Dispatch serves orders the line, and the pass starts its first issue: RANK-2, which
-// neither key order, board rank alone nor the order before the reader release starts first.
 func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	t.Parallel()
 	w := rankLineAtBoot(t, quietLogger())
@@ -138,12 +125,6 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	})
 }
 
-// A Dispatch that answers the route with 404 (dispatch.ErrNoDeliveryRankRoute) runs a release
-// before the reader release. The daemon logs that it takes the order before that release, records
-// the read unread, and starts the line in that order: RANK-3 first, of the two P1 roots the one
-// higher on the board, and RANK-2 then waits ahead of RANK-1, whose P3 puts it last although it
-// is the highest on the board. At the commit before the fallback the daemon records the read
-// unread and starts nothing.
 func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -159,8 +140,6 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
 		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
 	}
-	// legion state tells a waiting issue why it waits: the missing route and the order it gives,
-	// never that the daemon starts nothing until it reads a decision.
 	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
 		if err != nil || state.Issues["RANK-2"].WaitingLine == nil {
@@ -182,9 +161,6 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	}
 }
 
-// A read that Dispatch does not answer, or answers that it could not read the decision, records
-// the read unread with its reason and starts nothing: only the missing route takes the order
-// before the reader release.
 func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -7,7 +7,6 @@ const fixturePath = new URL(
   import.meta.url
 );
 
-// The CLI reads the same table, so both surfaces let the person compare the same key label.
 test("shortThumbprint answers each case of the shared fixture", async () => {
   const { cases } = (await Bun.file(fixturePath).json()) as {
     cases: { thumbprint: string; shown: string }[];
