@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..94156873df 100644
+index 5f133128c6..97eac12b66 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -803,7 +803,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
+@@ -552,7 +552,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
  		if err != nil {
  			return err
  		}
@@ -17,5 +17,5 @@ index 5b59bd9a14..94156873df 100644
 +			return r.records.Enqueue(ctx, tx, notice)
 +		}
  		told = func() {
- 			r.log.Error("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+ 			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
  		}

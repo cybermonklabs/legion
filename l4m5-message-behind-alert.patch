@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..abbf2e9058 100644
+index 5f133128c6..ab7d6a5e2a 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -2648,6 +2648,18 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
+@@ -1906,6 +1906,18 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
  	if r.dispatch == nil {
  		return errors.New("dispatch message executor has no Dispatch client")
  	}
@@ -19,5 +19,5 @@ index 5b59bd9a14..abbf2e9058 100644
 +		return wait.Errorf("the message for %s waits for its alert", row.Issue)
 +	}
  	marker := record.MessageMarker(row.ID)
- 	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+ 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
  	if err != nil {

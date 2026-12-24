@@ -1,14 +1,14 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 9e38a7f9f4..2c070ee319 100644
+index 5f133128c6..c67f6c18b9 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -551,7 +551,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
+@@ -554,7 +554,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
  		}
  		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
  		told = func() {
--			r.log.Error("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+-			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 +			// Mutant l4m4-no-error-line: a message Dispatch refused for good is logged below ERROR.
-+			r.log.Warn("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
++			r.logger().Warn("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
  		}
  	case record.ClaimRelease:
  		refusal, _ := dispatch.PermanentRefusal(cause)
