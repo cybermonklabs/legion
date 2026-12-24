@@ -73,6 +73,7 @@ go_test_part(
     timeout = "long",
     of = "host_test",
     args = ["-test.v"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
     data = [
         "//:go_work",
         "//packages/envoy:deploy/envoy-watchdog.sh",
@@ -100,5 +101,4 @@ go_test_part(
         "go",
         "pulumi",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
 )
