@@ -196,6 +196,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    tools = ["jj"],
 )
 
 # keep
