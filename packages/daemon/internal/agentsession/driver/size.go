@@ -26,7 +26,7 @@ func (s *session) requestTokens() int {
 		if evs[i].Kind != event.KindModelReply {
 			continue
 		}
-		r, err := event.Decode[event.ModelReply](evs[i].Body)
+		r, err := s.window.Reply(evs[i])
 		if err != nil || !r.Usage.Metered || r.Usage.Estimated || r.RequestSeq < s.window.OpenedAt {
 			continue
 		}
@@ -64,7 +64,7 @@ func (s *session) meteredRatio() float64 {
 		if evs[i].Kind != event.KindModelReply {
 			continue
 		}
-		r, err := event.Decode[event.ModelReply](evs[i].Body)
+		r, err := s.window.Reply(evs[i])
 		if err != nil || !r.Usage.Metered || r.RequestSeq < s.window.OpenedAt {
 			continue
 		}
@@ -135,11 +135,11 @@ func (s imageEstimate) eventTokens(ev event.Event) int {
 			return s.itemTokens(in.Items)
 		}
 	case event.KindModelReply:
-		if r, err := event.Decode[event.ModelReply](ev.Body); err == nil && r.Fault == nil {
+		if r, err := s.window.Reply(ev); err == nil && r.Fault == nil {
 			return s.itemTokens(r.Items)
 		}
 	case event.KindToolResult:
-		if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
+		if r, err := s.window.Result(ev); err == nil {
 			n := 0
 			for _, c := range r.Result.Content {
 				switch {

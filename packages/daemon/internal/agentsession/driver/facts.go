@@ -35,7 +35,7 @@ func factsOf(cp event.Checkpoint, state core.State) facts {
 
 // add folds one event in: each model reply, faulted ones too, each compaction's spend, which also
 // counts toward an open turn, and each file a successful write, edit or apply_patch changed.
-func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) facts {
+func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) facts {
 	switch ev.Kind {
 	case event.KindTurnStarted:
 		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
@@ -50,7 +50,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 			}
 		}
 	case event.KindModelReply:
-		r, err := event.Decode[event.ModelReply](ev.Body)
+		r, err := ev.modelReply()
 		if err != nil {
 			break
 		}
@@ -100,7 +100,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 			}
 		}
 	case event.KindToolResult:
-		r, err := event.Decode[event.ToolResult](ev.Body)
+		r, err := ev.toolResult()
 		if err != nil {
 			break
 		}

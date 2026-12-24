@@ -32,7 +32,7 @@ func TestLargeInputIsNotDecodedAgainForTheCoreOrRequestSizing(t *testing.T) {
 	}{
 		{"translate", func(b *testing.B) {
 			for b.Loop() {
-				got, err := s.translate(ev, event.RefusalStreak{})
+				got, err := s.translate(replayEvent{Event: ev}, event.RefusalStreak{})
 				if err != nil || got != (core.Input{Seq: 17, Wake: true}) {
 					panic(fmt.Sprintf("translate: %+v, %v", got, err))
 				}
@@ -122,5 +122,48 @@ func TestFedInputDoesNotRetainItsRawTextForCheckpointReplay(t *testing.T) {
 	s.window = reqctx.Window{}
 	if got, _ := s.at(ev.Seq); !reflect.DeepEqual(got, s.state) {
 		t.Fatalf("checkpoint replay lost the input's wake: got %+v, live state %+v", got, s.state)
+	}
+}
+
+// A fed model reply and tool result are decoded once, as an input is: the window and the
+// checkpoint replay share the decoded bodies, and neither keeps the log's raw bytes beside them.
+// Replaying the events after the window has moved on folds the same state and facts.
+func TestAFedReplyAndResultDoNotRetainTheirRawBodies(t *testing.T) {
+	// The lease's epoch is one no event names, so feeding hands no event to a live sink.
+	s := session{d: &Driver{}, lease: &lease{epoch: 1}, planned: map[core.CallID]event.ToolPlanned{},
+		replyCalls: map[core.CallID]event.Item{}, startedOn: map[core.CallID]string{}, terminal: map[int64]core.Fault{}}
+	s.apply(core.Opened{})
+	s.origin.state = s.state
+	long := strings.Repeat("a line of the model's answer\n", 4096)
+	evs := []event.Event{
+		mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "go", Source: event.SourceACP, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, "Run it.")}}),
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, RequestSeq: 2, Model: "m1",
+			Usage: event.Usage{Input: 7, Output: 3}, Items: []event.Item{event.Text(event.RoleAssistant, long)}}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c1", Name: "bash", Turn: 1,
+			Args: []byte(`{"command":"ls"}`), Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1", ExecutorID: "x"}),
+		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK,
+			Result: event.TextResult(long, false)}),
+	}
+	for i := range evs {
+		evs[i].Seq = int64(i + 1)
+		if err := s.feed(evs[i], false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, i := range []int{2, 5} {
+		if raw := len(s.since[i].Body) + len(s.window.Events[i].Body); raw != 0 {
+			t.Errorf("the live session still holds %d raw bytes of its %s beside the decoded body", raw, evs[i].Kind)
+		}
+	}
+	if got := s.imageEstimate().eventTokens(s.window.Events[2]); got == 0 {
+		t.Error("sizing read nothing of the fed reply")
+	}
+	live, facts := s.state, s.facts
+	s.window = reqctx.Window{}
+	if got, f := s.at(evs[len(evs)-1].Seq); !reflect.DeepEqual(got, live) || !reflect.DeepEqual(f, facts) {
+		t.Fatalf("checkpoint replay folded state %+v and facts %+v; live %+v and %+v", got, f, live, facts)
 	}
 }

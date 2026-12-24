@@ -702,7 +702,8 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		s.grow()
 	}
 	s.index(ev)
-	ce, err := s.translate(ev, s.facts.turn.Refusal)
+	replay := s.decoded(ev)
+	ce, err := s.translate(replay, s.facts.turn.Refusal)
 	if err != nil {
 		return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 	}
@@ -714,13 +715,12 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	// Replaying an input for a checkpoint reads the wake flag only. Neither
 	// its text nor its persisted JSON belongs in the replay slice.
-	replay := replayEvent{Event: ev}
 	if in, ok := ce.(core.Input); ok {
 		replay.Event.Body = nil
 		replay.wake = in.Wake
 	}
 	s.since = append(s.since, replay)
-	s.facts = s.facts.add(ev, s.planned)
+	s.facts = s.facts.add(replay, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
 		if act {
@@ -784,9 +784,46 @@ func (s *session) index(ev event.Event) {
 	}
 }
 
+// replayEvent is a fed event as the session keeps it to replay at a checkpoint: an input's wake
+// flag only, and a model reply or tool result as its decoded body, which the window shares, without
+// the log's raw bytes.
 type replayEvent struct {
 	event.Event
-	wake bool
+	wake   bool
+	reply  *event.ModelReply
+	result *event.ToolResult
+}
+
+// decoded is ev to translate, fold and replay: a model reply or tool result decoded once, by the
+// window, which holds ev unless it is a checkpoint. Where ev's body does not decode, it keeps it,
+// so translate reports the error as before.
+func (s *session) decoded(ev event.Event) replayEvent {
+	out := replayEvent{Event: ev}
+	switch ev.Kind {
+	case event.KindModelReply:
+		if r, err := s.window.Reply(ev); err == nil {
+			out.reply, out.Body = &r, nil
+		}
+	case event.KindToolResult:
+		if r, err := s.window.Result(ev); err == nil {
+			out.result, out.Body = &r, nil
+		}
+	}
+	return out
+}
+
+func (e replayEvent) modelReply() (event.ModelReply, error) {
+	if e.reply != nil {
+		return *e.reply, nil
+	}
+	return event.Decode[event.ModelReply](e.Body)
+}
+
+func (e replayEvent) toolResult() (event.ToolResult, error) {
+	if e.result != nil {
+		return *e.result, nil
+	}
+	return event.Decode[event.ToolResult](e.Body)
 }
 
 // at is the core state and the facts after the newest event at or before seq, folded from the
@@ -802,10 +839,10 @@ func (s *session) at(seq int64) (core.State, facts) {
 			st, _ = core.Step(st, core.Input{Seq: ev.Seq, Wake: ev.wake})
 			continue
 		}
-		if ce, err := s.translate(ev.Event, f.turn.Refusal); err == nil && ce != nil {
+		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
 			st, _ = core.Step(st, ce)
 		}
-		f = f.add(ev.Event, s.planned)
+		f = f.add(ev, s.planned)
 	}
 	return st, f
 }

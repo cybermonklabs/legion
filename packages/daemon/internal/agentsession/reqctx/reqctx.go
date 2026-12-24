@@ -120,8 +120,8 @@ func decodeBody(ev event.Event) body {
 	return b
 }
 
-// Append holds input text only in its decoded body. The durable event keeps
-// its original encoding in the log.
+// Append holds input text, a model reply and a tool result only in its decoded body. The durable
+// event keeps its original encoding in the log.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
 		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
@@ -143,8 +143,11 @@ func (w *Window) addBody(b body) {
 }
 
 func windowEvent(ev event.Event, decoded body) event.Event {
-	if ev.Kind == event.KindInput && decoded.err == nil {
-		ev.Body = nil
+	switch ev.Kind {
+	case event.KindInput, event.KindModelReply, event.KindToolResult:
+		if decoded.err == nil {
+			ev.Body = nil
+		}
 	}
 	return ev
 }
@@ -170,6 +173,30 @@ func (w Window) body(i int) body {
 // Input returns the decoded input for ev. Its Items must not be changed.
 // The same event may be used by the window fold, core translation, and sizing.
 func (w Window) Input(ev event.Event) (event.Input, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindInput {
+		return *b.input, b.err
+	}
+	return event.Decode[event.Input](ev.Body)
+}
+
+// Reply returns the decoded model reply for ev, as Input does an input's.
+func (w Window) Reply(ev event.Event) (event.ModelReply, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindModelReply {
+		return *b.reply, b.err
+	}
+	return event.Decode[event.ModelReply](ev.Body)
+}
+
+// Result returns the decoded tool result for ev, as Input does an input's.
+func (w Window) Result(ev event.Event) (event.ToolResult, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindToolResult {
+		return *b.result, b.err
+	}
+	return event.Decode[event.ToolResult](ev.Body)
+}
+
+// decoded is the window's body for the event of ev's seq and kind, if it holds one.
+func (w Window) decoded(ev event.Event) (body, bool) {
 	events := w.Events
 	i := len(events) - 1
 	if i >= 0 && events[i].Seq != ev.Seq {
@@ -177,11 +204,10 @@ func (w Window) Input(ev event.Event) (event.Input, error) {
 			return cmp.Compare(e.Seq, seq)
 		})
 	}
-	if i >= 0 && i < len(events) && events[i].Seq == ev.Seq && events[i].Kind == event.KindInput {
-		b := w.body(i)
-		return *b.input, b.err
+	if i >= 0 && i < len(events) && events[i].Seq == ev.Seq && events[i].Kind == ev.Kind {
+		return w.body(i), true
 	}
-	return event.Decode[event.Input](ev.Body)
+	return body{}, false
 }
 
 // WindowOf is the window the checkpoint event cp opens, out of events that hold every event after

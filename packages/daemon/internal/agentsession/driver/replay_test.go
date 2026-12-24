@@ -14,7 +14,7 @@ import (
 
 func TestReplayRefusesUnknownEvent(t *testing.T) {
 	s := &session{}
-	if _, err := s.translate(event.Event{Kind: "future_session_event", Seq: 1, Body: []byte(`{}`)}, event.RefusalStreak{}); err == nil {
+	if _, err := s.translate(replayEvent{Event: event.Event{Kind: "future_session_event", Seq: 1, Body: []byte(`{}`)}}, event.RefusalStreak{}); err == nil {
 		t.Fatal("replay silently accepted an unknown event kind")
 	}
 }
