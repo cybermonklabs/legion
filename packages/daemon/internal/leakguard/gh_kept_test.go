@@ -1,6 +1,7 @@
 package leakguard
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -364,9 +365,9 @@ func TestTheDeploymentRulesScanAnAssetForAtMostTheirBound(t *testing.T) {
 	}
 }
 
-func TestTheDeploymentRulesScanANewlineDenseAssetInBoundedMemory(t *testing.T) {
+func TestANewlineDenseAssetIsRefusedQuicklyInBoundedMemory(t *testing.T) {
 	const repo = "invented-org/invented-repo"
-	const most = 768 << 20
+	const most = 256 << 20
 	block := strings.Repeat("\n", 1<<19) + "the runner answers at " + leakguardtest.RulesHost + "\n"
 	content := strings.Repeat(block, (maxGhKept-4096)/len(block))
 	path := filepath.Join(t.TempDir(), "notes.txt")
@@ -399,19 +400,21 @@ func TestTheDeploymentRulesScanANewlineDenseAssetInBoundedMemory(t *testing.T) {
 			}
 		}
 	}()
+	started := time.Now()
 	args := []string{"release", "create", "v1", path + "#notes", "-R", repo}
 	answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+	took := time.Since(started)
 	answer.Close()
 	close(stop)
 	<-sampled
 	grew := peak - before.HeapAlloc
-	t.Logf("an asset of %d line feeds: the heap grew by at most %d MiB while the call ran", lines, grew>>20)
-	refused := refusal(t, err)
-	if !slices.ContainsFunc(refused.Lines, func(line string) bool { return strings.Contains(line, leakguardtest.RulesHostClass) }) {
-		t.Fatalf("GhCall(%q) was refused with %q, want the host rule's match: this test proves nothing unless the rules matched, so that gitleaks indexed the line feeds", args, refused.Lines)
+	t.Logf("an asset of %d line feeds: the call took %s, and the heap grew by at most %d MiB", lines, took.Round(time.Millisecond), grew>>20)
+	said := setupFailure(t, err).Error()
+	if !strings.Contains(said, path) || !strings.Contains(said, fmt.Sprintf("%d line feeds", lines)) {
+		t.Errorf("GhCall(%q) was refused with %q, want the refusal of an asset of %d line feeds, before any scan", args, said, lines)
 	}
-	if grew > most {
-		t.Errorf("the heap grew by %d MiB while the deployment's rules scanned an asset of %d line feeds, want at most %d MiB: gitleaks indexes each line feed of a scan in which a rule matches", grew>>20, lines, most>>20)
+	if grew > most || took > 30*time.Second {
+		t.Errorf("the call took %s and the heap grew by %d MiB, want at most 30s and %d MiB: an asset of %d line feeds is refused before gitleaks indexes them", took, grew>>20, most>>20, lines)
 	}
 }
 
@@ -502,38 +505,49 @@ func TestTheRulesLineSpanIsTheMostLineFeedsOneMatchCanHold(t *testing.T) {
 	}
 }
 
-func TestAnAssetTheRulesCannotScanInBoundedWindowsIsRefused(t *testing.T) {
+func TestAnAssetOfMoreLineFeedsThanOneScanHoldsIsRefusedWhateverTheRules(t *testing.T) {
 	t.Parallel()
 	const repo = "invented-org/invented-repo"
-	dir := t.TempDir()
-	rules := filepath.Join(dir, "rules.toml")
-	if err := os.WriteFile(rules, []byte("[[rules]]\nid = \"a\"\ndescription = \"names the pair across lines\"\nregex = '''velloran\\s+mistgrove'''\n"), 0o600); err != nil {
+	unbounded := filepath.Join(t.TempDir(), "rules.toml")
+	if err := os.WriteFile(unbounded, []byte("[[rules]]\nid = \"a\"\ndescription = \"names the pair across lines\"\nregex = '''velloran\\s+mistgrove'''\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		lines   int
-		refused bool
-	}{{maxGhAssetLines, false}, {maxGhAssetLines + 1, true}} {
-		path := filepath.Join(t.TempDir(), "notes.txt")
-		if err := os.WriteFile(path, []byte(strings.Repeat("\n", tc.lines)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		guard := New(Options{
-			Visibility: answers(Public, nil), RoleState: t.TempDir(),
-			Env: append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+rules), PrivateCopyBase: t.TempDir(),
-		})
-		args := []string{"release", "create", "v1", path, "-R", repo}
-		answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
-		answer.Close()
-		if !tc.refused {
-			if err != nil {
-				t.Errorf("an asset of %d line feeds under a rule that spans any number of lines = %v, want it scanned whole and passed", tc.lines, err)
+	for _, rules := range []struct {
+		name string
+		env  func(t *testing.T) []string
+	}{
+		{"the fixture rules, whose matches hold at most two line feeds", func(t *testing.T) []string { return withRules(t, fixtureenv.Isolated(t.TempDir())) }},
+		{"a rule that matches across any number of lines", func(t *testing.T) []string {
+			return append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+unbounded)
+		}},
+	} {
+		t.Run(rules.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				lines   int
+				refused bool
+			}{{maxGhAssetLines, false}, {maxGhAssetLines + 1, true}} {
+				path := filepath.Join(t.TempDir(), "notes.txt")
+				if err := os.WriteFile(path, []byte(strings.Repeat("\n", tc.lines)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				guard := New(Options{Visibility: answers(Public, nil), RoleState: t.TempDir(), Env: rules.env(t), PrivateCopyBase: t.TempDir()})
+				args := []string{"release", "create", "v1", path, "-R", repo}
+				answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+				answer.Close()
+				if !tc.refused {
+					if err != nil {
+						t.Errorf("an asset of %d line feeds = %v, want it scanned whole and passed", tc.lines, err)
+					}
+					continue
+				}
+				said := setupFailure(t, err).Error()
+				for _, want := range []string{path, fmt.Sprintf("%d line feeds", tc.lines), fmt.Sprintf("%d", maxGhAssetLines), "split it", "release workflow"} {
+					if !strings.Contains(said, want) {
+						t.Errorf("an asset of %d line feeds was refused with %q, want the refusal to name %q: the asset, its line feeds, the limit, and what to do instead", tc.lines, said, want)
+					}
+				}
 			}
-			continue
-		}
-		said := setupFailure(t, err).Error()
-		if !strings.Contains(said, path) || !strings.Contains(said, "can match across more than") {
-			t.Errorf("an asset of %d line feeds under a rule that spans any number of lines = %q, want it refused, naming the asset and why", tc.lines, said)
-		}
+		})
 	}
 }
