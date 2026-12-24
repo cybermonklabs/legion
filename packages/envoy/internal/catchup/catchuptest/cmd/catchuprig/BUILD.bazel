@@ -203,6 +203,7 @@ go_binary(
 
 go_test(
     name = "catchuprig_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":catchuprig_lib"],
     # Its one test file is //go:build natslive, so the target is the natslive build of it (go_test's

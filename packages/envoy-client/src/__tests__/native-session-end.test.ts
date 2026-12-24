@@ -81,10 +81,14 @@ const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 24 * 60 * 60 * 
 /** How long a collected head's delete marker stays before the stream drops it. */
 const COLLECTED_MARKER_TTL = "1s";
 
-/** The landing_wait of the service whose store a row fills, which answers the retirement it cannot
- *  write only once the change's bound, 10 s beside two landing waits, has passed; each record of
- *  that cluster still lands well inside it. */
+/** The landing_wait of the service whose store a row fills; each record of that cluster still
+ *  lands well inside it. */
 const FULL_STORE_LANDING_WAIT_MS = 2_000;
+
+/** That service's request_time, the least catch-up takes beside FULL_STORE_LANDING_WAIT_MS (the
+ *  stored read's 30 s wait bound and landing_wait): the retirement it cannot write is answered
+ *  only once request_time has passed. */
+const FULL_STORE_REQUEST_TIME_MS = 32_000;
 
 /** How a session opens its connection. */
 type Connect = (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -713,6 +717,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
   () => {
     const { service, harness, gated, begin, retirementChanges } = endingRig(RETRIED, {
       landingWaitMs: FULL_STORE_LANDING_WAIT_MS,
+      requestTimeMs: FULL_STORE_REQUEST_TIME_MS,
     });
 
     // The first context's retirement waits on its connection until the second's is answered; the

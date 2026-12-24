@@ -242,48 +242,76 @@ envoy_bun_test(
 # native cluster for the rows that count only against the service, not its stand-in.
 _CATCHUP_RIG = "//packages/envoy/internal/catchup/catchuptest/cmd/catchuprig"
 
-# The test script's third run (`bun run test:native`): the native session library's tests on the
-# two-account three-server cluster of test/native/cluster.ts, which LEGION_E2E runs from
-# //bazel/images under the test's Docker. One run of every row nears a medium test's timeout, so
-# each target takes one kind of row by LEGION_TEST_NATIVE_ROWS (test/native/row-kinds.ts): this one
-# the rows on the stand-ins, on fakes and on no cluster, bun_test_native_service those on the
-# catch-up service.
-bun_test(
-    name = "bun_test_native",
-    size = "medium",
-    srcs = _NATIVE,
-    data = _TEST_DATA + _TEST_SUPPORT,
-    env = {
-        "LEGION_E2E": "1",
-        "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "LEGION_TEST_NATIVE_ROWS": "other",
-    },
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    overlay = API_GENERATED,
-    script = "test:native",
-    tags = ["requires-docker"],
-    tmpdir_left_empty = True,
-)
+# The native session library's tests on the two-account three-server cluster of
+# test/native/cluster.ts, which LEGION_E2E runs from //bazel/images under the test's Docker: the
+# rows on the stand-ins, on fakes and on no cluster in bun_test_native, and those on the catch-up
+# service in bun_test_native_service, each kind by LEGION_TEST_NATIVE_ROWS
+# (test/native/row-kinds.ts). Each suite runs its kind's rows as small parts, each with a cluster
+# of its own and well inside a short timeout: a part takes whole files, or the rows of one file
+# whose names its pattern matches, the file's last part taking every row its earlier patterns
+# leave, and each kind's last part takes every native file its other parts leave. The service
+# rows' rig runs on the runner and dials the cluster's published ports; the test reads it at its
+# rlocationpath (LEGION_TEST_CATCHUP_RIG), and the BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of
+# the test's copy of the tree (bazel/bun/runner.sh).
+_NATIVE_REPORT = "^report before replacement in a native session, on the catch-up service [(]"
 
-# The rows on the catch-up service, in two parts, each well inside a medium test's timeout where
-# one run of them all is not; bun_test_native_service runs both. The second part takes every
-# native file the first leaves, so each file's service rows run in one part. The rig runs on the
-# runner and dials the cluster's published ports; the test reads it at its rlocationpath
-# (LEGION_TEST_CATCHUP_RIG), and the BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy
-# of the tree (bazel/bun/runner.sh). Each part's name is a literal string, so that
-# .github/scripts/bun_test_reports.py can tell the suite of that name from a bun_test target.
-_NATIVE_SERVICE_1 = [
-    "src/__tests__/native-pair-change.test.ts",
-    "src/__tests__/native-report-before-replacement.test.ts",
-    "src/__tests__/native-send-dial.test.ts",
-    "src/__tests__/native-session-end.test.ts",
-    "src/__tests__/native-session-protocol.test.ts",
-    "src/__tests__/native-session-restore.test.ts",
+_NATIVE_REPORT_PARTS = "7, codecs creation record|7, loss-mark"
+
+_NATIVE_REPORT_LATER = "7, collection|g"
+
+_NATIVE_REPORT_HISTORY = "10, failed history read and case-8 unavailable inputs|9, second process and both streams restored"
+
+_NATIVE_REPORT_START = "1, a|4, 6, 11|4, exact E1/E2|11, found change over lost head|9, second history|9|9, a later run|b|c, d|13|5"
+
+_NATIVE_RETENTION = "^the native session's role retention cases [(]"
+
+_NATIVE_SWAPPED_MARKER = "^the named library cases under swapped contracts codecs frames[.]json#mailbox_predecessors: [(]3[)] of native-term-marker[.]test[.]ts fails"
+
+_NATIVE_FULL_STORE = "^the end of a native session while catch-up's context store is full "
+
+# Each part: its name, its kind of rows, its files, and the pattern that picks its rows of them,
+# or None for all.
+_NATIVE_PARTS = [
+    ("service_pair_change", "service", ["native-pair-change"], None),
+    ("service_change_recovery", "service", ["native-change-recovery", "native-rig"], None),
+    ("service_session_protocol", "service", ["native-session-protocol", "native-inherited-read"], None),
+    ("service_session_restore", "service", ["native-session-restore", "native-send-refusal"], None),
+    ("service_send_dial", "service", ["native-send-dial", "native-session-clocks"], None),
+    ("service_session_positions", "service", ["native-session-positions", "native-ids"], None),
+    ("service_term_marker", "service", ["native-term-marker", "native-forged-source"], None),
+    ("service_session_changes", "service", ["native-session-changes", "native-session-frame-identity"], None),
+    ("service_reload_state", "service", ["native-reload-state", "native-store-answers"], None),
+    ("service_wire_text", "service", ["native-wire-text", "native-merged-view-scope", "native-handler-order"], None),
+    ("service_library_codecs_marker", "service", ["native-library-codecs"], _NATIVE_SWAPPED_MARKER),
+    ("service_library_codecs", "service", ["native-library-codecs"], "^(?!%s)" % _NATIVE_SWAPPED_MARKER[1:]),
+    ("service_report_parts", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_PARTS)),
+    ("service_report_later", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_LATER)),
+    ("service_report_history", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_HISTORY)),
+    ("service_report_start", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_START)),
+    ("service_report", "service", ["native-report-before-replacement"], "^(?!%s(%s)[)])" % (_NATIVE_REPORT[1:], "|".join([_NATIVE_REPORT_PARTS, _NATIVE_REPORT_LATER, _NATIVE_REPORT_HISTORY, _NATIVE_REPORT_START]))),
+    ("service_retention_restore", "service", ["native-roles-retention"], "%s9(, position above the tail)?[)]" % _NATIVE_RETENTION),
+    ("service_retention_backlog", "service", ["native-roles-retention"], "%s10, " % _NATIVE_RETENTION),
+    ("service_retention", "service", ["native-roles-retention"], "^(?!%s(9(, position above the tail)?[)]|10, ))" % _NATIVE_RETENTION[1:]),
+    ("service_session_end_full_store", "service", ["native-session-end"], _NATIVE_FULL_STORE),
+    ("service_session_end", "service", ["native-session-end"], "^(?!%s)" % _NATIVE_FULL_STORE[1:]),
+    ("1", "other", ["native-merged-view-changes", "native-store-answers", "native-merged-view-scope"], None),
+    ("2", "other", ["native-library-codecs", "native-merged-view-restore", "native-withheld-gap", "native-session-positions", "native-inherited-read"], None),
+    ("3", "other", ["native-rig", "native-session-changes", "native-session-clocks", "native-report-before-replacement", "native-session-protocol", "native-wire-text", "native-send-dial"], None),
 ]
 
-_NATIVE_SERVICE_2 = [file for file in _NATIVE if file not in _NATIVE_SERVICE_1]
-
-_NATIVE_SERVICE_DATA = _TEST_DATA + _TEST_SUPPORT + [_CATCHUP_RIG]
+_NATIVE_REST = [
+    (
+        name,
+        kind,
+        [
+            file[len("src/__tests__/"):-len(".test.ts")]
+            for file in _NATIVE
+            if file[len("src/__tests__/"):-len(".test.ts")] not in [each for part in _NATIVE_PARTS if part[1] == kind for each in part[2]]
+        ],
+        None,
+    )
+    for name, kind in [("service_rest", "service"), ("4", "other")]
+]
 
 _NATIVE_SERVICE_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
@@ -293,46 +321,43 @@ _NATIVE_SERVICE_ENV = {
     "LEGION_TEST_NATIVE_ROWS": "service",
 }
 
-bun_test(
-    name = "bun_test_native_service_1",
-    size = "medium",
-    srcs = _NATIVE_SERVICE_1,
-    bun_args = [
-        "--timeout",
-        "45000",
-    ] + ["./" + file for file in _NATIVE_SERVICE_1],
-    data = _NATIVE_SERVICE_DATA,
-    env = _NATIVE_SERVICE_ENV,
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    overlay = API_GENERATED,
-    script = None,
-    tags = ["requires-docker"],
-    tmpdir_left_empty = True,
-)
+_NATIVE_OTHER_ENV = {
+    "LEGION_E2E": "1",
+    "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    "LEGION_TEST_NATIVE_ROWS": "other",
+}
 
-bun_test(
-    name = "bun_test_native_service_2",
-    size = "medium",
-    srcs = _NATIVE_SERVICE_2,
-    bun_args = [
-        "--timeout",
-        "45000",
-    ] + ["./" + file for file in _NATIVE_SERVICE_2],
-    data = _NATIVE_SERVICE_DATA,
-    env = _NATIVE_SERVICE_ENV,
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    overlay = API_GENERATED,
-    script = None,
-    tags = ["requires-docker"],
-    tmpdir_left_empty = True,
+[
+    bun_test(
+        name = "bun_test_native_" + name,
+        size = "small",
+        srcs = ["src/__tests__/%s.test.ts" % file for file in files],
+        bun_args = [
+            "--timeout",
+            "45000",
+        ] + ([
+            "-t",
+            "\"%s\"" % pattern,
+        ] if pattern else []) + ["./src/__tests__/%s.test.ts" % file for file in files],
+        data = _TEST_DATA + _TEST_SUPPORT + ([_CATCHUP_RIG] if kind == "service" else []),
+        env = _NATIVE_SERVICE_ENV if kind == "service" else _NATIVE_OTHER_ENV,
+        images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["requires-docker"],
+        tmpdir_left_empty = True,
+    )
+    for name, kind, files, pattern in _NATIVE_PARTS + _NATIVE_REST
+]
+
+test_suite(
+    name = "bun_test_native",
+    tests = [":bun_test_native_" + part[0] for part in _NATIVE_PARTS + _NATIVE_REST if part[1] == "other"],
 )
 
 test_suite(
     name = "bun_test_native_service",
-    tests = [
-        ":bun_test_native_service_1",
-        ":bun_test_native_service_2",
-    ],
+    tests = [":bun_test_native_" + part[0] for part in _NATIVE_PARTS + _NATIVE_REST if part[1] == "service"],
 )
 
 bun_test(

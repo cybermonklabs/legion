@@ -200,11 +200,16 @@ export interface CatchupServiceOptions {
   readonly senderRate?: { readonly perMinute: number; readonly burst?: number };
   /**
    * The service's landing_wait (ENVOY_CATCHUP_LANDING_WAIT), in milliseconds: the service's own
-   * default unless given. A context change runs within a fixed 10 s beside two landing waits, and
-   * a settling write the full bucket refuses is read back again until that bound has passed, so a
-   * change answered unavailable that way answers only then.
+   * default unless given. A context change runs within a fixed 10 s beside two landing waits.
    */
   readonly landingWaitMs?: number;
+  /**
+   * The service's request_time (ENVOY_CATCHUP_REQUEST_TIME), in milliseconds: the service's own
+   * default unless given, and at least the stored read's 30 s wait bound beside landing_wait. A
+   * head write the full bucket refuses is tried again until request_time has passed, so a change
+   * answered unavailable that way answers only then.
+   */
+  readonly requestTimeMs?: number;
 }
 
 export interface CatchupService {
@@ -548,10 +553,14 @@ export function catchupService(
           [settings.callout_service_seed]: plan.callout.service_seed,
           [settings.callout_issuer_seed]: plan.callout.issuer_seed,
           ...senderRateSettings(options.senderRate),
-          // The plan names no landing_wait setting, so this is catchup.LandingWaitSetting's name.
+          // The plan names no landing_wait or request_time setting, so these are
+          // catchup.LandingWaitSetting's and catchup.RequestTimeSetting's names.
           ...(options.landingWaitMs === undefined
             ? {}
             : { ENVOY_CATCHUP_LANDING_WAIT: `${options.landingWaitMs}ms` }),
+          ...(options.requestTimeMs === undefined
+            ? {}
+            : { ENVOY_CATCHUP_REQUEST_TIME: `${options.requestTimeMs}ms` }),
         },
         stdin: "ignore",
         stdout: "pipe",
