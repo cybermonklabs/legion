@@ -50,6 +50,13 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 		if program == "" {
 			continue
 		}
+		if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); name == "bazel" && dir != "" {
+			script := "#!/bin/bash\nreal=" + program + "\nd=" + dir + "\nstartup=()\nwhile [[ $# -gt 0 && $1 == --* ]]; do startup+=(\"$1\"); shift; done\ncmd=$1; shift\nn=$(date +%s%N)\nstart=$(date +%s.%N)\n\"$real\" \"${startup[@]}\" \"$cmd\" --profile=\"$d/profile-$n-$cmd.gz\" \"$@\"; rc=$?\necho \"$cmd $start $(date +%s.%N) rc=$rc $n $*\" >> \"$d/nested-bazel.log\"\nexit $rc\n"
+			if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0o755); err != nil {
+				return Sealed{}, err
+			}
+			continue
+		}
 		if err := os.Symlink(program, filepath.Join(tools, name)); err != nil {
 			return Sealed{}, err
 		}
