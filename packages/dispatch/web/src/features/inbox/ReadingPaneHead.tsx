@@ -45,6 +45,7 @@ function ApprovalLines({
   reviewDocument,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   review?: ReactNode;
   reviewDocument?: string | undefined;
 }): ReactNode {
@@ -226,6 +227,7 @@ export function ReadingPaneHead({
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={secondaryButtonCompact}
           onClick={() => {
@@ -238,6 +240,7 @@ export function ReadingPaneHead({
         </button>
       )}
       {onNextChange === undefined ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={secondaryButtonCompact}
           onClick={() => {

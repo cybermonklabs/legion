@@ -1728,15 +1728,17 @@ test("a host drawn again draws its document again only where a field of the pane
     heads += 1;
     return <p>The head</p>;
   };
+  getComment.mockResolvedValue(THREAD_READ);
   const thread: PaneThread = {
-    alone: (host) => <div data-alone="">{host}</div>,
     blockId: "budget",
-    body: () => <p data-inbox-thread="comment-1">The thread</p>,
+    body: "document",
     markId: "mark-1",
+    row: issueThread(),
   };
   const pane: DocumentPaneProps = {
     artifactId: "artifact-1",
     blockId: "budget",
+    fallback: null,
     head,
     issueKey: "CORE-1",
     item: "comment-1",
@@ -1745,16 +1747,14 @@ test("a host drawn again draws its document again only where a field of the pane
   };
   const { rerender, view } = renderOwned(pane);
   try {
-    await screen.findByText("The thread");
+    await screen.findByText("The retry budget needs another attempt.");
     await act(async () => {});
     const drawn = heads;
     act(() => rerender({ ...pane }));
     expect(heads).toBe(drawn);
-    act(() =>
-      rerender({ ...pane, thread: { ...thread, body: () => <p data-inbox-thread="">Edited</p> } })
-    );
+    act(() => rerender({ ...pane, thread: { ...thread, row: issueThread() } }));
     expect(heads).toBe(drawn + 1);
-    expect(screen.getByText("Edited")).toBeTruthy();
+    expect(screen.getByText("The retry budget needs another attempt.")).toBeTruthy();
     act(() => rerender({ ...pane, head: () => <p>Another head</p> }));
     expect(screen.getByText("Another head")).toBeTruthy();
   } finally {

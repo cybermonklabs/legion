@@ -265,7 +265,7 @@ function AskRecord({
   const identifier = useInboxOpenElementTiming();
   return (
     <article
-      className={`relative rounded-xl p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
+      className={`relative rounded-lg p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
       data-ask-record={askId}
       data-testid={`ask-${askId}`}
       ref={recordRef}
@@ -418,6 +418,7 @@ function AnsweredAsk({
       </AskHeader>
       <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
       {onChangeAnswer === undefined ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
           data-ask-change-answer=""

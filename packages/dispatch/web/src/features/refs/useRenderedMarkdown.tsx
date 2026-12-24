@@ -129,6 +129,7 @@ export interface RenderedMarkdown {
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   portals: ReactNode;
 }
 

@@ -495,6 +495,7 @@ function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
@@ -574,19 +575,24 @@ function ShortRowFrame({
   title,
 }: Omit<ShortRowProps, "phone"> & {
   /** When the row was last written in, as its own kind reads a time. */
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   age: ReactNode;
   /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   check: ReactNode;
   children?: ReactNode;
   group: string;
   onRelease: (() => void) | undefined;
   /** The row's owner and any controls that wrap with it. */
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   owner: ReactNode;
   row: InboxListRow;
   section: InboxSection;
   /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   text?: ReactNode;
   /** What line one names: the row's subject, or on a phone who wrote it. */
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   title: ReactNode;
 }): ReactNode {
   return (
@@ -598,6 +604,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
       <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
         <div className="flex items-center gap-2" data-inbox-row-head="">
           {check}
@@ -1091,6 +1098,7 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
       <div className="mb-1.5 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
@@ -1151,6 +1159,7 @@ function ThreadCardRow({
       selected={false}
     >
       {/* The mark sits where a question card's does, on a line of its own above the card. */}
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
       <div className="mb-1.5 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
       </div>
@@ -1182,6 +1191,7 @@ function AnsweredCardRow({
       section={section}
       selected={false}
     >
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
       <div className="mb-1.5 flex min-w-0 items-center gap-2" data-inbox-card-identity="">
         {answered.thread === undefined ? null : (
           <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={answered.thread} />
@@ -1759,11 +1769,13 @@ function InboxBody({
     phonePage ? null : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
         {header.kind === "page" ? (
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
           <h1 className="flex shrink-0 items-center text-[22px] font-semibold tracking-tight">
             Inbox
           </h1>
         ) : (
           <h2
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
             className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
           >
             Inbox
@@ -1788,6 +1800,7 @@ function InboxBody({
         ) : (
           <span className="flex shrink-0 items-center gap-2">
             <DoneControl done={done} onPress={toggleDone} />
+            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
             <button
               className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
               onClick={header.onClose}
@@ -4629,6 +4642,7 @@ function InboxBody({
       : {
           id: "dismiss",
           draw: (close?: () => void) => (
+            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
             <button
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
@@ -4708,6 +4722,7 @@ function InboxBody({
       {phoneReading ? null : snoozeAction?.draw()}
       {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={BAR_CONTROL_CLASS}
           data-inbox-select-all=""
@@ -4718,6 +4733,7 @@ function InboxBody({
         </button>
       )}
       {phonePage ? (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           aria-label="Clear selection"
           className={phoneControl}
@@ -4727,6 +4743,7 @@ function InboxBody({
           <PhoneShape shape="close" />
         </button>
       ) : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
           Clear selection
         </button>
@@ -5048,7 +5065,9 @@ function InboxBody({
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
     threads.showMore === undefined ? null : (
+      // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
       <button
+        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
         className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
         data-inbox-show-more="done"
         {...heldPress(threads.showingMore, threads.showMore)}
@@ -5291,7 +5310,8 @@ function InboxBody({
       aria-label="Inbox list"
       className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+          ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
           : phonePage
             ? ""
             : "pb-[var(--inbox-selection-bar-top,0px)]"

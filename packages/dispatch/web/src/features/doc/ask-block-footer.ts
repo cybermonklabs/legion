@@ -24,7 +24,7 @@ export interface PlacedAskBlock {
 }
 
 export interface AskBlockFooterHost {
-  readonly host: ReactNode;
+  readonly hold: (target: HTMLElement) => (() => void) | undefined;
   readonly onPlaced: (block: PlacedAskBlock, own: ReactNode) => void;
 }
 

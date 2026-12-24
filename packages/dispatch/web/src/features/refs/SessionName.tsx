@@ -100,7 +100,8 @@ export type AgentVariant =
     }
   | {
       kind: "control";
-      control: (name: ReactNode, box?: SessionNameBox) => ReactNode;
+      // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+      control: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;
     };
@@ -111,6 +112,8 @@ export interface SessionNameBox {
 }
 
 export const BylineCutsLine = createContext(false);
+
+export const SessionNameBoxContext = createContext<SessionNameBox | undefined>(undefined);
 
 const STATE_MARK_CLASS: Record<AgentState, string> = {
   "not-running": `${MARK_CLASS} border-2 border-solid ${offlineDotBorder}`,
@@ -235,7 +238,7 @@ export function SessionAgentName({
   let named: ReactNode;
   let liveLink: ReactNode = null;
   if (variant.kind === "control") {
-    named = variant.control(words, box);
+    named = <SessionNameBoxContext value={box}>{variant.control(words)}</SessionNameBoxContext>;
     const openLabel = `Open live conversation with ${name}${attribution}`;
     liveLink = (
       <WorkspaceLink

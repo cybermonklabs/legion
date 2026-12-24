@@ -17,7 +17,7 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, AuthenticatedUser } from "../../api/types";
+import type { Artifact, Ask, AuthenticatedUser, MyReplyThreadRow } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
@@ -83,6 +83,8 @@ import {
   visibleBox,
 } from "./pane-geometry";
 import { holdSection, type SectionHold } from "./pane-placement";
+import { ThreadAlone } from "./ThreadAlone";
+import { ThreadBody } from "./ThreadBody";
 
 export const EARLY_READ_GRACE_MS = 200;
 
@@ -177,6 +179,7 @@ export function PaneFrame({
 }: {
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   head: ReactNode;
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
@@ -554,18 +557,21 @@ function PaneDocument({
 function noVersionChange(): void {}
 
 export interface PaneThread {
-  readonly alone: (host: ReactNode, fallback: boolean) => ReactNode;
   readonly blockId: string;
-  readonly body: (placed: boolean, fallback: boolean) => ReactNode;
+  readonly body: "ask" | "document";
   readonly markId: string | null;
+  readonly row: MyReplyThreadRow;
 }
 
 export interface DocumentPaneProps {
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   after?: ReactNode;
   artifactId: string;
   blockId: string;
   decision?: PaneDecision;
-  fallback?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  fallback: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   head: (document: DocumentAtBlock) => ReactNode;
   issueKey: string | null;
   item: string;
@@ -996,10 +1002,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       : askBlockFooterChoice({ ...decisionBlock, ask: footerAsk });
   const footerMoves = keptFooter !== undefined || decisionFooter !== undefined;
   const blockFooter = useMemo(
-    () =>
-      onPlaced === undefined || !footerMoves
-        ? undefined
-        : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
+    () => (onPlaced === undefined || !footerMoves ? undefined : { hold: holdUnderBlock, onPlaced }),
     [footerMoves, holdUnderBlock, onPlaced]
   );
   const decisionHeader =
@@ -1023,7 +1026,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     );
   const alone = (): ReactNode => {
     if (thread !== undefined) {
-      return underBlock ? null : thread.alone(<ThreadHost hold={holdAlone} />, fallsBack);
+      return underBlock ? null : (
+        <ThreadAlone body={thread.body} early={!fallsBack} fallback={fallsBack} thread={thread.row}>
+          <ThreadHost hold={holdAlone} />
+        </ThreadAlone>
+      );
     }
     if (unreadable) {
       return (
@@ -1055,7 +1062,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         <InboxOpenPaintScope threadId={item}>
           <section
             aria-label="Decision"
-            className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
+            className={`rounded-lg border p-4 ${borderDefault} ${surfaceBg}`}
             data-inbox-decision={item}
           >
             <ThreadHost hold={holdQuestion} />
@@ -1149,18 +1156,16 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? createPortal(
             <DocumentThreadPlacementContext value={placement}>
               <InboxOpenPaintScope threadId={item}>
-                {thread.body(underBlock, fallsBack)}
+                <ThreadBody openAtFirstUnread={!underBlock} quote={fallsBack} thread={thread.row} />
               </InboxOpenPaintScope>
             </DocumentThreadPlacementContext>,
             host
           )
         : null}
       {[...decisionFooters].map(([askId, footer]) => (
-        <DecisionFooterPortal
-          footer={footer}
-          key={askId}
-          selected={askId === item ? { drawn: selectedFooter, item } : undefined}
-        />
+        <DecisionFooterPortal footer={footer} item={askId === item ? item : undefined} key={askId}>
+          {askId === item ? selectedFooter : undefined}
+        </DecisionFooterPortal>
       ))}
       {decisionHeader !== null &&
       earlyForm?.kind === "ready" &&

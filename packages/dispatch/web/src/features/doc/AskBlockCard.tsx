@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { Ask } from "../../api/types";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
+import { ThreadHost } from "../inbox/early-thread";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import {
@@ -79,7 +80,7 @@ export const AskBlockCard = memo(function AskBlockCard({
         </>,
         host.header
       )}
-      {createPortal(moved === undefined ? own : moved.host, host.footer)}
+      {createPortal(moved === undefined ? own : <ThreadHost hold={moved.hold} />, host.footer)}
     </>
   );
 });
