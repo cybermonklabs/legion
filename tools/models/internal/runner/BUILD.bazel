@@ -89,7 +89,6 @@ go_test(
     ],
 )
 
-# The model manifest names these files, not their enclosing packages.
 # keep
 filegroup(
     name = "manifest_source_paths",
