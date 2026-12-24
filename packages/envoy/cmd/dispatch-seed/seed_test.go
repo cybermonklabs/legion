@@ -1339,8 +1339,8 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 // The seed's bulk steps finish when each of their statements runs past the role's default
 // statement_timeout, as they do over a seed at --scale 1: a trigger before each write of issues,
 // artifacts, projects and search_items holds the statement past a short role default. The event
-// counters the test zeroes first must match the events again, and the search items queue it
-// fills must be drained.
+// counters the test zeroes first must match the events again, the search items queue it fills
+// must be drained, and a reading of the report (figure) that sleeps past the default must answer.
 //
 //nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
 func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
@@ -1377,6 +1377,9 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	}
 	if err := run.settleSearchItems(ctx); err != nil {
 		t.Fatalf("drain the search items queue with each write past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	if _, err := run.figure(ctx, fmt.Sprintf(`select pg_sleep(%g)::text`, storetest.LockWaitPastTheDefault.Seconds())); err != nil {
+		t.Fatalf("read a figure past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
 	}
 	assertEventCountersMatch(t, database)
 	var queued int

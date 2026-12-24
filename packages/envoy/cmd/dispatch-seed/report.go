@@ -193,12 +193,15 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 }
 
 func (r *seedRun) figure(ctx context.Context, query string) (string, error) {
-	rows, err := r.database.Pool.Query(ctx, query)
-	if err != nil {
-		return "", err
-	}
-	values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var values []string
+	if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query)
+		if err != nil {
+			return err
+		}
+		values, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return "", err
 	}
 	if len(values) == 0 {
