@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -104,5 +103,5 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 			_, err = stdout.Write(review.Patch)
 			return err
 		}}
-	return cli.Group(&cobra.Command{Use: "review-read", Short: "Read evidence from the recorded pull request commit"}, file, diff, list)
+	return group(&cobra.Command{Use: "review-read", Short: "Read evidence from the recorded pull request commit"}, file, diff, list)
 }

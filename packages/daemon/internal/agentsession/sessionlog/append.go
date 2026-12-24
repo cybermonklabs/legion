@@ -164,12 +164,15 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	var seq int64
 	// Check the database clock and epoch on the version returned by the row lock, not
 	// the statement's initial snapshot. The function reads call facts after that lock.
-	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	)
 	select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9)
 	from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`,
-		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel), &seq)
+		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel)
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, stmt).Scan(&seq)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return 0, ErrNoSession
@@ -500,11 +503,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
-		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
-			return 0, false, err
-		}
-	}
 	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
 	}
@@ -527,6 +525,27 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	if opts.IfBusy && !busy {
 		return 0, false, ErrIdle
+	}
+	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
+		dir, err := canonicalDirectory(b.Workspace.Dir)
+		if err != nil {
+			return 0, false, err
+		}
+		b.Workspace.Dir = dir
+		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
+			return 0, false, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(ev.Body, &fields); err != nil {
+			return 0, false, err
+		}
+		fields["workspace"], err = json.Marshal(b.Workspace)
+		if err != nil {
+			return 0, false, err
+		}
+		if ev.Body, err = json.Marshal(fields); err != nil {
+			return 0, false, err
+		}
 	}
 	if ev.Kind == event.KindInput && opts.ValidateInput != nil {
 		if err := opts.ValidateInput(); err != nil {

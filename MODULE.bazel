@@ -84,8 +84,6 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
@@ -333,6 +331,16 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
+
+bun_checkout(
+    name = "codegraph_plugin_checkout",
+    install = "@codegraph_plugin_deps//:package.json",
+)
+
+bun_checkout(
+    name = "codegraph_cli_checkout",
+    install = "@codegraph_cli_deps//:package.json",
+)
 
 proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 

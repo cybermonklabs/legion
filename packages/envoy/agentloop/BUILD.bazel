@@ -64,7 +64,6 @@ go_test(
         "testdata/gateway-claude-sonnet-5-5-tool-calls.sse",
         "testdata/gateway-gpt-6-1-sol-tool-call.sse",
     ],
-    deadline = 45,  # keep
     embed = [":agentloop"],
     deps = [
         "//packages/envoy/agentloop/anthropicsdk",

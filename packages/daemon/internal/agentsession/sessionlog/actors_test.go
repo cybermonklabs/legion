@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -428,6 +431,16 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 
 func (*actorWriteTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (tr *actorWriteTrace) TraceBatchStart(ctx context.Context, c *pgx.Conn, b pgx.TraceBatchStartData) context.Context {
+	for _, query := range b.Batch.QueuedQueries {
+		tr.TraceQueryStart(ctx, c, pgx.TraceQueryStartData{SQL: query.SQL})
+	}
+	return ctx
+}
+
+func (*actorWriteTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*actorWriteTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
 func TestActorCheckInTheWriteTransaction(t *testing.T) {
 	t.Parallel()
 	l := migratedActorLog(t)
@@ -615,6 +628,83 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	createAs(t, l, b, SessionSpec{Workspace: e1s})
 
 	testConcurrentWorkspaceClaims(t, l)
+}
+
+func TestWorkspaceAliasesShareOneClaim(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	a, b := event.Person("a@example.com"), event.Person("b@example.com")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: "one", Dir: alias + "/./"}
+	sid := createAs(t, l, a, SessionSpec{Workspace: ws})
+	if got := actorHead(t, l, sid).Spec.Workspace.Dir; got != dir {
+		t.Errorf("stored directory = %q, want canonical %q", got, dir)
+	}
+	real := &event.WorkspaceRef{ExecutorID: "one", Dir: dir}
+	if _, err := l.Create(ctx, b, SessionSpec{Workspace: real}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("claim by a second owner through a different spelling: %v; want ErrForbidden", err)
+	}
+	other := createAs(t, l, b, SessionSpec{})
+	ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "alias", Workspace: real, Reason: event.WorkspacePause,
+	})
+	if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("switch to a second owner's directory: %v; want ErrForbidden", err)
+	}
+	t.Run("relative-directory", func(t *testing.T) {
+		relative := &event.WorkspaceRef{ExecutorID: "one", Dir: "relative"}
+		if _, err := l.Create(ctx, b, SessionSpec{Workspace: relative}); !errors.Is(err, ErrWriter) {
+			t.Errorf("create with a relative workspace directory: %v; want ErrWriter", err)
+		}
+		before := actorHead(t, l, other).HeadSeq
+		ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+			DeliveryID: "relative", Workspace: relative, Reason: event.WorkspacePause,
+		})
+		if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Errorf("set a relative workspace directory: %v; want ErrWriter", err)
+		}
+		if h := actorHead(t, l, other); h.HeadSeq != before || h.Spec.Workspace != nil {
+			t.Errorf("refused workspace change advanced the head or set the workspace: %+v", h)
+		}
+	})
+}
+
+func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Observe(`set local enable_seqscan = off`)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
+			"one", uuid.Nil, event.Person("b@example.com").String(), uuid.Nil)).Scan(&raw)
+	})
+	if err != nil {
+		t.Fatalf("explain workspace claims: %v", err)
+	}
+	plan := pgplan.OnePlan(t, raw)
+	if scans := pgplan.SeqScans(t, plan, "events"); len(scans) != 0 {
+		t.Fatalf("workspace claims scan events sequentially: %v\n%s", scans, raw)
+	}
+	scans := pgplan.IndexScans(t, plan, "events")
+	if len(scans) == 0 {
+		t.Fatalf("workspace claims plan has no events lookup:\n%s", raw)
+	}
+	for _, scan := range scans {
+		if !strings.Contains(scan.IndexCond, "call_id =") {
+			t.Errorf("workspace claims scan an events index without a call ID lookup: %s\n%s", scan, raw)
+		}
+	}
 }
 
 func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {

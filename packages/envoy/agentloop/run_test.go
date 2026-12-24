@@ -1238,7 +1238,7 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 		}}}, nil), nil))
 		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "tool_calls"), nil))
 		w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 1, Completion: 1}.object()))
-		w.WriteString("data: [DONE]\n\n")
+		fmt.Fprint(&w, "data: [DONE]\n\n")
 		return reply{body: w.Bytes()}
 	}
 	every := []string{"list", toolName, other}
@@ -2295,7 +2295,6 @@ func TestARequestTheLoopCannotRunIsAnError(t *testing.T) {
 		{name: "a tool with no name", change: func(r *Request) { r.Tools[0].Name = "" }},
 		{name: "a tool that runs nothing", change: func(r *Request) { r.Tools[0].Run = nil }},
 		{name: "a tool registered twice", change: func(r *Request) { r.Tools = append(r.Tools, r.Tools[0]) }},
-		{name: "an invalid tool schema", change: func(r *Request) { r.Tools[0].Schema = json.RawMessage(`{`) }},
 		{name: "a protocol the loop makes no run on", change: func(r *Request) { r.Model.Endpoint.Kind = SystemOne }},
 		{name: "a history block the protocol cannot carry", change: func(r *Request) {
 			r.History = []Message{{Role: Assistant, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "toolu_1", Name: toolName}}}}

@@ -14,10 +14,9 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// mayHaveRunText is what the model reads of a call whose process may have run: it started, and no
-// executor record of it was left to say how it ended.
-const mayHaveRunText = "This call may have run: its process started, but after the harness restarted no record of it was left, " +
-	"so whether it ran to its end, and what it did, is unknown. Check its effects before you run it again."
+// mayHaveRunText describes an unresolved call without a usable executor record.
+const mayHaveRunText = "This call may have run: the executor could not account for it, so whether it ran to its end, " +
+	"and what it did, is unknown. Check its effects before you run it again."
 
 // do carries out one effect.
 func (s *session) do(eff core.Effect) error {
@@ -147,7 +146,7 @@ func (s *session) runTool(call core.CallID) error {
 	if err != nil {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
-	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
+	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
@@ -157,6 +156,9 @@ func (s *session) runTool(call core.CallID) error {
 		return s.catchUp()
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
+	case errors.Is(runErr, executor.ErrNotStarted):
+		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
+			Result: event.TextResult(runErr.Error(), true)})
 	}
 	return s.afterFailedRun(call, runErr)
 }
@@ -332,22 +334,53 @@ func (s *session) killTool(call core.CallID) error {
 	if !ok {
 		return nil
 	}
-	ex, err := s.d.cfg.Executor(s.ctx(), id)
+	kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
+	attempt := func(lookup func(context.Context, string) (executor.Commander, error)) error {
+		ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+		defer cancel()
+		ex, err := lookup(ctx, id)
+		if err != nil {
+			return err
+		}
+		return ex.Kill(ctx, kill)
+	}
+	err := attempt(s.d.cfg.Executor)
+	if err != nil && !s.isLost(err) && s.ctx().Err() == nil {
+		s.d.cfg.Logger.Warn("driver: kill failed; retrying with current registration",
+			"session", s.id, "call", call, "executor", id, "error", err)
+		err = attempt(s.d.cfg.CurrentExecutor)
+	}
+	if s.isLost(err) || s.ctx().Err() != nil {
+		return err
+	}
 	if err == nil {
-		kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
-		err = ex.Kill(s.ctx(), kill)
-		if s.ctx().Err() == nil && (errors.Is(err, executor.ErrUnauthorized) || errors.Is(err, executor.ErrUnreachable)) {
-			ex, err = s.d.cfg.CurrentExecutor(s.ctx(), id)
-			if err == nil {
-				err = ex.Kill(s.ctx(), kill)
-			}
+		// An idempotent Kill also succeeds when the executor has no record. Confirm
+		// that a still-open call has a result coming, rather than wait for it forever.
+		if catchErr := s.catchUp(); catchErr != nil {
+			return catchErr
+		}
+		if s.callStatus(call) != core.Started {
+			return nil
+		}
+		var rec executor.Reconciliation
+		rec, err = s.reconcileOnce(id, []string{string(call)})
+		if err == nil {
+			return s.settle(rec)
+		}
+		if s.isLost(err) || s.ctx().Err() != nil {
+			return err
 		}
 	}
-	if err != nil && !s.isLost(err) && s.ctx().Err() == nil {
-		s.d.cfg.Logger.Warn("driver: kill failed", "session", s.id, "call", call, "executor", id, "error", err)
+	s.d.cfg.Logger.Warn("driver: could not confirm the tool stopped",
+		"session", s.id, "call", call, "executor", id, "error", err)
+	if catchErr := s.catchUp(); catchErr != nil {
+		return catchErr
+	}
+	if s.callStatus(call) != core.Started {
 		return nil
 	}
-	return err
+	return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusMayHaveRun,
+		Result: event.TextResult("The harness could not confirm that the executor stopped this tool. "+mayHaveRunText, true)})
 }
 
 // turnFacts is the model that served a turn's last reply, as the provider named it, and what the

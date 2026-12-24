@@ -57,22 +57,23 @@ var keyTable = []Key{
 }
 
 var (
-	KeyIntakeGiveUpNotice      = keyTable[0]
-	KeyOutboxLifecycle         = keyTable[1]
-	KeyOutboxCatchUp           = keyTable[2]
-	KeyHookPromptsMessage      = keyTable[3]
-	KeyMergeRead               = keyTable[4]
-	KeyPauseIssue              = keyTable[5]
-	KeyDaemon                  = keyTable[6]
-	KeyMigrate                 = keyTable[7]
-	KeyLeader                  = keyTable[8]
-	KeyClaimIndexBuild         = keyTable[9]
-	KeyTree                    = keyTable[10]
-	KeyBarrier                 = keyTable[11]
-	KeyEvidenceTable           = keyTable[12]
-	KeyAgentSessionWorkspace   = keyTable[13]
-	KeyAgentSessionDescendants = keyTable[14]
+	KeyIntakeGiveUpNotice = keyTable[0]
+	KeyOutboxLifecycle    = keyTable[1]
+	KeyOutboxCatchUp      = keyTable[2]
+	KeyHookPromptsMessage = keyTable[3]
+	KeyMergeRead          = keyTable[4]
+	KeyPauseIssue         = keyTable[5]
+	KeyDaemon             = keyTable[6]
+	KeyMigrate            = keyTable[7]
+	KeyLeader             = keyTable[8]
+	KeyClaimIndexBuild    = keyTable[9]
+	KeyTree               = keyTable[10]
+	KeyBarrier            = keyTable[11]
+	KeyEvidenceTable      = keyTable[12]
 )
+
+var KeyAgentSessionWorkspace = keyTable[13]
+var KeyAgentSessionDescendants = keyTable[14]
 
 func Keys() []Key { return slices.Clone(keyTable) }
 

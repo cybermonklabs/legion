@@ -18,14 +18,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
-	return cli.Group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
+	return group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
@@ -40,9 +39,9 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 	)
 }
 
-func claimsCommand(sub, short string, declare func(c *claimsCall) cli.Action, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: sub, Short: short, Args: cli.NoArguments}
-	cmd.RunE = cli.Runs(declare(newClaimsCall(cmd, stdout, stderr)))
+func claimsCommand(sub, short string, declare func(c *claimsCall) action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: sub, Short: short, Args: noArguments}
+	cmd.RunE = runs(declare(newClaimsCall(cmd, stdout, stderr)))
 	return cmd
 }
 
@@ -291,7 +290,7 @@ func quotedOrNone(value string) string {
 	return strconv.Quote(value)
 }
 
-func claimsSpawn(c *claimsCall) cli.Action {
+func claimsSpawn(c *claimsCall) action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
@@ -320,7 +319,7 @@ func claimsSpawn(c *claimsCall) cli.Action {
 	}
 }
 
-func claimsDeliver(c *claimsCall) cli.Action {
+func claimsDeliver(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	task := c.flags.String("task", "", "the task (required)")
 	return func(ctx context.Context, _ []string) int {
@@ -335,8 +334,8 @@ func claimsDeliver(c *claimsCall) cli.Action {
 	}
 }
 
-func claimRequest(request string) func(c *claimsCall) cli.Action {
-	return func(c *claimsCall) cli.Action {
+func claimRequest(request string) func(c *claimsCall) action {
+	return func(c *claimsCall) action {
 		token := c.flags.String("claim", "", "the claim's token (required)")
 		return func(ctx context.Context, _ []string) int {
 			if code, ok := c.check("claim"); !ok {
@@ -351,7 +350,7 @@ func claimRequest(request string) func(c *claimsCall) cli.Action {
 	}
 }
 
-func claimsForgetSession(c *claimsCall) cli.Action {
+func claimsForgetSession(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
 	return func(ctx context.Context, _ []string) int {
@@ -367,7 +366,7 @@ func claimsForgetSession(c *claimsCall) cli.Action {
 	}
 }
 
-func claimsReleaseNames(c *claimsCall) cli.Action {
+func claimsReleaseNames(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -394,7 +393,7 @@ func printReleasedNames(w io.Writer, answer []byte) error {
 	return err
 }
 
-func claimsCompact(c *claimsCall) cli.Action {
+func claimsCompact(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -421,7 +420,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 	return err
 }
 
-func claimsRetry(c *claimsCall) cli.Action {
+func claimsRetry(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")
 	fresh := c.flags.Bool("fresh-session", false, "start the claim's agent in a new session rather than resuming the recorded one")
@@ -434,9 +433,9 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	if (token == "") != failed {
 		if failed {
-			return cli.Refuse(c.cmd, "--claim and --failed each name what to retry; give one")
+			return refuse(c.cmd, "--claim and --failed each name what to retry; give one")
 		}
-		return cli.Refuse(c.cmd, "--claim is required, or --failed")
+		return refuse(c.cmd, "--claim is required, or --failed")
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -468,7 +467,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 
 const suspendPoll = 250 * time.Millisecond
 
-func claimsSuspend(c *claimsCall) cli.Action {
+func claimsSuspend(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int { return c.suspend(ctx, *token) }
 }
@@ -544,7 +543,7 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 	}
 }
 
-func claimsList(c *claimsCall) cli.Action {
+func claimsList(c *claimsCall) action {
 	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {

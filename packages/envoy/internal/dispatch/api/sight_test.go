@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -153,6 +154,24 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("HIDDEN private", func(t *testing.T) { walk(t, true) })
 	fixture.hiddenNoLonger(t)
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
+}
+
+func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	path := "/api/v2/projects/" + f.hidden.key + "/issues?limit=1"
+	visible := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+	if visible.Code != http.StatusOK {
+		t.Fatalf("private project member read: %d %s", visible.Code, visible.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, visible)
+	if answer.Total < 2 || len(answer.Items) != 1 {
+		t.Fatalf("private project member read returned %d cards, total %d; want one card and at least two matches", len(answer.Items), answer.Total)
+	}
+	hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightOutsider)
+	if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), `"items"`) || strings.Contains(hidden.Body.String(), `"total"`) {
+		t.Fatalf("private project on a full outsider's Board: %d %s; want 404 without cards or count", hidden.Code, hidden.Body.String())
+	}
 }
 
 // TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on

@@ -99,6 +99,44 @@ func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.A
 	return h.Log.AppendInput(ctx, sid, actor, in, opts)
 }
 
+// outsideBubbleLog keeps the real PostgreSQL calls outside synctest. Its channels
+// must be created outside the bubble so waiting on the database is not quiescence.
+type outsideBubbleLog struct {
+	Log
+	ctx   context.Context
+	mu    sync.Mutex
+	calls chan func()
+	done  chan struct{}
+}
+
+func (l *outsideBubbleLog) call(fn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls <- fn
+	<-l.done
+}
+
+func (l *outsideBubbleLog) Permit(_ context.Context, sid uuid.UUID, actor event.Actor, action access.Action) (err error) {
+	l.call(func() { err = l.Log.Permit(l.ctx, sid, actor, action) })
+	return
+}
+
+func (l *outsideBubbleLog) AppendInput(_ context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error) {
+	l.call(func() { seq, dup, err = l.Log.AppendInput(l.ctx, sid, actor, in, opts) })
+	return
+}
+
+func (l *outsideBubbleLog) Range(_ context.Context, sid uuid.UUID, from, to int64) (evs []event.Event, err error) {
+	l.call(func() { evs, err = l.Log.Range(l.ctx, sid, from, to) })
+	return
+}
+
+// This test drives the connection, not the commit listener. The stream still
+// reads from PostgreSQL when it starts.
+func (*outsideBubbleLog) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+	return nil, nil
+}
+
 // errorData reads the legionacp data of a JSON-RPC error.
 func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {
 	t.Helper()
@@ -215,21 +253,37 @@ func (r *rig) endTurn(sid uuid.UUID, turn int, code event.TurnCode, inputs ...in
 // waitEvent waits until sid's log holds an event of kind that match accepts, and answers it.
 func (r *rig) waitEvent(sid uuid.UUID, kind event.Kind, match func(event.Event) bool) event.Event {
 	r.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	var found event.Event
+	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "a "+string(kind)+" event in session "+sid.String(), func() bool {
 		evs, err := r.log.Range(r.ctx, sid, 1, 1<<40)
 		if err != nil {
 			r.t.Fatal(err)
 		}
 		for _, ev := range evs {
 			if ev.Kind == kind && (match == nil || match(ev)) {
-				return ev
+				found = ev
+				return true
 			}
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	r.t.Fatalf("no %s event reached session %s's log", kind, sid)
-	return event.Event{}
+		return false
+	})
+	return found
+}
+
+// waitForPromptWaiters waits for the prompts to finish appending and register for their turn's end.
+func (r *rig) waitForPromptWaiters(sid uuid.UUID, seq int64, want int) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "all prompts to wait for their turn", func() bool {
+		r.g.mu.Lock()
+		defer r.g.mu.Unlock()
+		n := 0
+		for s := range r.g.streams[sid] {
+			s.mu.Lock()
+			n += len(s.waiters[seq])
+			s.mu.Unlock()
+		}
+		return n == want
+	})
 }
 
 // waitInput waits for the input of deliveryID in sid's log and answers its seq.

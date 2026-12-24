@@ -64,6 +64,9 @@ module protocol {
   var startCancelled: Set[str]
   var results: str -> int
   var statuses: str -> Set[str]
+  // Terminal results written because the driver could not obtain an outcome from the route
+  // (expired registration or unconfirmed stop), not because Reconcile reported no record.
+  var unreachableSettled: Set[str]
   var maxEpoch: int
   var unfenced: bool
   var checkpointed: bool
@@ -89,7 +92,7 @@ module protocol {
   action keepTurns = all { turns' = turns, turnOver' = turnOver, cancelAsked' = cancelAsked, cancelledTurns' = cancelledTurns }
   action keepPlans = all { planTurn' = planTurn, replyNo' = replyNo, plannedBefore' = plannedBefore, doneBefore' = doneBefore, plans' = plans }
   action keepStarted = all { startEpoch' = startEpoch, startCancelled' = startCancelled }
-  action keepResults = all { results' = results, statuses' = statuses }
+  action keepResults = all { results' = results, statuses' = statuses, unreachableSettled' = unreachableSettled }
   action keepWriter = all { maxEpoch' = maxEpoch, unfenced' = unfenced }
   action keepCheckpoint = all { checkpointed' = checkpointed, coveredReplies' = coveredReplies, coveredResults' = coveredResults }
   action keepLog = all { keepInputs, keepTurns, keepPlans, keepStarted, keepResults, keepWriter, keepCheckpoint }
@@ -223,9 +226,37 @@ module protocol {
       if (marked != Set()) noteWrite(drvEpoch.get(d)) else keepWriter,
     },
     drvPhase' = drvPhase.set(d, "active"), drvMissing' = drvMissing.set(d, Set()),
+    unreachableSettled' = unreachableSettled,
     drvEpoch' = drvEpoch, drvSent' = drvSent, drvKilled' = drvKilled,
     keepInputs, keepTurns, keepPlans, keepStarted, keepCheckpoint,
     keepGw, keepLease, keepEx, keepCrashes, keepGhost,
+  }
+
+  pure val UNREACHABLE_CAUSES = Set("registration_expired", "stop_unconfirmed")
+
+  // Observe a registration expiry or the failure to confirm a queued stop, and commit the
+  // terminal result in one step. This abstracts the routing/retry outcome, not loss of disk.
+  // The failed stop consumes its command but does not claim to have changed the process.
+  action settleUnreachable(d: str, c: str, cause: str): bool = all {
+    drvPhase.get(d) == "active",
+    val e = drvEpoch.get(d)
+    val stop = { kind: "kill", call: c, calls: Set(), epoch: e, driver: d }
+    all {
+      fenceOk(e),
+      busyCall == "",
+      startedIn(c),
+      not(finished(c)),
+      cause == "registration_expired" or
+        (cause == "stop_unconfirmed" and cancelled(turnOf(c)) and inbox.contains(stop)),
+      inbox' = if (cause == "stop_unconfirmed") inbox.exclude(Set(stop)) else inbox,
+      noteWrite(e),
+    },
+    results' = results.set(c, results.get(c) + 1),
+    statuses' = statuses.set(c, statuses.get(c).union(Set("may_have_run"))),
+    unreachableSettled' = unreachableSettled.union(Set(c)),
+    busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+    keepGw, keepLease, keepDrivers, keepInputs, keepTurns, keepPlans, keepStarted,
+    keepCheckpoint, keepCrashes, keepGhost,
   }
 
   action startTurn(d: str): bool = all {
@@ -544,6 +575,7 @@ module protocol {
     not(finished(c)),
     results' = results.set(c, results.get(c) + 1),
     statuses' = statuses.set(c, statuses.get(c).union(Set(records.get(c)))),
+    unreachableSettled' = unreachableSettled,
     turns' = turns,
     turnOver' = (turnOver or ends),
     cancelAsked' = cancelAsked,
@@ -557,7 +589,8 @@ module protocol {
     (turnOver and not(cancelled(turns))) implies
       CALLS.forall(c => turnOf(c) == turns implies finished(c))
 
-  // Once the log holds a call's result, the executor deletes the call's record.
+  // The executor deletes its exited record once the log holds a result. For a late result
+  // after a terminal may-have-run, this includes collecting it locally without another entry.
   action exForget(c: str): bool = all {
     exited(records.get(c)),
     finished(c),
@@ -652,6 +685,7 @@ module protocol {
     plannedBefore' = CALLS.mapBy(_ => Set()), doneBefore' = CALLS.mapBy(_ => Set()), plans' = 0,
     startEpoch' = CALLS.mapBy(_ => 0), startCancelled' = Set(),
     results' = CALLS.mapBy(_ => 0), statuses' = CALLS.mapBy(_ => Set()),
+    unreachableSettled' = Set(),
     maxEpoch' = 0, unfenced' = false,
     checkpointed' = false, coveredReplies' = Set(), coveredResults' = Set(),
     crashes' = 0,
@@ -688,6 +722,13 @@ module protocol {
       any { exRun(cmd), exReconcile(cmd), exKill(cmd) },
     },
     exStart,
+    all {
+      unfinishedStarted != Set(),
+      nondet call = unfinishedStarted.oneOf()
+      nondet d = DRIVERS.oneOf()
+      nondet cause = UNREACHABLE_CAUSES.oneOf()
+      settleUnreachable(d, call, cause),
+    },
     nondet c = CALLS.oneOf()
     any { procExit(c), exCollect(c), exForget(c) },
   }
@@ -748,8 +789,11 @@ module protocol {
   // No checkpoint covers the reply that made a call without the call's result.
   val CheckpointKeepsPairs = coveredReplies.subseteq(coveredResults)
 
-  // A call is marked may-have-run only while the executor holds no record of its process.
-  val MayHaveRunOnlyWithoutRecord = CALLS.forall(c => statuses.get(c).contains("may_have_run") implies records.get(c) == "none")
+  // R2: normal recovery can mark only a missing record. A still-present record requires
+  // evidence that the driver settled without access to the outcome. Keep the property name
+  // used by the manifest and its fault controls.
+  val MayHaveRunOnlyWithoutRecord = CALLS.forall(c => statuses.get(c).contains("may_have_run") implies
+    (startedIn(c) and (records.get(c) == "none" or unreachableSettled.contains(c))))
 
   // No process starts after a newer epoch reconciled its call or wrote in the session.
   val NoStartAfterNewerReconcile = not(startedAfterNewer)
@@ -795,6 +839,7 @@ module protocol {
     CALLS.forall(c => statuses.get(c).contains("not_started") implies starts.get(c) == 0),
     // A may-have-run result is written only for a call the log shows started.
     CALLS.forall(c => statuses.get(c).contains("may_have_run") implies startedIn(c)),
+    unreachableSettled.forall(c => statuses.get(c).contains("may_have_run")),
     CALLS.forall(c => (records.get(c) == "running" or records.get(c) == "ok" or records.get(c) == "cancelled") implies starts.get(c) == 1),
     // The write refuses a call of a cancelled turn, so no tool_started follows a cancel_applied.
     startCancelled == Set(),
@@ -842,7 +887,8 @@ module protocol {
   // history flag, the covered sets), and two are half of one.
   val InvSafety = all {
     acked.forall(u => inputs.get(u) == 1),
-    CALLS.forall(c => statuses.get(c).contains("may_have_run") implies records.get(c) == "none"),
+    CALLS.forall(c => statuses.get(c).contains("may_have_run") implies
+      (records.get(c) == "none" or unreachableSettled.contains(c))),
     not(startedAfterOutcome),
     not(startedAfterNewer),
     not(startedAfterCancel),

@@ -243,6 +243,13 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 	}
 	var workspace *string
 	if s.Workspace != nil {
+		dir, err := canonicalDirectory(s.Workspace.Dir)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		ref := *s.Workspace
+		ref.Dir = dir
+		s.Workspace = &ref
 		encoded, err := json.Marshal(s.Workspace)
 		if err != nil {
 			return uuid.Nil, err
@@ -324,7 +331,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 				}
 			}
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
-				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
+				s.Workspace.Dir == parentDir
 			ancestors = append(ancestors, *s.Parent)
 			var noSlot bool
 			// A retry of an admitted child consumes no new slot, even at capacity.

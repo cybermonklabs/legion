@@ -405,18 +405,17 @@ func (s *session) newWindowHead() event.WindowHead {
 	return snapshot
 }
 
-// reconcile asks each executor that holds an unfinished call where it stands: the one that
-// started it, else the workspace's. The workspace's executor is asked with no calls too: its
-// answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. If the executor registry read fails,
-// resume returns its error without retrying any executor request. A call that ran in a former
-// driver and has no result is missing too: nobody can say how far it got.
+// reconcile reads unfinished calls under the new lease. A failed request is not evidence
+// that a started call is missing: leave it open and ask again on renewal. Acquiring the
+// lease already fences a late start from a prior epoch.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
 		byExecutor[s.workspace.ExecutorID] = []string{}
 	}
 	var out executor.Reconciliation
+	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+	defer cancel()
 	for _, c := range s.state.Calls {
 		if c.Status == core.Planning || c.Status == core.Done {
 			continue
@@ -439,15 +438,25 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	var seen map[string]uuid.UUID
 	if len(byExecutor) != 0 {
 		var err error
-		seen, err = s.log().ExecutorIncarnations(s.ctx(), slices.Collect(maps.Keys(byExecutor)))
+		seen, err = s.log().ExecutorIncarnations(ctx, slices.Collect(maps.Keys(byExecutor)))
 		if err != nil {
 			return out, err
 		}
 	}
 	for id, calls := range byExecutor {
-		rec, err := s.reconcileOn(id, calls)
-		if err != nil {
+		rec, err := s.reconcileWith(ctx, id, calls)
+		if s.isLost(err) || s.ctx().Err() != nil {
 			return out, err
+		}
+		if err != nil {
+			s.d.cfg.Logger.Warn("driver: acquire could not reconcile executor; started calls will be checked on renewal",
+				"session", s.id, "executor", id, "error", err)
+			for _, call := range calls {
+				if s.callStatus(core.CallID(call)) == core.Started {
+					out.Live = append(out.Live, call)
+				}
+			}
+			continue
 		}
 		s.recordIncarnation(id, seen)
 		out.Live = append(out.Live, rec.Live...)
@@ -457,37 +466,26 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	return out, nil
 }
 
-func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliation, error) {
-	wait := 100 * time.Millisecond
-	for {
-		rec, err := s.reconcileOnce(id, calls)
-		if err == nil || s.isLost(err) || s.ctx().Err() != nil {
-			return rec, err
-		}
-		if errors.Is(err, executor.ErrUnauthorized) {
-			// A wrong token does not heal by asking again. The session stops with its lease kept,
-			// so it is taken again only once the lease runs out, and each attempt is logged as an
-			// error by the loop.
-			return rec, fmt.Errorf("executor %s refused the driver's token: %w", id, err)
-		}
-		s.d.cfg.Logger.Warn("driver: reconcile failed; asking again", "session", s.id, "executor", id, "wait", wait, "error", err)
-		if err := s.d.cfg.Clock.Sleep(s.ctx(), wait); err != nil {
-			return rec, err
-		}
-		wait = min(2*wait, 5*time.Second)
-	}
+// reconcileOnce bounds a registry lookup and command together, for callers outside acquire.
+func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
+	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+	defer cancel()
+	return s.reconcileWith(ctx, id, calls)
 }
 
-// reconcileOnce leaves retries to its caller: a renewing driver must not wait for a restart.
-func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
-	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
+func (s *session) reconcileWith(ctx context.Context, id string, calls []string) (executor.Reconciliation, error) {
+	ex, err := s.d.cfg.CurrentExecutor(ctx, id)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
 		return executor.Reconciliation{Missing: calls}, nil
 	}
 	if err != nil {
 		return executor.Reconciliation{}, err
 	}
-	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+	result, err := ex.Reconcile(ctx, executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+	if errors.Is(err, executor.ErrRecordDirLost) {
+		return executor.Reconciliation{Missing: calls}, nil
+	}
+	return result, err
 }
 
 // apply steps the core. A cost limit takes effect only when the core reads cancel_applied,

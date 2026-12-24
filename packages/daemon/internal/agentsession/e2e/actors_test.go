@@ -65,8 +65,9 @@ func TestActorsAcceptance(t *testing.T) {
 		if err := peer.conn.Cancel(peer.ctx, cancel); err != nil {
 			t.Fatalf("the peer's session/cancel notification: %v", err)
 		}
-		// A notification has no reply to wait on before checking that it changed nothing.
-		time.Sleep(2 * time.Second)
+		// The connection handles the cancel notification before the next request.
+		_, err = peer.conn.CallExtension(peer.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: id})
+		assertForbidden(t, id, peerRead, legionacp.MethodState, err)
 		if n := len(ofKind(r.events(sid), event.KindCancelRequested)); n != 0 {
 			t.Fatalf("the peer's session/cancel committed %d cancel_requested events, want none", n)
 		}
@@ -78,7 +79,7 @@ func TestActorsAcceptance(t *testing.T) {
 			}
 		}
 		if !stillRunning {
-			t.Fatal("the owner's tool must still be running two seconds after the peer's session/cancel")
+			t.Fatal("the owner's tool must still be running after the peer's session/cancel is handled")
 		}
 		if err := syscall.Kill(-running.PGID, 0); err != nil {
 			t.Fatalf("the running tool's process group %d is not live: %v", running.PGID, err)

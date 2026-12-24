@@ -3,7 +3,7 @@
 # gazelle:exclude legion_dependencies_test.go
 
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load(":cli-test-env.bzl", "LEGION_TEST_ENV")  # keep
+load(":harness_boundary.bzl", "harness_boundary_tests")
 
 go_library(
     name = "legion_lib",
@@ -29,7 +29,6 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/cli",
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
@@ -51,6 +50,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -147,7 +147,7 @@ go_binary(
 
 go_test(
     name = "legion_test",
-    size = "medium",  # keep
+    size = "medium",
     srcs = glob(
         ["*_test.go"],
         exclude = ["legion_dependencies_test.go"],
@@ -170,7 +170,14 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":legion_lib"],
-    env = LEGION_TEST_ENV,  # keep
+    env = {
+        "LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_CLOSER": "$(rlocationpath :git_closer_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR": "$(rlocationpath :git_descriptor_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
+        "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
+        "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
+    },  # keep
     services = ["postgres"],
     shards = 12,  # keep
     tags = [
@@ -179,6 +186,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "gh",
         "git",
         "jj",
         "tmux",
@@ -192,7 +200,6 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
-        "//packages/daemon/internal/cli",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/daemon",
@@ -277,43 +284,7 @@ go_test(
     ],
 )
 
-# Each part inspects one release platform without linking the Legion test binary.
-# keep
-_LEGION_DEPENDENCY_TARGETS = [
-    "linux/amd64",
-    "linux/arm64",
-    "darwin/amd64",
-    "darwin/arm64",
-]
-
-# keep
-[
-    go_test(
-        name = "legion_dependencies_" + platform.replace("/", "_") + "_test",
-        size = "small",
-        timeout = "short",
-        srcs = ["legion_dependencies_test.go"],
-        data = [
-            "//:.github/go-release-targets.json",
-            "//packages/daemon:legion_go_srcs",
-        ],
-        deadline = 55,
-        env = {
-            "LEGION_TEST_DEPENDENCY_TARGET": platform,
-            "LEGION_TEST_DEPENDENCY_TARGETS": ",".join(_LEGION_DEPENDENCY_TARGETS),
-        },
-        tools = [
-            "go",
-            "source_tree",
-        ],
-        deps = [
-            "//packages/daemon/internal/testwait",
-            "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-        ],
-    )
-    for platform in _LEGION_DEPENDENCY_TARGETS
-]
+harness_boundary_tests()  # keep
 
 # keep
 exports_files(

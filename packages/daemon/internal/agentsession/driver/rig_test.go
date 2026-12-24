@@ -105,6 +105,8 @@ type rigOptions struct {
 	operators []string
 	// poll is how often the executor reads a running call's record.
 	poll time.Duration
+	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
+	deferRegistration bool
 }
 
 func newRig(t *testing.T, opts rigOptions) *rig {
@@ -126,12 +128,15 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
+		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
 	r.openExecutor()
 	t.Cleanup(func() { _ = r.exec.Close() })
+	if !opts.deferRegistration {
+		r.registerExecutor("http://127.0.0.1:1", "token")
+	}
 	return r
 }
 
@@ -142,6 +147,17 @@ func (r *rig) openExecutor() {
 		r.t.Fatal(err)
 	}
 	r.exec = ex
+}
+
+func (r *rig) registerExecutor(url, token string) {
+	r.t.Helper()
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: r.ws.ExecutorID, URL: url, Token: token,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec.BindRegistration(incarnation)
 }
 
 // agent adds a definition file whose role prompt is prompt, calling models in order.
@@ -295,6 +311,15 @@ func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) ev
 			}
 		}
 		return event.Event{}, false
+	})
+}
+
+// awaitRelease waits for the session loop to drain its queued effects and model calls and
+// naturally release the lease. A turn_ended commit alone does not show that the loop is done.
+func (r *rig) awaitRelease(sid uuid.UUID) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "the driver to release session "+sid.String(), func() bool {
+		return r.head(sid).LeaseOwner == ""
 	})
 }
 

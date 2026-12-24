@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -33,7 +32,7 @@ var leakCheckStdin io.Reader = os.Stdin
 var prepushCheckPath = "/opt/legion/githooks/prepush-check"
 
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
-	return cli.Group(&cobra.Command{
+	return group(&cobra.Command{
 		Use:    "leak-check",
 		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, the rule file's port test runs its text form, and the rebuild tool's stage runs its credentials form (never a person)",
 		Hidden: true,
@@ -49,7 +48,7 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 		Use:    use,
 		Short:  short,
 		Hidden: true,
-		RunE: cli.Runs(func(ctx context.Context, args []string) int {
+		RunE: runs(func(ctx context.Context, args []string) int {
 			if len(args) != words {
 				fmt.Fprintln(stderr, usage)
 				return leakguard.StatusSetupFailure

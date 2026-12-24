@@ -32,18 +32,14 @@ func file(t *testing.T, root, name, contents string) {
 const goPackage = "example.com/checks"
 
 func goEvents(name, action string) string {
-	return goPackageEvents(goPackage, name, action)
-}
-
-func goPackageEvents(pkg, name, action string) string {
 	test := func(action string) map[string]string {
-		return map[string]string{"Action": action, "Test": name, "Package": pkg}
+		return map[string]string{"Action": action, "Test": name, "Package": goPackage}
 	}
 	frame := test("output")
 	frame["OutputType"], frame["Output"] = "frame", "--- "+strings.ToUpper(action)+": "+name+" (0.00s)\n"
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
-	for _, e := range []map[string]string{{"Action": "start", "Package": pkg}, test("run"), frame, test(action), {"Action": action, "Package": pkg}} {
+	for _, e := range []map[string]string{{"Action": "start", "Package": goPackage}, test("run"), frame, test(action), {"Action": action, "Package": goPackage}} {
 		_ = enc.Encode(e)
 	}
 	return out.String()

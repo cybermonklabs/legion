@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -39,6 +41,9 @@ func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {
 			r.requireDirs(t, "run", want, "records", "output")
 		}
 		r.requireWorkspace(t, second, work, id+"-1")
+		// Act as a third driver. The second run's tools must be reachable with
+		// only the information in the registry, not with its in-process pointer.
+		r.runThroughRegistry(t, id+"-1", elsewhere)
 		first.stop(t)
 		restarted := start(t, work)
 		r.requireWorkspace(t, restarted, work, id)
@@ -62,6 +67,78 @@ func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {
 			}
 		}
 	})
+}
+func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	row, err := r.log.ResolveExecutor(ctx, executorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := r.log.Create(ctx, event.Person("test@example.com"), sessionlog.SessionSpec{
+		Workspace: &event.WorkspaceRef{ExecutorID: executorID, Dir: work},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := r.log.Acquire(ctx, sid, "external-driver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call = "external"
+	const command = `{"command":"printf external > routed"}`
+	plan, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, sid, epoch, plan); err != nil {
+		t.Fatal(err)
+	}
+	client := executor.NewClient(row.URL, row.Token, nil)
+	if err := client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
+		Dir: work, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the second run to append the outcome", func() bool {
+		events, err := r.log.Range(ctx, sid, 1, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if ev.Kind == event.KindToolResult {
+				result, err := event.Decode[event.ToolResult](ev.Body)
+				if err != nil || ev.Author != event.AuthorExecutor || result.Status != event.StatusOK {
+					t.Fatalf("wrong result from the second run: %+v, %v (author %s)", result, err, ev.Author)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	if got, err := os.ReadFile(filepath.Join(work, "routed")); err != nil || string(got) != "external" {
+		t.Fatalf("remote tool wrote %q, %v, want external in the session directory", got, err)
+	}
+	other := canonicalHarnessTestDir(t)
+	const staleCall = "stale-workspace"
+	stale, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: staleCall, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, sid, epoch, stale); err != nil {
+		t.Fatal(err)
+	}
+	err = client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: staleCall, Name: "bash",
+		Dir: other, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}})
+	if !errors.Is(err, executor.ErrNotStarted) || !strings.Contains(err.Error(), "workspace changed") {
+		t.Fatalf("Run in an unclaimed directory: %v; want a refusal from the tool_started fence", err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "routed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused Run wrote in the unclaimed directory: %v", err)
+	}
 }
 
 func canonicalHarnessTestDir(t *testing.T) string {
@@ -118,6 +195,153 @@ func TestAnExecutorThatLosesItsRecordDirExits(t *testing.T) {
 	if p.cmd.ProcessState.ExitCode() != 1 || !strings.Contains(p.stderr(), records) || !strings.Contains(p.stderr(), "start it again") {
 		t.Fatalf("exit %v, stderr %q; want exit 1 naming the record directory and restart", p.err, p.stderr())
 	}
+}
+
+func TestHarnessExecutorRegistration(t *testing.T) {
+	r := newHarnessDirsRig(t)
+	ctx := testwait.Context(t)
+	dsn, err := os.ReadFile(r.dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.Connect(ctx, strings.TrimSpace(string(dsn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	lease := func(t *testing.T, id string) (uuid.UUID, time.Time) {
+		t.Helper()
+		var inc uuid.UUID
+		var expiry time.Time
+		if err := db.QueryRow(ctx, `select incarnation, expires_at from executors where id = $1`, id).Scan(&inc, &expiry); err != nil {
+			t.Fatalf("read executor %q lease: %v", id, err)
+		}
+		return inc, expiry
+	}
+	start := func(t *testing.T, work, id string) *harnessDirsProcess {
+		t.Helper()
+		return r.start(t, work, "executor", "--executor-listen", "--executor-id", id, "--executor-token-file", r.tokenFile)
+	}
+	t.Run("renew-and-fence", func(t *testing.T) {
+		const id = "renew-and-fence"
+		p := start(t, "", id)
+		inc, expiry := lease(t, id)
+		testwait.WithinPolling(t, 7*time.Second, testwait.Poll, "the running executor to advance its database lease", func() bool {
+			current, renewed := lease(t, id)
+			if current != inc {
+				t.Fatalf("renewal changed incarnation from %v to %v", inc, current)
+			}
+			return renewed.After(expiry)
+		})
+
+		replacement, err := r.log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: "http://127.0.0.1:1", Token: clientToken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replacement == inc {
+			t.Fatal("replacement reused the running executor's incarnation")
+		}
+		select {
+		case <-p.done:
+		case <-time.After(7 * time.Second):
+			t.Fatalf("executor did not exit after its registration was replaced\n%s", p.stderr())
+		}
+		const want = "executor renew-and-fence lost its registration: sessionlog: no such executor"
+		if p.cmd.ProcessState.ExitCode() != 1 || !strings.Contains(p.stderr(), want) {
+			t.Fatalf("exit %v, stderr %q; want exit 1 with %q", p.err, p.stderr(), want)
+		}
+		if current, _ := lease(t, id); current != replacement {
+			t.Fatalf("replacement incarnation = %v, want %v", current, replacement)
+		}
+	})
+	t.Run("graceful-restart", func(t *testing.T) {
+		const id, call = "graceful-restart", "held"
+		work := canonicalHarnessTestDir(t)
+		p := start(t, work, id)
+		old, err := r.log.ResolveExecutor(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, err := r.log.Create(ctx, event.Person("test@example.com"), sessionlog.SessionSpec{
+			Workspace: &event.WorkspaceRef{ExecutorID: id, Dir: work},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		epoch, err := r.log.Acquire(ctx, sid, "external-driver")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The gate keeps the tool running across shutdown and restart. Bound its
+		// wait even if the test fails before releasing it.
+		const args = `{"command":"for i in $(seq 1200); do if [ -e go ]; then printf recovered; exit 0; fi; sleep 0.05; done; exit 1"}`
+		plan, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.log.Write(ctx, sid, epoch, plan); err != nil {
+			t.Fatal(err)
+		}
+		client := executor.NewClient(old.URL, old.Token, nil)
+		if err := client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
+			Dir: work, Args: json.RawMessage(args), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+			t.Fatal(err)
+		}
+		gate := filepath.Join(work, "go")
+		t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+		request := executor.Reconcile{Session: sid, Epoch: epoch, Calls: []string{call}}
+		p.stop(t)
+		if p.err != nil {
+			t.Fatalf("first executor did not stop gracefully: %v\n%s", p.err, p.stderr())
+		}
+		if _, err := client.Reconcile(ctx, request); !errors.Is(err, executor.ErrUnreachable) {
+			t.Fatalf("stopped endpoint answered %v, want unreachable", err)
+		}
+		// A driver resolving the old row must see an unreachable endpoint, not a
+		// missing executor: missing would settle the open call as may-have-run.
+		stopped, err := r.log.ResolveExecutor(ctx, id)
+		if err != nil || stopped != old {
+			t.Fatalf("registration after graceful shutdown: incarnation %v, error %v; want %v", stopped.Incarnation, err, old.Incarnation)
+		}
+		_, expiry := lease(t, id)
+		start(t, work, id)
+		current, err := r.log.ResolveExecutor(ctx, id)
+		if err != nil || current.Incarnation == old.Incarnation {
+			t.Fatalf("registration after restart: incarnation %v, error %v; want a new incarnation", current.Incarnation, err)
+		}
+		got, err := executor.NewClient(current.URL, current.Token, nil).Reconcile(ctx, request)
+		if err != nil || len(got.Live) != 1 || got.Live[0] != call || len(got.Exited)+len(got.Missing) != 0 {
+			t.Fatalf("restarted executor reconciled %+v, %v; want %s live", got, err, call)
+		}
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, 7*time.Second, testwait.Poll, "the restarted executor to append the held call's result", func() bool {
+			events, err := r.log.Range(ctx, sid, 1, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range events {
+				if ev.Kind != event.KindToolResult {
+					continue
+				}
+				result, err := event.Decode[event.ToolResult](ev.Body)
+				content := result.Result.Content
+				if err != nil || ev.Author != event.AuthorExecutor || result.CallID != call || result.Status != event.StatusOK ||
+					len(content) != 1 || content[0].Text != "recovered" {
+					t.Fatalf("wrong recovered result: %+v, %v (author %s)", result, err, ev.Author)
+				}
+				return true
+			}
+			return false
+		})
+		var inTime bool
+		if err := db.QueryRow(ctx, `select clock_timestamp() < $1::timestamptz`, expiry).Scan(&inTime); err != nil || !inTime {
+			t.Fatalf("recovered result was not collected within the old lease: %v", err)
+		}
+	})
 }
 
 func harnessDirsExpectedID(work string) string {
