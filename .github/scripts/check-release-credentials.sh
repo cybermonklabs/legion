@@ -68,6 +68,8 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
+# 9. Only the Listener candidate publisher uses this workflow_run rule. It cannot check out code
+#    and can publish only the artifacts of a successful branch dispatch in this repository.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -876,6 +878,37 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
+def check_candidate_publisher(doc: Mapping, jobs: Mapping) -> None:
+    if set(triggers_of(doc)) != {"workflow_run"}:
+        problem(CANDIDATE, doc.lines.get("on", 1), "the candidate publisher must run only on workflow_run")
+    required = (
+        f"github.event.workflow_run.path == '{CANDIDATE_BUILD}'",
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+    )
+    for name, job in jobs.items():
+        if not isinstance(job, Mapping):
+            continue
+        line = jobs.lines.get(name, 1)
+        for step in job.get("steps") or []:
+            if isinstance(step, Mapping) and is_checkout(step):
+                problem(CANDIDATE, line_of(step, line), f"job '{name}' may not check out a tree")
+        line = job.lines.get("if", line)
+        try:
+            conjuncts = top_level_conjuncts(job.get("if"))
+        except ConditionError as error:
+            problem(CANDIDATE, line, f"job '{name}' has an invalid workflow_run condition: {error}")
+            continue
+        if conjuncts is None:
+            problem(CANDIDATE, line, f"job '{name}' must use a conjunction for its workflow_run condition")
+            continue
+        for term in required:
+            if term not in conjuncts:
+                problem(CANDIDATE, line, f"job '{name}' top-level condition lacks {term}")
+
+
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
 for path in WORKFLOWS:
     try:
@@ -985,6 +1018,10 @@ for path, (_, jobs) in loaded.items():
 # 8. A step that starts publishing a build's output waits for the names job that checks it.
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
+
+# 9. The candidate receiver consumes branch archives without checking out branch code.
+if CANDIDATE in loaded:
+    check_candidate_publisher(*loaded[CANDIDATE])
 
 if problems:
     for entry in problems:

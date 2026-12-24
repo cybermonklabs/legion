@@ -196,6 +196,8 @@ printf '%s\n' 'PASS: publishing uses standard commands and only adds missing pro
 python3 - "$script_dir/../workflows" "$work" <<'PY'
 from pathlib import Path
 import subprocess
+import json
+import os
 import sys
 
 import yaml
@@ -221,4 +223,84 @@ for filename, step_name, directory, assets in (
     assert len(names) == len(assets) and set(names) == assets, (filename, names)
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
 print("PASS: every publisher checksums the assets by bare name")
+
+def publish_steps(name):
+    return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
+
+
+def plugin_pair():
+    steps = publish_steps("release.yaml")
+    [pair] = [step for step in steps if step.get("id") == "legion_pair"]
+    [assets] = [step for step in steps if step.get("id") == "legion_assets"]
+    assert "steps.legion_pair.outcome == 'success'" in assets["if"]
+    env = dict(os.environ, ACCEPTED_PI_ENVOY="1.0.1", ACCEPTED_PI_LEGION="2.0.1",
+               LEGION_PI_ENVOY="1.0.1", LEGION_PI_LEGION="2.0.1",
+               WORKER_PI_ENVOY="1.0.1", WORKER_PI_LEGION="2.0.1")
+    for key, name, want in (
+        ("WORKER_PI_ENVOY", "worker_image", "1.0.1"),
+        ("LEGION_PI_LEGION", "legion_build", "2.0.1"),
+    ):
+        result = subprocess.run(["bash", "-e", "-c", pair["run"]], env=env | {key: "9.9.9"},
+                                capture_output=True, text=True)
+        assert result.returncode and all(value in result.stderr for value in (name, want, "9.9.9")), result
+    subprocess.run(["bash", "-e", "-c", pair["run"]], env=env, check=True)
+
+
+def latest_tag():
+    steps = publish_steps("release-envoy-listener.yaml")
+    [step] = [s for s in steps if s.get("name") == "Advance the latest Listener image"]
+    repo = work / "latest"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Release fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    for subject in ("old", "new"):
+        git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", subject)
+    new, old = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^")
+    git("update-ref", "refs/remotes/origin/main", new)
+    docker = repo / "bin/docker"
+    docker.parent.mkdir()
+    docker.write_text("""#!/bin/bash
+case "$3" in
+  inspect)
+    if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
+    case "$HELD" in
+      missing) echo "ERROR: $IMAGE:latest: not found" >&2; exit 1 ;;
+      offline) echo "registry read failed" >&2; exit 1 ;;
+      *) printf '%s\\n' "$HELD" ;;
+    esac ;;
+  create) printf '%s\\n' "$*" >> "$TAG_WRITES" ;;
+  *) exit 2 ;;
+esac
+""")
+    docker.chmod(0o755)
+    tag_writes = work / "tag-writes"
+    def run(candidate, held):
+        tag_writes.write_text("")
+        env = dict(os.environ, PATH=str(docker.parent) + ":" + os.environ["PATH"],
+                   IMAGE="example.invalid/listener", DIGEST="sha256:" + "8" * 64,
+                   RUNNER_TEMP=str(work), GITHUB_SHA=candidate, HELD=held, TAG_WRITES=str(tag_writes))
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo,
+                              env=env, capture_output=True, text=True)
+    def manifest(sha):
+        return json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
+    later = run(old, manifest(new))
+    assert later.returncode == 0 and not tag_writes.read_text(), (later, tag_writes.read_text())
+    assert run(new, manifest(new)).returncode == 0 and not tag_writes.read_text()
+    for held in ("offline", manifest("0" * 40)):
+        assert run(new, held).returncode and not tag_writes.read_text()
+    for held in ("missing", manifest(old)):
+        assert run(new, held).returncode == 0 and len(tag_writes.read_text().splitlines()) == 1
+
+
+errors = []
+for check in (plugin_pair, latest_tag):
+    try:
+        check()
+    except (AssertionError, ValueError) as error:
+        errors.append((check.__name__, str(error)))
+assert not errors, errors
+print("PASS: a mismatched plugin stamp or an older Listener release cannot publish the wrong artifact")
 PY

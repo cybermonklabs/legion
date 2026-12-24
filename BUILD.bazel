@@ -349,6 +349,7 @@ tool_harness_test(
         ".github/workflows/release-envoy-listener.yaml",
     ],
     tools = [
+        "git",
         "jq",
         "pyyaml",
         "tar",

@@ -1916,4 +1916,28 @@ check "names the key in a job that runs dependency code, at its line" \
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
 
+echo "case: the Listener candidate publisher can only take a successful branch dispatch as data"
+for missing in path conclusion head_repository head_branch event; do
+  root=$(fixture "candidate-no-$missing")
+  guard=$(grep -F "github.event.workflow_run.$missing" "$root/$CANDIDATE")
+  if [[ $guard == *' &&' ]]; then
+    mutate "$root/$CANDIDATE" "$guard"$'\n' ''
+  else
+    mutate "$root/$CANDIDATE" "$guard" '      true'
+  fi
+  run_check "$root"
+  check "rejects a missing $missing guard" "$(is "$status" 1)"
+  check "names the missing $missing guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.$missing")"
+done
+root=$(fixture candidate-or)
+mutate "$root/$CANDIDATE" "github.event.workflow_run.event == 'workflow_dispatch'" "github.event.workflow_run.event == 'workflow_dispatch' || true"
+run_check "$root"
+check "rejects a top-level alternative" "$(contains "$out" 'must use a conjunction')"
+
+root=$(fixture candidate-checkout)
+mutate "$root/$CANDIDATE" $'    steps:\n' $'    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n'
+run_check "$root"
+check "rejects even a checkout with no stored credential" "$(is "$status" 1)"
+check "names the checkout in the candidate publisher" "$(contains "$out" "job 'listener' may not check out a tree")"
+
 summary "check-release-credentials.sh"

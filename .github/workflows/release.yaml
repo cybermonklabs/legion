@@ -459,6 +459,8 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
+      pi_legion_version: ${{ steps.plugins.outputs.pi_legion }}
+      pi_envoy_version: ${{ steps.plugins.outputs.pi_envoy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1053,7 +1055,8 @@ jobs:
         with:
           artifact: legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - id: legion_assets
+      - name: Match the built plugin versions to the published pair
+        id: legion_pair
         if: >-
           !cancelled() && needs.legion_build.result == 'success' && env.LEGION != '' &&
           needs.worker_image.result == 'success' &&
@@ -1062,6 +1065,26 @@ jobs:
           (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
           (needs.legion_build.outputs.notes != 'true' ||
           (steps.download_legion_notes.outcome == 'success' && steps.legion_notes.outcome == 'success'))
+        env:
+          ACCEPTED_PI_ENVOY: ${{ needs.pi_envoy_build.outputs.resolved_version }}
+          ACCEPTED_PI_LEGION: ${{ needs.pi_legion_build.outputs.resolved_version }}
+          LEGION_PI_ENVOY: ${{ needs.legion_build.outputs.pi_envoy_version }}
+          LEGION_PI_LEGION: ${{ needs.legion_build.outputs.pi_legion_version }}
+          WORKER_PI_ENVOY: ${{ needs.worker_image.outputs.pi_envoy_version }}
+          WORKER_PI_LEGION: ${{ needs.worker_image.outputs.pi_legion_version }}
+        run: |
+          check_pair() {
+            if [ -z "$ACCEPTED_PI_ENVOY" ] || [ -z "$ACCEPTED_PI_LEGION" ] ||
+              [ "$2" != "$ACCEPTED_PI_ENVOY" ] || [ "$3" != "$ACCEPTED_PI_LEGION" ]; then
+              printf '::error::%s linked Pi Envoy %s and Pi Legion %s; accepted Pi Envoy %s and Pi Legion %s. Not releasing Legion.\n' \
+                "$1" "${2:-none}" "${3:-none}" "${ACCEPTED_PI_ENVOY:-none}" "${ACCEPTED_PI_LEGION:-none}" >&2
+              return 1
+            fi
+          }
+          check_pair legion_build "$LEGION_PI_ENVOY" "$LEGION_PI_LEGION"
+          check_pair worker_image "$WORKER_PI_ENVOY" "$WORKER_PI_LEGION"
+      - id: legion_assets
+        if: ${{ !cancelled() && steps.legion_pair.outcome == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: legion-assets
