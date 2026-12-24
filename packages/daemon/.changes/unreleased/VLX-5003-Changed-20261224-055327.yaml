@@ -9,14 +9,16 @@ body: >-
     (the new carrier field), its work merged, or it never opened a pull request. A carrier is an open
     issue of the root's project: one done, in retro or in icebox in Dispatch, or that the daemon
     records as closed or still lingering, is refused 409 CLOSE_CARRIER_INVALID. A close that names a
-    carrier is refused 409 CLOSE_DEPENDENTS_OPEN while an open issue of any project is blocked_by the
-    root, with the blocker moves that put that issue onto the carrier, or the removal of the
-    carrier's own blocker on the root. close_root reads the root's branches on GitHub before it
-    writes anything; a branch whose head the head of the root's recorded merge holds counts as
-    merged, as a squash merge leaves the merged branch and each task branch made from it. The close
-    posts the reason with the carrier's link, posts it on the carrier with the root's link, and
-    writes done; each other close of a started root is refused with words that name what is in the
-    way (daemon API contract entry `20261224054716`).
+    carrier is refused 409 CLOSE_DEPENDENTS_OPEN while an open issue of the root's own project is
+    blocked_by the root, with the blocker moves that put that issue onto the carrier, or the removal
+    of the carrier's own blocker on the root. A dependent in another project is not checked, since
+    the daemon mirrors only its own project; that project's daemon sees the close at its next
+    re-read. close_root reads the root's branches on GitHub before it writes anything; a branch whose
+    head the head of the root's recorded merge holds counts as merged, as a squash merge leaves the
+    merged branch and each task branch made from it. The close posts the reason with the carrier's
+    link, posts it on the carrier with the root's link, and writes done; each other close of a
+    started root is refused with words that name what is in the way (daemon API contract entry
+    `20261224054716`).
 time: 2026-12-24T05:53:27Z
 custom:
     Issue: VLX-5003

@@ -1218,9 +1218,11 @@ lacks, a pull request of the tree is open, a worker of the tree is in a turn, a 
 is open, or the root holds the label `person-request`: a root a person asked for closes by that
 person's `done`.
 A close that names no carrier is refused too unless the root's work merged or its tree never
-opened a pull request, and one that names a carrier is refused while an open issue of any project
-is `blocked_by` the root, until each such issue is moved onto the carrier, or, for the carrier
-itself, that blocker is removed.
+opened a pull request, and one that names a carrier is refused while an open issue of the root's
+own project is `blocked_by` the root, until each such issue is moved onto the carrier, or, for the
+carrier itself, that blocker is removed.
+A dependent in another project is not checked, since the daemon mirrors only its own project;
+that project's daemon sees the close at its next re-read.
 A close that names a carrier also posts its reason on the carrier, with the root's link.
 Where its architect judges the root's open defects moot, it withdraws each with its reason first.
 A root held before any of its work ran — its task stopped before any worker of it began a turn,

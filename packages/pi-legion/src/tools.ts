@@ -960,8 +960,9 @@ export function createLegionTool(deps: {
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
         "close_root also ends a root whose work started, only when, with a carrier or without, no branch of it holds unmerged work, no pull request of its tree is open, no worker of its tree is in a turn, no defect of it is open and it holds no label person-request; " +
         "with no carrier it closes only when its work merged or it never opened a pull request. " +
-        "A carrier is an open issue of the root's project (else CLOSE_CARRIER_INVALID), and a close that names one is refused while an open issue is blocked_by the root " +
+        "A carrier is an open issue of the root's project (else CLOSE_CARRIER_INVALID), and a close that names one is refused while an open issue of the root's own project is blocked_by the root " +
         "(CLOSE_DEPENDENTS_OPEN, naming each one): move each one's blocker onto the carrier, or remove it where the carrier itself is blocked by the root, then close again. " +
+        "A dependent in another project is not checked, since the daemon mirrors only its own project, and that project's daemon sees the close at its next re-read: move such a dependent's blocker onto the carrier yourself before you close. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +

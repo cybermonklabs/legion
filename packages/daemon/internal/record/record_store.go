@@ -90,7 +90,7 @@ type Store interface {
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	OpenDependents(ctx context.Context, tx pgx.Tx, blocker string) ([]string, error)
+	OpenDependents(ctx context.Context, tx pgx.Tx, project, blocker string) ([]string, error)
 	BlockerMergesEnabled() bool
 	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
 

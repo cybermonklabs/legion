@@ -241,13 +241,6 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 			})
 		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
 			says: "LEGION-400 is blocked_by LEGION-208"},
-		{name: "an open issue of another project is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-7", Project: "OTHR", Seq: 1,
-					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
-			})
-		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
-			says: "OTHR-7 is blocked_by LEGION-208, and the done of LEGION-208 would start them before LEGION-300, the issue it folds into, is done"},
 		{name: "its carrier is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: startedCarrier, Project: "LEGION", Seq: 2,

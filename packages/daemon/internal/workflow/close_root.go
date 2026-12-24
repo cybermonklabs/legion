@@ -107,7 +107,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return refusal.Refusal, "", nil
 	}
 	if fact.Carrier != "" {
-		dependents, err := e.store.OpenDependents(ctx, tx, root.Key)
+		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
 		if err != nil {
 			return nil, "", err
 		}
