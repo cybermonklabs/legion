@@ -1375,8 +1375,10 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		for k, i := range members {
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
-			case w.queued(i), own[k].subjectUnread:
-			case own[k].unanswered:
+			case w.queued(i), own[k].subjectUnread, own[k].unanswered:
+				if best == 2 || best == 1 && unread.kinds != unreadConflict {
+					judged[k].conflictReadOnly = false
+				}
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
