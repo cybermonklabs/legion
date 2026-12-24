@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import type { Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
@@ -9,6 +10,7 @@ import {
   COMPLETE_ROUTE,
   calls,
   daemonRoutes,
+  expectOwedAnswers,
   legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
@@ -275,7 +277,8 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    let asked = 0;
+    const owed = { owes: true, work: STALL_WORK };
+    const answers: LegionOwed[] = [];
     const pane = await stallPane(
       run,
       [
@@ -288,18 +291,20 @@ test.skipIf(skip)(
         settledWhen: {
           what: "the timer's owed check after the continuation reminder's turn, and the report that it cleared the wake",
           done: (progress) =>
-            asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+            answers.length >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
         },
         answer: (url) => {
           if (url.pathname !== "/legion/v1/claims/owed") return undefined;
-          asked += 1;
-          return Response.json(asked === 1 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
+          const answer = answers.length === 0 ? owed : OWES_NOTHING;
+          answers.push(answer);
+          return Response.json(answer);
         },
       }
     );
 
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    const reads = { requests: pane.requests, turns: pane.turns, owedAnswers: () => answers };
+    expectOwedAnswers(reads, [owed, OWES_NOTHING]);
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1]);

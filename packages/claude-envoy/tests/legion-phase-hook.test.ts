@@ -450,10 +450,15 @@ function taskNotification(taskId: string): string {
 }
 
 test("a fresh launch whose first turn ends in StopFailure is reported by the timer that follows, with no background work", async () => {
+  let readsAtReport: number | undefined
   const { endpoint, record, reports, asked, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
+    activity: () => {
+      readsAtReport ??= asked.length
+      return new Response(null, { status: 204 })
+    },
   })
   try {
     boot()
@@ -467,8 +472,11 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(reports).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    expect(asked).toHaveLength(1)
+    await waitFor(
+      async () => reports.length === 1 && readsAtReport !== undefined,
+      "the refused turn's timer's report to reach the daemon",
+    )
+    expect(readsAtReport).toBe(1)
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
