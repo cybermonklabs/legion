@@ -588,8 +588,8 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
-  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour (below).
+  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded, or
+  refused the source's notes, within the hour (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -633,8 +633,11 @@ nothing and met no failure: for example, the sweep before NATS connects, an arch
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync, so while pushes keep every
-source synced its newest attempt can be any age on a healthy server. The intake counts as running
+source only once an hour has passed since its last sync that succeeded or refused its notes,
+so while pushes keep every source synced its newest attempt can be any age on a healthy server.
+A sync refuses the notes when one does not parse or a note or the set is over its size limit;
+while the architecture folder keeps its tree, a later sync by a server of the same version records
+the same failure without reading the notes again. The intake counts as running
 from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
 hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made

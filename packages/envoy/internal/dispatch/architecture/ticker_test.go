@@ -152,7 +152,8 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update architecture_sources
-		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval
+		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval,
+		    failed_tree_at = failed_tree_at - $1::interval
 	`, age); err != nil {
 		t.Fatalf("age the sources' syncs by %s: %v", age, err)
 	}
@@ -171,7 +172,7 @@ func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	}
 }
 
-func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
+func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSyncOrARefusalOfItsNotes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -214,6 +215,36 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 			syncAll(context.Background(), importer)
 			fake.branchMissing = true
 			pushImport(t, importer)
+		},
+		read: true,
+	}, {
+		name: "a source whose notes failed to parse at the pass before",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+		},
+	}, {
+		name: "a source whose notes failed to parse 61 minutes ago",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "61 minutes")
+		},
+		read: true,
+	}, {
+		name: "a source whose notes failed to parse, after a push that no import covered",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			importer.readAtNextPass(archRepo, "main")
+		},
+		read: true,
+	}, {
+		name:   "a source whose notes failed to parse at the pass before, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
 		},
 		read: true,
 	}, {
@@ -266,6 +297,48 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 					moreInstallations-installations, moreHeads-heads, want)
 			}
 		})
+	}
+}
+
+// While the delivery intake holds its durable, a push imports a source whose notes do not parse,
+// so the pass sends GitHub nothing for it within the hour after that failure was recorded, in the
+// process that recorded it and in one started after it.
+func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+
+	syncAll(ctx, importer)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the first pass the source records %s; want the parse failure", recorded)
+	}
+	for range 3 {
+		requirePassSendsNothing(t, fake, importer, "a later pass")
+	}
+	next := restartedImporter(t, importer)
+	next.ScheduledLog = importer.ScheduledLog
+	requirePassSendsNothing(t, fake, next, "a pass of another process")
+
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == "dispatch architecture: scheduled source" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 5 {
+		t.Fatalf("scheduled source lines = %v, want one for each of 5 passes", lines)
+	}
+	if lines[0]["due"] != true || lines[0]["github_requests"] == float64(0) {
+		t.Fatalf("the first pass's line = %v, want the never-synced source due and read", lines[0])
+	}
+	for _, line := range lines[1:] {
+		if line["due"] != false || line["github_requests"] != float64(0) {
+			t.Fatalf("a later pass's line = %v, want the source not due and no GitHub request", line)
+		}
 	}
 }
 

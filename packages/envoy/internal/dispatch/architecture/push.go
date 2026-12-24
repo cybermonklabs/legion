@@ -20,7 +20,7 @@ const (
 	importedAfterPushMessage     = "dispatch architecture: imported after a push"
 	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
 	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-	markDueFailedMessage         = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync"
+	markDueFailedMessage         = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync or its last sync that refused its notes"
 )
 
 const markDueTimeout = 5 * time.Second
@@ -68,7 +68,7 @@ func (i *Importer) readAtNextPass(repo, branch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
 	if _, err := i.store.Pool.Exec(ctx, `
-		update architecture_sources set succeeded_at = null
+		update architecture_sources set succeeded_at = null, failed_tree_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2
 	`, repo, branch); err != nil {
 		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
@@ -104,7 +104,9 @@ func (i *Importer) importPushes(source EnabledSource) {
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
 		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, err == nil || errors.Is(err, ErrNoSource))
+		var refused *contentFailure
+		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
+		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
 		switch {
 		case err == nil:
 			commit := ""
@@ -115,7 +117,9 @@ func (i *Importer) importPushes(source EnabledSource) {
 		case errors.Is(err, ErrNoSource), stopping:
 		default:
 			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
-			i.readAtNextPass(source.Repo, branch)
+			if refused == nil {
+				i.readAtNextPass(source.Repo, branch)
+			}
 		}
 		if uncovered > 0 {
 			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)

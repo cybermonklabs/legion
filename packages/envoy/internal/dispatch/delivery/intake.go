@@ -76,8 +76,8 @@ const IntakeCaller = "webhook_intake"
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover.
+// architecture.Run's pass reads the source once its latest sync, if it succeeded or refused the
+// source's notes, is older than architecture's syncCover.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {

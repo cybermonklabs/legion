@@ -4,7 +4,11 @@
 // gives one error that names each problem. It refuses an invalid note set whole, and the previous
 // model of the source stays in place. It stores a valid note set as a snapshot of its commit,
 // which no later import changes, and in the component tables. While a source's architecture tree
-// keeps its SHA, a process reads notes that do not parse, or are over a size limit, once, and
-// records the same failure on each later sync. It does not remember a failed GitHub read or a
-// failed projection.
+// keeps its SHA, the importer reads notes that do not parse, or are over a size limit, once: the
+// source's row records the tree with the failure, and a later sync of that tree by any process of
+// the same build records the failure again without reading the notes. A failure that another
+// build, or a later write of the source's sync, recorded does not count. It does not remember a
+// failed GitHub read or a failed projection. While the delivery intake holds its durable, a push
+// imports the source, so the five-minute pass leaves out a source whose latest sync succeeded or
+// refused its notes for an hour after that sync.
 package architecture

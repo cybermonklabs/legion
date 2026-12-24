@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch's architecture import keeps on the source's row, not in process memory, the tree whose
+  notes the latest sync refused: a note that does not parse, or a note or the set over its size
+  limit. A later sync of the unchanged tree, by any process of the same build, a restarted one or
+  one the import's lease moved to included, records the same failure without reading the notes,
+  and a process of another build reads the tree once again, since its parser or limits can differ.
+  While a process runs the delivery intake, the five-minute import now leaves out such a source for
+  an hour after that sync, as it leaves out one whose latest sync succeeded, where before it read
+  the source's head and architecture listing at every pass: a push of the source's branch imports
+  it, and the hour is the repair for a push that never reached the importer. A push whose import
+  records such a failure no longer marks its source for the next pass. A failed GitHub read and a
+  successful sync clear the record, and `last_error`, the `architecture.sync_failed` event and the
+  warning log show the failure as before. Migration
+  `20261224225840_architecture_sources_failed_tree` adds the nullable `failed_tree_sha`,
+  `failed_tree_kind`, `failed_tree_build` and `failed_tree_at` to `architecture_sources`; the
+  release before neither reads nor writes them, and a failure counts only while `failed_tree_at`
+  equals `last_sync_at`, which each write of a sync by either release moves. No HTTP answer shows
+  the new columns.
+time: 2026-12-24T23:00:06Z
+custom:
+  Issue: INFRA-3663
