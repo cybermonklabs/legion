@@ -24,6 +24,9 @@ cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
+  'api repos/example/project/git/refs')
+    [ "$STATE" = reserve-missing ]
+    [ "$*" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/legion-v1.2.3 -f sha=$GITHUB_SHA" ] ;;
   'api repos/example/project/releases/tags/widget-v1.2.3')
     if [ "${3:-}" = --jq ] && [[ "$STATE" =~ ^(published|incomplete)$ ]]; then
       echo false
@@ -62,6 +65,10 @@ cat > "$work/bin/git" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = ls-remote ] || exit 2
 case $STATE in published|incomplete) printf '%s\trefs/tags/widget-v1.2.3\n' "$GITHUB_SHA" ;; esac
+case $STATE in
+  reserve-same) printf '%s\trefs/tags/legion-v1.2.3\n' "$GITHUB_SHA" ;;
+  reserve-other) printf '%040d\trefs/tags/legion-v1.2.3\n' 1 ;;
+esac
 case $STATE in provider-*)
   [ "$STATE" = provider-missing ] || printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$PROVIDER"
 esac
@@ -86,6 +93,10 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 SH
+cat > "$work/bin/leak-check" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+SH
 chmod +x "$work/bin/"*
 sha=8888888888888888888888888888888888888888
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
@@ -93,7 +104,7 @@ run() {
   local script=$1
   shift
   env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
-    RELEASE_PUSH_LEAK_ENGINE=/bin/true STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
+    RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
     PROVIDER="$provider" HELD="$work/held" COPIED_SUMS="$work/copied-sums" \
     bash "$script_dir/$script" "$@"
 }
@@ -150,4 +161,20 @@ state='provider-missing'
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 grep -qF "release create $provider --repo example/project --target $sha" "$work/calls"
 (cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
+for state in reserve-missing reserve-same reserve-other; do
+  : > "$work/calls"
+  case "$state" in
+    reserve-missing)
+      run release-create.sh --reserve legion-v1.2.3
+      grep -Fx "api repos/example/project/git/refs --method POST -f ref=refs/tags/legion-v1.2.3 -f sha=$sha" "$work/calls"
+      [ "$(wc -l < "$work/calls")" -eq 1 ] ;;
+    reserve-same)
+      run release-create.sh --reserve legion-v1.2.3
+      [ ! -s "$work/calls" ] ;;
+    reserve-other)
+      if run release-create.sh --reserve legion-v1.2.3; then exit 1; fi
+      [ ! -s "$work/calls" ] ;;
+  esac
+done
+echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'

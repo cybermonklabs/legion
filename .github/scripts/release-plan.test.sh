@@ -75,4 +75,20 @@ result=$(
 grep -qx 'version=1.1.1' <<< "$result"
 grep -qx 'previous=1.0.1' <<< "$result"
 grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
+
+# The first push wrote its image's Git tag but did not publish its release.
+git tag widget-v1.1.0
+result=$(plan)
+grep -qx 'version=1.1.0' <<< "$result"
+grep -qx 'previous=1.0.1' <<< "$result"
+grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
+
+printf 'kind: Fixed\nbody: Preserve the fragment from the next push too\n' > widget/.changes/unreleased/next.yaml
+git add widget
+git commit -qm 'fix: next push after the interrupted release'
+result=$(plan)
+grep -qx 'version=1.1.1' <<< "$result"
+grep -qx 'previous=1.0.1' <<< "$result"
+grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
+grep -qx -- '- Preserve the fragment from the next push too' "$work/notes.md"
 echo 'PASS: only public releases bound the version and notes'

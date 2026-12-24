@@ -1,24 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-provider=false
-if [ "${1:-}" = --provider ]; then
-  provider=true
-  shift
-fi
+provider=false reserve=false
+case ${1:-} in
+  --provider) provider=true; shift ;;
+  --reserve) reserve=true; shift ;;
+esac
 tag=${1:?release tag}
-notes=${2:?notes file}
-shift 2
 repo=${GITHUB_REPOSITORY:?repository}
 sha=${GITHUB_SHA:?source commit}
 [[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]]
-if $provider; then
-  [[ $tag =~ ^envoy-infra-aws-v[0-9]+\.[0-9]+\.[0-9]+-infra8591\.[0-9]+$ ]]
-  for asset in "$@"; do
-    name=${asset##*/}
-    [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != SHA256SUMS && -f $asset && ! -L $asset ]]
-  done
-fi
 
 refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
 if [ -n "$refs" ]; then
@@ -27,6 +18,25 @@ if [ -n "$refs" ]; then
     printf 'Tag %s already refers to %s, not %s.\n' "$tag" "$commit" "$sha" >&2
     exit 1
   fi
+fi
+
+if $reserve; then
+  [ "$#" -eq 1 ]
+  [[ $tag =~ ^legion(-envoy)?-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  if [ -z "$refs" ]; then
+    gh api "repos/$repo/git/refs" --method POST -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null
+  fi
+  exit 0
+fi
+
+notes=${2:?notes file}
+shift 2
+if $provider; then
+  [[ $tag =~ ^envoy-infra-aws-v[0-9]+\.[0-9]+\.[0-9]+-infra8591\.[0-9]+$ ]]
+  for asset in "$@"; do
+    name=${asset##*/}
+    [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != SHA256SUMS && -f $asset && ! -L $asset ]]
+  done
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

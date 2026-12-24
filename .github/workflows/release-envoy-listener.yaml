@@ -90,6 +90,7 @@ jobs:
         run: |
           if [ -n "$VERSION" ]; then
             held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml)
+            "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-envoy-v$VERSION"
             if [ -z "$held" ]; then
               docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
             else

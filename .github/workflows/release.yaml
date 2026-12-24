@@ -1093,6 +1093,7 @@ jobs:
           fi
           grep -qxF "digest=$WORKER_DIGEST" <<< "$held"
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:$LEGION" worker-image.yaml)
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-v$LEGION"
           if [ -z "$held" ]; then
             docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:$LEGION" "$WORKER_IMAGE@$WORKER_DIGEST"
           else
