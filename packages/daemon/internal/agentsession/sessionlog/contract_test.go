@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -218,6 +219,40 @@ func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
 	}
 	if n, err := l.migrate(ctx, all); err != nil || n != 0 {
 		t.Fatalf("migrate the set again: applied %d, %v; want 0", n, err)
+	}
+}
+
+// A migrate that finds every version recorded, and a migration another process recorded after the
+// read, commit no write transaction that wrote nothing (platform/pg's no-write warning).
+func TestMigrateCommitsNoWriteThatWritesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(lines, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil || len(all) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", all, err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(all) {
+		t.Fatalf("migrate an empty database: applied %d, %v; want %d", n, err, len(all))
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != 0 {
+		t.Fatalf("migrate again: applied %d, %v; want 0", n, err)
+	}
+	if ran, err := l.apply(ctx, all[0]); err != nil || ran {
+		t.Fatalf("apply a migration recorded after the read: ran %v, %v; want false, nil", ran, err)
+	}
+	for class, count := range l.pool.ClassCounts() {
+		if count.WriteNoWrite != 0 {
+			t.Errorf("class %s: %d write transactions committed with no write statement, want 0", class, count.WriteNoWrite)
+		}
+	}
+	if strings.Contains(lines.String(), "no write statement") {
+		t.Errorf("the pool logged a write that wrote nothing:\n%s", lines.String())
 	}
 }
 
