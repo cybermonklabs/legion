@@ -84,11 +84,11 @@ import json
 from daemon_go_job_test_selection import missing_requirements
 package = sys.argv[2]
 graph = fixture_reader['RuleGraph'](sys.stdin)
-notices = []
-fixtures, _ = fixture_reader['fixture_labels'](graph, {package}, notices)
+binaries = {package + ':legion_go_test', package + ':legion_go_test_binary'}
+fixtures, errors = fixture_reader['fixture_labels'](graph, binaries)
 print(json.dumps({
-    'fixtures': {key: sorted(groups) for key, groups in fixtures[package].items()},
-    'notices': notices,
+    'fixtures': {key: sorted(groups) for key, groups in fixtures.items()},
+    'errors': errors,
     'direct': missing_requirements(graph, package + ':legion_service_test', {sys.argv[3]}),
     'timed': missing_requirements(graph, package + ':legion_timed_service_test', {sys.argv[3]}),
     'future': missing_requirements(graph, package + ':legion_timed_service_test_v2', {sys.argv[3]}),
@@ -113,8 +113,40 @@ graphGate.describe("Go fixture declarations in the Bazel graph", () => {
       LEGION_TEST_FIXTURE_CLI: [[fixtureTarget]],
       LEGION_TEST_FIXTURE_GIT_HOST: [[`${cli}:git_host_fixture`]],
     });
-    expect(result.notices).toEqual([]);
+    expect(result.errors).toEqual([]);
   });
+});
+
+graphGate.test("tokenizes root rc lines like Bazel 8.9", () => {
+  if (python === null) throw new Error("python tool missing");
+  const cases = [
+    [
+      'common "--downloader_config=two words#cfg" # ignored',
+      ["common", "--downloader_config=two words#cfg"],
+    ],
+    [
+      "build --define=x\\#y '--downloader_config=local.cfg'",
+      ["build", "--define=x#y", "--downloader_config=local.cfg"],
+    ],
+    ['common "" --downloader_config=local.cfg\\', ["common", "--downloader_config=local.cfg"]],
+    ['common "--downloader_config=local.cfg', ["common", "--downloader_config=local.cfg"]],
+    ["# common --downloader_config=local.cfg", []],
+  ] as const;
+  const result = Bun.spawnSync(
+    [
+      python,
+      "-c",
+      `${loadFixtureReader}
+import json
+tokens = fixture_reader["bazel_rc_tokens"]
+print(json.dumps([list(tokens(line)) for line in json.load(sys.stdin)]))`,
+      fixtureReader,
+    ],
+    { stdin: Buffer.from(JSON.stringify(cases.map(([line]) => line))), env: pythonEnv }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual(cases.map(([, tokens]) => tokens));
 });
 
 graphGate.describe("missing services in the Bazel graph", () => {
@@ -294,6 +326,7 @@ interface FixtureInputs {
   missingDownloaderConfig?: boolean;
   bazelrc?: string | Uint8Array;
   laterCommands?: string[];
+  unselectedFixture?: boolean;
 }
 
 async function prepareFixtures(
@@ -305,6 +338,7 @@ async function prepareFixtures(
     laterCommands = [],
     missingDownloaderConfig = false,
     bazelrc,
+    unselectedFixture = false,
   }: FixtureInputs = {}
 ) {
   if (python === null || bash === null) throw new Error("fixture tool missing");
@@ -317,14 +351,48 @@ async function prepareFixtures(
   writeFileSync(join(root, packageDir, "BUILD.bazel"), "");
   if (bazelrc !== undefined) writeFileSync(join(root, ".bazelrc"), bazelrc);
   const config = join(root, "config.json");
-  writeFileSync(config, JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`] }] }));
-  const goBinary = innerTest(
-    "legion_go_test_binary",
-    "go_test_binary",
-    fixtureKey,
-    "legion_cli_fixture"
+  writeFileSync(
+    config,
+    JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] }] })
   );
-  writeFileSync(join(root, "graph.ndjson"), `${goBinary}\n`);
+  writeFileSync(
+    join(root, packageDir, "fixture_test.go"),
+    'package fixture\nimport "testing"\nfunc TestFixture(t *testing.T) {}\n'
+  );
+  const goBinary = rule("legion_go_test_binary", "go_test_binary", [
+    { name: "tags", stringListValue: ["ci-inner"] },
+    { name: "srcs", stringListValue: [`${cli}:fixture_test.go`] },
+    { name: "data", stringListValue: [fixtureTarget] },
+    {
+      name: "env",
+      stringDictValue: [{ key: fixtureKey, value: "$(rlocationpath :legion_cli_fixture)" }],
+    },
+  ]);
+  const rules = [
+    goBinary,
+    rule("legion_test", "sh_test", [
+      { name: "data", stringListValue: [`${cli}:legion_go_test_binary`] },
+      { name: "args", stringListValue: ["$(rootpath :legion_go_test_binary)"] },
+    ]),
+  ];
+  if (unselectedFixture) {
+    writeFileSync(
+      join(root, packageDir, "other_test.go"),
+      'package fixture\nimport "testing"\nfunc TestOther(t *testing.T) {}\n'
+    );
+    rules.push(
+      rule("other_test", "go_test", [
+        { name: "srcs", stringListValue: [`${cli}:other_test.go`] },
+        {
+          name: "env",
+          stringDictValue: [
+            { key: "LEGION_TEST_FIXTURE_OTHER", value: "$(rlocationpath :missing)" },
+          ],
+        },
+      ])
+    );
+  }
+  writeFileSync(join(root, "graph.ndjson"), `${rules.join("\n")}\n`);
   writeFileSync(
     bazel,
     `#!${python}
@@ -481,6 +549,9 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     ["direct option", "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n"],
     ["renamed config", "build --downloader_config config/mirrors.cfg\n"],
     ["continued line", ["common \\", "  --downloader_config=config/mirrors.cfg", ""].join("\n")],
+    ["quoted option", 'common "--downloader_config=local.cfg"\n'],
+    ["escaped option", "common \\--downloader_config=local.cfg\n"],
+    ["option in an unclosed quote", 'common "--downloader_config=local.cfg\n'],
     [
       "line with a non-UTF-8 comment",
       Buffer.from("common --downloader_config=local.cfg # \xff\n", "latin1"),
@@ -548,6 +619,18 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     expect(result.env).toBe("");
   });
 
+  for (const [name, fixtureKey, unselectedFixture] of [
+    ["binds a declared fixture with a new variable name", "LEGION_TEST_BUILT_LEGION", false],
+    ["ignores a missing fixture on an unselected rule", "LEGION_TEST_FIXTURE_CLI", true],
+  ] as const) {
+    test(name, async () => {
+      const root = realpathSync(scratch());
+      const result = await prepareFixtures(root, { fixtureKey, unselectedFixture });
+      expect(result.status).toBe(0);
+      expect(result.env).toBe(`${fixtureKey}=${join(root, fixtureOutput)}\0`);
+    });
+  }
+
   test("keeps the fixture distribution reachable after Bazel selects another repository", async () => {
     const root = realpathSync(scratch());
     const result = await prepareFixtures(root, {
@@ -580,6 +663,8 @@ type FixtureFault =
   | "build"
   | "output-base"
   | "missing-env"
+  | "missing-binding"
+  | "empty-binding"
   | "undeclared-data"
   | "directory-output";
 
@@ -637,6 +722,9 @@ async function runJobSteps({
                 : "LEGION_TEST_POSTGRES16",
             value: "$(rlocationpath :postgres_fixture)",
           },
+          ...(fixtureFault === "missing-binding" || fixtureFault === "empty-binding"
+            ? [{ key: "LEGION_TEST_PGBOUNCER", value: "$(rlocationpath :postgres_fixture)" }]
+            : []),
         ],
       });
       if (fixtureFault !== "undeclared-data") {
@@ -644,27 +732,46 @@ async function runJobSteps({
       }
     }
     if (n === 3 && step3Fixture) {
-      attrs.push(
-        { name: "data", stringListValue: [independentFixture] },
-        {
-          name: "env",
-          stringDictValue: [
-            { key: "LEGION_TEST_FIXTURE_CLI", value: "$(rlocationpath :independent_fixture)" },
-          ],
-        }
+      writeFileSync(
+        join(root, pkg, "independent_test.go"),
+        'package step3\nimport "testing"\nfunc TestStep3(t *testing.T) {}\n'
+      );
+      graph.push(
+        JSON.stringify({
+          type: "RULE",
+          rule: {
+            name: `//${pkg}:independent_test`,
+            ruleClass: "go_test",
+            attribute: [
+              { name: "srcs", stringListValue: [`//${pkg}:independent_test.go`] },
+              { name: "data", stringListValue: [independentFixture] },
+              {
+                name: "env",
+                stringDictValue: [
+                  {
+                    key: "LEGION_TEST_FIXTURE_CLI",
+                    value: "$(rlocationpath :independent_fixture)",
+                  },
+                ],
+              },
+            ],
+          },
+        })
       );
     }
-    if (n === 3 || (n === 2 && routeDamage)) {
+    if (n === 3 || (n === 2 && (routeDamage || fixtureFault))) {
       const testName = n === 3 ? "TestUnprovided" : "TestStep2";
       writeFileSync(
         join(root, pkg, "route_test.go"),
         `package step${n}\n\nimport "testing"\n\nfunc ${testName}(t *testing.T) {}\n`
       );
-      attrs.push(
-        { name: "srcs", stringListValue: [`//${pkg}:route_test.go`] },
-        { name: "tags", stringListValue: ["requires-userns", "requires-docker"] },
-        { name: "args", stringListValue: ["-test.run", `^${testName}$`] }
-      );
+      attrs.push({ name: "srcs", stringListValue: [`//${pkg}:route_test.go`] });
+      if (n === 3 || routeDamage) {
+        attrs.push(
+          { name: "tags", stringListValue: ["requires-userns", "requires-docker"] },
+          { name: "args", stringListValue: ["-test.run", `^${testName}$`] }
+        );
+      }
     }
     graph.push(
       JSON.stringify({
@@ -790,6 +897,18 @@ case "$3" in
         *) printf '%s' "$ROUTE_DAMAGE" >"$route" ;;
       esac
       if [[ \${FIXTURE_FAULT:-} == missing-env ]]; then rm "$fixtures/2.env"; fi
+      if [[ \${FIXTURE_FAULT:-} == missing-binding || \${FIXTURE_FAULT:-} == empty-binding ]]; then
+        mapfile -d '' -t bindings <"$fixtures/2.env"
+        {
+          for binding in "\${bindings[@]}"; do
+            if [[ $binding = LEGION_TEST_PGBOUNCER=* ]]; then
+              if [[ $FIXTURE_FAULT == empty-binding ]]; then printf 'LEGION_TEST_PGBOUNCER=\\0'; fi
+            else
+              printf '%s\\0' "$binding"
+            fi
+          done
+        } >"$fixtures/2.env"
+      fi
     fi
     if [[ $n == 3 ]]; then
       printf '%s\\n' "\${LEGION_TEST_FIXTURE_CLI-unset}" >"$TEST_ROOT/step3-fixture"
@@ -1002,6 +1121,17 @@ for (const [name, routeDamage, failure] of [
   ["missing-package", "{}", "./step2"],
   ["empty-rules", '{"./step2":[]}', "./step2"],
   ["extra-package", '{"./step2":null,"./unexpected":null}', "./unexpected"],
+  ["lost-restriction", '{"./step2":null}', "2.routes"],
+  [
+    "erased-test-names",
+    '{"./step2":[{"label":"//packages/envoy/step2:step_test","run":"^TestStep2$","skip":null,"tests":[],"requires":{"tags":["requires-docker","requires-userns"],"services":[]}}]}',
+    "2.routes",
+  ],
+  [
+    "erased-requirements",
+    '{"./step2":[{"label":"//packages/envoy/step2:step_test","run":"^TestStep2$","skip":null,"tests":["TestStep2"],"requires":{"tags":[],"services":[]}}]}',
+    "2.routes",
+  ],
 ] as const) {
   stepGate.test(`stops only the step with a ${name} route`, async () => {
     const { exitCode, root, remote } = await runJobSteps({ routeDamage });
@@ -1021,6 +1151,8 @@ for (const [fixtureFault, reason, failStep] of [
   ["build", "Bazel build", undefined],
   ["output-base", "execution root and output base", undefined],
   ["missing-env", "2.env", 3],
+  ["missing-binding", "LEGION_TEST_PGBOUNCER", undefined],
+  ["empty-binding", "LEGION_TEST_PGBOUNCER", undefined],
   ["undeclared-data", "does not include it in data", undefined],
   [
     "directory-output",
@@ -1038,6 +1170,13 @@ for (const [fixtureFault, reason, failStep] of [
     const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
     expect(failure).toContain(postgresFixture);
     expect(failure).toContain(reason);
+    if (
+      fixtureFault === "build" ||
+      fixtureFault === "output-base" ||
+      fixtureFault === "missing-env"
+    ) {
+      expect(failure).toContain("LEGION_TEST_POSTGRES16");
+    }
     expect(stderr).toContain(failure.trim());
     expect(stderr).toContain("Step 1: TestStep1 PASS in ./step1");
     expect(stderr).toContain(`Step 3: TestStep3 ${failStep === 3 ? "FAIL" : "PASS"} in ./step3`);

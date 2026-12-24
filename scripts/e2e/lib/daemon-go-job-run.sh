@@ -271,14 +271,25 @@ daemon_go_fixture_env() {
   local manifest=$1 env_file=$2 diagnostic env_ready=false
   local -a fixture_env=()
   if [ -f "$env_file" ] && mapfile -d '' -t fixture_env <"$env_file"; then env_ready=true; fi
-  if ! diagnostic=$(jq -er --argjson ready "$env_ready" --argjson bindings "${#fixture_env[@]}" \
-    --arg path "$env_file" '
-    (.labels | join(", ")) as $labels |
-    if (.errors | length) > 0 then
-      [if $labels != "" then "Required Bazel fixtures: \($labels)" else empty end, .errors[]] | join("\n")
-    elif ($ready | not) or ($labels != "" and $bindings == 0) then
-      "Could not read fixture environment \($path)\(if $labels == "" then "" else " for \($labels)" end)."
-    else "" end
+  if ! diagnostic=$(jq -er --argjson ready "$env_ready" \
+    --rawfile produced <(printf '%s\0' "${fixture_env[@]}") --arg path "$env_file" '
+    def fixtures:
+      (.required | to_entries | map("\(.key) (\(.value | join(", ")))") | join(", ")) as $required |
+      if $required == "" then .labels | join(", ") else $required end;
+    if (.required | type) != "object" then error("Required fixture map is not an object.")
+    elif (.errors | length) > 0 then
+      [fixtures | select(. != "") | "Required Bazel fixtures: \(.)"] + .errors | join("\n")
+    elif ($ready | not) then
+      fixtures as $fixtures |
+      "Could not read fixture environment \($path)\(if $fixtures == "" then "" else " for \($fixtures)" end)."
+    else
+      ($produced | split("\u0000") | map(
+        select(contains("=")) | index("=") as $sep | {key: .[:$sep], value: .[$sep + 1:]}
+      ) | from_entries) as $bindings |
+      [.required | to_entries[] | select(($bindings[.key] // "") == "") |
+       "Fixture environment \($path) lacks a nonempty binding for \(.key) (\(.value | join(", ")))."]
+      | join("\n")
+    end
   ' "$manifest"); then
     printf 'Could not read fixture preparation at %s.\n' "$manifest" >&2
     return 1
@@ -307,10 +318,10 @@ daemon_go_record_setup_error() {
 }
 
 daemon_go_select_tests() {
-  local routes=$1 names=$2
-  shift 2
+  local routes=$1 manifest=$2 names=$3
+  shift 3
   env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" "$@" <<<"$names"
+    --select "$routes" "$manifest" "$@" <<<"$names"
 }
 
 daemon_go_report_setup_errors() {
@@ -499,7 +510,7 @@ daemon_go_main() {
       names=$(jq -c '.names' <<<"$inventory")
     fi
     local route=$fixtures_dir/$n.routes
-    if ! selection=$(daemon_go_select_tests "$route" "$names" "${packages[@]}" 2>"$setup_error"); then
+    if ! selection=$(daemon_go_select_tests "$route" "$fixtures_dir/$n.fixtures.json" "$names" "${packages[@]}" 2>"$setup_error"); then
       daemon_go_record_setup_error "the Job could not use the test selection at $route." "$setup_error"
       continue
     fi

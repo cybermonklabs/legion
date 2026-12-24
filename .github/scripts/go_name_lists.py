@@ -308,6 +308,7 @@ class GoTest(NamedTuple):
     race: bool
     tag: str | None
     build: tuple
+    binary: str
     sources: tuple = ()
 
 
@@ -380,7 +381,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in GO_BINARY_TEST_KINDS:
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")))
+                          label, tuple(strings(attributes, "srcs")))
             (inners if "ci-inner" in tags else tests)[label] = test
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]

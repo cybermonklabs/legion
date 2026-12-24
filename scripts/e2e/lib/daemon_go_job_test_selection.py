@@ -5,7 +5,7 @@ from functools import cache
 from pathlib import Path
 
 from bazel_patterns import flag_value, path_of
-from go_name_lists import go_code_only, go_tests, problems, select_go_names, tests_of
+from go_name_lists import go_code_only, problems, select_go_names, tests_of
 from targets import JOB_HOST_NEEDS
 
 CI_ONLY = set(JOB_HOST_NEEDS)
@@ -29,14 +29,13 @@ def missing_requirements(graph, label, provided):
     return {"tags": sorted(tags), "services": sorted(services)}
 
 
-def selectors(graph, *, nats):
+def selectors(graph, tests, fixture_packages, *, nats):
     provided = POSTGRES_SERVICES | (NATS_SERVICES if nats else set())
     by_package = defaultdict(list)
-    tests = go_tests(graph=graph)
     missing = {label: missing_requirements(graph, label, provided) for label in tests}
     affected = {test.package for label, test in tests.items() if any(missing[label].values())}
     for label, test in tests.items():
-        if test.package not in affected:
+        if test.package not in affected and test.package not in fixture_packages:
             continue
         tags = set(graph.values(label, "tags"))
         if "manual" in tags or test.tag is not None or test.build[0]:
@@ -55,7 +54,7 @@ def selectors(graph, *, nats):
         })
     if problems:
         raise ValueError("; ".join(problems))
-    return by_package
+    return by_package, {f"//{package}" for package in affected}
 
 
 def validate_routes(routes, packages):
@@ -85,16 +84,24 @@ def validate_routes(routes, packages):
                 raise ValueError(f"{package}: malformed test selection rule: {rule!r}")
 
 
-def select(routes, names, packages):
+def matching_tests(rule, candidates):
+    names = set(rule["tests"])
+    if candidates is not None:
+        names.intersection_update(candidates)
+    return select_go_names(names, rule["run"], rule["skip"])
+
+
+def select(routes, names, packages, *, matches_prepared=True):
     validate_routes(routes, packages)
+    if not matches_prepared:
+        raise ValueError("Test selection differs from what the fixture builder prepared.")
     candidates = set(names)
     groups = defaultdict(list)
     ci_only = defaultdict(list)
     for package, rules in routes.items():
         runnable, denied = set(), defaultdict(list)
         for rule in rules or ():
-            selected = candidates.intersection(rule["tests"])
-            selected = select_go_names(selected, rule["run"], rule["skip"])
+            selected = matching_tests(rule, candidates)
             if any(rule["requires"].values()):
                 for test in selected:
                     denied[test].append({"label": rule["label"], "requires": rule["requires"]})
