@@ -2,18 +2,6 @@ create table project_engine_delivery_admission (
     project_key text primary key references projects(key) on delete cascade
 );
 
-create table engine_cancelled_closes (
-    issue_key text primary key references issues(key) on delete cascade
-);
-
-insert into engine_cancelled_closes(issue_key)
-select i.key from (
-    select distinct on (e.engine_issue_key) e.engine_issue_key, e.engine_payload->'payload'->>'reason' as reason
-    from events e where e.engine_issue_key is not null and e.type='issue.status_changed'
-    order by e.engine_issue_key, e.event_seq desc
-) last_status join issues i on i.key=last_status.engine_issue_key
-where i.status='done' and last_status.reason='cancelled_by_parent';
-
 create table issue_eligibility (
     issue_key text primary key references issues(key) on delete cascade,
     eligible boolean not null,
@@ -43,6 +31,16 @@ language sql immutable as $$
     select exists(select from unnest(labels) l(label) where lower(l.label collate "C")='legion')
 $$;
 
+create function engine_issue_closed_by_cancellation(subject text) returns boolean
+language sql stable as $$
+    select coalesce((
+        select e.engine_payload->'payload'->>'reason'='cancelled_by_parent'
+        from issues i join events e on e.engine_project=i.project_key and e.engine_issue_key=i.key
+        where i.key=$1 and i.status='done' and e.type='issue.status_changed' and e.event_seq is not null
+        order by e.event_seq desc limit 1
+    ), false)
+$$;
+
 create function engine_eligibility_inputs(keys text[])
 returns table(issue_key text, eligible boolean, unmet jsonb)
 language sql stable as $$
@@ -53,12 +51,12 @@ language sql stable as $$
     cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(
             'blocker_key', b.key,
-            'waiting_on', case when policy.project_key is not null or c.issue_key is not null then 'delivery' else 'close' end,
+            'waiting_on', case when policy.project_key is not null or c.cancelled then 'delivery' else 'close' end,
             'pull_requests', ds.wanted
         ) order by b.key), '[]'::jsonb) as unmet
         from issue_links l
         join issues b on b.key=l.target_key
-        left join engine_cancelled_closes c on c.issue_key=b.key
+        cross join lateral (select engine_issue_closed_by_cancellation(b.key) as cancelled) c
         left join work_delivery_sets w on w.issue_key=b.key and w.delivers='repository' and w.invalidated_at_revision is null
         cross join lateral (
             select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number)
@@ -69,7 +67,7 @@ language sql stable as $$
                 and f.number=p.number and f.task_id=p.task_id and f.outcome='merged' and f.protected_base
         ) ds
         where l.issue_key=i.key and l.kind='blocked_by'
-          and not (b.status='done' and c.issue_key is null)
+          and not (b.status='done' and not c.cancelled)
           and not (policy.project_key is not null and ds.delivered)
     ) j
     where i.key=any(keys)
@@ -126,21 +124,6 @@ begin
     return null;
 end
 $$;
-
-create function record_engine_cancelled_close() returns trigger language plpgsql as $$
-begin
-    if new.engine_payload->'payload'->>'reason'='cancelled_by_parent' then
-        insert into engine_cancelled_closes(issue_key) values(new.engine_issue_key) on conflict do nothing;
-    elsif new.engine_payload->'payload'->>'old_status'='done' then
-        delete from engine_cancelled_closes where issue_key=new.engine_issue_key;
-    end if;
-    return null;
-end
-$$;
-
-create trigger record_engine_cancelled_close after insert on events for each row
-    when (new.engine_issue_key is not null and new.type='issue.status_changed')
-    execute function record_engine_cancelled_close();
 
 create constraint trigger engine_eligibility_new_issue after insert on issues
     deferrable initially deferred for each row when (carries_engine_legion_label(new.labels))
