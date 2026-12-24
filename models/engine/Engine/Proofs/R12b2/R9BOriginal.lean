@@ -1,13 +1,9 @@
-import Engine.Proofs.R9.R9BAssembly
-import Engine.Proofs.R9BSilent.SilentReplacement
+import Engine.Proofs.R9.R9B
 
 namespace Engine.V7.Contracts.Proofs.R12b2
 
 /-- Use the published universal silence proof, not a premise on the fitted control. -/
-theorem originalR9B : CertifiedOriginal Temporal r9B := by
-  intro r input boot fit fair
-  exact R9.r9BOfSilentReplacement r input boot fit fair
-    (R9BSilent.certifiedSilentReplacement r input boot fit fair)
+theorem originalR9B : CertifiedOriginal Temporal r9B := R9.certifiedR9BProgress
 
 theorem fleetOnlyFault {variant : Audit.Variant} (different : variant ≠ Original.fleet) :
     SingleFault { fleet := variant } := by
