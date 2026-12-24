@@ -184,6 +184,39 @@ func TestARestoredCurrentSessionOfARegisteredTokenIsRecordedRegistered(t *testin
 	}
 }
 
+func TestARegistrationReplacesTheStartTheRestoreEstimated(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := context.Background()
+	first := registerFirst(t, st)
+	lastReady := first.StartedAt.Add(30 * time.Minute)
+	booted := backfillNow
+	recorder := Recorder{Store: st, Harness: roleHarness, Now: func() time.Time { return booted }, Log: (&logs{}).logger()}
+
+	replacing := supervise.Claim{Token: first.Token, Project: legionProject, Tree: "LEGION-1", Issue: first.Issue, Role: first.Role,
+		Session: "ses-insert-failed", SessionFile: "/sessions/ses-insert-failed.jsonl", LastReady: lastReady}
+	recorder.Restore(ctx, legionProject, []supervise.Claim{replacing})
+	restored, found, err := st.AgentConversation(ctx, replacing.Session)
+	if err != nil || !found || restored.Source != store.ConversationRegistered || !restored.StartedAt.Equal(lastReady) {
+		t.Fatalf("after the reboot the session whose history insert failed = %+v (found %t, %v); want it registered at its estimated start %s, so the mirror writes it",
+			restored, found, err, lastReady)
+	}
+
+	registeredAt := booted.Add(time.Hour)
+	recorder.Now = func() time.Time { return registeredAt }
+	recorder.Registered(ctx, replacing)
+	if got, _, err := st.AgentConversation(ctx, replacing.Session); err != nil || !got.StartedAt.Equal(registeredAt) {
+		t.Fatalf("after its registration the restored session = %+v, %v; want its start replaced by the registration's %s", got, err, registeredAt)
+	}
+
+	again := supervise.Claim{Token: first.Token, Project: legionProject, Tree: "LEGION-1", Issue: first.Issue, Role: first.Role,
+		Session: first.Session, SessionFile: first.Location}
+	recorder.Now = func() time.Time { return registeredAt.Add(time.Hour) }
+	recorder.Registered(ctx, again)
+	if got, _, err := st.AgentConversation(ctx, first.Session); err != nil || !got.StartedAt.Equal(first.StartedAt) {
+		t.Fatalf("a registered session that registers again = %+v, %v; want its first registration's start %s kept", got, err, first.StartedAt)
+	}
+}
+
 func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *testing.T) {
 	st, _ := migratedStore(t)
 	ctx := context.Background()
