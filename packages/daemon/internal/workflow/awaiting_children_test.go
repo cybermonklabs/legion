@@ -254,9 +254,11 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
 				ChildCycleReason(cwChild, cwParent) + ".",
 				"The wait ends when no child under " + cwParent + " is open",
+				"An authorized person or the project controller can also move it outside this tree or remove its parent in Dispatch.",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
 				"once it has the legion label, and its own architect or a person moves it. " + record.EndChildRule,
+				testChildCloseAdvice,
 			}, tc.carries...) {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
@@ -289,13 +291,18 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	t.Parallel()
 	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
 	for _, want := range []string{
-		"Each one must run until it leaves the workflow, closed, moved to icebox, or moved out from under " + cwParent + " to an issue outside its tree or to no parent; " + cwParent + " starts its own first phase when the last of them has.",
+		"be moved outside this tree or to no parent in Dispatch by an authorized person or the project controller.",
+		cwParent + " starts its own first phase when no open child remains under it.",
 		"A child already queued or started, a held one included, stays under " + cwParent + ", because this wait ends when that child leaves the workflow.",
-		"Move out from under " + cwParent + ", to no parent, only a child you manage that has neither been queued nor started and should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
+		"Ask an authorized person or the project controller to remove its parent in Dispatch.",
+		"Do not move the child yourself or put it under another issue in this tree.",
 	} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
 		}
+	}
+	if strings.Contains(reason, "Move out from under "+cwParent) {
+		t.Errorf("the children-first notice tells the architect to detach a child: %q", reason)
 	}
 }
 
@@ -615,28 +622,39 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "Act on the children. For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. " +
-		"Or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		otherProjectChild + " " + record.EndChildRule + " " + record.StatusNotTakenYet
+	const architectAdvice = "Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {
-		name   string
-		fact   intake.Fact
-		act    string
-		ending string
+		name      string
+		fact      intake.Fact
+		act       string
+		architect bool
 	}{
 		{name: "the architect's move back", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "redo it",
-			By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}, act: "request_backward_move", ending: architects},
-		{name: "a worker's move back", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleTester, To: phase.Implementing, Reason: "redo it"}, act: "request_backward_move", ending: workers},
-		{name: "the sign-off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}, act: "sign_off", ending: architects},
+			By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}, act: "request_backward_move", architect: true},
+		{name: "a worker's move back", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleTester, To: phase.Implementing, Reason: "redo it"}, act: "request_backward_move"},
+		{name: "the sign-off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}, act: "sign_off", architect: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, cwChild+" (in_progress)")
-			if want := cwParent + " waits in awaiting_children on these open Dispatch children of it: " + cwChild + " (in_progress). " +
-				"It stands in no phase that " + tc.act + " acts on, so this " + tc.act + " changed nothing; once no child under it is open, " + cwParent + " " + back + ". " +
-				tc.ending; message != want {
-				t.Fatalf("the refusal = %q, want %q", message, want)
+			if !strings.Contains(message, "this "+tc.act+" changed nothing; once no child under it is open, "+cwParent+" "+back+".") {
+				t.Errorf("the refusal omits the wait and return: %q", message)
+			}
+			if !tc.architect {
+				if !strings.HasSuffix(message, workers) {
+					t.Errorf("the refusal does not direct the worker to the architect: %q", message)
+				}
+				return
+			}
+			for _, want := range []string{"register its plan with register_plan, then set it to todo in Dispatch.", architectAdvice,
+				"its own architect or a person moves it.", testChildCloseAdvice, testChildStatusDeliveryAdvice} {
+				if !strings.Contains(message, want) {
+					t.Errorf("the architect's refusal %q does not say %q", message, want)
+				}
+			}
+			if strings.Contains(message, "Or move one out from under") {
+				t.Errorf("the refusal tells the architect to detach a child: %q", message)
 			}
 		})
 	}
