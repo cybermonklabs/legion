@@ -128,7 +128,9 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
+    const startedAt = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    console.error(`tester-timing startLongSession=${Math.round(performance.now() - startedAt)}ms`);
     await session.observe("the terminal's draw of the stored history to reach its end", () =>
       session.host.screen().includes(STORED_HISTORY_END)
     );

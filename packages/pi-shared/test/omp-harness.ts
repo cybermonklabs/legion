@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -50,6 +50,11 @@ export async function ompRoot(
     await mkdir(directory, { recursive: true });
   }
   await linkOmpNatives(binary, home);
+  {
+    const natives = path.join(home, ".omp", "natives");
+    const files = readdirSync(natives, { recursive: true }).map(String).filter((name) => !statSync(path.join(natives, name)).isDirectory());
+    console.error(`tester-natives ${JSON.stringify(files.map((name) => `${name} -> ${realpathSync(path.join(natives, name))}`))}`);
+  }
   const kept = await keptParseCache(binary);
   await seedParseCache(kept, home);
   cleanup.push(() => keepParseCache(kept, home));
@@ -590,6 +595,12 @@ export function spawnInteractive(
     terminal,
   });
   cleanup.push(async () => {
+    try {
+      const maps = readFileSync(`/proc/${child.pid}/maps`, "utf8").split("\n").filter((line) => line.includes(".node")).map((line) => line.split(/\s+/).slice(5).join(" "));
+      console.error(`tester-loaded-addons ${JSON.stringify([...new Set(maps)])}`);
+    } catch (error) {
+      console.error(`tester-loaded-addons unread: ${String(error)}`);
+    }
     child.kill("SIGKILL");
     await child.exited;
     terminal.close();
