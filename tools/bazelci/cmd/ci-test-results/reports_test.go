@@ -172,8 +172,6 @@ func requireAccepted(t *testing.T, c bindingCase) (reportObservation, string) {
 	return obs, head[0]
 }
 
-// api_test is a wrapped go_test: an sh_test that runs the go_test api_test_inner, so the Go test
-// binary writes the public test's own test.log.
 func TestWrapperResultBindsThroughItsOwnGoTestLog(t *testing.T) {
 	t.Parallel()
 	obs, events := requireAccepted(t, bindingCase{kind: "sh_test rule", log: goTestLog})
@@ -197,8 +195,6 @@ func TestGoTestResultBindsAsBefore(t *testing.T) {
 	})
 }
 
-// verifyOutputBinding holds the member and the stream to one producer itself: an output of the
-// same path and bytes in another job's artifact is refused.
 func TestVerifyOutputBindingRefusesAMemberOfAnotherProducer(t *testing.T) {
 	t.Parallel()
 	member := "testlogs/packages/contracts/bun_test/test.xml"
@@ -280,8 +276,6 @@ var passingDocs = []string{
 	`{"Action":"pass","Package":"` + docsPackage + `","Elapsed":0.2}`,
 }
 
-// go test -json reports the build of a package's test binary under its ImportPath, with no
-// Package; these events must not count as test events.
 func TestInspectEventsReadsATestBinarysBuildEventsAsNoTestEvent(t *testing.T) {
 	t.Parallel()
 	for _, importPath := range []string{docsPackage, docsPackage + ".test", docsPackage + " [" + docsPackage + ".test]"} {
