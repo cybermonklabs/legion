@@ -3,15 +3,23 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "fanout-pastday_lib",
     srcs = [
+        "gauge.go",
         "logs.go",
         "main.go",
+        "prepare.go",
+        "query.go",
         "stream.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/fanout-pastday",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/docs/queries",
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/store",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server/gsl",
         "@org_golang_x_time//rate",
     ],
 )
@@ -25,11 +33,19 @@ go_binary(
 go_test(
     name = "fanout-pastday_test",
     srcs = [
+        "gauge_test.go",
         "logs_test.go",
+        "query_test.go",
         "stream_test.go",
     ],
+    data = [
+        # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names.
+        "//bazel/tools:duckdb",  # keep
+    ],
     embed = [":fanout-pastday_lib"],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     deps = [
+        "//packages/envoy/docs/queries",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

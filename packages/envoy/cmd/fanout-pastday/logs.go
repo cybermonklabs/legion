@@ -78,6 +78,10 @@ type logCopy struct {
 	split          time.Duration
 	attempts       int
 	retryPause     time.Duration
+	// pagePace is the least time one entries.list page may take: a call that read n entries made
+	// n/1000+1 pages, and is held to that many paces, so the read keeps under Logging's 60 calls a
+	// minute for a project.
+	pagePace time.Duration
 	dryRun         bool
 	countHour      time.Time
 }
@@ -100,6 +104,7 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.DurationVar(&cfg.split, "split", time.Hour, "the span of one gcloud call and one file")
 	flags.IntVar(&cfg.attempts, "attempts", 5, "the calls made for one span before the read stops")
 	flags.DurationVar(&cfg.retryPause, "retry-pause", 30*time.Second, "the pause after a failed call, doubled after each")
+	flags.DurationVar(&cfg.pagePace, "page-pace", time.Second, "the least time one entries.list page of 1,000 entries may take")
 	flags.BoolVar(&cfg.dryRun, "dry-run", false, "print each read's filter and first call, and read nothing")
 	flags.StringVar(&countHour, "count-hour", "", "count the masking read's entries in the hour from this RFC 3339 time, print the day's estimate, and write nothing")
 	if err := flags.Parse(args); err != nil {
@@ -266,13 +271,21 @@ func countMasking(ctx context.Context, cfg logCopy, stderr io.Writer) error {
 }
 
 // withRetries runs read's gcloud call over [from, to) up to cfg.attempts times and hands the
-// projected rows of the call that answered to keep.
+// projected rows of the call that answered to keep, once the call has taken its pages' pace.
 func (cfg logCopy) withRetries(ctx context.Context, read logRead, from, to time.Time, stderr io.Writer, keep func([]byte, int)) (int, error) {
 	pause := cfg.retryPause
 	for attempt := 1; ; attempt++ {
+		started := time.Now()
 		data, rows, err := cfg.readSpan(ctx, read, from, to)
 		if err == nil {
 			keep(data, rows)
+			if wait := time.Duration(rows/1000+1)*cfg.pagePace - time.Since(started); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				case <-time.After(wait):
+				}
+			}
 			return rows, nil
 		}
 		span := from.UTC().Format(time.RFC3339) + ".." + to.UTC().Format(time.RFC3339)

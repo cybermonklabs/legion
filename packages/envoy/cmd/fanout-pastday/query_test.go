@@ -1,0 +1,348 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/docs/queries"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// day is the synthetic copy's measured window: ten minutes, so each minute's answer is known by
+// hand.
+var (
+	dayStart = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	dayEnd   = dayStart.Add(10 * time.Minute)
+)
+
+func at(offset time.Duration) time.Time { return dayStart.Add(offset) }
+
+// The pods of the synthetic copy: p1 and p2 serve the day; p3 has gauge points and writes no line;
+// old served long before it and wrote the oldest session line.
+const (
+	pod1   = "envoy-listener-7d9-p1aaa"
+	pod2   = "listener-5c4-p2bbb"
+	pod3   = "envoy-listener-7d9-p3ccc"
+	podOld = "envoy-listener-6b1-oldzz"
+)
+
+type copyFiles struct{ stream, logs, gauge string }
+
+func writeLines(t *testing.T, path string, rows ...any) {
+	t.Helper()
+	var data bytes.Buffer
+	for _, row := range rows {
+		if err := appendLine(&data, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sessionRow(offset time.Duration, pod, session string, topics ...string) map[string]any {
+	row := map[string]any{"timestamp": at(offset), "namespace": "ns", "pod": pod, "container": "listener", "session_id": session}
+	if topics != nil {
+		row["topics"] = topics
+	}
+	return row
+}
+
+func message(seq uint64, offset time.Duration, subject string, bytes int, source string, deadLetter bool, roleForward string) streamRow {
+	return streamRow{Seq: seq, Time: at(offset), Subject: subject, DataBytes: bytes, HeaderNames: []string{}, Source: source, DeadLetter: deadLetter, RoleForward: roleForward}
+}
+
+// writeCopy writes the synthetic copy:
+//
+//   - ses_a follows a GitHub repository's wildcard, which the listener expands without its CI kind;
+//   - ses_b follows team.alpha until the reaper deletes it at minute 3;
+//   - ses_c names a controller notice lane, which only the kept lane gives it;
+//   - ses_d follows team.beta and holds a role, whose forward is stored on its agent subject;
+//   - ses_e and ses_f ended before the day: ses_e by an unsubscribe of every topic, ses_f by one
+//     that named its only topic; ses_f's lines lie in the 72 hours, ses_e's do not;
+//   - ses_g follows team.alpha, adds team.beta at minute 6 (its topics are the union), and takes
+//     team.alpha out at 8:30, which leaves it a candidate on team.beta;
+//   - ses_h subscribed 100 hours before the day and never ended: a candidate, never seen in 72 hours.
+func writeCopy(t *testing.T) copyFiles {
+	t.Helper()
+	dir := t.TempDir()
+	files := copyFiles{filepath.Join(dir, "stream"), filepath.Join(dir, "logs"), filepath.Join(dir, "gauge")}
+	for _, d := range []string{files.stream, files.logs, files.gauge} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLines(t, filepath.Join(files.stream, "stream-00000000000000000001-00000000000000000010.jsonl"),
+		message(1, time.Minute, "notifications.team.alpha", 100, "legion", false, ""),
+		message(2, 2*time.Minute, "notifications.legion.proj.controller", 50, "legion", false, ""),
+		message(3, 4*time.Minute, "notifications.agent.ses_d", 30, "dispatch", false, "role"),
+		message(4, 5*time.Minute, "notifications.team.alpha", 100, "legion", false, ""),
+		message(5, 7*time.Minute, "notifications.team.beta", 10, "legion", false, ""),
+		message(6, 8*time.Minute, "notifications.github.acme.widgets.ci.run1", 1000, "github", false, ""),
+		message(7, 8*time.Minute, "notifications.github.acme.widgets.pr.1", 200, "github", false, ""),
+		message(8, 9*time.Minute, "notifications.team.alpha", 100, "legion", false, ""),
+		message(9, 7*time.Minute+30*time.Second, "notifications.team.alpha", 20, "legion", false, ""),
+		message(10, 9*time.Minute+30*time.Second, "notifications.agent.ses_b", 40, "envoy", true, ""),
+		message(11, 11*time.Minute, "notifications.team.alpha", 100, "legion", false, ""),
+	)
+	const span = "2026-12-19T00-00-00Z.jsonl"
+	writeLines(t, filepath.Join(files.logs, "subscribe-"+span),
+		sessionRow(-100*time.Hour, podOld, "ses_h", "notifications.team.gamma"),
+		sessionRow(-80*time.Hour, podOld, "ses_e", "notifications.team.alpha"),
+		sessionRow(-30*time.Hour, pod1, "ses_f", "notifications.team.delta"),
+		sessionRow(-2*time.Hour, pod1, "ses_b", "notifications.team.alpha"),
+		sessionRow(-time.Hour, pod1, "ses_a", "notifications.github.acme.widgets.>"),
+		sessionRow(-time.Hour, pod2, "ses_g", "notifications.team.alpha"),
+		sessionRow(-10*time.Minute, pod1, "ses_c", "notifications.legion.proj.controller"),
+		sessionRow(-5*time.Minute, pod1, "ses_d", "notifications.team.beta"),
+		sessionRow(6*time.Minute, pod2, "ses_g", "notifications.team.beta"),
+	)
+	writeLines(t, filepath.Join(files.logs, "unsubscribe-"+span),
+		map[string]any{"timestamp": at(-79 * time.Hour), "namespace": "ns", "pod": podOld, "container": "listener", "session_id": "ses_e", "topics": nil},
+		sessionRow(-time.Hour, pod1, "ses_f", "notifications.team.delta"),
+		sessionRow(8*time.Minute+30*time.Second, pod2, "ses_g", "notifications.team.alpha"),
+	)
+	writeLines(t, filepath.Join(files.logs, "reaped-"+span), sessionRow(3*time.Minute, pod1, "ses_b"))
+	var masking []any
+	for minute := range 10 {
+		masking = append(masking, map[string]any{"timestamp": at(time.Duration(minute)*time.Minute + 10*time.Second), "pod": pod1})
+		if minute != 2 {
+			masking = append(masking, map[string]any{"timestamp": at(time.Duration(minute)*time.Minute + 20*time.Second), "pod": pod2})
+		}
+	}
+	writeLines(t, filepath.Join(files.logs, "masking-2026-12-23T00-00-00Z.jsonl"), masking...)
+	point := func(gauge string, minute int, pod string, value float64) any {
+		return gaugeRow{Gauge: gauge, Time: at(time.Duration(minute)*time.Minute + 15*time.Second), Value: value, Namespace: "ns", Pod: pod}
+	}
+	sessions := func(minute int, pod string, value float64) any { return point("envoy_active_sessions", minute, pod, value) }
+	interests := func(minute int, pod string, value float64) any { return point("envoy_active_interests", minute, pod, value) }
+	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_sessions-2026-12-23T00-00-00Z.jsonl"),
+		sessions(0, pod1, 5), sessions(0, pod2, 6), sessions(1, pod1, 7), sessions(2, pod1, 2), sessions(2, pod2, 3),
+		sessions(3, pod1, 6), sessions(4, pod1, 6), sessions(5, pod1, 6), sessions(5, pod3, 1), sessions(6, pod1, 6),
+		sessions(8, pod1, 4), sessions(8, pod2, 6), sessions(9, pod1, 6),
+	)
+	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_interests-2026-12-23T00-00-00Z.jsonl"),
+		interests(0, pod1, 6), interests(1, pod1, 7), interests(2, pod1, 6), interests(3, pod1, 5), interests(4, pod1, 6),
+		interests(5, pod1, 5), interests(6, pod1, 4), interests(7, pod1, 5), interests(8, pod1, 5), interests(9, pod2, 8),
+	)
+	return files
+}
+
+// runPastday prepares the copy with filterOf and runs each query file, with each control edit,
+// which must occur once in its file, applied; it returns each file's rows.
+func runPastday(t *testing.T, files copyFiles, filterOf func(string, []string) []string, edits map[string][2]string) map[string][]map[string]any {
+	t.Helper()
+	duckdb := os.Getenv("DUCKDB")
+	if duckdb == "" {
+		t.Fatal("DUCKDB names no DuckDB: set it to the duckdb of .github/ci-tools.yaml's duckdb row")
+	}
+	if !filepath.IsAbs(duckdb) {
+		// Bazel's $(rlocationpath) names it in the test's runfiles.
+		duckdb = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(duckdb))
+	}
+	prepared := t.TempDir()
+	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, out: prepared, from: dayStart, to: dayEnd, filterOf: filterOf}, io.Discard); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	run := queryRun{duckdb: duckdb, stream: files.stream, logs: files.logs, gauge: files.gauge, prepared: prepared, from: dayStart, to: dayEnd}
+	variables, err := run.variables(t.TempDir(), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := map[string][]map[string]any{}
+	for _, name := range pastdayFiles {
+		text, err := queries.Files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := string(text)
+		if edit, ok := edits[name]; ok {
+			if n := strings.Count(sql, edit[0]); n != 1 {
+				t.Fatalf("the control's text %q occurs %d times in %s, not once", edit[0], n, name)
+			}
+			sql = strings.Replace(sql, edit[0], edit[1], 1)
+		}
+		rows, err := runSQL(testwait.Context(t), duckdb, sql, variables)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		results[name] = rows
+	}
+	return results
+}
+
+func find(rows []map[string]any, keys map[string]any) map[string]any {
+	for _, row := range rows {
+		matches := true
+		for key, want := range keys {
+			if fmt.Sprint(row[key]) != fmt.Sprint(want) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return row
+		}
+	}
+	return nil
+}
+
+// knownAnswers holds each result to what the synthetic copy gives by hand, and returns each
+// difference.
+func knownAnswers(results map[string][]map[string]any) []string {
+	var wrong []string
+	expect := func(file string, keys map[string]any, field string, want any) {
+		row := find(results[file], keys)
+		if row == nil {
+			wrong = append(wrong, fmt.Sprintf("%s: no row %v (want %s %v)", file, keys, field, want))
+			return
+		}
+		got := row[field]
+		if w, ok := want.(float64); ok {
+			if g, ok := got.(float64); ok && math.Abs(g-w) < 1e-9 {
+				return
+			}
+		} else if fmt.Sprint(got) == fmt.Sprint(want) {
+			return
+		}
+		wrong = append(wrong, fmt.Sprintf("%s %v: %s = %v, want %v", file, keys, field, got, want))
+	}
+	const fanout, absent, registrations = "pastday_fanout.sql", "pastday_absent.sql", "pastday_registrations.sql"
+
+	// κ_f: each family's messages at each number of session recipients.
+	for _, h := range []struct {
+		family               string
+		recipients, messages int
+	}{
+		{"agent", 1, 1}, {"github", 0, 1}, {"github", 1, 1}, {"legion", 1, 1}, {"sender_notice", 0, 1},
+		{"team", 0, 1}, {"team", 1, 2}, {"team", 2, 2},
+	} {
+		expect(fanout, map[string]any{"part": "histogram", "family": h.family, "recipients": h.recipients}, "messages", h.messages)
+	}
+	if n := len(find2(results[fanout], "histogram")); n != 8 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d histogram rows, want 8", fanout, n))
+	}
+	// Session copies and β_f, a second over the 600 seconds.
+	for _, c := range []struct {
+		family        string
+		copies, bytes int
+	}{
+		{"agent", 1, 30}, {"github", 1, 200}, {"legion", 1, 50}, {"sender_notice", 0, 0}, {"team", 6, 340},
+	} {
+		expect(fanout, map[string]any{"part": "copies", "family": c.family}, "copies", c.copies)
+		expect(fanout, map[string]any{"part": "copies", "family": c.family}, "per_second", float64(c.copies)/600)
+		expect(fanout, map[string]any{"part": "bytes", "family": c.family}, "bytes", c.bytes)
+		expect(fanout, map[string]any{"part": "bytes", "family": c.family}, "per_second", float64(c.bytes)/600)
+	}
+	expect(fanout, map[string]any{"part": "lanes", "family": "legion"}, "copies", 1)
+	expect(fanout, map[string]any{"part": "lanes", "family": "legion"}, "bytes", 50)
+	expect(fanout, map[string]any{"part": "role_forwards", "family": "agent"}, "copies", 1)
+	expect(fanout, map[string]any{"part": "role_forwards", "family": "agent"}, "bytes", 30)
+
+	// A: |S72 ∪ C| is 7 each minute; the smallest sessions point gives A(m); minute 2 masks for
+	// p2's missing line, minute 5 for p3, which has a point and no line; minute 7 has no point.
+	for _, m := range []struct {
+		minute                  int
+		seen, candidates, union int
+		live, absent            any
+		masked                  bool
+	}{
+		{0, 6, 6, 7, 5.0, 2.0, false}, {1, 6, 6, 7, 7.0, 0.0, false}, {2, 6, 6, 7, 2.0, 5.0, true},
+		{3, 6, 5, 7, 6.0, 1.0, false}, {5, 6, 5, 7, 1.0, 6.0, true}, {7, 6, 5, 7, nil, nil, false},
+		{8, 6, 5, 7, 4.0, 3.0, false}, {9, 6, 5, 7, 6.0, 1.0, false},
+	} {
+		keys := map[string]any{"part": "minute", "minute": at(time.Duration(m.minute) * time.Minute).Format("2006-01-02 15:04:05+00")}
+		expect(absent, keys, "seen", m.seen)
+		expect(absent, keys, "candidates", m.candidates)
+		expect(absent, keys, "seen_or_candidate", m.union)
+		expect(absent, keys, "live", m.live)
+		expect(absent, keys, "absent", m.absent)
+		expect(absent, keys, "masked", m.masked)
+	}
+	expect(absent, map[string]any{"part": "masked", "pod": pod2}, "minute", "2026-12-23 00:02:00+00")
+	expect(absent, map[string]any{"part": "masked", "pod": pod3}, "minute", "2026-12-23 00:05:00+00")
+	if n := len(find2(results[absent], "masked")); n != 2 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d masked rows, want 2", absent, n))
+	}
+	expect(absent, map[string]any{"part": "a"}, "absent", 3.0)
+	expect(absent, map[string]any{"part": "a"}, "minute", "2026-12-23 00:08:00+00")
+	expect(absent, map[string]any{"part": "overcount"}, "ratio", 1.25)
+	if row := find(results[absent], map[string]any{"part": "overcount"}); row == nil || !strings.Contains(fmt.Sprint(row["note"]), "p99 1.25 over 10 minutes; gone horizon 1h0m0s plus a reap interval of 1m0s") {
+		wrong = append(wrong, fmt.Sprintf("%s: overcount note %v", absent, row))
+	}
+	// Shortfall: interests above |C| at minutes 1 (by 1), 4 (by 1) and 9 (by 3), each counted with
+	// the heaviest topic set, ses_g's union, whose messages fall at minutes 1, 5, 7 and 9.
+	shortfall := map[string]any{"part": "shortfall"}
+	expect(absent, shortfall, "pod", "notifications.team.alpha notifications.team.beta")
+	expect(absent, shortfall, "seen", 3)
+	expect(absent, shortfall, "candidates", 5)
+	expect(absent, shortfall, "seen_or_candidate", 4)
+	expect(absent, shortfall, "ratio", 400.0)
+	expect(absent, map[string]any{"part": "pod", "pod": pod1}, "minute", at(-30*time.Hour).Format("2006-01-02 15:04:05+00"))
+	expect(absent, map[string]any{"part": "pod", "pod": pod2}, "minute", at(-time.Hour).Format("2006-01-02 15:04:05+00"))
+	expect(absent, map[string]any{"part": "pod", "pod": pod3}, "note", "no session line in the log read: its start is before its first line of the day")
+	expect(absent, map[string]any{"part": "oldest_pod"}, "pod", pod1)
+	expect(absent, map[string]any{"part": "oldest_pod"}, "note", "inside the 30 days the log keeps")
+
+	expect(registrations, map[string]any{"part": "registrations"}, "full_lines", 6)
+	expect(registrations, map[string]any{"part": "registrations"}, "per_second", 6.0/259200)
+	return wrong
+}
+
+func find2(rows []map[string]any, part string) []map[string]any {
+	var found []map[string]any
+	for _, row := range rows {
+		if row["part"] == part {
+			found = append(found, row)
+		}
+	}
+	return found
+}
+
+// rawTopics is a filter built without the listener's code: the topics as the line names them.
+func rawTopics(_ string, topics []string) []string { return topics }
+
+// The past-day queries answer, over a synthetic copy, the κ_f, β_f, A, bounds and registrations
+// worked out by hand; each control, a filter built without the listener's code or a query file
+// with one rule taken out, answers otherwise.
+func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
+	files := writeCopy(t)
+	if wrong := knownAnswers(runPastday(t, files, listenerFilter, nil)); len(wrong) > 0 {
+		t.Errorf("the queries differ from the known answers:\n%s", strings.Join(wrong, "\n"))
+	}
+	for _, control := range []struct {
+		name     string
+		filterOf func(string, []string) []string
+		file     string
+		edit     [2]string
+	}{
+		{name: "a filter built without the listener's code", filterOf: rawTopics},
+		{name: "a candidacy that no end line ends", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{"c.since <= m.time AND m.time < c.until", "c.since <= m.time"}},
+		{name: "A over every minute, the masked ones among them", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{"WHERE NOT masked AND sessions_least IS NOT NULL", "WHERE sessions_least IS NOT NULL"}},
+		{name: "A less the largest pod point, not the smallest", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{"min(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_least", "max(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_least"}},
+	} {
+		t.Run("control: "+control.name, func(t *testing.T) {
+			var edits map[string][2]string
+			if control.file != "" {
+				edits = map[string][2]string{control.file: control.edit}
+			}
+			wrong := knownAnswers(runPastday(t, files, control.filterOf, edits))
+			if len(wrong) == 0 {
+				t.Fatalf("the control answers the known numbers, so the case cannot tell the rule is there")
+			}
+			t.Logf("the control fails the known answers at:\n%s", strings.Join(wrong, "\n"))
+		})
+	}
+}

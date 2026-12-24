@@ -50,18 +50,45 @@ The day's messages are deleted from the stream 72 hours after they were stored, 
 ## The log read
 
 ```sh
-<bin>/fanout-pastday logs -project <project> -out <dir>
+<bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -out <logs>
+<bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -count-hour 2026-12-23T12:00:00Z
+<bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -reads masking -out <logs>
 ```
 
-The read runs `gcloud logging read`, one call for each `-split` (1 hour) of each kind of line, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z), in the pods whose names start with one of `-services` (`envoy-listener`, `envoy-nats-listener`), on the listener's standard error:
+`-containers` names each listener workload that serves the shared session registry by its namespace and container, since a container elsewhere (a test's) writes the same lines.
+The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read:
 
-- `listener subscribe`: a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
-- `listener unsubscribe`: a removal of topics, every topic where it names none;
-- `session reaper deleted the record of a session that reached the gone horizon with no clean stop`.
+- `subscribe`: `listener subscribe`, a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
+- `unsubscribe`: `listener unsubscribe`, a removal of the topics it names, of every topic where it names none;
+- `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`;
+- `masking`: every line, over the day alone (`-day-from`, `-day-to`), which shows the minutes a running pod wrote nothing.
 
-It keeps, of each entry, its `timestamp`, `pod`, `container`, `session_id` and `topics`, in `<kind>-<span start>.jsonl`.
+The first three read from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z) and keep each entry's `timestamp`, `namespace`, `pod`, `container` and `session_id`, and the topics of a subscribe or unsubscribe line; `masking` keeps each entry's `timestamp` and `pod`.
+Each span goes to `<read>-<span start>.jsonl`.
 A span whose file exists is read already, so a read started again goes on from the first span it lacks; a failed call is made again after `-retry-pause`, doubled each time, up to `-attempts`.
+Cloud Logging answers at most 60 `entries.list` calls a minute for a project, each of at most 1,000 entries, so each call is held to `-page-pace` (1 second) for each 1,000 entries it read.
+`-count-hour` reads one hour of the masking read, prints its count and the day's estimate, and writes nothing.
 `-dry-run` prints each read's filter and first call and reads nothing.
 `-credential-file` sets the credential gcloud uses in place of its active account.
 
-Cloud Logging answers at most 60 `entries.list` calls a minute for a project, each of at most 1,000 entries, so a read of a million entries takes at least about 17 minutes.
+## The gauge read
+
+```sh
+<bin>/fanout-pastday gauge -project <project> -namespaces <namespace>,... -out <gauge>
+```
+
+The read asks Cloud Monitoring's `timeSeries.list` for the raw points of `prometheus.googleapis.com/<gauge>/gauge` for each of `-gauges` (`envoy_active_sessions`, `envoy_active_interests`) in `-namespaces`, from `-from` (2026-12-20T00:00:00Z) to `-to` (2026-12-24T00:00:00Z), with `gcloud auth print-access-token`'s token.
+It keeps each point's gauge, time, value, namespace and pod (the series' `pod` label, or its instance without the port), in `gauge-<gauge>-<day>.jsonl`; a file that exists is read already.
+
+## The queries
+
+```sh
+<bin>/fanout-pastday prepare -stream <stream> -logs <logs> -out <prepared>
+<bin>/fanout-pastday query -stream <stream> -logs <logs> -gauge <gauge> -prepared <prepared> -duckdb <duckdb>
+```
+
+`prepare` turns each session's lines into its candidacies: a session is a candidate from its first subscribe line, its topics are the union of its subscribe lines' topics since then less the topics later unsubscribe lines name (`store.Merge`, `store.Remove`), and an unsubscribe that leaves no topic, or a reaper line, ends it.
+For each topic set a candidacy holds in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list.
+
+`query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A, the mask, the overcount, the shortfall and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, the files of each input, its rows (the `inputs` part counts each input's rows) and what it cannot see.
+An input with no file is read as empty, which the run says on stderr.

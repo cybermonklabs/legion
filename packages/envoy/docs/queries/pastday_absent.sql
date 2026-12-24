@@ -98,7 +98,7 @@ gauge_minutes AS (
 ),
 
 interests_read AS (
-    SELECT count(*) FILTER (WHERE gauge = 'envoy_active_interests') > 0 AS read FROM gauge
+    SELECT count(*) FILTER (WHERE gauge = 'envoy_active_interests') > 0 AS has_points FROM gauge
 ),
 
 masking AS (
@@ -135,7 +135,7 @@ per_minute AS (
         (SELECT count(*) FROM candidates c WHERE c.minute = m.minute) AS candidates,
         (SELECT count(*) FROM (SELECT session_id FROM seen s WHERE s.minute = m.minute UNION SELECT session_id FROM candidates c WHERE c.minute = m.minute)) AS seen_or_candidate,
         g.sessions_least,
-        CASE WHEN (SELECT read FROM interests_read) THEN g.interests_most ELSE g.sessions_most END AS interests,
+        CASE WHEN (SELECT has_points FROM interests_read) THEN g.interests_most ELSE g.sessions_most END AS interests,
         m.minute IN (SELECT minute FROM masked) AS masked
     FROM minutes m
     LEFT JOIN gauge_minutes g USING (minute)
@@ -207,7 +207,7 @@ served AS (
 ),
 
 estimate AS (
-    SELECT CASE WHEN read THEN '' ELSE 'an estimate: no envoy_active_interests point was read, so this reads envoy_active_sessions; ' END AS note
+    SELECT CASE WHEN has_points THEN '' ELSE 'an estimate: no envoy_active_interests point was read, so this reads envoy_active_sessions; ' END AS note
     FROM interests_read
 )
 
@@ -249,9 +249,9 @@ SELECT 'pod', started, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 FROM served
 UNION ALL
 SELECT 'oldest_pod', min(s.started), arg_min(s.pod, s.started), NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    CASE WHEN min(s.started) >= any_value(window_end) - INTERVAL 30 DAY AND NOT bool_or(s.no_session_line)
+    CASE WHEN min(s.started) >= any_value(window_end) - INTERVAL 30 DAY
         THEN 'inside the 30 days the log keeps'
-        ELSE 'NOT inside the 30 days the log keeps, or a pod has no session line in the read'
+        ELSE 'NOT inside the 30 days the log keeps'
     END
 FROM served s, window_bounds
 ORDER BY part, minute, pod;

@@ -170,6 +170,10 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("JetStream API error %d (%d): %s", e.Code, e.ErrCode, e.Description)
 }
 
+// noMessage is the server's answer to a stored-message get past the stream's last message; the
+// same 404 also answers a stream that is gone (10059), which must stop the copy, not end the day.
+func (e *apiError) noMessage() bool { return e.Code == 404 && e.ErrCode == 10037 }
+
 // keptRow is msg as the copy keeps it, and whether its body was an envelope at all.
 func keptRow(msg *storedMessage) (streamRow, bool, error) {
 	row := streamRow{Seq: msg.Seq, Time: msg.Time.UTC(), Subject: msg.Subject, DataBytes: len(msg.Data), HeaderNames: []string{}}
@@ -439,6 +443,9 @@ func (c *copier) connect() error {
 		nats.UserInfoHandler(func() (string, string) { return c.cfg.user, c.tokens.forConnect() }),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(time.Second),
+		// Requests made while disconnected fail at once instead of queueing, so a reconnect sends
+		// no burst of stale gets past the rate and in-flight caps.
+		nats.ReconnectBufSize(-1),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			if errors.Is(err, nats.ErrPermissionViolation) {
 				select {
@@ -524,7 +531,7 @@ func (c *copier) get(ctx context.Context, seq uint64, results chan<- getResult) 
 		result.timedOut = true
 	case err != nil:
 		result.err = err
-	case answer.Error != nil && answer.Error.Code == 404:
+	case answer.Error != nil && answer.Error.noMessage():
 		result.notFound = true
 	case answer.Error != nil:
 		result.err = answer.Error
@@ -547,7 +554,7 @@ func (c *copier) getAtTime(ctx context.Context, t time.Time) (*storedMessage, er
 		return nil, fmt.Errorf("get the first message at %s: %w", t.Format(time.RFC3339), err)
 	}
 	switch {
-	case answer.Error != nil && answer.Error.Code == 404:
+	case answer.Error != nil && answer.Error.noMessage():
 		return nil, nil
 	case answer.Error != nil:
 		return nil, fmt.Errorf("get the first message at %s: %w", t.Format(time.RFC3339), answer.Error)
