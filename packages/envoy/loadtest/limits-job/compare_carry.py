@@ -45,7 +45,7 @@ import re
 import sys
 import time
 
-from plan_statements import explain_json, statement_rows
+from plan_statements import explain_json, relation_of, statement_rows
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)")
@@ -304,7 +304,7 @@ def plan_shape(node, path="0", lines=None):
     lines = [] if lines is None else lines
     attrs = [node["Node Type"]]
     if "Relation Name" in node:
-        attrs.append(f"relation={node.get('Schema', 'public')}.{node['Relation Name']}")
+        attrs.append(f"relation={relation_of(node)}")
     attrs += [f"{k.lower().replace(' ', '_')}={node[k]}" for k in SHAPE_KEYS if k in node]
     if node.get("Conflict Arbiter Indexes"):
         attrs.append("arbiters=" + ",".join(node["Conflict Arbiter Indexes"]))

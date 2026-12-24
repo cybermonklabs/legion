@@ -200,6 +200,25 @@ class PlanStatementsTest(unittest.TestCase):
                                  ("public.comments", "public.comments", "table"),
                                  ("public.comments_issue_created", "public.comments", "index")})
 
+    def test_a_catalog_table_keeps_its_schema_and_a_node_with_none_is_refused(self):
+        scan = {"Node Type": "Seq Scan", "Relation Name": "pg_rewrite", "Schema": "pg_catalog"}
+        found = plan_statements.plan_relations(scan, {}, set())
+        self.assertEqual(found, {("pg_catalog.pg_rewrite", "pg_catalog.pg_rewrite", "table")})
+        self.assertEqual(compare_carry.plan_shape(scan), ["0 Seq Scan relation=pg_catalog.pg_rewrite"])
+        unnamed = {"Node Type": "Seq Scan", "Relation Name": "pg_rewrite"}
+        with self.assertRaisesRegex(ValueError, "names no schema"):
+            plan_statements.plan_relations(unnamed, {}, set())
+        with self.assertRaisesRegex(ValueError, "names no schema"):
+            compare_carry.plan_shape(unnamed)
+
+    @unittest.skipUnless(os.environ.get("LEGION_TEST_PG_DSN"), "needs a PostgreSQL to explain on")
+    def test_explain_names_the_schema_of_a_catalog_table(self):
+        node, err = plan_statements.explain_json(["psql", os.environ["LEGION_TEST_PG_DSN"]],
+                                                 "select ev_class from pg_rewrite where rulename = $1")
+        self.assertIsNone(err)
+        found = plan_statements.plan_relations(node, {}, set())
+        self.assertIn(("pg_catalog.pg_rewrite", "pg_catalog.pg_rewrite", "table"), found)
+
     COMMENT_ONLY = ("-- ping", "/* a block */\n  -- and a line\n")
     ALTER_SYSTEM = ("alter system reset log_min_duration_statement", "ALTER SYSTEM SET log_min_duration_statement = 0")
     AFTER_COMMENT = "-- note\n\tselect 1 from refs where to_key = $1"

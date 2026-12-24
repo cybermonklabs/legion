@@ -10,7 +10,7 @@
       STATEMENTS: one JSON object a line with the statement's "text" (the statement-capture
       mode's form) or "query" (extract's), and optionally its "sha256"; else its id is the
       SHA-256 of the text. OUTDIR defaults to STATEMENTS' directory.
-      EXPLAIN (GENERIC_PLAN, FORMAT JSON) of each text plannable() keeps, on the database the psql
+      EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) of each text plannable() keeps, on the database the psql
       arguments name, inside BEGIN READ ONLY ... ROLLBACK (EXPLAIN without ANALYZE runs nothing).
       Writes OUTDIR/plan-relations.tsv (sha256, relation, table, kind), OUTDIR/plan-failures.tsv
       (sha256, error), OUTDIR/plan-left-out.tsv (sha256, the text as JSON) and OUTDIR/scan-list.txt:
@@ -79,11 +79,19 @@ def extract(out, logs):
     print(f"STATEMENTS {len(seen)} distinct texts written to {out}")
 
 
+def relation_of(node):
+    """The schema-qualified relation a plan node scans. Postgres names the schema only under
+    VERBOSE, and a catalog table read with no schema is no table of public."""
+    if "Schema" not in node:
+        raise ValueError(f"plan node {node['Node Type']} on {node['Relation Name']} names no schema (EXPLAIN without VERBOSE)")
+    return f"{node['Schema']}.{node['Relation Name']}"
+
+
 def plan_relations(node, indexes, found, table=None):
     """Adds (relation, table, kind) of every scan of the JSON plan node to found."""
     here = None
     if "Relation Name" in node:
-        here = f"{node.get('Schema', 'public')}.{node['Relation Name']}"
+        here = relation_of(node)
         found.add((here, here, "table"))
     if "Index Name" in node:
         name, owner = indexes.get(node["Index Name"], (None, None))
@@ -120,7 +128,7 @@ def statement_rows(path):
 
 def explain_json(psql, text):
     """The JSON plan of text's generic plan, or None and the error."""
-    sql = ("begin read only;\nset local statement_timeout = '20s';\nexplain (generic_plan, format json)\n"
+    sql = ("begin read only;\nset local statement_timeout = '20s';\nexplain (generic_plan, verbose, format json)\n"
            + text.rstrip().rstrip(";") + ";\nrollback;\n")
     p = subprocess.run(psql + ["-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"], input=sql, capture_output=True, text=True)
     if p.returncode != 0:
