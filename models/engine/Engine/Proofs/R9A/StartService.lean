@@ -146,6 +146,25 @@ private theorem failureAt (r : Runner Original) (n : Nat) {event id why}
     rw [policy] at step
     exact gapFailureRoute failure step
 
+/-- Inspect a real runtime failure without losing its exact pending ticket. -/
+theorem observedStartFailureWritesOutcome (r : Runner Original) (n id : Nat) (ticket : StartClock)
+    (known : (timed (r.state n)).starts id = some ticket)
+    (seen : Seen r n (.timeout id) ∨ Seen r n (.runtimeRefused id)) :
+    (world (r.state (n+1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+    ((Seen r n (.timeout id) ∧ (fleet (r.state (n+1))).engine.failures id = some .firstTurnTimedOut) ∨
+      (Seen r n (.runtimeRefused id) ∧ (fleet (r.state (n+1))).engine.failures id = some .runtimeRefused)) := by
+  rcases seen with timedOut | refused
+  · obtain ⟨actual, pending, failure, ended, _⟩ := failureAt r n (.timeout id) timedOut
+    have same := Option.some.inj (pending.1.symm.trans known)
+    subst actual
+    exact ⟨ended, Or.inl ⟨timedOut, failure⟩⟩
+  · obtain ⟨actual, pending, failure, ended, _⟩ := failureAt r n (.refused id) refused
+    have same := Option.some.inj (pending.1.symm.trans known)
+    subst actual
+    exact ⟨ended, Or.inr ⟨refused, failure⟩⟩
+
+#print axioms observedStartFailureWritesOutcome
+
 theorem runtimeRefusalWasSent (r : Runner Original) (n id : Nat) (seen : Seen r n (.runtimeRefused id)) :
     (timed (r.state n)).sent id = some () := by
   obtain ⟨_, _, _, _, sent⟩ := failureAt r n (.refused id) seen

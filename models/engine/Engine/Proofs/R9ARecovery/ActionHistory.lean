@@ -9,7 +9,9 @@ private def RowPersists {α : Type} (s t : Table Nat α) : Prop :=
 
 private def DecisionBirth (s t : World) : Prop :=
   ∀ id, s.dispatch.decided id = none → t.dispatch.decided id ≠ none →
-    ∃ d, s.agents.decisions id = some d ∧ t.dispatch.work d.key.issue d.request ≠ none
+    ∃ d debt, s.agents.decisions id = some d ∧ t.dispatch.decided id = some d.work ∧
+      t.dispatch.work d.key.issue d.request = some d.work ∧ s.canClaimWorker d ∧
+      s.dispatch.obligations id = some debt ∧ debt.key = d.key
 
 private def WorkBirth (s t : World) : Prop :=
   ∀ issue req, s.dispatch.work issue req = none → t.dispatch.work issue req ≠ none →
@@ -150,13 +152,11 @@ private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHi
         · exact other
         · simp [put, other, absent] at wrote
       subst query
-      refine ⟨d, decision, ?_⟩
       have bound : record d.request = some d.work := writtenWorkExists check
       have scope := congrArg EscalationKey.issue answers
-      intro missing
-      have actual : (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = none := missing
-      rw [ite_eq_left scope.symm, bound] at actual
-      cases actual
+      refine ⟨d, owed, decision, by simp [put], ?_, authority.2.2.2.2.2.2, obligation, answers⟩
+      change (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = some d.work
+      rw [ite_eq_left scope.symm, bound]
     · intro issue req absent wrote
       change (if issue = owed.key.issue then record else s.dispatch.work issue) req ≠ none at wrote
       by_cases sameIssue : issue = owed.key.issue
@@ -383,7 +383,9 @@ theorem decidedActionHasIntent (r : Runner Original) (input : InputTrace) (boot 
     have empty : (world (r.state 0)).dispatch.decided id = none := by rw [initialWorld]
     obtain ⟨j', _, absent, appeared⟩ :=
       presentHasBirth (fun k => (world (r.state k)).dispatch.decided id) n empty decided
-    obtain ⟨d', signed, work⟩ := (historyAt r j').2.2.2.1 id absent appeared
+    obtain ⟨d', _, signed, _, written, _⟩ := (historyAt r j').2.2.2.1 id absent appeared
+    have work : (world (r.state (j'+1))).dispatch.work d'.key.issue d'.request ≠ none := by
+      rw [written]; intro impossible; cases impossible
     have same : d = d' := authoredAtBoth (fun k => (historyAt r k).1) j j' id authored signed
     subst d'
     rw [scope, label] at work
@@ -448,6 +450,23 @@ theorem workerIntentHasExactDecision (r : Runner Original) (input : InputTrace)
   obtain ⟨_, _, _, _, id, d, signed, kept, scope, request, claim, committed, worker, vacant, _, _⟩ :=
     (historyAt r n).2.2.2.2.1 issue req intent.1 intent.2
   exact ⟨id, d, signed, kept, scope, request, claim, committed, worker, vacant⟩
+
+/-- A fresh decision record identifies its original exclusive worker claim
+and the exact obligation consumed by that commit. -/
+theorem firstDecisionCommitsExactWorker (r : Runner Original) (n id : Nat) (d : AuthoredDecision)
+    (authored : (world (r.state n)).agents.decisions id = some d)
+    (pending : (world (r.state n)).dispatch.decided id = none)
+    (recorded : (world (r.state (n+1))).dispatch.decided id = some d.work) :
+    (world (r.state (n+1))).dispatch.work d.key.issue d.request = some d.work ∧
+    (world (r.state n)).canClaimWorker d ∧
+    ∃ debt, (world (r.state n)).dispatch.obligations id = some debt ∧ debt.key = d.key := by
+  obtain ⟨actual, debt, stored, _, work, free, known, scope⟩ := (historyAt r n).2.2.2.1 id pending
+    (by rw [recorded]; intro impossible; cases impossible)
+  have same := Option.some.inj (stored.symm.trans authored)
+  subst actual
+  exact ⟨work, free, debt, known, scope⟩
+
+#print axioms firstDecisionCommitsExactWorker
 
 #print axioms workerIntentHasExactDecision
 
