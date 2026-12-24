@@ -1020,12 +1020,22 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		headers := held.headers
+		if projected && headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+		}
+		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
-		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
+		if err := deliverWriteAnswer(w, r, *held.status, headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return

@@ -362,6 +362,42 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
+test("task posts the claim's question and reads the task the daemon records through its contract", async () => {
+  const recorded = legionApi.LegionClaimTaskResponse.parse(daemonFixture("claim-task.json"));
+  const { fetch, requests } = daemon(() => Response.json(recorded));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+
+  await expect(client.task(question)).resolves.toEqual(recorded);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/task", body: question },
+  ]);
+  await expect(
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json({ task: "" })).fetch,
+    }).task(question)
+  ).resolves.toEqual({ task: "" });
+
+  for (const body of [{ task: "", deliveryId: "delivery-208" }, {}, { task: 7 }]) {
+    const refused = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(body)).fetch,
+    });
+    await expect(refused.task(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  }
+
+  await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+});
+
 test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
   const records = {
     releases: [
@@ -636,37 +672,37 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "freshSession",
       "/legion/v1/claims/fresh-session",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "fresh-session.json",
     ],
     [
       "compact",
       "/legion/v1/claims/compact",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "compact.json",
     ],
     [
       "stopAgent",
       "/legion/v1/agents/stop",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-stop.json",
     ],
     [
       "retryAgent",
       "/legion/v1/agents/retry",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-retry.json",
     ],
     [
       "suspendAgent",
       "/legion/v1/agents/suspend",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-suspend.json",
     ],
     [
       "resumeAgent",
       "/legion/v1/agents/resume",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-resume.json",
     ],
     [

@@ -49,13 +49,13 @@ build() {
   fi
 }
 
-build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
+build -tags testhooks -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
 
 "$jq" -S -c -j '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
   attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
 printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
-build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
+build -tags testhooks -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
 
 bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
 "$jq" -R -s -j 'split("b.Step(ctx)") |
@@ -63,5 +63,5 @@ bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
     .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
   end' "$bot" >"$work/inactive-bot.go"
 printf '{"Replace":{"%s":"%s"}}\n' "$bot" "$work/inactive-bot.go" >"$work/inactive.json"
-build -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
+build -tags testhooks -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
   -o "$output/envoy-dispatch-runtime-inactive" .

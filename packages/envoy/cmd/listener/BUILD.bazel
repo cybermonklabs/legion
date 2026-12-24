@@ -22,6 +22,7 @@ go_library(
         "body_limit.go",
         "brokerauth.go",
         "ci_lane.go",
+        "ci_repairs.go",
         "ci_verify.go",
         "claim_wiring.go",
         "clickhouse_durable.go",
@@ -124,6 +125,7 @@ go_library(
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
@@ -141,6 +143,28 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "listener_pack_linux_amd64",
+    testonly = True,
+    embed = [":listener_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "listener_pack_linux_arm64",
+    testonly = True,
+    embed = [":listener_lib"],
+    goarch = "arm64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # keep
@@ -409,6 +433,9 @@ go_test(
         "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
+        "ci_repairs_control_test.go",
+        "ci_repairs_fold_test.go",
+        "ci_repairs_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
@@ -455,6 +482,7 @@ go_test(
         "edge_frame_rule_test.go",
         "edge_frame_verdict_test.go",
         "edge_grant_test.go",
+        "edge_issue_visibility_test.go",
         "edge_leader_seam_test.go",
         "edge_legion_agents_test.go",
         "edge_live_test.go",
@@ -491,6 +519,7 @@ go_test(
         "frame_fields_test.go",
         "full_stream_answer_test.go",
         "github_body_test.go",
+        "github_status_route_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
@@ -625,6 +654,7 @@ go_test(
         "registration_causes_rig_test.go",
         "registration_causes_test.go",
         "registration_causes_wire_test.go",
+        "registration_key_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
