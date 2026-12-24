@@ -184,6 +184,21 @@ bun_test(
     script = "test:harness",
 )
 
+_ACCEPTANCE_JUDGE_TESTS = [
+    "e2e/artifact-leak-check.test.ts",
+    "e2e/inbox-open-cause-check.test.ts",
+    "e2e/timing-record-check.test.ts",
+]
+
+bun_test(
+    name = "acceptance_judges_test",
+    size = "small",
+    srcs = _ACCEPTANCE_JUDGE_TESTS,
+    bun_args = _ACCEPTANCE_JUDGE_TESTS,
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
