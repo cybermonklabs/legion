@@ -769,9 +769,9 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 
 // drop_after_storage on the normal run path: the step plants it through the workload's own fault
 // context, armed before the schedule's clock, so the session driver's admission filter rejects
-// each second of the fourteen direct deliveries the stubs relay:
-// the second of the two sent during the 200 ms ramp, and each second of the twelve after it. The
-// settle waits out its one-second bound for them. The stored record is made: every 2, its drops the
+// each second of the fourteen direct deliveries the stubs relay: the second of the two sent in the
+// first 60 ms of the one-second ramp, and each second of the twelve after it. The settle waits out
+// its one-second bound for them. The stored record is made: every 2, its drops the
 // distinct pairs it rejected, its loss the phase's own lost count of the measured window and
 // lost_share that window's, its boundaries each set and in order, and no rejected frame in the
 // sessions' transcripts. Its evidence names the rejected frames, each with its subject and the
@@ -787,17 +787,18 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	run := newWorkloadTestRun(ctx, t, nil)
 	run.effective.Settle = time.Second
 	phase := &run.effective.Phases[0]
-	phase.Ramp = 200 * time.Millisecond
+	phase.Ramp = time.Second
 	phase.Fault = &ScheduledEvent{Name: "drop_after_storage", Phase: phase.Name, Params: map[string]any{"every": 2}}
 	schedule := run.options.Schedule
 	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
 		s, err := schedule(profile, seed, d)
+		s.Duration = 2 * time.Second
 		s.Messages = []ProfileMessage{
 			{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
 			{At: 60 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
 		}
 		for i := range 12 {
-			s.Messages = append(s.Messages, ProfileMessage{At: 300*time.Millisecond + time.Duration(i)*50*time.Millisecond, Family: "github",
+			s.Messages = append(s.Messages, ProfileMessage{At: 1100*time.Millisecond + time.Duration(i)*50*time.Millisecond, Family: "github",
 				Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
 		}
 		return s, err
