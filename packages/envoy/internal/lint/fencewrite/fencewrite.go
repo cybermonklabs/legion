@@ -52,10 +52,11 @@ var Stops = []Exception{
 // text a committed write stored, sent outside a transaction).
 var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.storeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
-	{Function: Function{File: "internal/dispatch/docs/conditional_edit_queue.go", Name: "Service.releaseConditionalEdit"}, Reason: "the conditional-edit queue's own count, as an edit leaves it"},
+	{Function: Function{File: "internal/dispatch/docs/conditional_edit_queue.go", Name: "Service.releaseConditionalEdit"}, Reason: "the conditional-edit queue's own count, as an edit leaves it, committed or refused, on a context not derived from the request"},
 	{Function: Function{File: "internal/dispatch/api/related_terms.go", Name: "server.ensureSearchTermStats"}, Reason: "the project's search term statistics, refreshed once for every check that asks"},
-	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.closeRefusedAppend"}, Reason: "closes or removes a room after a refused append that changed nothing, in a goroutine of its own"},
+	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.closeRefusedAppend"}, Reason: "closes or removes a room whose updates the store will no longer take (its issue closed, its document deleted, its access lost), in a goroutine of its own on a context not derived from the request"},
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own; the rest are no daemon's"},
+	{Function: Function{File: "internal/dispatch/docs/settlement.go", Name: "settlement.storeStampAlone"}, Reason: "the block ids a settlement the fence refused had already written into its room, which the room holds and serves, stored alone on a context not derived from the request; the settlement's version, asks and events stay refused"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.claimRequestKey"}, Reason: "the keyed layer's claim of the request's key, before the handler's fenced transaction"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.renewRequestKey"}, Reason: "the keyed layer's renewal of the request's key's lease while the handler runs"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.settleRequestKey"}, Reason: "the keyed layer's stored answer of the request's key, after the handler answered"},

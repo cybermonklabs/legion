@@ -347,6 +347,21 @@ func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID stri
 	s.afterConditionalEditAdmission = hook
 }
 
+// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
+// edits, which its doc_conditional_edit_queue row records (conditionalEditGate.queued), or 0 where
+// no edit holds the document's gate. Tests in package api read it beside that row, to see that a
+// refused edit's release sets both back.
+func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
+	value, held := s.conditionalGates.Load(artifactID)
+	if !held {
+		return 0
+	}
+	gate := value.(*conditionalEditGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as

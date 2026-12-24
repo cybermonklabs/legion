@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1967,6 +1970,81 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 
+// TestARefusedConditionalEditLeavesItsQueueAsItWas: a conditional edit that a raise refuses after
+// its admission leaves the document's conditional edit queue as it stood before the admission. Its
+// release lowers this process's count of the document's queued edits and writes this process's
+// doc_conditional_edit_queue row on a context not derived from the request (docs'
+// releaseConditionalEdit), whatever the fence did to the edit. FENCEA's daemon edits a document
+// with a precondition at FENCEA/2; at the seam after its admission (docs'
+// AfterConditionalEditAdmissionForTest) the count is 1 and the row is there, and the fence is
+// raised from 2 to 3 before the edit goes on, so the edit's own transaction is refused at its step:
+// the edit answers 409 STALE_EPOCH, its admission counted passed and its own transaction refused,
+// the document is as it was, and the count and the row are back to none.
+func TestARefusedConditionalEditLeavesItsQueueAsItWas(t *testing.T) {
+	t.Parallel()
+	type queue struct {
+		counted int
+		rows    int64
+		err     error
+	}
+	var rig *fenceRig
+	var watchAdmission atomic.Bool
+	atAdmission := make(chan queue, 1)
+	resume := make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(resume) })
+	rig = newFenceRigOn(t, testServerOptions{settle: time.Hour, afterConditionalEditAdmission: func(artifactID string) {
+		if !watchAdmission.CompareAndSwap(true, false) {
+			return
+		}
+		seen := queue{counted: rig.deps.Docs.(*docs.Service).QueuedConditionalEditsForTest(artifactID)}
+		seen.err = rig.database.Pool.QueryRow(context.Background(),
+			`select count(*) from doc_conditional_edit_queue where artifact_id = $1`, artifactID).Scan(&seen.rows)
+		atAdmission <- seen
+		<-resume
+	}})
+	t.Cleanup(goOn)
+	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
+	documents := rig.deps.Docs.(*docs.Service)
+	queued := func() queue {
+		t.Helper()
+		return queue{
+			counted: documents.QueuedConditionalEditsForTest(notes),
+			rows:    countRows(t, rig.database, `select count(*) from doc_conditional_edit_queue where artifact_id = $1`, notes),
+		}
+	}
+	if before := queued(); before.counted != 0 || before.rows != 0 {
+		t.Fatalf("before the edit, this process counts %d queued edits of the document and the queue holds %d rows, want none", before.counted, before.rows)
+	}
+	awaitBackgroundWrites(t, rig.served)
+	checks := rig.checkCounts(t)
+	watchAdmission.Store(true)
+	edited := rig.sent(rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", 2, map[string]any{
+		"ops":          []map[string]string{{"op": "replace", "find": "before", "with": "refused"}},
+		"precondition": map[string]string{"document": readDocumentPrecondition(t, rig.handler, notes).Token},
+		"actor":        daemonSessionOf(fenceTestProject),
+	}))
+	admitted := testwait.Receive(t, "the seam after the conditional edit's admission", atAdmission)
+	if admitted.err != nil {
+		t.Fatalf("read the document's conditional edit queue at the seam after its admission: %v", admitted.err)
+	}
+	if admitted.counted != 1 || admitted.rows != 1 {
+		t.Fatalf("at the seam after its admission, this process counts %d queued edits of the document and the queue holds %d rows, want the admitted edit's 1 and 1", admitted.counted, admitted.rows)
+	}
+	requireFenceAnswer(t, "the raise to 3 after the edit's admission", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	goOn()
+	requireFenceRefusal(t, "the conditional edit once the fence stands at 3", testwait.Receive(t, "the conditional edit", edited),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	if text := readDocumentPrecondition(t, rig.handler, notes).Markdown; text != "before\n" {
+		t.Errorf("the refused edit left the document %q, want %q as before it", text, "before\n")
+	}
+	if after := queued(); after.counted != 0 || after.rows != 0 {
+		t.Errorf("after the refused edit, this process counts %d queued edits of the document and the queue holds %d rows, want none, as before its admission", after.counted, after.rows)
+	}
+	rig.requireChecksCounted(t, "the conditional edit refused after its admission", checks,
+		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
+}
+
 // TestAStaleEpochAtCommitIsAnsweredOnce: a keyed daemon write whose commit the fence refuses
 // answers 409 STALE_EPOCH once and runs its handler once. FENCEA's daemon publishes its role
 // holders at FENCEA/2 under an Idempotency-Key (PUT /api/v2/issues/{key}/role-holder-set, whose
@@ -2203,6 +2281,331 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 		t.Errorf("the browser's document reads %q after the upload at FENCEA/3, want %q in it", got, uploaded)
 	}
 	requireNoRoomFailed("once the upload at FENCEA/3 was applied")
+}
+
+// refusedSettlementRig is a fence rig, with FENCEA's fence at 2 and the settle delay an hour,
+// whose document service logs each room it fails and holds a close's settlement of one document
+// once that settlement has queued its version (afterSettleVersionWrite), so a raise can refuse the
+// settlement at its step after it wrote into its room.
+type refusedSettlementRig struct {
+	*fenceRig
+	documents *docs.Service
+	logs      *storetest.LockedLog
+	watched   atomic.Pointer[string]
+	atVersion chan struct{}
+	resume    func()
+}
+
+const roomFailedLine = "dispatch: a document room failed"
+
+type settledHistory struct{ updates, head, owed, versions, asks int64 }
+
+func newRefusedSettlementRig(t *testing.T) *refusedSettlementRig {
+	t.Helper()
+	rig := &refusedSettlementRig{logs: &storetest.LockedLog{}, atVersion: make(chan struct{}, 1)}
+	resume := make(chan struct{})
+	rig.resume = sync.OnceFunc(func() { close(resume) })
+	rig.fenceRig = newFenceRigOn(t, testServerOptions{
+		settle: time.Hour, documentSocket: true, documentLogger: slog.New(slog.NewTextHandler(rig.logs, nil)),
+		afterSettleVersionWrite: func(room string) error {
+			if watched := rig.watched.Load(); watched != nil && *watched == room && rig.watched.CompareAndSwap(watched, nil) {
+				rig.atVersion <- struct{}{}
+				<-resume
+			}
+			return nil
+		},
+	})
+	t.Cleanup(rig.resume)
+	documents, ok := rig.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the rig's document service is %T, which holds no rooms to read", rig.deps.Docs)
+	}
+	rig.documents = documents
+	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	return rig
+}
+
+func (rig *refusedSettlementRig) history(t *testing.T, artifactID, issue string) settledHistory {
+	t.Helper()
+	var history settledHistory
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select count(*), coalesce(max(version), 0),
+			(select count(*) from doc_settlements_pending where artifact_id = $1),
+			(select count(*) from artifact_versions where artifact_id = $1),
+			(select count(*) from asks where issue_key = $2)
+		from doc_updates where artifact_id = $1`, artifactID, issue).Scan(&history.updates, &history.head, &history.owed, &history.versions, &history.asks); err != nil {
+		t.Fatalf("read the stored history of %s: %v", artifactID, err)
+	}
+	return history
+}
+
+func (rig *refusedSettlementRig) storedDocument(t *testing.T, artifactID string) *crdt.Doc {
+	t.Helper()
+	loaded, err := docs.NewPgVersioned(rig.database).Load(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("load the stored document %s: %v", artifactID, err)
+	}
+	document := crdt.New()
+	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
+		t.Fatalf("decode the stored document %s: %v", artifactID, err)
+	}
+	return document
+}
+
+func (rig *refusedSettlementRig) liveText(t *testing.T, artifactID string) string {
+	t.Helper()
+	text, err := rig.documents.Text(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the live document %s: %v", artifactID, err)
+	}
+	return text
+}
+
+func (rig *refusedSettlementRig) requireNoRoomFailed(t *testing.T, when string) {
+	t.Helper()
+	if failed := rig.logs.Lines(roomFailedLine); failed != "" {
+		t.Fatalf("%s, a document room failed:\n%s", when, failed)
+	}
+}
+
+func (rig *refusedSettlementRig) closeAt(t *testing.T, issue string, epoch int64) *http.Request {
+	t.Helper()
+	return rig.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+issue, epoch, map[string]any{
+		"status": "done", "actor": daemonSessionOf(fenceTestProject),
+	})
+}
+
+func (rig *refusedSettlementRig) awaitStored(t *testing.T, artifactID, issue string, after settledHistory, what string) settledHistory {
+	t.Helper()
+	return testwait.Until(t, "the room to store "+what+" and owe its settlement, or to fail (the stored history last read)", func() (settledHistory, bool) {
+		history := rig.history(t, artifactID, issue)
+		return history, history.head > after.head && history.owed == 1 || rig.logs.Lines(roomFailedLine) != ""
+	})
+}
+
+// refuseClose sends a close of issue at FENCEA/2, raises the fence to 3 while the close's settlement
+// of artifactID is held at its version, and requires the close refused 409 STALE_EPOCH and the
+// issue still open.
+func (rig *refusedSettlementRig) refuseClose(t *testing.T, issue, artifactID string) {
+	t.Helper()
+	awaitBackgroundWrites(t, rig.served)
+	rig.watched.Store(&artifactID)
+	closed := rig.sent(rig.closeAt(t, issue, 2))
+	testwait.Receive(t, "the close's settlement to queue its version", rig.atVersion)
+	requireFenceAnswer(t, "the raise to 3 while the close's settlement is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	rig.resume()
+	requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", closed), http.StatusConflict, contracts.StaleEpochCode, "")
+	var status string
+	var closedAt *time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(), `select status, closed_at from issues where key = $1`, issue).Scan(&status, &closedAt); err != nil {
+		t.Fatalf("read %s: %v", issue, err)
+	}
+	if status == "done" || closedAt != nil {
+		t.Errorf("the refused close left %s %s, closed at %v, want it open", issue, status, closedAt)
+	}
+	awaitBackgroundWrites(t, rig.served)
+}
+
+func typeUnstamped(t *testing.T, peer *syncedPeer, text string, also ...func(tree *pmdoc.Node) error) {
+	t.Helper()
+	typed, err := pmdoc.Parse(text)
+	if err != nil {
+		t.Fatalf("parse the browser's paragraph: %v", err)
+	}
+	pmdoc.Walk(typed, func(node *pmdoc.Node) bool {
+		node.Attrs.BlockID = pmdoc.Attr[string]{}
+		return true
+	})
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		tree.Children = append(tree.Children, typed.Children...)
+		for _, change := range also {
+			if err := change(tree); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func documentTree(t *testing.T, document *crdt.Doc) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read a document tree: %v", err)
+	}
+	return tree
+}
+
+func blockIDsOf(t *testing.T, document *crdt.Doc) []string {
+	t.Helper()
+	var ids []string
+	pmdoc.Walk(documentTree(t, document), func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
+}
+
+// TestARefusedCloseSettlementLeavesItsRoom: a close of FENCEA's issue by FENCEA's daemon at
+// FENCEA/2 first settles the issue's documents in a transaction of its own (settleIssueBeforeClose),
+// and a raise that refuses that settlement at its step fails no room. The issue's document has a
+// live room with a browser connected (connectBrowserPeer), whose typed paragraph the room has
+// stored, carries no block id, and no settlement has versioned, so the settlement stamps an id into
+// the room before its commit (applyStamp's suppressed update) and reconciles nothing. Held once it
+// has queued its version, the fence is raised from 2 to 3; released, the settlement's commit is
+// refused at its step, and so is the close's own transaction: the close answers 409 STALE_EPOCH, the
+// issue stays open, no room failed (the document service logs each failure), and the room's text
+// and the browser's are as they were. The store holds the stamp alone (docs'
+// settlement.storeStampAlone): one more update, after which the stored document carries the block
+// ids the room and the browser carry and reads as they do, and no more versions or asks, the
+// settlement still owed. A paragraph the browser types next is stored, and a close at FENCEA/3
+// settles the document with both paragraphs, its typed blocks stamped, and still no room failed.
+func TestARefusedCloseSettlementLeavesItsRoom(t *testing.T) {
+	t.Parallel()
+	rig := newRefusedSettlementRig(t)
+	issue := rig.issues[fenceTestProject]
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+	peer := connectBrowserPeer(t, rig.documents, notes)
+	seeded := rig.history(t, notes, issue)
+	typeUnstamped(t, peer, "Typed before the close.")
+	before := rig.awaitStored(t, notes, issue, seeded, "the browser's paragraph")
+	rig.requireNoRoomFailed(t, "once the browser typed before the close")
+	peer.barrier(t)
+	if repairs := pmdoc.BlockIDRepairCount(documentTree(t, peer.doc)); repairs == 0 {
+		t.Fatal("the browser's paragraph carries a block id, so the settlement stamps nothing into the room and nothing here is tested")
+	}
+	text := rig.liveText(t, notes)
+	browserText := renderDocument(t, peer.doc)
+	if !strings.Contains(text, "Typed before the close.") || browserText != text {
+		t.Fatalf("the live document reads %q and the browser's %q, want both to hold the browser's paragraph", text, browserText)
+	}
+
+	rig.refuseClose(t, issue, notes)
+	rig.requireNoRoomFailed(t, "once the close's settlement was refused at its step")
+	if got := rig.liveText(t, notes); got != text {
+		t.Errorf("the refused settlement left the live document %q, want %q as before it", got, text)
+	}
+	kept := rig.history(t, notes, issue)
+	if kept.updates != before.updates+1 || kept.head <= before.head || kept.owed != before.owed || kept.versions != before.versions || kept.asks != before.asks {
+		t.Errorf("after the refused settlement the stored history is %+v, want %+v with one more update, the stamp, and the same owed settlement, versions and asks", kept, before)
+	}
+	peer.barrier(t)
+	if got := renderDocument(t, peer.doc); got != browserText {
+		t.Errorf("the refused settlement left the browser's document %q, want %q as before it", got, browserText)
+	}
+	stored := rig.storedDocument(t, notes)
+	if repairs := pmdoc.BlockIDRepairCount(documentTree(t, stored)); repairs != 0 {
+		t.Errorf("after the refused settlement the stored document needs %d block ids, want the room's stamp stored", repairs)
+	}
+	if storedIDs, browserIDs := blockIDsOf(t, stored), blockIDsOf(t, peer.doc); !slices.Equal(storedIDs, browserIDs) {
+		t.Errorf("after the refused settlement the stored document carries block ids %v and the browser's %v, want the same stamp in both", storedIDs, browserIDs)
+	}
+	if got := renderDocument(t, stored); got != browserText {
+		t.Errorf("after the refused settlement the stored document reads %q, want %q as the browser's", got, browserText)
+	}
+
+	typeUnstamped(t, peer, "Typed after the refused close.")
+	rig.awaitStored(t, notes, issue, kept, "the paragraph typed after the refused close")
+	rig.requireNoRoomFailed(t, "once the browser typed after the refused close")
+	wantStatus(t, "the close at FENCEA/3", rig.serve(rig.closeAt(t, issue, 3)), http.StatusOK)
+	var markdown string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1`, notes).Scan(&markdown); err != nil {
+		t.Fatalf("read the newest version of %s: %v", notes, err)
+	}
+	if !strings.Contains(markdown, "Typed before the close.") || !strings.Contains(markdown, "Typed after the refused close.") {
+		t.Errorf("the close at FENCEA/3 left the newest version of the document %q, want both typed paragraphs in it", markdown)
+	}
+	peer.barrier(t)
+	if repairs := pmdoc.BlockIDRepairCount(documentTree(t, peer.doc)); repairs != 0 {
+		t.Errorf("after the close at FENCEA/3 the browser's document needs %d block ids, want each typed block stamped", repairs)
+	}
+	rig.requireNoRoomFailed(t, "once the close at FENCEA/3 settled the document")
+}
+
+// TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom: as in
+// TestARefusedCloseSettlementLeavesItsRoom, a close by FENCEA's daemon at FENCEA/2 settles its
+// issue's document, held once the settlement has queued its version, and a raise to 3 refuses that
+// settlement at its step. Here the document is the issue's spec, with two ask blocks no settlement
+// has read (the settle delay is an hour, so only the close settles it): close-decision, whose ask
+// the settlement opens in its transaction, and later-decision, which the browser made unreadable
+// (an option without a label) as it typed a paragraph without a block id. Before its commit the
+// settlement writes two repairs into the room: the paragraph's stamp, and later-decision marked
+// invalid. A refused settlement whose room holds more than its stamp fails its room, which reloads
+// the stored document (docs' settlement.abandon): the close answers 409 STALE_EPOCH, the issue
+// stays open, a room failed, and the store holds nothing of the settlement, neither its stamp, its
+// reconciled block, its version nor its ask, and nothing of the close; the reloaded room reads as
+// the stored document, as it did before the close. A close at FENCEA/3 settles the spec with the
+// paragraph, opens close-decision's ask, and closes the issue.
+func TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom(t *testing.T) {
+	t.Parallel()
+	rig := newRefusedSettlementRig(t)
+	const laterDecision = "\n:::ask{#later-decision urgency=\"med\" multiple=\"false\"}\nShip it later?\n\n- Yes: Soon.\n- No: Never.\n:::\n"
+	issue := createdIssue(t, "file an issue whose spec holds two ask blocks", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": fenceTestProject, "title": "An issue whose close opens an ask", "spec": closeDecision + laterDecision, "force": true,
+	}))
+	spec := issue.PrimaryArtifactID
+	peer := connectBrowserPeer(t, rig.documents, spec)
+	unreadable := func(tree *pmdoc.Node) error {
+		for _, block := range tree.Children {
+			if block.ID() != "later-decision" {
+				continue
+			}
+			if len(block.Children) < 2 || len(block.Children[1].Children) == 0 || len(block.Children[1].Children[0].Children) == 0 {
+				return fmt.Errorf("ask block later-decision holds no first option: %+v", block)
+			}
+			block.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": Soon."}}
+			return nil
+		}
+		return errors.New("the spec holds no ask block later-decision")
+	}
+	seeded := rig.history(t, spec, issue.Key)
+	typeUnstamped(t, peer, "Typed before the close.", unreadable)
+	before := rig.awaitStored(t, spec, issue.Key, seeded, "the browser's edit")
+	rig.requireNoRoomFailed(t, "once the browser typed before the close")
+	peer.barrier(t)
+	if repairs := pmdoc.BlockIDRepairCount(documentTree(t, peer.doc)); repairs == 0 {
+		t.Fatal("the browser's paragraph carries a block id, so the settlement stamps nothing into the room")
+	}
+	text := rig.liveText(t, spec)
+	if !strings.Contains(text, "Typed before the close.") || text != renderDocument(t, rig.storedDocument(t, spec)) {
+		t.Fatalf("the live document reads %q, want the browser's paragraph in it and the stored document's text", text)
+	}
+
+	rig.refuseClose(t, issue.Key, spec)
+	if failed := rig.logs.Lines(roomFailedLine); failed == "" {
+		t.Fatalf("the refused settlement failed no room, want its room failed; the document service logged:\n%s", rig.logs.Lines("dispatch: "))
+	}
+	if got := rig.history(t, spec, issue.Key); got != before {
+		t.Errorf("after the refused settlement the stored history is %+v, want %+v as before it: no stamp, reconciled block, version or ask", got, before)
+	}
+	stored := rig.storedDocument(t, spec)
+	if repairs := pmdoc.BlockIDRepairCount(documentTree(t, stored)); repairs == 0 {
+		t.Error("after the refused settlement the stored document carries the settlement's stamp, want none of it stored")
+	}
+	storedText := renderDocument(t, stored)
+	reloaded := testwait.Until(t, "the failed room to reload the stored document (the live text last read)", func() (string, bool) {
+		live, err := rig.documents.Text(context.Background(), spec)
+		return live, err == nil && live == storedText
+	})
+	if reloaded != text {
+		t.Errorf("the reloaded room reads %q, want %q as before the refused settlement", reloaded, text)
+	}
+
+	wantStatus(t, "the close at FENCEA/3", rig.serve(rig.closeAt(t, issue.Key, 3)), http.StatusOK)
+	if got := rig.history(t, spec, issue.Key); got.asks != before.asks+1 || got.versions != before.versions+1 {
+		t.Errorf("the close at FENCEA/3 left the stored history %+v, want close-decision's ask opened and one more version than %+v", got, before)
+	}
+	var markdown string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1`, spec).Scan(&markdown); err != nil {
+		t.Fatalf("read the newest version of %s: %v", spec, err)
+	}
+	if !strings.Contains(markdown, "Typed before the close.") {
+		t.Errorf("the close at FENCEA/3 left the newest version of the spec %q, want the typed paragraph in it", markdown)
+	}
 }
 
 // TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock holds the daemon's publication of its

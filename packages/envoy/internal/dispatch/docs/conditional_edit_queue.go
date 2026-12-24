@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const maxQueuedConditionalEdits = 32
@@ -60,9 +61,9 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
 	}
 	select {
 	case <-gate.turn:
-		return func() { s.releaseConditionalEdit(ctx, artifactID, gate, true) }, nil
+		return func() { s.releaseConditionalEdit(artifactID, gate, true) }, nil
 	case <-ctx.Done():
-		s.releaseConditionalEdit(ctx, artifactID, gate, false)
+		s.releaseConditionalEdit(artifactID, gate, false)
 		return nil, ctx.Err()
 	}
 }
@@ -152,7 +153,10 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate, heldTurn bool) {
+// releaseConditionalEdit writes this process's count of the document's queued edits on a context
+// not derived from the request: the count it lowers is the queue's own, which a raise of the
+// Legion fence must not hold too high once the edit it refused has left.
+func (s *Service) releaseConditionalEdit(artifactID string, gate *conditionalEditGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--
 	gate.mu.Unlock()
@@ -160,7 +164,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveConditionalGate(artifactID, gate)
-	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.Background()), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()

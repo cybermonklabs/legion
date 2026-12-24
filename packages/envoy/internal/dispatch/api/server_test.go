@@ -284,6 +284,7 @@ type testServerOptions struct {
 	stagedCI                     bool
 
 	afterConditionalEditAdmission func(artifactID string)
+	afterSettleVersionWrite       func(room string) error
 
 	afterFenceCheck, afterFenceGate, afterRaiseGate func()
 }
@@ -429,6 +430,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	})
 	if options.afterConditionalEditAdmission != nil {
 		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
+	if options.afterSettleVersionWrite != nil {
+		documentService.AfterSettleVersionWriteForTest(options.afterSettleVersionWrite)
 	}
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {

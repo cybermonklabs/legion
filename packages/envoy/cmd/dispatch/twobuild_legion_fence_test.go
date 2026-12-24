@@ -33,6 +33,7 @@ func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
 func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	declareClickHouseDurable(t, builds.nats)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName())
