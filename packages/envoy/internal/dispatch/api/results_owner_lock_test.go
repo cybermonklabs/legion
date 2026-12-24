@@ -139,7 +139,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 	release := make(chan struct{})
 	stop := t.Context().Done()
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, nil, gitHubRoute{
+		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, gitHubRoute{
 			pattern: "GET /repos/" + repo + "/commits/" + headCommit,
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				if offerCheckRead(held, struct{}{}, stop) == nil && awaitCheckGate(release, stop) == nil {
