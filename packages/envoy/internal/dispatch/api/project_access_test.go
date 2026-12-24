@@ -36,10 +36,16 @@ func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
 	t.Helper()
 	options.admins = []string{accessAdmin}
 	handler, database, deps := newTestServer(t, options)
+	f := accessFixture{handler: handler, database: database, deps: deps}
+	f.seedMembers(t)
+	return f
+}
+
+func (f accessFixture) seedMembers(t *testing.T) {
+	t.Helper()
 	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full", accessRestricted: "restricted"} {
-		seedMember(t, database, deps, email, kind, "")
+		seedMember(t, f.database, f.deps, email, kind, "")
 	}
-	return accessFixture{handler: handler, database: database, deps: deps}
 }
 
 func (f accessFixture) project(t *testing.T, key string) string {

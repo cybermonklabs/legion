@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,10 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
 	namedPersonProject  = "NAMED"
+	namedPersonIssue    = namedPersonProject + "-1"
 	namedPersonAuthor   = "alice.harper@example.com"
 	namedPersonSilent   = "nolan.pierce@example.com"
 	namedPersonUnlisted = "fiona.bennett@example.com"
@@ -27,8 +31,32 @@ type namedPersonFixture struct {
 
 func newNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
-	f := namedPersonFixture{accessFixture: newAccessFixture(t, testServerOptions{})}
-	f.issue = f.project(t, namedPersonProject)
+	options := testServerOptions{admins: []string{accessAdmin}}
+	options.store = storetest.OpenFilled(t, storetest.Filled{
+		Key: "named-person access project with one issue",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{
+				admins: options.admins, lifetime: ctx, store: database,
+			})
+			defer stop()
+			fixture := accessFixture{handler: handler, database: database, deps: deps}
+			fixture.seedMembers(t)
+			seedNamedPersonProject(t, fixture)
+			return nil
+		},
+	})
+	handler, database, deps := newTestServer(t, options)
+	return namedPersonFixture{
+		accessFixture: accessFixture{handler: handler, database: database, deps: deps},
+		issue:         namedPersonIssue,
+	}
+}
+
+func seedNamedPersonProject(t *testing.T, f accessFixture) {
+	t.Helper()
+	if issue := f.project(t, namedPersonProject); issue != namedPersonIssue {
+		t.Fatalf("seeded named-person issue = %q, want %q", issue, namedPersonIssue)
+	}
 	for _, login := range []string{namedPersonAuthor, namedPersonSilent, namedPersonUnlisted} {
 		seedMember(t, f.database, f.deps, login, "full", "")
 	}
@@ -38,10 +66,9 @@ func newNamedPersonFixture(t *testing.T) namedPersonFixture {
 	}
 	f.makePrivate(t, namedPersonProject)
 	namedPersonStatus(t, "silent invitee marks the issue read", f.send(t, http.MethodPut,
-		"/api/v1/me/issues/"+f.issue+"/state", map[string]int{"last_read_seq": 1}, namedPersonSilent), http.StatusOK)
-	namedPersonStatus(t, "seed the author's comment", f.send(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+		"/api/v1/me/issues/"+namedPersonIssue+"/state", map[string]int{"last_read_seq": 1}, namedPersonSilent), http.StatusOK)
+	namedPersonStatus(t, "seed the author's comment", f.send(t, http.MethodPost, "/api/v1/issues/"+namedPersonIssue+"/comments",
 		map[string]string{"body": "The notes are ready."}, namedPersonAuthor), http.StatusCreated)
-	return f
 }
 
 func namedPersonStatus(t *testing.T, what string, response *httptest.ResponseRecorder, want int) {
