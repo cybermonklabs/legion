@@ -320,6 +320,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	controllerToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}}
 	const browserRefusal = "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in"
+	const browserSignInRefusal = "sign in to Dispatch in a browser to use this route"
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
 		controllerClear       = `{"session":null}`
@@ -489,6 +490,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired, message: browserRefusal},
 			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired, message: browserRefusal},
 			{why: "a person at a browser", caller: person, admitted: true},
+		}},
+		{"GET /api/v2/me/push", []callerCase{
+			{why: "a person at a browser", caller: person, admitted: true},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired, message: browserSignInRefusal},
+			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired, message: browserSignInRefusal},
 		}},
 		{"GET /api/v2" + projectRepositoriesPattern, []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.ProjectRepositoryReaderRequired},
@@ -733,9 +739,17 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
-	if gate := route.Caller.Kind.facts().socketGate; gate != nil {
+	facts := route.Caller.Kind.facts()
+	if gate := facts.socketGate; gate != nil {
 		gate(s, func(http.ResponseWriter, *http.Request) { admits = true })(httptest.NewRecorder(), r)
 		return admits, false
+	}
+	if facts.scopeRefuses != nil {
+		refused := true
+		s.refusingGate(route, facts.scopeRefuses, func(http.ResponseWriter, *http.Request) { refused = false })(httptest.NewRecorder(), r)
+		if refused {
+			return false, false
+		}
 	}
 	early := false
 	lateParts := s.gateControllerRule(route, s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true }))

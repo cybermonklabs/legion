@@ -67,15 +67,13 @@ import (
 //     deployment with the rule's own code.
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
-//   - callerProvenSession refuses the cookie, the shared token and the person's tokens with its
-//     code: none is a proven session's broker token.
-//   - callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
+//   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
 //     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession and
 //     callerPrivacyStore refuse the cookie, the shared token and the person's tokens with their
-//     code: none is a listed service account's token, none is the service-account token or the
-//     account entry's broker token the covered repositories admit, none is a session's own box
-//     sign-in token, and the walk's server lists no reader of an exclusion roster and no privacy
-//     store.
+//     code: none is a proven session's broker token, none is a listed service account's token,
+//     none is the service-account token or the account entry's broker token the covered
+//     repositories admit, none is a session's own box sign-in token, and the walk's server lists
+//     no reader of an exclusion roster and no privacy store.
 //   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
 //     project.
 //   - callerProjectController admits the cookie and the person's tokens, each holding person, and
@@ -242,11 +240,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
-			case callerProvenSession:
-				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
-				}
-			case callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
+			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
 				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())

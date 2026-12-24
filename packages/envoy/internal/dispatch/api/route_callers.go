@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,12 +64,12 @@ type callerKindFacts struct {
 	code               apicode.Code
 	message            string
 	refuse             func(s *server, w http.ResponseWriter, r *http.Request, rule callerRule)
+	scopeRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	refuses            func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateRefuses        func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateGate           func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	socketGate         func(s *server, next http.HandlerFunc) http.HandlerFunc
 	browserLate        bool
-	beforeLogin        bool
 	ownSession         bool
 	intoAnotherSession bool
 	path               string
@@ -199,14 +198,14 @@ func (kind callerKind) facts() callerKindFacts {
 			}}
 	case callerBrowserSignIn:
 		return callerKindFacts{name: "callerBrowserSignIn", auth: "browser", code: apicode.BrowserSignInRequired,
-			message: "sign in to Dispatch in a browser to use this route", beforeLogin: true,
-			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
+			message:      "sign in to Dispatch in a browser to use this route",
+			scopeRefuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerProvenSession:
 		return callerKindFacts{name: "callerProvenSession", auth: "any", code: apicode.ParentApproverRequired,
 			message: "Only the child's parent architect can approve it. Use that session's proven credential.",
-			lateRefuses: func(_ *server, r *http.Request, actor model.Actor, _ bool) bool {
-				_, presented := ciphertoken.Presented(r)
-				return !presented || actor.Kind != "session" || !actor.Proven || actor.ID == ""
+			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
+				_, session, err := s.callerSession(r)
+				return err != nil || !session || !actor.Proven
 			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
@@ -216,20 +215,18 @@ func (kind callerKind) facts() callerKindFacts {
 }
 
 func (facts callerKindFacts) lacks() string {
-	refuses := facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
+	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (refuses, lateRefuses, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, lateRefuses, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	case facts.browserLate && facts.lateRefuses == nil && facts.lateGate == nil:
 		return "marks browserLate and states no late part to refuse a browser in"
-	case facts.beforeLogin && facts.refuses == nil:
-		return "marks beforeLogin and states no early part (refuses) to refuse a caller in ahead of the login checks"
 	}
 	return ""
 }
@@ -352,8 +349,8 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 		return next
 	}
 	scopes, alternative := facts.scopes, facts.alternative
-	if facts.beforeLogin {
-		next = s.refusingGate(route, facts.refuses, next)
+	if facts.scopeRefuses != nil {
+		next = s.refusingGate(route, facts.scopeRefuses, next)
 	}
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _, _ := admittedCallerOf(r)
@@ -408,7 +405,7 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 			next(w, r)
 		}
 	}
-	if facts.refuses == nil || facts.beforeLogin {
+	if facts.refuses == nil {
 		return next
 	}
 	return s.refusingGate(route, facts.refuses, next)
