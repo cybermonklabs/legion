@@ -48,6 +48,25 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 	"field":      leakguard.StdinField,
 }
 
+// envFileOption names the dotenv file `gh variable set` and `gh secret set` read. The shared check
+// scans it, and the leak guard's own rules do not, so the guard keeps it as a file the call reads
+// and sends gh that copy, but it is no file sentFiles reads.
+const envFileOption = "env-file"
+
+// releaseAssetCommands upload each positional after the tag as a release asset, which the shared
+// check reads too.
+var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
+
+// releaseAsset is the asset a word of a release command names: gh reads the path before the
+// first #, and labels the asset with the rest, unless the word starts with #.
+func releaseAsset(word string, index int) leakguard.GhFileArgument {
+	path, _, _ := strings.Cut(word, "#")
+	if path == "" {
+		path = word
+	}
+	return leakguard.GhFileArgument{Index: index, Path: path, Asset: true}
+}
+
 func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
 	sent := &leakguard.GhSent{}
 	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
@@ -222,6 +241,11 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if privateNames || graphQL {
 		sent.AttachedText = parsed.attachedText
 	}
+	if releaseAssetCommands[strings.Join(cmd.path, " ")] {
+		for k := 1; k < len(parsed.positionals); k++ {
+			parsed.files = append(parsed.files, releaseAsset(parsed.positionals[k], parsed.positionalAt[k]))
+		}
+	}
 	for i := range parsed.files {
 		parsed.files[i].Index += len(argv) - len(rest)
 	}
@@ -290,6 +314,7 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 
 type ghArgs struct {
 	positionals     []string
+	positionalAt    []int
 	firstPositional int
 	values          map[string][]string
 	files           []leakguard.GhFileArgument
@@ -319,6 +344,9 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 			}
 			if len(parsed.positionals) == 0 && len(rest) > 0 {
 				parsed.firstPositional = i + 1
+			}
+			for k := range rest {
+				parsed.positionalAt = append(parsed.positionalAt, i+1+k)
 			}
 			parsed.positionals = append(parsed.positionals, rest...)
 			return parsed, nil
@@ -392,6 +420,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 			if len(parsed.positionals) == 0 {
 				parsed.firstPositional = i
 			}
+			parsed.positionalAt = append(parsed.positionalAt, i)
 			parsed.positionals = append(parsed.positionals, arg)
 		}
 	}

@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-func closeGhFiles(files []*os.File) {
-	for _, file := range files {
-		file.Close()
-	}
-}
-
 func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env

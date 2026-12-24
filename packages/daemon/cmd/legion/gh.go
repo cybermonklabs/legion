@@ -184,7 +184,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			QueryPrivateNodes:   privateNodes,
 			ProvenCheck:         ghProvenCheckSHA256,
 		})
-		defer closeGhFiles(answer.Files)
+		defer answer.Close()
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)
 		if status, ok := signalled(beforeGh); ok {

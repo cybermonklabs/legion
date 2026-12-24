@@ -150,7 +150,7 @@ query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { use
 			req.PrivateNamesGraphQL = true
 			req.QueryPrivateNodes = lookup
 			answer, err := guard.GhCall(bound(t), req)
-			t.Cleanup(func() { closeGhFiles(answer.Files) })
+			t.Cleanup(answer.Close)
 			switch {
 			case tt.refuse:
 				refusal(t, err)

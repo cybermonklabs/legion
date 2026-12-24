@@ -44,7 +44,7 @@ func TestAGhCallRefusesAFileNoRegularFileWithoutWaitingOnIt(t *testing.T) {
 	ctx := bound(t)
 	done := make(chan error, 1)
 	go func() {
-		_, err := guard.GhCall(ctx, GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 4, Path: fifo}}, Repo: "invented-org/invented-repo"})
+		_, err := guard.GhCall(ctx, GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 4, Path: fifo, Option: "--body-file"}}, Repo: "invented-org/invented-repo"})
 		done <- err
 	}()
 	select {
@@ -73,12 +73,57 @@ func TestASharedRefusalOfAKeptFileNamesTheCallersFile(t *testing.T) {
 	}
 	guard, base := keptGuard(t, "for a; do\n  case $a in */gh-files-*) echo \"refusing argument 5 file $a\" ;; esac\ndone\nexit 3\n")
 	args := []string{"pr", "comment", "1", "--body-file", body}
-	_, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 4, Path: body}}, Repo: "invented-org/invented-repo"})
+	_, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 4, Path: body, Option: "--body-file"}}, Repo: "invented-org/invented-repo"})
 	refused := refusal(t, err)
 	if len(refused.Lines) != 1 || refused.Lines[0] != "refusing argument 5 file "+body {
 		t.Errorf("the refusal reads %q, want the check's one line with the caller's path %s in place of the kept copy's", refused.Lines, body)
 	}
 	if dirs := keptDirs(t, base); len(dirs) != 0 {
 		t.Errorf("the refused call left %q", dirs)
+	}
+}
+
+func TestTheKeptFilesOfAGhCallAreBoundTogetherAsTheSharedCheckBoundsThem(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	half := filepath.Join(dir, "half.md")
+	other := filepath.Join(dir, "other.md")
+	for _, path := range []string{half, other} {
+		file, err := os.Create(path)
+		if err == nil {
+			err = file.Truncate(maxGhKept/2 + 1)
+		}
+		if closed := file.Close(); err == nil {
+			err = closed
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(paths ...string) error {
+		base := t.TempDir()
+		guard := New(Options{
+			Check: leakguardtest.Write(t, t.TempDir(), passes), Visibility: answers(Public, nil), RoleState: t.TempDir(),
+			Env: fixtureenv.Isolated(t.TempDir()), PrivateCopyBase: base,
+		})
+		args := []string{"api", "repos/invented-org/invented-repo/dispatches"}
+		var files []GhFileArgument
+		for _, path := range paths {
+			args = append(args, "-F", "field=@"+path)
+			files = append(files, GhFileArgument{Index: len(args) - 1, Path: path, Option: "--field"})
+		}
+		answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: files, Repo: "invented-org/invented-repo"})
+		answer.Close()
+		if dirs := keptDirs(t, base); len(dirs) != 0 {
+			t.Errorf("the call left %q", dirs)
+		}
+		return err
+	}
+	if err := call(half); err != nil {
+		t.Fatalf("one file of %d bytes = %v, want it kept and sent: each file is under the bound", maxGhKept/2+1, err)
+	}
+	failed := setupFailure(t, call(half, other))
+	if said := failed.Error(); !strings.Contains(said, other) || !strings.Contains(said, "takes the files the call sends past 67108864 bytes") {
+		t.Fatalf("two files of %d bytes = %q, want the second refused for taking the call past the shared check's 64 MiB", maxGhKept/2+1, said)
 	}
 }
