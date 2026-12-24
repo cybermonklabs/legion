@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -38,6 +39,45 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	}
 	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
 		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
+
+func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := []struct {
+		name, subject string
+		age           time.Duration
+	}{
+		{"ENVOY_CI_COPIES", "envoy.ci.copies.>", 12 * time.Hour},
+		{"ENVOY_CI_RECEIPTS", "envoy.ci.receipts.>", 72 * time.Hour},
+	}
+	if err := run([]string{"-url", uri}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range streams {
+		if _, err := js.StreamInfo(stream.name); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("unrequested %s must not exist: %v", stream.name, err)
+		}
+	}
+	if err := run([]string{"-url", uri, "-ci-evidence"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range streams {
+		info, err := js.StreamInfo(stream.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := info.Config
+		if len(cfg.Subjects) != 1 || cfg.Subjects[0] != stream.subject || cfg.MaxAge != stream.age ||
+			cfg.Replicas != 1 || cfg.Storage != natsgo.FileStorage || cfg.Discard != natsgo.DiscardNew || !cfg.DenyDelete || cfg.AllowMsgTTL {
+			t.Fatalf("%s has the wrong routing or retention: %+v", stream.name, cfg)
+		}
 	}
 }
 

@@ -723,7 +723,7 @@ test("an addressed-row fallback does not undo a reader's act made before the vie
 });
 
 test.each([false, true])(
-  "a refused Plan view's Retry hands focus to its addressed fallback after a pre-mount intervention (%s)",
+  "a refused Plan view's Retry hands focus to its addressed fallback after a pre-mount intervention (%j)",
   async (intervene) => {
     const reads = stubReads();
     const frames = framesByHand();

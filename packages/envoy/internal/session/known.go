@@ -16,8 +16,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -482,7 +482,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 	}
 	s.records = kvwatch.NewCopy(kvwatch.Rows[knownRow]{
 		Decode: s.decodeKnownLocked,
-		Stored: func(key string, row knownRow) { s.topics.Set(key, row.Topics) },
+		Stored: func(key string, row, _ knownRow, _ bool) { s.topics.Set(key, row.Topics) },
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
