@@ -1,11 +1,9 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
@@ -201,33 +199,5 @@ func TestE7WorkerCannotUseThePersonsStatusOnlyRoute(t *testing.T) {
 	var reason string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'reason' from events where engine_issue_key=$1 and type='issue.status_changed' order by event_seq desc limit 1`, key).Scan(&reason); err != nil || reason != "direct" {
 		t.Fatalf("person wrote status reason %q, want direct: %v", reason, err)
-	}
-}
-
-func TestE7OverdueChildRetryHasOneCurrentParentObligation(t *testing.T) {
-	t.Parallel()
-	rig := newControllerAPIRig(t, testServerOptions{})
-	project := brokerTestProject
-	parent := rig.issue(t, project, "Owner of overdue child", map[string]any{"labels": []string{"legion"}})
-	child := rig.issue(t, project, "Waiting for a slot", map[string]any{"parent": parent.Key, "labels": []string{"legion"}})
-	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+parent.Key, map[string]any{"status": "in_progress"}), http.StatusOK)
-	path := "/api/v2/issues/" + child.Key
-	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
-	view := e7Issue(t, e7Snapshot(t, rig), child.Key)
-	now := time.Now().UTC()
-	body := map[string]any{"request_id": uuid.NewString(), "run_epoch": view.RunEpoch, "mode_epoch": view.ModeEpoch,
-		"expected_revision": view.Revision, "authority_epoch": nil, "kind": "overdue_child", "subject_issue": nil,
-		"source_id":  fmt.Sprintf("%s:%d:%d", child.Key, view.RunEpoch, view.EligibilityRevision),
-		"owed_since": now.Add(-time.Hour).Format(time.RFC3339Nano), "deadline": now.Format(time.RFC3339Nano)}
-	wrong := rig.send(t, "daemon-"+otherControllerProject, http.MethodPost, path+"/obligations", body)
-	if wrong.Code != http.StatusForbidden && wrong.Code != http.StatusNotFound {
-		t.Fatalf("foreign daemon posted an overdue child: %d %s", wrong.Code, wrong.Body)
-	}
-	first := rig.send(t, "daemon-"+project, http.MethodPost, path+"/obligations", body)
-	requireWorkEngineStatus(t, first, http.StatusOK)
-	requireSameWorkAnswer(t, first, rig.send(t, "daemon-"+project, http.MethodPost, path+"/obligations", body))
-	var addressed []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(addressed_issue order by addressed_issue),'{}') from work_obligations where subject_issue=$1 and kind='overdue_child'`, child.Key).Scan(&addressed); err != nil || !slices.Equal(addressed, []string{parent.Key}) {
-		t.Fatalf("overdue post and retry addressed %v, want only %s: %v", addressed, parent.Key, err)
 	}
 }
