@@ -103,7 +103,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -261,6 +261,7 @@ go_test(
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 4,  # keep
     tags = [
         "resources:memory:2100",
         "x86_64",
