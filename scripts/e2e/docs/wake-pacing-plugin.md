@@ -75,7 +75,7 @@ Before the measured restart, the driver enables the current packed plugin source
 Existing workers remain on their actual old loaded code until a relaunch replaces them.
 This setup does not reproduce the startup of a prior daemon binary.
 
-The first-start case's old start stands in for the pre-change daemon on this binary: it runs with `Plugins=nil` at that daemon's default rate 8 and burst 1.
+The first-start case's old start stands in for a daemon before #12599 on this binary: it runs with `Plugins=nil` at that daemon's default rate 8 and burst 1, which the driver sets.
 The first start it measures sets no rate of its own: it applies the rate and burst each settings copy loads through the daemon's own loader.
 Each copy's other first-start keys are applied too.
 The rig keeps its own value for every other key: URLs, token and seed files, NATS, the `runtime` block, session store, sandbox, GitHub Apps, role files, instructions, gates and `controller_p0`.
@@ -154,16 +154,16 @@ Add no logic to the control build that reads or enforces it.
 
 The old plugin source declares contract 337, below both daemons' contracts.
 Read each daemon's contract and the loaded plugin versions from the run, and keep the control commit in the evidence.
-The pre-change configuration's omitted rate remains its valid default of 8; the driver does not reject that configuration before observing the real wave.
-The explicit-rate-zero case must reach the pause API and record `409 PAUSE_UNAVAILABLE`.
+The control's omitted rate loads 0, main's default since #12599; the driver does not reject that configuration before observing the real wave.
+The explicit-rate-zero case must reach the pause API, which main also answers 200 at rate zero since #12599.
 The registration case starts two idle stale sessions with a one-wake-a-minute rate and burst 1.
 The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its running-job activity report and its message turn to reach the daemon before any relaunch.
 The driver keeps those answers even if the boot-preservation step failed, and the control must show that running-job report refused while the daemon reads the old process idle.
 The first-start case's old start is the same on both builds, so the control reaches every first start.
-There the copies, which leave the rate out, load the control's default of 8: the control must fail at `copy-rate-off` and at `unpaced-first-start` with paced waits at rate 8.
-The control writes no restore line, so it also fails `restored-rows-woken`, and where its boot relaunches the idle old-plugin sessions eagerly, as in the cutover cases, it fails `no-boot-refresh`; `every-owed-launch-matched` can pass at rate 8.
+There the copies, which leave the rate out, load the control's default of 0, as main has loaded since #12599, so the control passes `copy-rate-off` and `unpaced-first-start`.
+The control writes no restore line, so it fails `restored-rows-woken`, and its boot relaunches the idle old-plugin sessions eagerly, as in the cutover cases, so it fails `no-boot-refresh`; `every-owed-launch-matched` can pass.
 A failure at `settings-copy-input` or at an `old-start-` assertion is a setup failure, not a control.
 
-Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager relaunch of an idle or registered worker, refused stale activity, a refused or failed registration of the older replacement (`old-plugin-registration-answered-200`, `owed-work-line-names-both-contracts`), a missing combined first prompt, missing restored-row logging, or a paced first start on the settings copies.
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: eager relaunch of an idle or registered worker, refused stale activity, a refused or failed registration of the older replacement (`old-plugin-registration-answered-200`, `owed-work-line-names-both-contracts`), a missing combined first prompt, or missing restored-row logging.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
 Keep the complete positive and control evidence separately.
