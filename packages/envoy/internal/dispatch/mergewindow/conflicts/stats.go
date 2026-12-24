@@ -61,6 +61,17 @@ func MaintainAfter(h http.Handler, repo string, units int64) error {
 	return nil
 }
 
+func SetStallBound(h http.Handler, stall time.Duration) error {
+	wh, ok := h.(*handler)
+	if !ok {
+		return fmt.Errorf("%T is not a handler NewHandler or NewUnchangedHandler made", h)
+	}
+	if stall < time.Second {
+		return fmt.Errorf("a stall bound is at least one second, not %s", stall)
+	}
+	wh.stall = stall
+	return nil
+}
 func WaitMaintenance(h http.Handler) {
 	wh, ok := h.(*handler)
 	if !ok {
