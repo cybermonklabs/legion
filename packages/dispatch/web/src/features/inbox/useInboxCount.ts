@@ -11,8 +11,9 @@ import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
 
 import {
-  hasActiveInboxList,
   inboxKey,
+  inboxQuery,
+  inboxThreadsQuery,
   myInboxCountQuery,
   sessionAskCountsQuery,
   whoAmIQuery,
@@ -25,6 +26,7 @@ import {
   credentialRequestsOf,
 } from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
+import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
@@ -52,10 +54,15 @@ function useInboxListDrawn(): boolean {
   const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const count = hashKey(myInboxCountQuery().queryKey);
+      const watched = new Set([
+        hashKey(inboxThreadsQuery().queryKey),
+        hashKey(inboxQuery().queryKey),
+        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
+        hashKey(myInboxCountQuery().queryKey),
+      ]);
       return client.getQueryCache().subscribe((event) => {
         if (
-          (event.query.meta?.inboxListHalf === true || event.query.queryHash === count) &&
+          watched.has(event.query.queryHash) &&
           (event.type === "observerAdded" ||
             event.type === "observerRemoved" ||
             event.type === "observerOptionsUpdated" ||
@@ -70,7 +77,15 @@ function useInboxListDrawn(): boolean {
     [client]
   );
   return useSyncExternalStore(subscribe, () => {
-    if (hasActiveInboxList(client)) return true;
+    const cache = client.getQueryCache();
+    const fetching = (queryKey: readonly unknown[]) =>
+      cache.find({ exact: true, queryKey })?.isActive() === true;
+    if (
+      fetching(inboxThreadsQuery().queryKey) &&
+      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
+    ) {
+      return true;
+    }
     return (
       pathname !== undefined &&
       routeIsInbox(pathname) &&
