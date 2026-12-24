@@ -68,6 +68,7 @@ type DispatchIssue struct {
 	StatusChanged         bool
 	LabelSetter           string
 	OutdatedBy            int64
+	Authority             *record.EngineIssue
 }
 
 type PullRequestLink struct {
@@ -117,6 +118,15 @@ func (i DispatchIssue) DispatchUser() string {
 	return i.PersonActor
 }
 
+func IssueAuthority(issue dispatch.Issue) *record.EngineIssue {
+	if (issue.Mode != "a1" && issue.Mode != "a2") || issue.Project == "" || !claim.KeyOfProject(issue.Project, issue.Key) ||
+		issue.LastSeq <= 0 || issue.ModeEpoch <= 0 || issue.RunEpoch <= 0 || issue.Status == "" || issue.Labels == nil {
+		return nil
+	}
+	return &record.EngineIssue{IssueKey: issue.Key, Project: issue.Project, Revision: issue.LastSeq, Mode: issue.Mode,
+		ModeEpoch: issue.ModeEpoch, RunEpoch: issue.RunEpoch, Status: issue.Status, Legion: dispatch.CarriesLegionLabel(issue.Labels)}
+}
+
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -126,7 +136,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, Authority: IssueAuthority(issue)}
 }
 
 func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
@@ -1973,6 +1983,11 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			return closeReplayed(ctx, tx, record.IntakeApplied)
 		}
 
+		if issue, ok := fact.(DispatchIssue); ok && issue.Authority != nil {
+			if err := record.ObserveEngineIssue(ctx, tx, *issue.Authority); err != nil {
+				return fmt.Errorf("record Dispatch's workflow authority for %s: %w", issue.Key, err)
+			}
+		}
 		settled, apply, outdatedBy, err := settleObserved(ctx, tx, fact)
 		if err != nil {
 			return err

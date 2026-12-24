@@ -27,14 +27,6 @@ import (
 )
 
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
-	owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue)
-	if err != nil {
-		return err
-	}
-	if owns {
-		r.closeReads.ended(row.ID)
-		return nil
-	}
 	const ended = "outbox close read ended"
 	log := r.log.With("row", row.ID, "issue", row.Issue)
 	began := r.now()

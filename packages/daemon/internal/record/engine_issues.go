@@ -56,6 +56,21 @@ func applyEngineIssue(ctx context.Context, tx pgx.Tx, issue EngineIssue, status 
 	return tag.RowsAffected() != 0, err
 }
 
+func ObserveEngineIssue(ctx context.Context, tx pgx.Tx, issue EngineIssue) error {
+	_, err := tx.Exec(ctx, `insert into engine_issues as held
+		(issue_key, project, status, revision, run_epoch, mode, mode_epoch, legion, applied_event_seq)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, 0)
+		on conflict (issue_key) do update set
+		status = excluded.status, revision = excluded.revision, run_epoch = excluded.run_epoch,
+		mode = excluded.mode, mode_epoch = excluded.mode_epoch, legion = excluded.legion
+		where held.project = excluded.project and held.revision <= excluded.revision
+		  and held.mode_epoch <= excluded.mode_epoch and held.run_epoch <= excluded.run_epoch
+		  and (held.status, held.revision, held.run_epoch, held.mode, held.mode_epoch, held.legion)
+		    is distinct from (excluded.status, excluded.revision, excluded.run_epoch, excluded.mode, excluded.mode_epoch, excluded.legion)`,
+		issue.IssueKey, issue.Project, issue.Status, issue.Revision, issue.RunEpoch, issue.Mode, issue.ModeEpoch, issue.Legion)
+	return err
+}
+
 func ReadEngineIssue(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, key string) (EngineIssue, bool, error) {

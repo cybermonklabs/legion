@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -766,6 +770,35 @@ func TestTheIdleTickDoesNothingWhenReleaseIsOff(t *testing.T) {
 			case <-done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("tickIdle kept running with release off")
+			}
+		})
+	}
+}
+
+func TestIdleReleaseRequiresIssueAuthorityBeforeMarking(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mode string
+		want       []string
+	}{{"A1", "a1", []string{"issue_bundle", "supervise:release", "issue_release"}}, {"A2", "a2", nil}, {"unknown", "", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIdleRig(t)
+			ctx := t.Context()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+rig.issue.Key {
+					t.Errorf("unexpected Dispatch read: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"key":%q,"project":"LEGION","status":"in_progress","labels":["legion"],"mode":%q,"mode_epoch":1,"run_epoch":1,"last_seq":5}`, rig.issue.Key, tc.mode)
+			}))
+			t.Cleanup(server.Close)
+			rig.w.dispatch = dispatch.New(server.URL, 1, nil)
+			rows := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
+			if !slices.Equal(rows, tc.want) || rig.marked(t) != (tc.mode == "a1") {
+				t.Fatalf("authority %q queued %v and marked release %t; want %v and a mark only in A1", tc.mode, rows, rig.marked(t), tc.want)
 			}
 		})
 	}

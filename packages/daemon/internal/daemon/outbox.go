@@ -116,6 +116,8 @@ type outbox struct {
 	now                     func() time.Time
 	clock                   supervise.Clock
 	closeReadClock          func() time.Time
+	requireIssueAuthority   bool
+	recordEngineTerminal    func(context.Context, string) error
 	sweepEvery              time.Duration
 	acts                    workspaceActs
 	provisions              provisionLocks
@@ -203,6 +205,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		handlers: handlers, owedDelivered: owedDelivered, corePoint: corePoint, coreNow: coreNow, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
+		requireIssueAuthority: true,
 	}
 }
 
@@ -862,7 +865,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return permanent
 	case record.OutboxKindIssueBranch:
 		_, permanent := ghbranch.PermanentRefusal(err)
-		return permanent
+		if permanent {
+			payload, err := record.DecodeOutboxPayload(row)
+			branch, ok := payload.(record.IssueBranch)
+			return err == nil && ok && !branch.WorkspaceOnly
+		}
+		return false
 	case record.OutboxKindDesignGatesPublish:
 		var refusal *dispatch.Error
 		return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound
@@ -921,15 +929,98 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 	return err
 }
 
+func legacyOutboxEffect(payload record.OutboxPayload) bool {
+	switch value := payload.(type) {
+	case record.ConflictConfirm, record.MergeQueueRead, record.PullRequestBranchRead, record.PullRequestLinkRead,
+		record.CloseRead, record.CloseWaitPublish, record.MergeRead, record.ForwardMergeRead, record.StackedCarryRead,
+		record.MergeForwardMessage, record.ClaimRelease:
+		return true
+	case record.StatusWrite:
+		return value.Kind != record.OrdinaryStatusRow || value.ObservedStatus != "todo" || value.Status != "in_progress" || value.Reason != ""
+	case record.IssueBranch:
+		return !value.WorkspaceOnly
+	case record.Notice:
+		return value.Kind == "worker-silent" || value.Kind == record.WorkerBackgroundStalledNotice
+	case record.ControllerNotice:
+		return value.Kind == record.ArchitectStalledNotice || value.Kind == record.TreeStalledNotice
+	case record.SuperviseRequest:
+		return value.Op == "start" && (value.Role != claim.RoleArchitect ||
+			value.Role == claim.RoleArchitect && (value.News || value.Task != "" || value.Entry != 0 || value.Awaiting != nil))
+	default:
+		return false
+	}
+}
+
+func (r *outbox) retireLegacyEffect(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) error {
+	switch value := payload.(type) {
+	case record.CloseRead:
+		r.closeReads.ended(row.ID)
+	case record.SuperviseRequest:
+		return r.settleKept(ctx, row, value, false)
+	case record.MergeForwardMessage:
+		token, err := record.ClaimOrOwn(r.project, row.Issue, value.Role, value.Claim)
+		if err != nil {
+			return err
+		}
+		r.releaseReviewHold(row.Issue, token, row.ID)
+	}
+	return nil
+}
+
+func needsOutboxIssueMode(payload record.OutboxPayload, legacy bool) bool {
+	if legacy {
+		return true
+	}
+	switch value := payload.(type) {
+	case record.StatusWrite, record.IssueBranch, record.IssueRelease, record.IssueWorkspaceCheck:
+		return true
+	case record.SuperviseRequest:
+		return value.Op == "release" || value.Op == "start" && value.Role != claim.RoleController
+	default:
+		return false
+	}
+}
+
+func (r *outbox) outboxIssueMode(ctx context.Context, key string) (record.EngineIssue, error) {
+	if !r.requireIssueAuthority {
+		issue, _, err := record.ReadEngineIssue(ctx, r.pool, key)
+		return issue, err
+	}
+	issue, known, err := readIssueAuthority(ctx, r.pool, r.dispatch, r.dispatchProject, key, false)
+	if err != nil {
+		return issue, wait.Errorf("outbox of %s waits to read its workflow mode: %w", key, err)
+	}
+	if !known {
+		return issue, wait.Errorf("outbox of %s waits for Dispatch to report its workflow mode", key)
+	}
+	return issue, nil
+}
+
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
-	switch payload.(type) {
-	case record.ConflictConfirm, record.MergeQueueRead, record.PullRequestBranchRead, record.PullRequestLinkRead:
-		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+	legacy := legacyOutboxEffect(payload)
+	if needsOutboxIssueMode(payload, legacy) && claim.IsIssueKey(row.Issue) {
+		issue, err := r.outboxIssueMode(ctx, row.Issue)
+		if err != nil {
 			return err
+		}
+		if issue.Mode == "a2" && legacy {
+			return r.retireLegacyEffect(ctx, row, payload)
+		}
+		if branch, ok := payload.(record.IssueBranch); ok && branch.WorkspaceOnly && !issue.OpenForEngineSession(r.dispatchProject) {
+			if issue.Mode != "a2" || issue.Status != "" {
+				return nil
+			}
+			issue, known, err := readIssueAuthority(ctx, r.pool, r.dispatch, r.dispatchProject, row.Issue, true)
+			if err != nil || !known {
+				return wait.Errorf("the workspace branch of %s waits to read its workflow status: %v", row.Issue, err)
+			}
+			if !issue.OpenForEngineSession(r.dispatchProject) {
+				return nil
+			}
 		}
 	}
 	switch value := payload.(type) {
@@ -1071,6 +1162,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		}
 		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxPublishKey(row.ID, row.CreatedAt))
 		return err
+	case record.EngineSessionTerminal:
+		if r.recordEngineTerminal == nil {
+			return errors.New("engine terminal executor has no session fact recorder")
+		}
+		return r.recordEngineTerminal(ctx, value.AttemptID)
 	case record.GatewayClass:
 		return r.gatewayClass(ctx, row, value)
 	default:
@@ -1969,12 +2065,6 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 }
 
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	switch payload.Kind {
-	case "worker-silent", record.WorkerBackgroundStalledNotice:
-		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
-			return err
-		}
-	}
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
 	}
@@ -2503,12 +2593,6 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	switch payload.Kind {
-	case record.ArchitectStalledNotice, record.TreeStalledNotice:
-		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
-			return err
-		}
-	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
@@ -2837,11 +2921,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
-	}
-	if payload.Op == "start" && (payload.Role != claim.RoleArchitect || payload.News) {
-		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
-			return err
-		}
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -5331,6 +5410,9 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 	if root != nil && root.Lingers() {
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
+	}
+	if payload.WorkspaceOnly {
+		return r.createBranch(ctx, issue)
 	}
 	if !record.OnNextChange(issue) {
 		merged, err := r.recordedOwnMerge(ctx, issue.Key)

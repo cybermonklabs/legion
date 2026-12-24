@@ -220,6 +220,13 @@ func (w *workflowRuntime) legacyIdleRelease(ctx context.Context, issue string) b
 	if w.pool == nil {
 		return true
 	}
+	if w.dispatch != nil {
+		authority, known, err := readIssueAuthority(ctx, w.pool, w.dispatch, w.dispatchProject, issue, false)
+		if err != nil || !known {
+			w.log.Warn("could not determine issue workflow mode for idle release", "issue", issue, "error", err)
+		}
+		return err == nil && known && authority.Mode == "a1"
+	}
 	owns, err := record.EngineOwnsIssue(ctx, w.pool, issue)
 	if err != nil {
 		w.log.Warn("could not determine issue workflow mode for idle release", "issue", issue, "error", err)

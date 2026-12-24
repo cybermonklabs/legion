@@ -211,6 +211,86 @@ func mergedFrom(base string) *record.BranchFrom {
 	return &record.BranchFrom{Base: base, MergedHead: nextMergedHead}
 }
 
+func TestLeasedLegacyBranchResetFollowsIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode  string
+		tip   string
+		moves int
+	}{{"a1", nextBaseHead, 1}, {"a2", nextMergedHead, 0}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)
+			ctx := t.Context()
+			row := leasedOutboxRow(t, r.pool, r.runner.records, mustOutboxRow(t, "LEGION-208",
+				record.IssueBranch{Generation: 2, From: mergedFrom("main")}, time.Now()))
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: "LEGION-208", Project: "LEGION",
+					Status: "in_progress", Revision: 1, RunEpoch: 1, Mode: tc.mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := r.runner.execute(ctx, row)
+			r.runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if creates, moves, tip := r.github.writes(); len(creates) != 0 || len(moves) != tc.moves || tip != tc.tip {
+				t.Fatalf("%s legacy reset created %d branches, moved %d, tip %s; want no create, %d moves, tip %s",
+					tc.mode, len(creates), len(moves), tip, tc.moves, tc.tip)
+			}
+			if count := outboxRowsOfKind(t, r.pool, "LEGION-208", record.OutboxKindIssueBranch); count != 0 {
+				t.Fatalf("the leased branch row left %d rows behind", count)
+			}
+		})
+	}
+}
+
+func TestA2WorkspaceBranchCreatesOnlyTheMissingRef(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		tip  string
+		want string
+		made int
+	}{{"missing", "", nextBaseHead, 1}, {"existing", nextLater, nextLater, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			refs := map[string]string{"main": nextBaseHead}
+			if tc.tip != "" {
+				refs[nextBranch] = tc.tip
+			}
+			r := newRunBranchRig(t, refs, nil)
+			ctx := t.Context()
+			r.runner.requireIssueAuthority = true
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: "LEGION-208", Project: "LEGION",
+					Status: "in_progress", Revision: 1, RunEpoch: 1, Mode: "a2", ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			row := leasedOutboxRow(t, r.pool, r.runner.records, mustOutboxRow(t, "LEGION-208",
+				record.IssueBranch{Generation: 2, WorkspaceOnly: true}, time.Now()))
+			err := r.runner.execute(ctx, row)
+			r.runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if creates, moves, tip := r.github.writes(); len(creates) != tc.made || len(moves) != 0 || tip != tc.want {
+				t.Fatalf("workspace branch made %d refs, moved %d, tip %s; want %d creates, no move, tip %s", len(creates), len(moves), tip, tc.made, tc.want)
+			}
+			if got := r.told(); len(got) != 0 {
+				t.Fatalf("workspace preparation queued legacy notices: %v", got)
+			}
+			if got := outboxRowsOfKind(t, r.pool, "LEGION-208", record.OutboxKindIssueBranch); got != 0 {
+				t.Fatalf("workspace preparation left %d branch rows", got)
+			}
+		})
+	}
+}
+
 func TestABranchAtTheMergedHeadMovesToTheBase(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)

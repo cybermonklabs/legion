@@ -218,6 +218,9 @@ type Issue struct {
 	CreatedAt              time.Time
 	Title                  string
 	Status                 string
+	Mode                   string
+	ModeEpoch              int64
+	RunEpoch               int64
 	Parent                 *string
 	Rank                   string
 	Labels                 []string

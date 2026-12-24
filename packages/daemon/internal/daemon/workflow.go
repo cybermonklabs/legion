@@ -451,6 +451,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
+		if w.engineEvents != nil && (records[summary.Key] != nil || fact.AdmissionBound() || fact.LabelledTriageRoot()) {
+			_, known, err := w.ensureIssueAuthority(ctx, fact.Key)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !known {
+				return nil, nil, fmt.Errorf("Dispatch has not reported the workflow authority of %s", fact.Key)
+			}
+		}
 		if watch != nil {
 			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown

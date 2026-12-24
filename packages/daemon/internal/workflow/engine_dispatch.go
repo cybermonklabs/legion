@@ -16,6 +16,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if issue != nil && record.OutOfWorkflow(fact.Status) && !issue.Outdates(record.EventSeq, fact.Seq) {
+		owns, err := record.EngineOwnsIssue(ctx, tx, fact.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if owns {
+			if err := e.store.DropStatusWrites(ctx, tx, fact.Key); err != nil {
+				return intake.Result{}, err
+			}
+			issue.Status = fact.Status
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+	}
 	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
@@ -71,15 +84,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
-	}
-	if fact.Status == record.DoneStatus {
-		owns, err := record.EngineOwnsIssue(ctx, tx, fact.Key)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if owns {
-			return intake.Result{}, e.store.DropStatusWrites(ctx, tx, fact.Key)
-		}
 	}
 	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)

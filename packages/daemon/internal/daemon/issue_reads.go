@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +24,46 @@ import (
 )
 
 const issueRead = 30 * time.Second
+
+type issueAuthorityReader interface {
+	IssueRow(context.Context, string) (dispatch.Issue, error)
+}
+
+func readIssueAuthority(ctx context.Context, pool *store.Pool, client issueAuthorityReader, project, key string, needStatus bool) (record.EngineIssue, bool, error) {
+	issue, found, err := record.ReadEngineIssue(ctx, pool, key)
+	if err != nil {
+		return issue, false, err
+	}
+	if found && issue.Project == project && (!needStatus || issue.Status != "" &&
+		(issue.Mode == "a1" || issue.Legion || issue.AppliedEventSeq == 0)) {
+		return issue, true, nil
+	}
+	if client == nil {
+		return record.EngineIssue{}, false, nil
+	}
+	read, cancel := context.WithTimeout(ctx, issueRead)
+	shown, err := client.IssueRow(read, key)
+	cancel()
+	if err != nil {
+		return record.EngineIssue{}, false, fmt.Errorf("read the workflow mode of %s from Dispatch: %w", key, err)
+	}
+	authority := intake.IssueAuthority(shown)
+	if authority == nil || authority.IssueKey != key || authority.Project != project {
+		return record.EngineIssue{}, false, nil
+	}
+	err = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.ObserveEngineIssue(ctx, tx, *authority); err != nil {
+			return err
+		}
+		issue, found, err = record.ReadEngineIssue(ctx, tx, key)
+		return err
+	})
+	return issue, found && issue.Project == project && (!needStatus || issue.Status != ""), err
+}
+
+func (w *workflowRuntime) ensureIssueAuthority(ctx context.Context, key string) (record.EngineIssue, bool, error) {
+	return readIssueAuthority(ctx, w.pool, w.dispatch, w.dispatchProject, key, true)
+}
 
 func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue, task string) (bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)

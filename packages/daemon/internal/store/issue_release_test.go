@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -60,6 +63,61 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 		values ('legion', $1, 1, $2, $3, $4, $5, 'architect', $6, now())`, issue, first, boundary, last, started, tokens)
 	if err != nil {
 		t.Fatalf("mark the release of %s: %v", issue, err)
+	}
+}
+
+func TestIssueReleaseUsesModeBeforeProjectionIsComplete(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		for _, first := range []string{"labels", "status"} {
+			t.Run(mode+"/"+first, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				st := migratedStore(t)
+				openRunningTree(t, st)
+				markRelease(t, st, 5, 6, 10, 0)
+				if _, err := st.Pool().Exec(ctx, `insert into outbox (id, issue, kind, payload, attempts, next_at, last_error)
+					values (10, $1, 'issue_release', '{}', 0, now(), '')`, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+				fact := record.EngineIssue{IssueKey: rootIssue, Project: "LEGION", Status: "in_progress", Revision: 1,
+					RunEpoch: 1, Mode: mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1}
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					if first == "labels" {
+						_, err := record.ApplyEngineIssueLabels(ctx, tx, fact)
+						return err
+					}
+					_, err := record.ApplyEngineIssueStatus(ctx, tx, fact)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for name, authorize := range map[string]func(context.Context, string, string, int64) (ReleaseDecision, error){
+					"stop": st.IssueReleaseStop, "workspace read": st.IssueReleaseCheck,
+				} {
+					got, err := authorize(ctx, "legion", rootIssue, 5)
+					if err != nil || mode == "a2" && (got.Act != ReleaseCancel || got.Cause != ReleaseCauseUnauthorized) || mode == "a1" && got.Act != ReleaseActs {
+						t.Fatalf("%s authorization: %+v, error %v; want the incomplete %s row to authorize only A1", name, got, err, mode)
+					}
+				}
+				var confirmed bool
+				if err := TransactScoped(ctx, st.Pool(), "record the release workspace read", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					confirmed, err = NoteConfirmedIssueReleaseTx(ctx, tx, "legion", rootIssue, 5, PauseStopFence{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if confirmed != (mode == "a1") {
+					t.Fatalf("the %s workspace read was committed: %t; want the confirmation recorded only for A1", mode, confirmed)
+				}
+				got, err := st.IssueRelease(ctx, "legion", IssueReleased{Issue: rootIssue, Tree: rootIssue,
+					IssueGeneration: 1, TreeGeneration: 1, Row: 10}, record.OutOfWorkflow)
+				if err != nil || mode == "a2" && (got.Act != ReleaseCancel || got.Cause != ReleaseCauseUnauthorized) || mode == "a1" && got.Act != ReleaseActs {
+					t.Fatalf("release authorization: %+v, error %v; want the incomplete %s row to authorize only A1", got, err, mode)
+				}
+			})
+		}
 	}
 }
 

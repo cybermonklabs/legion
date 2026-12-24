@@ -230,6 +230,52 @@ func namesTheSilence(t *testing.T, reason string, outcome string, absent string)
 	}
 }
 
+func TestWorkerSilenceHandlersFollowIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, background := range []bool{false, true} {
+		kind := workerSilentNotice
+		if background {
+			kind = record.WorkerBackgroundStalledNotice
+		}
+		for _, mode := range []string{"a1", "a2"} {
+			t.Run(string(kind)+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				rec := aSilentTester()
+				if background {
+					rec = aStalledTester()
+				}
+				issue := seedSilence(t, pool, rec)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{IssueKey: issue.Key, Project: issue.Project,
+						Status: issue.Status, Revision: 1, RunEpoch: 1, Mode: mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+					return err
+				})
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				var err error
+				if background {
+					err = applyBackground(t, pool, engine, aStandingReportOf(claim.RoleTester, issue.Generation))
+				} else {
+					err = applySilence(t, pool, engine, aSilenceOf(claim.RoleTester, issue.Generation))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantNotices, wantStarts := 0, 0
+				if mode == "a1" {
+					wantNotices = 1
+					if !background {
+						wantStarts = 1
+					}
+				}
+				if notices, starts := noticesOfKind(t, pool, issue.Key, kind), silenceSuperviseRows(t, pool); len(notices) != wantNotices || len(starts) != wantStarts {
+					t.Fatalf("%s %s made %d notices and %d starts; want %d notices and %d starts", mode, kind, len(notices), len(starts), wantNotices, wantStarts)
+				}
+			})
+		}
+	}
+}
+
 func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

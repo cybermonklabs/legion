@@ -2172,7 +2172,13 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 					}
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
+				branch := record.IssueBranchOf(issue)
+				if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil {
+					return admitted, released, err
+				} else if owns {
+					branch = record.IssueBranch{Generation: issue.Generation, WorkspaceOnly: true}
+				}
+				if err := a.enqueue(ctx, tx, issue.Key, branch, now); err != nil {
 					return admitted, released, err
 				}
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {

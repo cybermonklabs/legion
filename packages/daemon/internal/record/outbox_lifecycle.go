@@ -141,8 +141,9 @@ type WorkspaceRemove struct {
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }
 
 type IssueBranch struct {
-	Generation uint64      `json:"generation"`
-	From       *BranchFrom `json:"from,omitempty"`
+	Generation    uint64      `json:"generation"`
+	From          *BranchFrom `json:"from,omitempty"`
+	WorkspaceOnly bool        `json:"workspaceOnly,omitempty"`
 }
 
 type BranchFrom struct {

@@ -55,6 +55,9 @@ type issueResponse struct {
 	CreatedAt              IssueCreationTime `json:"created_at"`
 	Title                  string            `json:"title"`
 	Status                 string            `json:"status"`
+	Mode                   string            `json:"mode"`
+	ModeEpoch              int64             `json:"mode_epoch"`
+	RunEpoch               int64             `json:"run_epoch"`
 	Parent                 *string           `json:"parent"`
 	Rank                   string            `json:"rank"`
 	Priority               *int              `json:"priority"`
@@ -78,6 +81,9 @@ func (r issueResponse) issue() Issue {
 		CreatedAt:              r.CreatedAt.Time,
 		Title:                  r.Title,
 		Status:                 r.Status,
+		Mode:                   r.Mode,
+		ModeEpoch:              r.ModeEpoch,
+		RunEpoch:               r.RunEpoch,
 		Parent:                 r.Parent,
 		Rank:                   r.Rank,
 		Priority:               r.Priority,

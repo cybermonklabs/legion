@@ -96,6 +96,54 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 	}
 }
 
+func TestLeasedLegacyWorkerStartFollowsIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			seedStepStartPlan(t, pool, records, 3)
+			openTree(t, pool, "LEGION", stepStartKey)
+			holdSlot(t, pool, stepStartKey)
+			now := time.Now().UTC()
+			payload := record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
+				Task: "Lint it. Issue: LEGION-208. Phase: step.", Entry: 1}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, stepStartKey, payload, now))
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: stepStartKey, Project: "LEGION",
+					Status: "in_progress", Revision: 1, RunEpoch: 1, Mode: mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			err := runner.execute(ctx, row)
+			runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			machine, found := sup.Machine(mustClaimToken(t, stepStartKey, stepStartLinter))
+			if found {
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
+			}
+			wantSpawn := mode == "a1"
+			if spawns := len(rt.CallsOf("Spawn")); found != wantSpawn || (spawns == 1) != wantSpawn || spawns > 1 {
+				t.Fatalf("%s legacy start created a claim: %t and called Spawn %d times; want a claim and one launch only in A1", mode, found, spawns)
+			}
+			if got := outboxRowsOfKind(t, pool, stepStartKey, record.OutboxKindSupervise); got != 0 {
+				t.Fatalf("the leased start still has %d rows", got)
+			}
+		})
+	}
+}
+
 func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	const lintTask = "Lint it. Issue: LEGION-208. Phase: step."

@@ -78,6 +78,56 @@ func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int)
 	return blocks, nil
 }
 
+func TestLeasedCloseReadFollowsIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode  string
+		reads int
+	}{{"a1", 1}, {"a2", 0}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			now := time.Now().UTC()
+			issue := waitingIssue(t, now, record.StoredWait{Entered: now})
+			putOutboxIssue(t, pool, records, issue)
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now))
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue.Key, Project: issue.Project,
+					Status: issue.Status, Revision: 1, RunEpoch: 1, Mode: tc.mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, onResults: func() { reads++ }}
+			handler := &outboxFactHandler{}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, handlers: []intake.Handler{handler},
+				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			runner.closeReads.failed(row, now)
+			runner.closeReads.chosen = map[int64]time.Time{row.ID: now}
+			err := runner.execute(ctx, row)
+			runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if facts := handler.facts(); reads != tc.reads || len(facts) != tc.reads {
+				t.Fatalf("%s ran %d close reads and applied %d facts; want %d of each", tc.mode, reads, len(facts), tc.reads)
+			}
+			if got := outboxRowsOfKind(t, pool, issue.Key, record.OutboxKindCloseRead); got != 0 {
+				t.Fatalf("the leased close read still has %d rows", got)
+			}
+			if len(runner.closeReads.failing) != 0 || len(runner.closeReads.chosen) != 0 {
+				t.Fatal("the closed read still participates in retry acceleration")
+			}
+			if tc.mode == "a2" && !runner.closeReads.answeredAt.IsZero() {
+				t.Fatal("retiring the A2 read was considered an answer that could accelerate unrelated reads")
+			}
+		})
+	}
+}
+
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"

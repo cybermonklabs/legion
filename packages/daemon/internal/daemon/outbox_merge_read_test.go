@@ -328,6 +328,39 @@ func (r *mergeReadRig) facts() []intake.MergeRead {
 	return read
 }
 
+func TestLeasedMergeReadFollowsIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode string
+		gets int
+	}{{"a1", 1}, {"a2", 0}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.board.links = []dispatch.IssueLink{{URL: "https://github.com/acme/widgets/pull/70", Kind: "github_pr"}}
+			r.github.pulls["acme/widgets#70"] = mergeReadPull{branch: "legion/ACME-1", head: "h70", merge: "m70", merged: true, at: mergeReadStart.Add(-time.Hour)}
+			r.queue()
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: mergeReadIssue, Project: "ACME",
+					Status: "done", Revision: 1, RunEpoch: 1, Mode: tc.mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.drain(10)
+			if got := r.github.count("/pulls/70"); got != tc.gets {
+				t.Fatalf("%s read GitHub's pull request %d times; want %d", tc.mode, got, tc.gets)
+			}
+			if tc.mode == "a2" && (r.board.counted("issue") != 0 || r.board.counted("results") != 0 || len(r.facts()) != 0) {
+				t.Fatal("the A2 merge row read Dispatch or applied a legacy merge fact")
+			}
+			if _, _, standing := r.pending(); standing {
+				t.Fatal("the leased merge read still stands")
+			}
+		})
+	}
+}
+
 func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 	t.Parallel()
 	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"

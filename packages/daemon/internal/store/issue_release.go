@@ -283,7 +283,7 @@ func NoteConfirmedIssueReleaseTx(ctx context.Context, tx pgx.Tx, project, issue 
 	if err != nil || !held {
 		return false, err
 	}
-	if mark.committed || mark.released != 0 {
+	if mark.committed || mark.released != 0 || mark.engineOwned {
 		return false, nil
 	}
 	stopped, err := fence.refusesTx(ctx, tx, project, issue)

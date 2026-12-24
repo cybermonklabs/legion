@@ -1759,6 +1759,15 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
+	if issue.Authority == nil && w.engineEvents != nil && (recorded != nil || !observe && issue.AdmissionBound() || issue.LabelledTriageRoot()) {
+		_, known, err := w.ensureIssueAuthority(ctx, issue.Key)
+		if err != nil {
+			return issue, err
+		}
+		if !known {
+			return issue, fmt.Errorf("Dispatch has not reported the workflow authority of %s", issue.Key)
+		}
+	}
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -1786,6 +1795,13 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if issue.Authority == nil && w.engineEvents != nil {
+			if _, known, err := w.ensureIssueAuthority(ctx, event.Key); err != nil {
+				return issue, err
+			} else if !known {
+				return issue, fmt.Errorf("Dispatch has not reported the workflow authority of %s", event.Key)
+			}
+		}
 		if issue.CreatedAt.IsZero() {
 			issue.CreatedAt = event.CreatedAt
 		}

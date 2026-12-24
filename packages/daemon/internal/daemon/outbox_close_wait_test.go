@@ -107,6 +107,46 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 		CloseWaitSince: &since, CloseWait: stored}
 }
 
+func TestLeasedCloseWaitPublishFollowsIssueMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode    string
+		uploads int
+	}{{"a1", 1}, {"a2", 0}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			now := time.Now().UTC()
+			issue := waitingIssue(t, now, record.StoredWait{Entered: now})
+			putOutboxIssue(t, pool, records, issue)
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseWaitPublish{Generation: issue.Generation}, now))
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue.Key, Project: issue.Project,
+					Status: issue.Status, Revision: 1, RunEpoch: 1, Mode: tc.mode, ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			board := &closeWaitBoard{outboxDispatch: &outboxDispatch{}}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, now: time.Now,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			err := runner.execute(ctx, row)
+			runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(board.uploads); got != tc.uploads {
+				t.Fatalf("%s uploaded a legacy close wait %d times; want %d", tc.mode, got, tc.uploads)
+			}
+			if got := outboxRowsOfKind(t, pool, issue.Key, record.OutboxKindCloseWaitPublish); got != 0 {
+				t.Fatalf("the leased close-wait publication still has %d rows", got)
+			}
+		})
+	}
+}
+
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

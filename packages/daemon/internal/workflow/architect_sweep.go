@@ -91,6 +91,9 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 }
 
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, root.Key); err != nil || owns {
+		return err
+	}
 	if row.EntryAwaiting != nil {
 		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
 			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
@@ -112,6 +115,16 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 }
 
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
+	owns, err := record.EngineOwnsIssue(ctx, tx, root.Key)
+	if err != nil {
+		return err
+	}
+	if owns {
+		if promoted {
+			return e.enqueueArchitectStart(ctx, tx, root, "", nil, 0, true)
+		}
+		return nil
+	}
 	if record.OnNextChange(root) {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
