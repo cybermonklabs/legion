@@ -10,6 +10,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessMaxModelStepsConfig",
     "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
     "TestHarnessHelpCompletion",
+    "TestHarnessToolSecretEnvRefusesAToolEnvName",
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessTreeGolden",
     "TestReservedActorRefused",
