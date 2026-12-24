@@ -22,10 +22,8 @@ const legacyReviewerRunsVersion = 20261210084214
 
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
-	signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion,
-	sharedReturnReportsFenceVersion, blockerMergeReadsVersion, AttestationBlockIdentityVersion,
-	workerEventsFenceVersion, obsoleteHoldsVersion}
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion, obsoleteHoldsVersion}
 
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
@@ -317,7 +315,10 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	all := migrationsThrough(t, workerEventsFenceVersion)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
 	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsVersion })
 	if from < 0 || all[from].Version != stepRunsVersion {
 		t.Fatalf("the embedded migrations hold no %d", stepRunsVersion)
