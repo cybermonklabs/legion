@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-// gaugeCopy is the gauge command's inputs: the live-session gauge each listener pod reports, read
-// raw, one file a day.
+// gaugeCopy is the gauge command's inputs: the gauges each listener pod reports, read raw, one
+// file a gauge and day.
 type gaugeCopy struct {
 	gcloud         string
 	credentialFile string
@@ -27,18 +27,20 @@ type gaugeCopy struct {
 	client         *http.Client
 	project        string
 	out            string
-	metric         string
-	namespaces     []string
-	from, to       time.Time
+	// gauges are the gauges' names; each is read as the managed Prometheus metric
+	// prometheus.googleapis.com/<name>/gauge.
+	gauges     []string
+	namespaces []string
+	from, to   time.Time
 }
 
-// gaugeRow is one point of one pod's series, as the read keeps it.
+// gaugeRow is one point of one pod's series, as the read keeps it. Pod is the series' pod label,
+// or its instance without the port where it has none, as managed collection names a target.
 type gaugeRow struct {
+	Gauge     string    `json:"gauge"`
 	Time      time.Time `json:"time"`
 	Value     float64   `json:"value"`
 	Namespace string    `json:"namespace"`
-	Job       string    `json:"job"`
-	Instance  string    `json:"instance"`
 	Pod       string    `json:"pod"`
 }
 
@@ -46,11 +48,11 @@ func runGauge(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fanout-pastday gauge", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var cfg gaugeCopy
-	var namespaces, from, to string
-	flags.StringVar(&cfg.project, "project", "", "the project whose Cloud Monitoring holds the gauge (required)")
+	var gauges, namespaces, from, to string
+	flags.StringVar(&cfg.project, "project", "", "the project whose Cloud Monitoring holds the gauges (required)")
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&namespaces, "namespaces", "", "the namespaces of the listener workloads, comma-separated (required)")
-	flags.StringVar(&cfg.metric, "metric", "prometheus.googleapis.com/envoy_active_sessions/gauge", "the gauge's metric type")
+	flags.StringVar(&gauges, "gauges", "envoy_active_sessions,envoy_active_interests", "the gauges to read, comma-separated")
 	flags.StringVar(&from, "from", "2026-12-20T00:00:00Z", "the start of the read, RFC 3339")
 	flags.StringVar(&to, "to", "2026-12-24T00:00:00Z", "the end of the read, RFC 3339, not included")
 	flags.StringVar(&cfg.credentialFile, "credential-file", "", "a credential file gcloud uses in place of its active account")
@@ -72,13 +74,9 @@ func runGauge(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "fanout-pastday gauge: -to: %v\n", err)
 		return 2
 	}
-	for namespace := range strings.SplitSeq(namespaces, ",") {
-		if namespace = strings.TrimSpace(namespace); namespace != "" {
-			cfg.namespaces = append(cfg.namespaces, namespace)
-		}
-	}
-	if cfg.project == "" || cfg.out == "" || len(cfg.namespaces) == 0 || !cfg.from.Before(cfg.to) {
-		fmt.Fprintln(stderr, "fanout-pastday gauge: -project, -out and -namespaces are required, and -from must be before -to")
+	cfg.namespaces, cfg.gauges = splitList(namespaces), splitList(gauges)
+	if cfg.project == "" || cfg.out == "" || len(cfg.namespaces) == 0 || len(cfg.gauges) == 0 || !cfg.from.Before(cfg.to) {
+		fmt.Fprintln(stderr, "fanout-pastday gauge: -project, -out, -namespaces and -gauges are required, and -from must be before -to")
 		flags.Usage()
 		return 2
 	}
@@ -89,38 +87,52 @@ func runGauge(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func (cfg gaugeCopy) filter() string {
+func splitList(list string) []string {
+	var items []string
+	for item := range strings.SplitSeq(list, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func (cfg gaugeCopy) filter(gauge string) string {
 	quoted := make([]string, len(cfg.namespaces))
 	for i, namespace := range cfg.namespaces {
 		quoted[i] = strconv.Quote(namespace)
 	}
-	return fmt.Sprintf("metric.type=%q AND resource.labels.namespace=one_of(%s)", cfg.metric, strings.Join(quoted, ","))
+	return fmt.Sprintf("metric.type=%q AND resource.labels.namespace=one_of(%s)",
+		"prometheus.googleapis.com/"+gauge+"/gauge", strings.Join(quoted, ","))
 }
 
-// copyGauge reads each day's raw points of every series of the gauge in cfg's namespaces into
-// gauge-<day>.jsonl; a day whose file exists is read already.
+// copyGauge reads each gauge's raw points of every series in cfg's namespaces, one day at a time,
+// into gauge-<gauge>-<day>.jsonl; a file that exists is read already.
 func copyGauge(ctx context.Context, cfg gaugeCopy, stderr io.Writer) error {
 	if err := os.MkdirAll(cfg.out, 0o755); err != nil {
 		return err
 	}
-	for from := cfg.from; from.Before(cfg.to); from = from.Add(24 * time.Hour) {
-		to := earlier(from.Add(24*time.Hour), cfg.to)
-		path := filepath.Join(cfg.out, "gauge-"+from.UTC().Format("2006-01-02T15-04-05Z")+".jsonl")
-		if _, err := os.Stat(path); err == nil {
-			continue
+	for _, gauge := range cfg.gauges {
+		for from := cfg.from; from.Before(cfg.to); from = from.Add(24 * time.Hour) {
+			to := earlier(from.Add(24*time.Hour), cfg.to)
+			path := filepath.Join(cfg.out, "gauge-"+gauge+"-"+from.UTC().Format("2006-01-02T15-04-05Z")+".jsonl")
+			if _, err := os.Stat(path); err == nil {
+				continue
+			}
+			token, err := accessToken(ctx, cfg.gcloud, cfg.credentialFile)
+			if err != nil {
+				return err
+			}
+			data, points, series, err := cfg.readDay(ctx, token, gauge, from, to)
+			if err != nil {
+				return fmt.Errorf("%s %s..%s: %w", gauge, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), err)
+			}
+			if err := writeAtomic(path, data); err != nil {
+				return err
+			}
+			fmt.Fprintf(stderr, "fanout-pastday gauge: %s %s..%s: %d points of %d series\n", gauge,
+				from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), points, series)
 		}
-		token, err := accessToken(ctx, cfg.gcloud, cfg.credentialFile)
-		if err != nil {
-			return err
-		}
-		data, points, series, err := cfg.readDay(ctx, token, from, to)
-		if err != nil {
-			return fmt.Errorf("%s..%s: %w", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), err)
-		}
-		if err := writeAtomic(path, data); err != nil {
-			return err
-		}
-		fmt.Fprintf(stderr, "fanout-pastday gauge: %s..%s: %d points of %d series\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), points, series)
 	}
 	return nil
 }
@@ -137,13 +149,13 @@ func accessToken(ctx context.Context, gcloud, credentialFile string) (string, er
 	return strings.TrimSpace(string(out)), nil
 }
 
-func (cfg gaugeCopy) readDay(ctx context.Context, token string, from, to time.Time) ([]byte, int, int, error) {
+func (cfg gaugeCopy) readDay(ctx context.Context, token, gauge string, from, to time.Time) ([]byte, int, int, error) {
 	var data bytes.Buffer
 	points, series := 0, 0
 	pageToken := ""
 	for {
 		query := url.Values{
-			"filter":             {cfg.filter()},
+			"filter":             {cfg.filter(gauge)},
 			"interval.startTime": {from.UTC().Format(time.RFC3339)},
 			"interval.endTime":   {to.UTC().Format(time.RFC3339)},
 		}
@@ -193,11 +205,15 @@ func (cfg gaugeCopy) readDay(ctx context.Context, token string, from, to time.Ti
 		}
 		for _, s := range page.TimeSeries {
 			series++
-			for _, p := range s.Points {
-				row := gaugeRow{
-					Time: p.Interval.EndTime.UTC(), Namespace: s.Resource.Labels["namespace"], Job: s.Resource.Labels["job"],
-					Instance: s.Resource.Labels["instance"], Pod: s.Metric.Labels["pod"],
+			pod := s.Metric.Labels["pod"]
+			if pod == "" {
+				pod = s.Resource.Labels["instance"]
+				if i := strings.LastIndexByte(pod, ':'); i > 0 {
+					pod = pod[:i]
 				}
+			}
+			for _, p := range s.Points {
+				row := gaugeRow{Gauge: gauge, Time: p.Interval.EndTime.UTC(), Namespace: s.Resource.Labels["namespace"], Pod: pod}
 				switch {
 				case p.Value.DoubleValue != nil:
 					row.Value = *p.Value.DoubleValue

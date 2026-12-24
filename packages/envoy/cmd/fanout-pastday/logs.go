@@ -38,7 +38,8 @@ var logReads = []logRead{
 }
 
 // logRow is the whole of what the read keeps of one entry of the three line reads. Topics is kept
-// for a subscribe line alone.
+// for a subscribe line and an unsubscribe line, null where the line names none: an unsubscribe
+// naming no topics removes every topic.
 type logRow struct {
 	Timestamp time.Time       `json:"timestamp"`
 	Namespace string          `json:"namespace"`
@@ -362,7 +363,7 @@ func projectEntries(r io.Reader, read logRead) ([]byte, int, error) {
 				Timestamp: entry.Timestamp.UTC(), Namespace: entry.Resource.Labels.NamespaceName, Pod: entry.Resource.Labels.PodName,
 				Container: entry.Resource.Labels.ContainerName, SessionID: entry.JSONPayload.SessionID,
 			}
-			if read.name == "subscribe" {
+			if read.name != "reaped" {
 				line.Topics = entry.JSONPayload.Topics
 				if len(line.Topics) == 0 {
 					line.Topics = json.RawMessage("null")

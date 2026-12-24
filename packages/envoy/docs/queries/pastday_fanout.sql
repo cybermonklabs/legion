@@ -1,15 +1,16 @@
 -- κ_f and β_f of one past day, from the stream copy and the listener's subscribe, unsubscribe and
 -- reaper lines (cmd/fanout-pastday).
 --
--- Parameters: window_start and window_end, the day; stream, the stream copy; lines, subjects and
--- matches, what `fanout-pastday prepare` wrote; unsubscribe and reaped, the log read's files of
--- those lines.
--- A session is a candidate at time t when it has a subscribe line at or before t and no
--- unsubscribe or reaper line after that line and before t. Its topics at t are its newest
--- subscribe line's at or before t. It is a recipient of each message stored at t whose subject the
--- filter the listener builds for those topics matches (matches.jsonl), with each controller notice
--- lane it named kept, since no copy holds role claims. A dead letter to a sender (source envoy, a
--- dedupe key that starts envoy.dead-letter.) is the family sender_notice.
+-- Parameters: window_start and window_end, the day; stream, the stream copy; candidacies,
+-- subjects and matches, what `fanout-pastday prepare` wrote.
+-- A session is a candidate from its first subscribe line. Its topics are the union of its
+-- subscribe lines' topics since then, less the topics later unsubscribe lines name; an unsubscribe
+-- that leaves no topic, and a reaper line, end the candidacy (candidacies.jsonl, each span with
+-- one topic set, from its line and until the next). A candidate is a recipient of each message
+-- stored in a span of it whose subject the filter the listener builds for the span's topics
+-- matches (matches.jsonl), with each controller notice lane it named kept, since no copy holds
+-- role claims. Every message of the day counts. A dead letter to a sender (source envoy, a dedupe
+-- key that starts envoy.dead-letter.) is the family sender_notice.
 -- Parts: inputs, the rows each input holds; histogram, κ_f, each family's messages at each number
 -- of session recipients, zero included; copies, each family's session copies and copies a second;
 -- bytes, β_f, each family's data bytes times session recipients, and that a second; lanes, the
@@ -20,8 +21,7 @@
 -- Cannot see:
 -- a session whose last subscribe line is older than the log read (an unchanged heartbeat's line is
 -- at DEBUG, which the log does not keep), which is no candidate;
--- topics a session's row holds beyond its newest line's (the row merges every registration's
--- topics and a role claim's), and topics an unsubscribe took out short of all;
+-- topics a role claim added to a session's row, and topics the row held from before the log read;
 -- role claims, so every controller notice lane a session named counts;
 -- a session whose unsubscribe or reaper line was lost, which stays a candidate;
 -- whether a candidate's consumer existed, or delivered;
@@ -60,17 +60,13 @@ messages AS (
     LEFT JOIN subjects f USING (subject)
 ),
 
-lines AS (
-    SELECT timestamp AS ts, session_id, epoch
-    FROM read_json(getvariable('lines'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', epoch: 'BIGINT'})
-),
-
-ends AS (
-    SELECT timestamp AS ts, session_id
-    FROM read_json(getvariable('unsubscribe'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR'})
-    UNION
-    SELECT timestamp, session_id
-    FROM read_json(getvariable('reaped'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR'})
+candidacies AS (
+    SELECT session_id, since, coalesce(until, TIMESTAMPTZ 'infinity') AS until, epoch
+    FROM read_json(
+        getvariable('candidacies'),
+        format = 'newline_delimited',
+        columns = {session_id: 'VARCHAR', since: 'TIMESTAMPTZ', until: 'TIMESTAMPTZ', epoch: 'BIGINT'}
+    )
 ),
 
 matches AS (
@@ -82,28 +78,11 @@ matches AS (
     )
 ),
 
-pairs AS (
-    SELECT m.seq, m.time, x.session_id, x.epoch, x.lane AND NOT x.topic AND NOT x.own AS lane_only
+recipients AS (
+    SELECT DISTINCT m.seq, x.session_id, x.lane AND NOT x.topic AND NOT x.own AS lane_only
     FROM messages m
     JOIN matches x USING (subject)
-),
-
-newest AS (
-    SELECT p.*, l.ts AS line_ts, l.epoch AS line_epoch
-    FROM pairs p
-    ASOF JOIN lines l ON l.session_id = p.session_id AND l.ts <= p.time
-),
-
-ended AS (
-    SELECT n.*, e.ts AS end_ts
-    FROM newest n
-    ASOF LEFT JOIN ends e ON e.session_id = n.session_id AND e.ts > n.line_ts
-),
-
-recipients AS (
-    SELECT seq, session_id, lane_only
-    FROM ended
-    WHERE line_epoch = epoch AND (end_ts IS NULL OR end_ts >= time)
+    JOIN candidacies c ON c.session_id = x.session_id AND c.epoch = x.epoch AND c.since <= m.time AND m.time < c.until
 ),
 
 per_message AS (
@@ -124,8 +103,7 @@ SELECT 'inputs' AS part, input AS family, NULL::BIGINT AS recipients, rows AS me
     NULL::BIGINT AS copies, NULL::BIGINT AS bytes, NULL::DOUBLE AS per_second
 FROM (
     SELECT 'stream' AS input, count(*) AS rows FROM stored
-    UNION ALL SELECT 'lines', count(*) FROM lines
-    UNION ALL SELECT 'ends', count(*) FROM ends
+    UNION ALL SELECT 'candidacies', count(*) FROM candidacies
     UNION ALL SELECT 'matches', count(*) FROM matches
 )
 UNION ALL

@@ -121,7 +121,7 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 		"subscribe-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:10:00.5Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_a","topics":["notifications.github.acme.widgets.>"]}
 {"timestamp":"2026-12-01T00:20:00Z","namespace":"ns-b","pod":"listener-b-5c4-y2","container":"listener-b","session_id":"ses_b","topics":[]}
 `,
-		"unsubscribe-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:30:00Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_a"}
+		"unsubscribe-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:30:00Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_a","topics":["notifications.github.acme.widgets.>"]}
 `,
 		"masking-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:00:01Z","pod":"listener-a-7d9-x1"}
 {"timestamp":"2026-12-01T00:00:02Z","pod":"listener-b-5c4-y2"}
