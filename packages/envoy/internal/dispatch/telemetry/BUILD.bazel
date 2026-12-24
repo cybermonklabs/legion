@@ -444,6 +444,7 @@ _PART_CASE_CAPS = {
         "no_loss",
         "one_record",
         "project_deploys",
+        "testing_role",
         "timeline_refresh",
         "timeline_volume",
         "two_replicas",

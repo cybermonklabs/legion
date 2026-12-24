@@ -1,12 +1,23 @@
--- 20261224013000_issue_lives_starting_state, written beside 20261223190831_test_handoff_step_role and
--- after it, replaces events.stage_visits with its own view, which keeps a `test` hand-off at its
--- phase's role. This gives events.stage_visits that view with 20261223190831's one change again: a
--- `test` hand-off that a step run's record names as its report is of that run's stage, so it joins
--- that run's visit. Every other rule of the view is 20261224013000's. No column changes.
+-- A `test` hand-off is a record of the step run that it reports, under that run's role. The Legion
+-- daemon writes the hand-off of a testing step's completion as itself, so its event names no worker
+-- session, for the built-in tester and for a testing step of a role the issue's plan defines alike;
+-- the run's step record names that hand-off as its report (step.recorded's `report`, the hand-off's
+-- id). Read by its phase's role alone, a plan testing role's hand-off (`test`, so `tester`) would
+-- join no visit of its role and make a `tester` visit of its own. REFERENCE.md says what each column
+-- holds; no column changes.
 --
 -- Every statement can run again over what it made: CREATE OR REPLACE VIEW, and an INSERT of marks,
--- of which a mark written twice computes its issue once more.
+-- of which a mark written twice computes its issue once more. The view keeps the grants
+-- 20261222030000_issue_timeline gave it, by name, and its columns, which
+-- events.stage_visits_public reads as they are.
 
+-- Each stage visit of each issue, as 20261224013000_issue_lives_starting_state's view of this name
+-- gives it, with one change: a `test` hand-off that a step run's record names as its report is of
+-- that run's stage (its role, `merger` for a merge run), so it joins that run's visit; a `test`
+-- hand-off that no run names, and a hand-off of every other phase, is of its phase's role as before
+-- (`test` the tester's). The rest of the rule, and why the view is written as it is, is as
+-- 20261222030000_issue_timeline, 20261222150034_handoff_waits, 20261222150341_check_attempts and
+-- 20261224013000_issue_lives_starting_state say above their views of this name.
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH

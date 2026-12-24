@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const testRoleVersion = 20261223190831
+const testRoleVersion = 20261224152319
 
 func (f *timelineFixture) daemonHandoff(issue, when, phase string) string {
 	f.t.Helper()
