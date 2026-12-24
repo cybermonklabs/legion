@@ -163,12 +163,6 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-func (h *stagedHub) start(t *testing.T, s *stagedServer) {
-	t.Helper()
-	h.launch(t, s)
-	require.NoError(t, h.awaitStarted(t, s))
-}
-
 func (h *stagedHub) launch(t *testing.T, s *stagedServer) {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
@@ -250,7 +244,8 @@ func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	s.proc.WaitExit(t, "SIGKILL")
 	s.restarts++
 	time.Sleep(time.Second)
-	h.start(t, s)
+	h.launch(t, s)
+	require.NoError(t, h.awaitStarted(t, s))
 	h.awaitMesh(t)
 }
 

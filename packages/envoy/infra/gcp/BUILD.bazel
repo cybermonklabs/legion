@@ -248,12 +248,13 @@ go_test(
 _ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
 
 _ROUTE_CHECK_SHARED_PARTS = {
-    "gcp_natslive_routecheck_log_test": "TestRouteCheckLogs",
-    "gcp_natslive_routecheck_connections_test": "TestRouteCheckConnections",
-    "gcp_natslive_routecheck_bare_connection_test": "TestRouteCheckBareConnection",
+    "gcp_natslive_routecheck_log_test": ["TestRouteCheckLogs"],
+    "gcp_natslive_routecheck_connections_test": [
+        "TestRouteCheckConnections",
+        "-test.parallel=4",
+    ],
+    "gcp_natslive_routecheck_bare_connection_test": ["TestRouteCheckBareConnection"],
 }
-
-_ROUTE_CHECK_PARALLEL = {"TestRouteCheckConnections": 4}
 
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
@@ -269,7 +270,7 @@ go_tagged_test(
     of = "gcp_test",
     args = [
         "-test.skip",
-        anchored(_NATSLIVE_PARTS.values() + [_ROUTE_CHECK_PEERS] + _ROUTE_CHECK_SHARED_PARTS.values()),
+        anchored(_NATSLIVE_PARTS.values() + [_ROUTE_CHECK_PEERS] + [part[0] for part in _ROUTE_CHECK_SHARED_PARTS.values()]),
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
@@ -321,12 +322,12 @@ go_test_part(
         of = "gcp_natslive_routecheck_test",
         args = [
             "-test.run",
-            anchored([test]),
-        ] + (["-test.parallel=%d" % _ROUTE_CHECK_PARALLEL[test]] if test in _ROUTE_CHECK_PARALLEL else []),
+            anchored([part[0]]),
+        ] + part[1:],
         shared = True,
         tools = ["clustered_hub"],
     )
-    for name, test in _ROUTE_CHECK_SHARED_PARTS.items()
+    for name, part in _ROUTE_CHECK_SHARED_PARTS.items()
 ]
 
 # keep
