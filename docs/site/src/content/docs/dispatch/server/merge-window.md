@@ -21,6 +21,7 @@ Four prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_R
   It reads no team's members, which needs an organization permission: for a file a team owns, the pull request's `reviewDecision`, which GitHub computes with team code owners included, answers.
 
 Two different push deliveries in the same second can mark the same base branch because GitHub's timestamp and destination cannot distinguish a replay from a return to the same tip.
+A complete changed-file list is read again once it is six hours old, even while its head and base branch name hold: an ordinary merge to the base can change GitHub's list at the same head.
 
 GitHub counts no approval from an account that cannot write to the repository, but a public repository accepts reviews from any account.
 

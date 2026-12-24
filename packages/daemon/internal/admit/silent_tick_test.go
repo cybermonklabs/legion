@@ -60,8 +60,6 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 	return record.Notice(queued[0])
 }
 
-// last stepped and how long it has been quiet (record.SilentIssue). The tick gives the controller
-// a project-wide view without sending the worker its task.
 func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 	t.Parallel()
 	silentStep := fixedNow.Add(-2 * time.Hour)

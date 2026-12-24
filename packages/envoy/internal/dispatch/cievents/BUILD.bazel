@@ -63,6 +63,7 @@ go_test(
         "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",
+        "repair_loss_test.go",
         "repair_needs_test.go",
         "repair_plan_test.go",
         "repair_readers_test.go",
@@ -79,17 +80,20 @@ go_test(
         "window_listener_test.go",
         "window_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":cievents"],
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
@@ -100,5 +104,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

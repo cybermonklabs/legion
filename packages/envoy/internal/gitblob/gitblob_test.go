@@ -77,6 +77,7 @@ func TestReadRefusesAnAnswerThatIsNotTheBlobAskedFor(t *testing.T) {
 		{"no newline after the content", first + " blob 3\none!"},
 		{"an answer that ends inside the content", first + " blob 9\none\n"},
 		{"an answer that ends inside the header", first + " blob 3"},
+		{"output after the blob asked for", first + " blob 3\none\n" + second + " blob 3\ntwo\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

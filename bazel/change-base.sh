@@ -40,7 +40,7 @@ for variable in $local_variables; do
     *) unset "$variable" ;;
   esac
 done
-export GIT_TERMINAL_PROMPT=0 LC_ALL=C
+export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
 for path in "$@"; do
   name=${path%/}

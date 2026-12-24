@@ -14,7 +14,6 @@ import (
 
 const (
 	gazelleLabel   = "//:gazelle_test"
-	biomeLabel     = "//.github/scripts:check_biome_tree"
 	textcheckLabel = "//packages/daemon/internal/textcheck:textcheck_test"
 )
 
@@ -61,7 +60,15 @@ type recordedLegInput struct {
 func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 	t.Helper()
 	w := newLegWorkspace(t)
-	write := func(name, data string) { scriptWrite(t, name, data) }
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rewrite(t, w.in.verdict, "//a:a_test", in.label)
 	rewrite(t, w.in.verdict, `"deleted_packages":`, `"options":["--cpu=k8","--test_env=X=y"],"deleted_packages":`)
 	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", in.label+"\n")
@@ -143,7 +150,6 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 	t.Parallel()
 	gazelle := recordFixture(t, "gazelle")
-	biome := recordFixture(t, "biome")
 	textcheck := recordFixture(t, "textcheck")
 	for _, tc := range []struct {
 		name  string
@@ -172,31 +178,6 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 				t.Fatalf("new BUILD file lost its path or record: %+v", newTarget)
 			}
 		}},
-		{"biome_records", recordedLegInput{label: biomeLabel, class: "sh_test", log: biome, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
-			var headers, paths []string
-			for line := range strings.Lines(biome) {
-				if line[0] == ' ' {
-					continue
-				}
-				header, _, ok := strings.Cut(line, "━")
-				header = strings.TrimSpace(header)
-				if !ok || header == "check" {
-					continue
-				}
-				headers = append(headers, header+"\n")
-				file, _, _ := strings.Cut(strings.Fields(header)[0], ":")
-				paths = append(paths, file)
-			}
-			slices.Sort(paths)
-			paths = slices.Compact(paths)
-			if len(headers) != 586 || len(paths) != 70 || !slices.Contains(paths, "scripts/e2e/lib/start-settings.test.ts") {
-				t.Fatalf("fixture changed: %d diagnostic headers and %d files", len(headers), len(paths))
-			}
-			if !slices.Equal(target.NamedPaths, paths) {
-				t.Fatalf("named paths %q, want %q", target.NamedPaths, paths)
-			}
-			assertRecordHeaders(t, target.Records, headers)
-		}},
 		{"go_test_records", recordedLegInput{label: textcheckLabel, class: "sh_test", log: textcheck}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
 			if len(target.Records) != 1 || !strings.HasPrefix(target.Records[0], "TestEveryProgramFileIsWrittenUnderTheForkLock\n") || !strings.Contains(target.Records[0], "internal/launcher/testpg_disk_test.go:86") || strings.Contains(target.Records[0], "4.72s") {
 				t.Fatalf("records %q, want only the failed case without its duration", target.Records)
@@ -224,14 +205,6 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			if len(got) != 17 || got[0] == target.Records[0] || !slices.Equal(got[1:], target.Records[1:]) {
 				t.Fatal("changing one line in a Gazelle hunk must change that record alone")
 			}
-			biomeRecords := func(log string) []string {
-				return writeRecordedLeg(t, recordedLegInput{label: biomeLabel, class: "sh_test", log: log, marked: true}).Targets[biomeLabel].Records
-			}
-			biomeA, biomeB := biomeRecords(biome), biomeRecords(strings.Replace(biome, "in 28s.", "in 7ms.", 1))
-			if len(biomeA) != 586 || !slices.Equal(biomeA, biomeB) {
-				t.Fatal("Biome's check duration changed the diagnostic records")
-			}
-			noProgressInRecords(t, biomeA)
 			goRecords := func(log string) []string {
 				return writeRecordedLeg(t, recordedLegInput{label: textcheckLabel, class: "go_test", log: log}).Targets[textcheckLabel].Records
 			}
@@ -288,17 +261,9 @@ func TestFailedTargetRecordsRejectIncompleteFraming(t *testing.T) {
 	t.Parallel()
 	const gazelle = "==================== Test output for //:gazelle_test:\n" +
 		"--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-old\n+new\n"
-	const biomeFirst = "a.ts:1:1 lint/suspicious/noDoubleEquals ━━━━━\n\n  ! First diagnostic.\n\n"
-	const biomeNext = "b.ts:1:1 lint/suspicious/noDoubleEquals ━━━━━\n\n"
-	const summary = "Checked 2 files in 7ms. No fixes applied.\nFound 2 warnings.\n"
 	const goFailure = "=== RUN   TestFail\n    test.go:7: wrong result\n--- FAIL: TestFail (0.01s)\nFAIL\n"
 	for _, tt := range []struct{ name, label, class, log string }{
 		{"unclosed_bazel_console_frame", gazelleLabel, "sh_test", gazelle},
-		{"biome_missing_diagnostic_body", biomeLabel, "sh_test", summary + biomeFirst + biomeNext},
-		{"biome_unrecognized_diagnostic_body", biomeLabel, "sh_test", summary + biomeFirst + biomeNext + "  command failed unexpectedly\n"},
-		{"biome_unrecognized_after_message", biomeLabel, "sh_test", summary + biomeFirst + biomeNext + "  ! Second diagnostic.\n  command failed unexpectedly\n"},
-		{"biome_missing_diagnostic", biomeLabel, "sh_test", summary + biomeFirst},
-		{"biome_absolute_diagnostic", biomeLabel, "sh_test", "Checked 1 file in 7ms. No fixes applied.\nFound 1 warning.\n" + strings.Replace(biomeFirst, "a.ts:", "/tmp/execroot/_main/a.ts:", 1)},
 		{"go_invalid_summary", textcheckLabel, "go_test", goFailure + "FAIL\tinfrastructure error\n"},
 		{"go_duplicate_summary", textcheckLabel, "go_test", goFailure + "FAIL\tacme.example/pkg\t0.01s\nFAIL\tacme.example/pkg\t0.01s\n"},
 	} {

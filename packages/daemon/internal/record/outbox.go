@@ -27,8 +27,7 @@ const (
 	OutboxKindLingerClose              OutboxKind = "linger_close"
 	OutboxKindIssueSuspend             OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove          OutboxKind = "workspace_remove"
-	OutboxKindIssueBranch              OutboxKind = "issue_branch"
-	OutboxKindTaskBranch               OutboxKind = "task_branch"
+	OutboxKindTaskAttestationRead      OutboxKind = "task_attestation_read"
 	OutboxKindCheckWake                OutboxKind = "check_wake"
 	OutboxKindCheckLook                OutboxKind = "check_look"
 	OutboxKindCheckBound               OutboxKind = "check_bound"
@@ -36,8 +35,6 @@ const (
 	OutboxKindRoleMessage              OutboxKind = "role_message"
 	OutboxKindCoreOutage               OutboxKind = "core_outage"
 	OutboxKindCorePoint                OutboxKind = "core_point"
-	OutboxKindTaskPullRequestsClose    OutboxKind = "task_pull_requests_close"
-	OutboxKindTaskCopyRemove           OutboxKind = "task_copy_remove"
 	OutboxKindPhaseEnded               OutboxKind = "phase_ended"
 	OutboxKindHookPrompt               OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk                OutboxKind = "update_ask"
@@ -89,7 +86,7 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -215,7 +212,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened",
+	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
@@ -229,10 +226,12 @@ var validNoticeKinds = []NoticeKind{
 	CloseWaitStandingNotice, "checks-unapproved",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
-	HookPromptUndeliveredNotice, BranchRefusedNotice,
+	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	OwnerStepNotice,
 }
+
+const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
@@ -461,26 +460,8 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindIssueBranch:
-		value := IssueBranch{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindTaskBranch:
-		value := TaskBranch{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindTaskPullRequestsClose:
-		value := TaskPullRequestsClose{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindTaskCopyRemove:
-		value := TaskCopyRemove{}
+	case OutboxKindTaskAttestationRead:
+		value := TaskAttestationRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

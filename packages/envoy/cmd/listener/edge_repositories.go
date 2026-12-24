@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -52,6 +53,7 @@ type edgeRepositories struct {
 	now       func() time.Time
 	withheld  *metrics.Counter
 	logger    *logging.Logger
+	renames   ghrename.Renames
 
 	mu        sync.Mutex
 	answers   map[string]repositoryAnswer
@@ -242,7 +244,11 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 }
 
 func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	owner, name, named, err := eventRepository(subject, data)
+	repoSubject := subject
+	if contracts.IsGithubCIKindSubject(subject) {
+		repoSubject = e.renames.CanonicalTopic(subject)
+	}
+	owner, name, named, err := eventRepository(repoSubject, data)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}

@@ -5,8 +5,7 @@
       "legion-fast-feedback",
       "legion-goal-check",
       "legion-plan-review",
-      "legion-stalled-work",
-      "sdd"
+      "legion-stalled-work"
     ],
     "superpowers": [
       "brainstorming",
@@ -29,7 +28,7 @@
     "compound-engineering": ["ce-doc-review"]
   },
   "implementer": {
-    "legion": ["legion-fast-feedback", "legion-retro", "sdd"],
+    "legion": ["legion-fast-feedback", "legion-retro"],
     "superpowers": [
       "dispatching-parallel-agents",
       "executing-plans",
@@ -43,7 +42,7 @@
     "compound-engineering": ["ce-simplify-code"]
   },
   "tester": {
-    "legion": ["legion-fast-feedback", "sdd"],
+    "legion": ["legion-fast-feedback"],
     "superpowers": [
       "systematic-debugging",
       "test-driven-development",
@@ -52,7 +51,7 @@
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": ["sdd"],
+    "legion": [],
     "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
     "compound-engineering": []
   },

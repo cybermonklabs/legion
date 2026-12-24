@@ -844,11 +844,12 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   create, update, delete, snapshot and restore with its chunks, and its barrier key
   `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and of the three
   buckets whose infos `prepare` adds, and of no other bucket; every stream's and consumer's delete;
-  the stored-message get and the purge of `ENVOY_NOTIFICATIONS`, which `envoy-dispatch ci-purge`
-  sends after it records each range `dispatch-ci` may still need as a gap
-  ([Purging the notification stream](nats-hub.md#purging-the-notification-stream)); and the
-  snapshot and restore of every other protected stream. Every snapshot, and so every backup of a
-  copied bucket, and every purge of the notification stream is taken under a hold.
+  a stored-message get on `ENVOY_NOTIFICATIONS` for the storage scrub; and the stored-message get
+  and purge of `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record
+  each range `dispatch-ci` may still need before purging
+  ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); and the snapshot and
+  restore of every other protected stream. Back up copied buckets and purge CI copies only under a
+  hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

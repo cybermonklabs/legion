@@ -3,6 +3,8 @@ title: Keyed writes
 ---
 ## Keyed writes
 
+The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
+
 For keyed arrays and `204`s, the public stored answer is always the unnegotiated one, whichever `Prefer` header the first caller sent.
 The write's audience (`write_recipients`) is kept separately in the private header metadata namespace and re-resolved from its stored event ids for a preferred replay.
 An older build ignores the preference and that metadata and replays the compatible public columns.

@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An earlier release held a reviewer after its technical handoff: the reviewer at default/4 took
-// entry 7, completed its step with a handoff (its phases row completed), and its claim failed while
-// its run stayed open; the issue's copy is held from reviewing. In approved, the review App's
-// approval of the recorded head was taken while the issue was held. The migration releases the task
-// as it releases every completed step: it writes no step obligation, no point and no start for the
-// reviewer, and leaves the handoff, the decision, the run and the claim as they were, so the issue
-// stands at reviewing. Before, the migration staged the reviewer's entry 7 as an open step
-// obligation, for a review-round judge before any reviewer start.
 func TestAHeldReviewerWhoseHandoffStandsIsReleasedAsACompletedStepThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
