@@ -9,8 +9,8 @@ name: CI Tools Image
 # that commit. So this file publishes from main alone, as worker-image.yaml and
 # release-envoy-listener.yaml publish theirs: a push to main that changes the recipe builds both
 # legs with the revision label set to the pushed commit, the index job joins and tags them, and
-# the attest job attests the index. A pull request publishes nothing; the run of its merge prints
-# the digest to pin in its summary.
+# the attest job attests the index. A pull request tests a local build without publishing.
+# The run of its merge prints the digest to pin in its summary.
 #
 # The attestation is signed here and not in a called workflow: a signing certificate names the
 # workflow file whose job signed, so an attest job in a called file would name that file.
@@ -24,6 +24,13 @@ on:
       - .github/ci-tools.yaml
       - .github/scripts/ci-tools.sh
       - .github/workflows/ci-tools-image.yaml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/ci-tools/**
+      - .github/ci-tools.yaml
+      - .github/scripts/ci-tools.sh
+      - .github/workflows/ci-tools-image.yaml
 
 permissions: {}
 
@@ -31,7 +38,53 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}/ci
 
 jobs:
+  check-checkout:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    # A cold build of the recipe took 127 s on this runner in run 50690735077 and more than five
+    # minutes in run 51487229152.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Parse the GitHub checkout test
+        run: bash -n .github/ci-tools/gh-routing_test.sh
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build CI tools without publishing
+        timeout-minutes: 15
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .github
+          file: .github/ci-tools/ci-tools.Dockerfile
+          load: true
+          provenance: false
+          tags: ci-tools:checkout-test
+      - name: Check GitHub pull request checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker run --rm -i --tmpfs /etc/git-cache:mode=1777 -e GH_TOKEN -e PUBLIC_GH_FIXTURE=1 \
+            --entrypoint /bin/bash ci-tools:checkout-test -s -- "$GITHUB_REPOSITORY" "$PR_NUMBER" "$PR_HEAD" \
+            < .github/ci-tools/gh-routing_test.sh
+
   build:
+    if: github.event_name == 'push'
     strategy:
       # One leg's failure leaves the other running, so a re-run of the failed leg completes the run.
       fail-fast: false

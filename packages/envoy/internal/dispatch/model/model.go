@@ -1433,8 +1433,7 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
-// ArtifactReview is one human review of a document, pinned to the version it was
-// given on: an approval, or a request for changes with a reason. EventSeq is the
+// ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
@@ -1446,6 +1445,7 @@ type ArtifactReview struct {
 	Kind                string    `json:"kind"`
 	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
+	ParentIssueKey      *string   `json:"parent_issue_key,omitempty"`
 	Reason              *string   `json:"reason"`
 	AskID               *string   `json:"ask_id"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -1507,6 +1507,7 @@ type ArtifactReviewEventPayload struct {
 	Kind                string  `json:"kind"`
 	CarriesVersion      *int    `json:"carries_version"`
 	Actor               Actor   `json:"actor"`
+	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
 	Reason              *string `json:"reason"`
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`
