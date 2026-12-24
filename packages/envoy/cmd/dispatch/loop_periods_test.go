@@ -70,6 +70,9 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 				shorter++
 			}
 		}
+		if got := set.ciReconcilePassTimeout(); got != cireconcile.Interval {
+			t.Errorf("one legacy CI reconcile pass is bounded at %s under a %s cap, want production's %s: the cap moves no deadline", got, limit, cireconcile.Interval)
+		}
 	}
 	if longer == 0 || shorter == 0 {
 		t.Fatalf("the caps found %d periods longer than themselves and %d no longer, want some of each", longer, shorter)

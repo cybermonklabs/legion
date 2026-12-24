@@ -6,7 +6,7 @@ body: |-
   that work, and of the listener relay's redelivery delay and Dispatch's outbox retries. A shorter
   period stays as it is, and no TTL, deadline or window counted from a period changes. Unset or
   empty changes nothing; a value that does not parse, or is not positive, refuses the start naming
-  the setting.
+  the setting, and a process started with one set logs a warning that names it and its value.
   A listener that restarts a session's relay names an unresolved CI copy reference again on the new
   run's first one.
 time: 2026-12-24T12:00:00Z

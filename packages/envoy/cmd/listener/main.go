@@ -912,7 +912,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if periodCap > 0 {
-		logger.Info(periodCapEnvVar+" set: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart", slog.String("cap", periodCap.String()))
+		logger.Warn(periodCapEnvVar+" is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart", slog.String("cap", periodCap.String()))
 	}
 	periods := listenerPeriodsUnder(periodCap, intervals)
 	dialOptions = append(dialOptions, bus.WithKeepInterval(periods.keep), bus.WithStreamSubjectsRefresh(periods.streamSubjects))

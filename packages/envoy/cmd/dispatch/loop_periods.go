@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrateevents"
@@ -64,5 +65,19 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		recordWatchLastRetry: capped(delivery.RecordWatchLastRetry),
 		keptExpiry:           capped(outbox.KeptExpiryReadEvery),
 		outboxRetryMax:       capped(retry.MaxDelay),
+	}
+}
+
+// ciReconcilePassTimeout bounds one pass of the legacy CI reconcile: the loop's production period
+// or the test hook's that replaces it, never PeriodCap, which changes when loops run and no
+// deadline.
+func (boot *bootConfig) ciReconcilePassTimeout() time.Duration {
+	return cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
+}
+
+// logPeriodCap warns once at start that periodCapSetting is set, since only a test sets it.
+func logPeriodCap(limit time.Duration) {
+	if limit > 0 {
+		slog.Warn("dispatch: "+periodCapSetting+" is set, a test setting that no deployment sets: each periodic loop that can send a NATS JetStream request and each outbox retry runs at most this long apart", "cap", limit.String())
 	}
 }
