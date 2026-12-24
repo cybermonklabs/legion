@@ -314,7 +314,8 @@ What the two processes share, and what each keeps to itself:
   [`settings_nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_nats.go) declares the redelivery bucket's replica configuration.
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
+  `outbox_inbox_refused` does: from the outbox connection's first subscription of its inbox until the server confirms it, and while the server refuses it, `/healthz` answers `503` naming it, and the outbox sends nothing.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
   The probe sends NATS no request.
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
@@ -731,9 +732,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Today's form is the id the bus derives from the envelope; the new form is a SHA-256 of a random value stored on the row at the append (`events.message_id_value`) and the subject, which nothing without the row can compute (`internal/dispatch/outbox/message_ids.go`).
   The value is in no envelope, header, `model.Event` JSON or API read of events; the envelope's `event_id` and `dedupe_key` keep their form.
   A row takes the new form only when it holds a value, its id is above the cutoff (`outbox_message_id_state`) and the registry holds no row of a process of an earlier build, one with no `server_process_message_id_forms` row, whether its heartbeat is live or has lapsed; every other row takes today's form.
-  A process whose heartbeat has lapsed can still serve and take the publisher hold, so its row counts until it deregisters or the prune deletes it, and the new form waits up to the registry's prune age (10 minutes) after a process of an earlier build exits without deregistering.
+  A process whose heartbeat has lapsed can still serve and take the publisher hold, so its row counts until it deregisters or the prune deletes it: after a process of an earlier build exits without deregistering, the new form waits until the prune, which runs every minute (`processes.PruneInterval`), finds its last heartbeat older than ten minutes (`processes.PruneAge`), so up to about eleven minutes.
   The form changes with no step a person runs.
-  A take of the publisher hold that does not name this build is a take-over from an earlier build: before anything is sent under it, the new holder records today's form on every unpublished row whose form is new or not yet recorded, clears the cutoff while the registry holds a row of an earlier build or records one otherwise, and only then names its build on the hold.
+  A take of the publisher hold that does not name this build is a take-over from an earlier build: before anything is sent under it, the new holder records today's form on every unpublished row whose form is new or not yet recorded, pending commands aside, since they are never published; it clears the cutoff while the registry holds a row of an earlier build or records one otherwise, and only then names its build on the hold.
   A fresh database's first take records the cutoff at once.
   A row above the cutoff stands in for a row committed after the take, which errs only toward today's form, since ids commit out of order.
   An agreement pass of a stamped fleet records the cutoff in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the hold names this build and the registry holds no row of an earlier build; an unstamped fleet never agrees, so there only the take-over records one.
