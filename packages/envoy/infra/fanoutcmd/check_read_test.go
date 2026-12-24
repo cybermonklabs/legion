@@ -260,6 +260,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 		body string
 	}{
 		{"an empty body", ""},
+		{"a plain-text body naming the absent Deployment", "deployments.apps \"envoy-turn-on-check-absent\" is forbidden\n"},
 		{"a body that is no Status", `{"error":"forbidden"}`},
 		{"a Status of another reason", `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"deployments.apps \"envoy-turn-on-check-absent\" is forbidden","reason":"Unauthorized","details":{"name":"envoy-turn-on-check-absent","group":"apps","kind":"deployments"},"code":403}`},
 		{"a Forbidden Status naming another Deployment", `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"deployments.apps \"example-owner\" is forbidden","reason":"Forbidden","details":{"name":"example-owner","group":"apps","kind":"deployments"},"code":403}`},

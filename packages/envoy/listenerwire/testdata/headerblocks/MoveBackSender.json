@@ -10,6 +10,10 @@
       "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"svc\":\"\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\"}\r\n\r\n"
     },
     {
+      "name": "the hold census's request, another connection of the operator entry, whose user equals its own operator/ name_tag",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"2ms\",\"server\":\"hub-1\",\"user\":\"operator/hold-census\",\"name_tag\":\"operator/hold-census\",\"kind\":\"Client\"}\r\n\r\n"
+    },
+    {
       "name": "a status line ending in a bare LF with no closing empty line: the forged Nats-Request-Info joined with the server's line",
       "block": "NATS/1.0\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}Nats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
       "refused": true
@@ -40,7 +44,7 @@
       "refused": true
     },
     {
-      "name": "another user of the operator entry, the hold census's, with the same name_tag",
+      "name": "a user that is no name of an entry beside the operator entry's name_tag",
       "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"census\",\"name_tag\":\"operator/move\",\"kind\":\"Client\"}\r\n\r\n",
       "refused": true
     },
