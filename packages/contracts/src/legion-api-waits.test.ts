@@ -34,7 +34,7 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
 
 test("a review or acceptance wait names the specific Dispatch record it follows", () => {
   const id = "00000000-0000-4000-8000-000000000022";
-  for (const type of ["review.ready_changed", "evidence.standing_changed"]) {
+  for (const type of ["review.ready_changed", "evidence.standing_changed"] as const) {
     expect(LegionWaitEnd.parse({ type, id })).toEqual({ type, id });
     expect(LegionWaitEnd.safeParse({ type }).success).toBe(false);
   }
@@ -43,7 +43,7 @@ test("a review or acceptance wait names the specific Dispatch record it follows"
 test("a session fact wait names an exact Dispatch request and state", () => {
   const type = "session.fact_recorded";
   const request_id = "00000000-0000-4000-8000-000000000022";
-  const predicate = { type, request_id, state: "running" };
+  const predicate = { type, request_id, state: "running" } as const;
   expect(LegionWaitEnd.parse(predicate)).toEqual(predicate);
   expect(LegionWaitEnd.safeParse({ type, state: "running" }).success).toBe(false);
   expect(LegionWaitEnd.safeParse({ type, request_id }).success).toBe(false);
