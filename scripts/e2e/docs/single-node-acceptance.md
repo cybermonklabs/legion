@@ -52,6 +52,13 @@ No process the run starts inherits an App credential: the two broker secrets and
   A separate issue supplies a disposable pull request for the role and daemon review writes;
   a source without the daemon review route uses its branch creation on admission instead.
 
+- [`architect-a2`](lib/architect-a2.md): one A2 issue from the architect's first decision to its verified close.
+  The architect requests an implementer, then an independent tester, and only after the tester's credited pass a retro and a merger.
+  The merger merges the one pull request with its role's merge steps and records the agreed `after_merge` check after the driver releases it.
+  Verified close must be refused while that check is pending and must commit once after it holds.
+  Run it with `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT`; on a source without A2 operations it fails at setup.
+  It uses one review App and one implement App, as `two-merges` does, and takes no `--expect`.
+
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged.
 The design gate is off, so `register_gate` opens the issue's work at once.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.

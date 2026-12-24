@@ -5,6 +5,32 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
 bun_test(
+    name = "bun_test_architect_a2",
+    size = "small",
+    srcs = ["architect-a2.test.ts"],
+    bun_args = ["scripts/e2e/lib/architect-a2.test.ts"],
+    data = [
+        "architect-a2.jq",
+        "architect-a2-close.jq",
+    ],
+    directory = "",
+    script = None,
+    tools = ["jq"],
+)
+
+tool_harness_test(
+    name = "architect_a2_audit_test",
+    size = "small",
+    src = "architect-a2-audit.test.sh",
+    data = [
+        "architect-a2.audit-test.sql",
+        "architect-a2-audit.sql",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
     srcs = ["daemon-go-job-patch.test.ts"],
@@ -13,6 +39,29 @@ bun_test(
         "//packages/test-fixtures:srcs",
         "//scripts:e2e/daemon-go-job.yaml",
     ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_engine_events",
+    size = "small",
+    srcs = ["engine-events.test.ts"],
+    bun_args = ["scripts/e2e/lib/engine-events.test.ts"],
+    data = [
+        "engine-events.ts",
+        "//packages/contracts:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_github_read_standin",
+    size = "small",
+    srcs = ["github-read-standin.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-read-standin.test.ts"],
+    data = ["github-read-standin.ts"],
     directory = "",
     script = None,
 )
@@ -28,6 +77,20 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+bun_test(
+    name = "bun_test_nats_stream",
+    size = "small",
+    srcs = ["nats-stream.test.ts"],
+    bun_args = ["scripts/e2e/lib/nats-stream.test.ts"],
+    data = [
+        "nats-stream.ts",
+        "//packages/envoy-client:srcs",
+    ],
+    directory = "",
+    script = None,
+    tools = ["nats_servers"],
 )
 
 bun_test(

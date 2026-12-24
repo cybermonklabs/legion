@@ -1,5 +1,7 @@
 import {
+  AckPolicy,
   connect,
+  DeliverPolicy,
   type NatsConnection,
   type NatsError,
   StorageType,
@@ -104,23 +106,67 @@ export async function readCurrent(nc: NatsConnection, sessionId: string): Promis
   return current;
 }
 
+export interface StoredSubjectMessage {
+  subject: string;
+  seq: number;
+  data: Uint8Array;
+}
+
+export async function subjectMessages(
+  nc: NatsConnection,
+  stream: string,
+  subject: string
+): Promise<StoredSubjectMessage[]> {
+  const jsm = await nc.jetstreamManager();
+  const consumer = await jsm.consumers.add(stream, {
+    filter_subject: subject,
+    ack_policy: AckPolicy.None,
+    deliver_policy: DeliverPolicy.All,
+  });
+  try {
+    const messages: StoredSubjectMessage[] = [];
+    const pending = consumer.num_pending;
+    if (pending === 0) return messages;
+    const reader = await nc.jetstream().consumers.get(stream, consumer.name);
+    for await (const message of await reader.fetch({ max_messages: pending })) {
+      messages.push({ subject: message.subject, seq: message.seq, data: message.data });
+      if (messages.length === pending) break;
+    }
+    if (messages.length !== pending)
+      throw new Error(
+        `the stream ${stream} held ${pending} messages on ${subject}, and ${messages.length} were read`
+      );
+    return messages;
+  } finally {
+    await jsm.consumers.delete(stream, consumer.name);
+  }
+}
+
 const usage =
-  "usage: session-bucket <nats-url> <stream> <seconds>, or current <nats-url> <session-id>";
+  "usage: session-bucket <nats-url> <stream> <seconds>, current <nats-url> <session-id>, or subject <nats-url> <stream> <subject>";
 
 async function main(): Promise<void> {
-  const [command, url, operand, seconds] = process.argv.slice(2);
+  const [command, url, operand, last] = process.argv.slice(2);
   if (command === "current") {
     if (!url || !operand) refuse(usage);
     await withConnection(url, async (nc) => {
       process.stdout.write(`${await readCurrent(nc, operand)}\n`);
     });
   } else if (command === "session-bucket") {
-    if (!url || !operand || !seconds) refuse(usage);
-    const wait = Number(seconds);
+    if (!url || !operand || !last) refuse(usage);
+    const wait = Number(last);
     if (!Number.isFinite(wait) || wait <= 0)
-      refuse(`seconds must be a positive number, not ${seconds}`);
+      refuse(`seconds must be a positive number, not ${last}`);
     await withConnection(url, async (nc) => {
       process.stdout.write(`${JSON.stringify(await createSessionBucket(nc, operand, wait))}\n`);
+    });
+  } else if (command === "subject") {
+    if (!url || !operand || !last) refuse(usage);
+    await withConnection(url, async (nc) => {
+      const decoder = new TextDecoder();
+      for (const { subject, seq, data } of await subjectMessages(nc, operand, last)) {
+        process.stdout.write(`${JSON.stringify({ subject, seq, data: decoder.decode(data) })}\n`);
+      }
     });
   } else {
     refuse(command ? `unknown command ${command}` : usage);
