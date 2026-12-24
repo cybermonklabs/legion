@@ -15,6 +15,21 @@ import (
 
 const capturedConfigLists = "testdata/jj-config-list"
 
+func capturedConfigListRelease(t *testing.T, version string) (release string, releases []string) {
+	t.Helper()
+	entries, err := os.ReadDir(capturedConfigLists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		releases = append(releases, entry.Name())
+		if release == "" && strings.HasPrefix(version, entry.Name()) {
+			release = entry.Name()
+		}
+	}
+	return release, releases
+}
+
 func capturedConfigList(t *testing.T, path string) (command, stdout, stderr string, code int) {
 	t.Helper()
 	command, printed, code := capturedRun(t, path)
@@ -135,18 +150,9 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 func TestTheAliasReadIsCapturedForTheJJCIPins(t *testing.T) {
 	t.Parallel()
 	version := fixturegit.PinnedJJVersion(t)
-	releases, err := os.ReadDir(capturedConfigLists)
-	if err != nil {
-		t.Fatal(err)
+	if release, releases := capturedConfigListRelease(t, version); release == "" {
+		t.Errorf("%s holds the releases %q, none a prefix of jj %s, the release .github/ci-tools.yaml pins: capture each shape of capturedShapes with that jj", capturedConfigLists, releases, version)
 	}
-	var names []string
-	for _, release := range releases {
-		if strings.HasPrefix(version, release.Name()) {
-			return
-		}
-		names = append(names, release.Name())
-	}
-	t.Errorf("%s holds the releases %q, none a prefix of jj %s, the release .github/ci-tools.yaml pins: capture each shape of capturedShapes with that jj", capturedConfigLists, names, version)
 }
 
 func TestTheBuiltinListIsJJs(t *testing.T) {

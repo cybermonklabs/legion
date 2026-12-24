@@ -730,7 +730,7 @@ image's wrapper, `/opt/legion/bin/jj`, which expands each command as jj does and
 that it expands into a `jj git push` to `legion jj` itself. In that case the daemon writes no
 `jj` and removes one that an earlier boot wrote.
 `legion jj` runs the next `jj` on `PATH` after `bin/`, a host's own jj wrapper included.
-It reads a command as jj 0.45 and 0.46 do (`packages/daemon/cmd/legion/jj_expand.go`): an
+It reads a command as jj 0.45, 0.46 and 0.48 do (`packages/daemon/cmd/legion/jj_expand.go`): an
 alias's words in place of its command word, an alias of an alias the same way, and
 `ui.default-command` in front of a command that names no command, or that an alias of options
 alone leaves with none, each read from the configuration of the working directory, as jj reads

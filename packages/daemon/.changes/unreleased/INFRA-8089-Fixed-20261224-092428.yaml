@@ -4,7 +4,8 @@ body: |-
   sends nothing, such as a push of a bookmark its remote already holds. jj 0.48 ends that dry run
   with `Dry-run requested, not pushing.` where jj 0.46 printed `Nothing changed.`, so the push step
   printed `legion jj: could not read what the push sends` and ran the push as written. The step now
-  reads either line as the end of a dry run that sends nothing.
+  reads either line as the end of a dry run that sends nothing. A dry run with an indented line
+  under no `Changes to push to` heading is one the step cannot read, so the push runs as written.
 time: 2026-12-24T09:24:28Z
 custom:
   Issue: INFRA-8089

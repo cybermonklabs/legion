@@ -22,7 +22,7 @@ var pinnedJJRows = map[string]string{"amd64": "jj", "arm64": "jj-aarch64"}
 
 func PinnedJJ(tb testing.TB) string {
 	tb.Helper()
-	row, version, digest := pinnedJJ(tb)
+	row, version, digest := jjPinForArch(tb)
 	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
 	passed := make([]string, 0, len(found))
 	for _, each := range found {
@@ -58,11 +58,11 @@ func PinnedJJ(tb testing.TB) string {
 
 func PinnedJJVersion(tb testing.TB) string {
 	tb.Helper()
-	_, version, _ := pinnedJJ(tb)
+	_, version, _ := jjPinForArch(tb)
 	return version
 }
 
-func pinnedJJ(tb testing.TB) (row, version, digest string) {
+func jjPinForArch(tb testing.TB) (row, version, digest string) {
 	tb.Helper()
 	row, ok := pinnedJJRows[runtime.GOARCH]
 	if !ok {
