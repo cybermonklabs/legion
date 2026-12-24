@@ -1281,7 +1281,8 @@ func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag s
 func recordUpkeepStores(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text,
-			stored_at timestamptz not null default clock_timestamp());
+			stored_at timestamptz not null default clock_timestamp(),
+			stored_by text not null default coalesce(nullif(current_setting('`+upkeepProcessSetting+`', true), ''), 'the release before'));
 		create function test_record_upkeep_store() returns trigger language plpgsql as $$ begin
 			if new.embedding is not null and new.embedded_hash = new.content_hash
 			and (tg_op='INSERT' or new.embedded_at is distinct from old.embedded_at) then
@@ -1300,18 +1301,18 @@ func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []u
 	t.Helper()
 	type item struct{ kind, id string }
 	stores := map[item][]string{}
-	var kind, id, hash string
+	var kind, id, hash, by string
 	var at time.Time
-	rows, err := db.Pool.Query(t.Context(), `select kind, id, content_hash, stored_at from test_upkeep_stores order by stored_at`)
+	rows, err := db.Pool.Query(t.Context(), `select kind, id, content_hash, stored_at, stored_by from test_upkeep_stores order by stored_at`)
 	upkeepRequire(t, err)
-	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &hash, &at}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &hash, &at, &by}, func() error {
 		after := "before the test released any held answer"
 		for _, r := range releases {
 			if r.at.Before(at) {
 				after = "after the test released " + r.whose
 			}
 		}
-		stores[item{kind, id}] = append(stores[item{kind, id}], fmt.Sprintf("hash %.12s at %s, %s", hash, at.Format("15:04:05.000"), after))
+		stores[item{kind, id}] = append(stores[item{kind, id}], fmt.Sprintf("hash %.12s by %s at %s, %s", hash, by, at.Format("15:04:05.000"), after))
 		return nil
 	})
 	upkeepRequire(t, err)
