@@ -139,6 +139,7 @@ packages/daemon/internal/launcher/watchman_test.go	exec.Command("jj", append([]s
 packages/daemon/internal/leakguard/push_test.go	exec.Command("git", "update-ref", "--stdin")	prepares a test repository
 packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"grep", "-l", "-z", "-E", `pg_(try_)?advisory`}, productionPaths...)...)	searches source files in the test checkout
 packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"ls-files", "-z"}, productionPaths...)...)	lists source files in the test checkout
+packages/daemon/internal/daemon/barrier_census_test.go	exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)	lists source files in the test checkout
 packages/daemon/internal/repocache/server_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", tagged)	checks a cache test's object store
 packages/daemon/internal/repocache/server_test.go	exec.Command("git", "show-index")	checks a cache test's pack index
 packages/daemon/internal/repocache/verified_test.go	exec.Command("git", append([]string{"--git-dir=" + dir}, args...)...)	sets up and checks a cache test's object store

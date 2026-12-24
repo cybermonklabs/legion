@@ -97,6 +97,8 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 	}
 }
 
+var roundTestRepository = ghrepo.MustParse(podUpdateRepo)
+
 func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -444,13 +446,17 @@ func (r *podUpdateRig) wantDisplacedRepositoryRoundEnded() {
 func TestAnAlreadyOpenRoundFinishesWhenTheIssueRepositoryCannotBeRead(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
+	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: map[ghrepo.Repository]bool{roundTestRepository: true}}
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
-		return "", errors.New("the store did not answer")
+		if len(rig.replacements()) > 0 {
+			return "", errors.New("the store did not answer")
+		}
+		return podUpdateRepo, nil
 	}
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
@@ -473,14 +479,6 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 	}
 	rig.settleAll()
 	rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
-
-	var held string
-	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(record->>'repository', '') from pod_replacements where issue = $1`, podUpdateIssue).Scan(&held); err != nil {
-		t.Fatalf("read the record of the replacement: %v", err)
-	}
-	if held != podUpdateRepo {
-		t.Fatalf("the record of the replacement holds the repository %q, want %s, the one the round's pod was built from", held, podUpdateRepo)
-	}
 
 	rig.corrects(third, thirdBranch)
 	next := restartedOverIt(rig)

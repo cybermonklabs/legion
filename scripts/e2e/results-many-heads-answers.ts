@@ -577,7 +577,7 @@ export function readFailedWordsProblems(
   return problems;
 }
 
-const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_commits: 5 };
+const pageBounds: Readonly<Record<string, number>> = { pull_commits: 5 };
 const pageAttempts = 3;
 
 export function oncePerKeyProblems(routes: JsonValue): string[] {

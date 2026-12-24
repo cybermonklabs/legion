@@ -85,10 +85,10 @@ const (
 type releaseMark struct {
 	id                   int64
 	first, last, started int64
-	turn *time.Time
-	released int64
-	committed bool
-	teardown ReleaseTeardown
+	turn                 *time.Time
+	released             int64
+	committed            bool
+	teardown             ReleaseTeardown
 }
 
 func (m releaseMark) holds(row int64) bool { return row >= m.first && row <= m.last }
@@ -139,7 +139,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	mode := pgx.ReadOnly
+	if commit {
+		mode = pgx.ReadWrite
+	}
+	err := transactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), mode, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {

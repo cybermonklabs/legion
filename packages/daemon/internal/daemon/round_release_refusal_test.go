@@ -71,7 +71,7 @@ func TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord(t *testing
 	release.mark()
 
 	token := rig.tokens[claim.RoleImplementer]
-	replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod)
+	replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository)
 	if replaced || !errors.Is(err, runtime.ErrProjectReleased) {
 		t.Fatalf("the launch's round check during project release = %t, %v; want runtime.ErrProjectReleased", replaced, err)
 	}

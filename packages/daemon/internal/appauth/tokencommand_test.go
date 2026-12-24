@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -46,6 +47,7 @@ printf '%%s|%%s\n' "$LEGION_GITHUB_OWNER" "$LEGION_GITHUB_READ_ONLY" >>%q
 mode=write
 [ -z "$LEGION_GITHUB_READ_ONLY" ] || mode=read
 [ -z "$FAKE_BROKER_FAIL" ] || { echo "broker: refused" >&2; exit 3; }
+[ -z "$FAKE_BROKER_STDERR" ] || { echo "$FAKE_BROKER_STDERR" >&2; exit "$FAKE_BROKER_EXIT"; }
 [ -z "$FAKE_BROKER_KILLED" ] || { echo "broker: dying" >&2; kill -KILL 0; }
 if [ -n "$FAKE_BROKER_NONE" ]; then
   [ -n "$LEGION_GITHUB_OWNER" ] || { printf '{"installations":{}}'; exit 0; }
@@ -121,13 +123,15 @@ func (c *watchedContext) Done() <-chan struct{} {
 }
 
 type fakeTokenGitHub struct {
-	mu        sync.Mutex
-	slug      string
-	appID     string
-	repos     []string
-	asked     []string
-	viewerErr int
-	listErr   int
+	mu                 sync.Mutex
+	slug               string
+	appID              string
+	repos              []string
+	asked              []string
+	viewerErr          int
+	viewerRetryAfter   string
+	viewerGraphQLLimit bool
+	listErr            int
 }
 
 func (g *fakeTokenGitHub) serve(t *testing.T) *httptest.Server {
@@ -142,7 +146,18 @@ func (g *fakeTokenGitHub) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			if g.viewerErr != 0 {
+				if g.viewerRetryAfter != "" {
+					w.Header().Set("Retry-After", g.viewerRetryAfter)
+				}
 				w.WriteHeader(g.viewerErr)
+				if g.viewerRetryAfter != "" {
+					fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit."}`)
+				}
+				return
+			}
+			if g.viewerGraphQLLimit {
+				w.Header().Set("Retry-After", g.viewerRetryAfter)
+				fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 100."}]}`)
 				return
 			}
 			fmt.Fprintf(w, `{"data":{"viewer":{"login":"%s[bot]"}}}`, g.slug)
@@ -322,6 +337,119 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	_, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err == nil || errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "github_apps.implement.token_command failed (exit 3): broker: refused") {
 		t.Fatalf("Token with a failing command = %v, want the command's failure with its stderr", err)
+	}
+}
+
+// A launch reads the failure of its mint (LaunchFailure) as one of the two answers the supervisor
+// acts on. GitHub's refusal about the owner's installation is runtime.CredentialRefused, which
+// holds the launch: the broker's refusal of an owner it holds no installation on, a narrowing it
+// cannot serve, an App installed on no account, and a code the broker calls final (a profile its
+// policy refuses, a secret it does not know, a source it serves only as profiles). GitHub's own
+// trouble is runtime.CredentialWaits, carrying the wait a rate limit asked for, whether the
+// daemon's own read met it (a 403's Retry-After, GraphQL's RATE_LIMITED answered 200) or the
+// broker's token request did (`; retry after <N>s`, or a minute from a broker that names none). A
+// token_command that fails without saying which of the two it met (exit 3, "broker: refused")
+// waits too: its answer cannot tell an out-of-reach broker from a refusal. A request a person or
+// the broker's policy denied (exit 77) is no wait, since asking again asks for the grant again,
+// and nor is `agent-secrets`' usage error (exit 2), which the same run meets again; each is
+// neither, as a release of another App's token is, and the launch is charged for it. An owner the
+// last release of every installation left out changes none of these answers: only the broker's
+// refusal of a target outside the profile reads that release.
+func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	brokerSays := func(stderr, exit string) func(*testing.T, fakeBroker, *fakeTokenGitHub) {
+		return func(t *testing.T, _ fakeBroker, _ *fakeTokenGitHub) {
+			t.Setenv("FAKE_BROKER_STDERR", stderr)
+			t.Setenv("FAKE_BROKER_EXIT", exit)
+		}
+	}
+	othersOnly := map[string]string{"other": "100"}
+	for _, tc := range []struct {
+		name       string
+		arrange    func(t *testing.T, broker fakeBroker, github *fakeTokenGitHub)
+		owner      string
+		refused    bool
+		waits      bool
+		retryAfter time.Duration
+		listed     map[string]string
+	}{
+		{name: "an owner with no installation", owner: "stranger", refused: true},
+		{name: "a narrowing the broker cannot serve", owner: "acme", refused: true,
+			arrange: func(t *testing.T, broker fakeBroker, _ *fakeTokenGitHub) { broker.refusesNarrowing(t, "acme") }},
+		{name: "an App installed on no account", owner: "acme", refused: true,
+			arrange: func(t *testing.T, broker fakeBroker, _ *fakeTokenGitHub) { broker.uninstall(t) }},
+		{name: "a profile the broker's policy refuses", owner: "acme", refused: true,
+			arrange: brokerSays("agent-secrets: the profile LEGION_IMPLEMENT_APP is refused: no account of its source (PROFILE_REFUSED)", "1")},
+		{name: "a secret the broker does not know", owner: "acme", refused: true,
+			arrange: brokerSays("agent-secrets: no secret LEGION_IMPLEMENT_APP (UNKNOWN_SECRET)", "1")},
+		{name: "a source the broker serves only as profiles", owner: "acme", refused: true,
+			arrange: brokerSays("agent-secrets: LEGION_IMPLEMENT_APP is served only as profiles (SERVED_ONLY_AS_PROFILES)", "1")},
+		{name: "GitHub's secondary rate limit", owner: "acme", waits: true, retryAfter: 2 * time.Minute,
+			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) {
+				github.viewerErr, github.viewerRetryAfter = http.StatusForbidden, "120"
+			}},
+		{name: "GraphQL's rate limit answered 200", owner: "acme", waits: true, retryAfter: 2 * time.Minute,
+			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) {
+				github.viewerGraphQLLimit, github.viewerRetryAfter = true, "120"
+			}},
+		{name: "the broker's rate limit, with its wait", owner: "acme", waits: true, retryAfter: 2 * time.Minute,
+			arrange: brokerSays("agent-secrets: the broker could not mint a token from this secret: github app 12345: request a token for acme: GitHub answered HTTP 403, a rate limit; retry after 120s (MINT_FAILED)", "1")},
+		{name: "an older broker's rate limit, with no wait", owner: "acme", waits: true, retryAfter: time.Minute,
+			arrange: brokerSays("agent-secrets: the broker could not mint a token from this secret: github app 12345: request a token for acme: GitHub answered HTTP 403, a rate limit (MINT_FAILED)", "1")},
+		{name: "a command that fails without saying why", owner: "acme", waits: true,
+			arrange: func(t *testing.T, _ fakeBroker, _ *fakeTokenGitHub) { t.Setenv("FAKE_BROKER_FAIL", "1") }},
+		{name: "a request denied", owner: "acme",
+			arrange: brokerSays("agent-secrets: request r-1 to https://broker.example was denied: the approver denied it", "77")},
+		{name: "another App's token", owner: "acme",
+			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) { github.appID = "99999" }},
+		{name: "a usage error", owner: "acme",
+			arrange: brokerSays("agent-secrets: flag provided but not defined: -target", "2")},
+		{name: "a usage error quoting a target refusal", owner: "acme", listed: othersOnly,
+			arrange: brokerSays("agent-secrets: unknown argument (TARGET_REFUSED)", "2")},
+		{name: "a request denied quoting an installation refusal", owner: "acme", listed: othersOnly,
+			arrange: brokerSays("agent-secrets: request denied: the approver says the App has no installation on acme", "77")},
+		{name: "a broker out of reach, for an owner the last release left out", owner: "acme", waits: true, listed: othersOnly,
+			arrange: brokerSays("agent-secrets: broker unreachable", "1")},
+		{name: "the broker's rate limit, for an owner the last release left out", owner: "acme", waits: true, retryAfter: 2 * time.Minute, listed: othersOnly,
+			arrange: brokerSays("agent-secrets: the broker could not mint a token from this secret: github app 12345: request a token for acme: GitHub answered HTTP 403, a rate limit; retry after 120s (MINT_FAILED)", "1")},
+		{name: "a request denied, for an owner the last release left out", owner: "acme", listed: othersOnly,
+			arrange: brokerSays("agent-secrets: request r-1 to https://broker.example was denied: the approver denied it", "77")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
+			github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+			if tc.arrange != nil {
+				tc.arrange(t, broker, github)
+			}
+			tokens := tokenModeManager(github.serve(t), broker, &now, &bytes.Buffer{})
+			defer tokens.Close()
+			var err error
+			if tc.listed != nil {
+				tokens.holdInstallations(Implement, tc.listed)
+				_, err = tokens.Token(context.Background(), Implement, tc.owner)
+			} else {
+				bundles := GitHubBundles(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
+				_, err = bundles().Bundle(context.Background(), "ACME-1", claim.RoleImplementer, ghrepo.MustParse(tc.owner+"/widgets"))
+			}
+			if err == nil {
+				t.Fatal("the mint succeeded, want it to fail")
+			}
+			failure := LaunchFailure(err)
+			var refused *runtime.CredentialRefused
+			var waits *runtime.CredentialWaits
+			if got := errors.As(failure, &refused); got != tc.refused {
+				t.Errorf("LaunchFailure(%v) = %v, refused %v, want refused %v", err, failure, got, tc.refused)
+			}
+			if got := errors.As(failure, &waits); got != tc.waits {
+				t.Fatalf("LaunchFailure(%v) = %v, waits %v, want waits %v", err, failure, got, tc.waits)
+			}
+			if tc.waits && waits.RetryAfter != tc.retryAfter {
+				t.Errorf("the wait asks for %s, want GitHub's Retry-After of %s", waits.RetryAfter, tc.retryAfter)
+			}
+			if failure.Error() != err.Error() || !errors.Is(failure, err) {
+				t.Errorf("LaunchFailure(%v) = %v, want the mint's own failure inside it", err, failure)
+			}
+		})
 	}
 }
 
@@ -1044,6 +1172,47 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(runs); strings.Count(string(data), "run") != 1 {
 		t.Fatalf("the command ran %d times, want once: the waiter ran it again rather than join the run still going", strings.Count(string(data), "run"))
+	}
+}
+
+// A caller whose own deadline ends while it waits on another caller's mint still running is told
+// GitHub's trouble (TransientError) with that deadline inside it, as a caller whose deadline ends
+// while its own token_command runs is told (ErrCommandPending): a launch that bounds its call,
+// as the Sandbox runtime bounds each mint, then waits rather than being charged for a GitHub that
+// has not answered yet.
+func TestTokenModeAWaiterWhoseDeadlineEndsIsToldGitHubsTrouble(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	runs, gate := filepath.Join(dir, "runs"), filepath.Join(dir, "gate")
+	command := fmt.Sprintf(`echo run >>%q; while [ ! -e %q ]; do sleep 0.05; done; printf '{"installations":{"acme":{"installation_id":1,"token":"ghs_waited","expires_at":"%s"}}}'`,
+		runs, gate, now.Add(time.Hour).Format(time.RFC3339))
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	server := github.serve(t)
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: command}},
+		Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	defer tokens.Close()
+	initiator := make(chan error, 1)
+	go func() {
+		_, err := tokens.Token(context.Background(), Implement, "acme")
+		initiator <- err
+	}()
+	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the initiator's token_command to start", func() bool {
+		data, _ := os.ReadFile(runs)
+		return strings.Count(string(data), "run") == 1
+	})
+
+	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := tokens.Token(ended, Implement, "acme")
+	var trouble *TransientError
+	if !errors.As(err, &trouble) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a waiter past its deadline = %v, want GitHub's trouble wrapping the deadline", err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the initiator's lease once the command finished", initiator); err != nil {
+		t.Fatalf("the initiator = %v, want its lease", err)
 	}
 }
 

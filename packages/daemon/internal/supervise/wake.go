@@ -56,6 +56,7 @@ type wake struct {
 	pluginMark    *pluginIntent
 	pause         int64
 	deathRelaunch bool
+	asked         bool
 	paid          bool
 	ran           bool
 	park          *podHold
@@ -240,6 +241,11 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
+	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
+		if ended, err := m.endWhileChildrenWait(ctx); ended {
+			return err
+		}
+	}
 	if left, err := m.startLeftWhileParked(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again)); left {
 		return err
 	}
@@ -404,6 +410,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	waiting := m.wake
 	due := waiting.due()
 	m.wake = nil
+	waiting.asked = true
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
@@ -424,7 +431,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
+	m.claim.State, m.claim.Start, dropped.asked = StateLaunching, StartWork{}, true
 	return true, m.runWake(ctx, dropped, false)
 }
 

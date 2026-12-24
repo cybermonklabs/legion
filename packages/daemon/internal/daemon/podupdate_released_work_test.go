@@ -51,7 +51,7 @@ func TestAfterRestartARecreatedPodEndsTheRoundWithoutNamingWorkersOfOtherPods(t 
 	if len(lines) != 1 || lines[0]["keptVolume"] != true {
 		t.Fatalf("pod disappearance = %+v, want one report with the retained volume", lines)
 	}
-	wantField(t, lines[0], "unansweredMembers")
+	wantField(t, lines[0], "unansweredMembers", reviewer)
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}

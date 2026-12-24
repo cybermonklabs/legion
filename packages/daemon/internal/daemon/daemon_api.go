@@ -56,6 +56,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var giveUps api.GiveUps
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	var claimTasks api.ClaimTaskReader
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
@@ -80,6 +81,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
+		claimTasks = workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
@@ -158,6 +160,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		ClaimTasks:              claimTasks,
 		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,

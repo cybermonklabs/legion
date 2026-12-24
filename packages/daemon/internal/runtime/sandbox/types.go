@@ -53,7 +53,7 @@ type MicroVM struct {
 }
 
 type MetadataEndpoint struct {
-	WorkloadPool, IdentityProvider string
+	WorkloadPool, IdentityProvider, ServiceAccount string
 }
 
 type Virtual struct {

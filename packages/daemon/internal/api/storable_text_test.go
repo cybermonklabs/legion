@@ -129,6 +129,10 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	unread := map[string]any{"note": nulText}
 	noString := nulRow{unread, `json: unknown field "note"`}
 	noBody := nulRow{unread, ""}
+	taskReads := nulRow{
+		map[string]any{"claimToken": "legion-legion-1-implementer", "sessionId": nulText, "secret": "secret"},
+		nulError("sessionId", 2),
+	}
 	rows := map[string]nulRow{
 		"/":                                  noBody,
 		"GET /legion/v1/state":               noBody,
@@ -143,6 +147,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":                    reads("message"),
 		"POST /legion/v1/claims/activity":                        reads("sessionId"),
 		"POST /legion/v1/claims/owed":                            reads("sessionId"),
+		"POST /legion/v1/claims/task":                            taskReads,
 		"POST /legion/v1/claims/release-records":                 noBody,
 		"POST /legion/v1/claims/wait":                            reads("waitingOn"),
 		"POST /legion/v1/claims/wait-news":                       reads("waitId"),

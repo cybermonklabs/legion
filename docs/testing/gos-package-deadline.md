@@ -97,22 +97,29 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 `bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
 `.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
 
-To check the whole store package as CI does, run all six store race targets with the remote runner.
-`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test` and `store_drop_index_wait_test`, which run separately.
+`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
+Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target runs under the race detector and starts its own PostgreSQL server.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
-Use `legion/remote-test/legion-remote-test.sh` from the deployment repository.
-Set `project` to the lowercase form of your Dispatch project key, such as `infra`, and `sha` to the full commit ID on the remote repository.
-Set `owner` to the Theorem login or team responsible for the run.
+Use the deployment's runner at `$LEGION_REMOTE_TEST`.
+Set `project` to the lowercase form of your Dispatch project key and `sha` to the full pushed commit ID.
+Set `owner` to the login or team responsible for the run.
 
 ```sh
 (
   set -e
-  for target in store_test store_test_shard_2 store_test_shard_3 \
-      store_test_shard_4 store_test_shard_5 store_test_shard_6; do
-    legion-remote-test.sh --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
+  shard_count=30
+  set -- store_test
+  shard=2
+  while [ "$shard" -le "$shard_count" ]; do
+    set -- "$@" "store_test_shard_$shard"
+    shard=$((shard + 1))
+  done
+  for target in "$@" store_down_files_test store_drop_index_wait_test; do
+    "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done
 )

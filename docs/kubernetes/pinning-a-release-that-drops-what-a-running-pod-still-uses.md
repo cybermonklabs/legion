@@ -12,6 +12,7 @@ The same log names each pod running as a ServiceAccount other than the one its k
 A repository cache's pod is warned of for neither, whether it runs as `runtime.kubernetes.repository_cache.service_account`, while its bucket is on, or as `service_account`, since its own sweep replaces it for either drift ([The repository cache](the-repository-cache.md#the-repository-cache)).
 A pod runs as the ServiceAccount it was created with until it is replaced. An issue pod's update round asks running roles to push first.
 The round replaces the pod when the roles have answered, their turns have ended and their activity reports show no running background work, or when the round's bound expires.
+A repository cache that the new pod needs can hold back the replacement past that bound.
 The next launch replaces the controller's pod, which has no update round, and resumes its roles in the new pod.
 Under the secrets broker, `BROKER_SESSION_ACCOUNT_PAIRS` has to be live on the broker before the change, pairing the old account with the new, or the broker refuses each live role's session name to its pod on the new account (`403 SESSION_HELD`) and the role's grants, pending requests and withheld secrets stay behind (the item on moving the daemon's pods in [Operator configuration](operator-configuration.md#operator-configuration)).
 For the account, the pod's kind decides, not the exemption a stale-plugin install has for the pod's shape (below): such a launch keeps a pod a round covers for the account as for every other drift, and replaces a pod no round covers for the account whatever it is installing, since no round will ever come for such a pod.
@@ -23,17 +24,19 @@ An issue pod on another image is not replaced for it: the image opens no update 
 A release that a pod made by an older daemon can no longer run a role under raises the floor instead ([Contract discipline](contract-discipline.md#contract-discipline)), and each issue pod below the floor is replaced by its own update round (INFRA-484, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)):
 the orphan sweep reads the floor kind, which breaks, and publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
 The round asks no role that failed and no role whose session the daemon ended, and it does not wait for either ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) says which roles it asks).
-The daemon ends the pod once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, `pod_update_grace_minutes` after the round opened, whatever the roles answered.
-So a release that raises the floor reaches every running issue pod below it by itself, without stopping a tree, as fast as `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` let rounds open.
-A turn that still runs at the bound ends with the pod.
+The daemon can end the pod once its roles have answered and stopped their turns and background work, or after the round's bound, `pod_update_grace_minutes` after it opened.
+An unavailable repository cache holds the replacement even past that bound if the new pod needs it.
+A release that raises the floor reaches each running issue pod below it as cache readiness and the `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` limits allow.
+A turn still running when the daemon replaces the pod ends with it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
 The project's controller requests replacement for one issue with `replace_pod` (`POST /legion/v1/issues/pod-update`).
 The request opens an ordinary round, subject to the same pause and rate limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`). The controller does not delete the pod itself.
 The runtime checks that the authorized pod is still the target before it acts. A kept volume changes which files survive, not which pod the round can replace.
-A role whose running plugin predates the contract that added the op is asked all the same:
-its message tells it to push its work, let its subagents and background jobs finish or stop them, push what they made, put scratch evidence on Dispatch and end its turn, and its round ends at the bound whatever it does, so its pod is replaced like every other and the role resumes in its own session on the new image.
+A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
+The bound ends the daemon's wait for that role's answer.
+After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made, and where the floor rises above its pod first, that same round carries it with no operator step ([Contract discipline](contract-discipline.md#contract-discipline)).
-Kubernetes can refuse a replacement or fail to return the target pod's metadata. Those failures can keep a round open past its bound, as can a busy claim or uncertainty about which pod to replace.
+Kubernetes can refuse a replacement or fail to return the target pod's metadata. Those failures can keep a round open past its bound, as can a needed repository cache that is not ready, a busy claim or uncertainty about which pod to replace.
 The daemon reports such a round to the project's controller once as `update-stalled`.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
@@ -57,8 +60,8 @@ Everything else a running pod cannot be changed to carry
 drift that breaks the pod opens an update round. Drift the roles can work under opens no round unless a start or claim waits on it or the issue's plan names a slot the pod lacks.
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, and the pod keeps working until it ends.
-The drift breaks nothing, but a start waits on it:
-only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
+When a claim or start needs a role that the pod was built without (`waitingStartDrift`, `rolesDrift`), it waits for a round.
+The round opens when the limits allow and any cache the replacement needs is ready.
 A launch of such a claim with no start row, an operator's spawn, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
@@ -75,7 +78,9 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then logs `supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; relaunching it uncharged` and resumes the role's session in the new pod at once.
+The supervisor then logs `supervise: the process was displaced through no fault of its own, its pod replaced by the daemon,
+its pod ended by something outside it, or it another runtime's process this daemon takes over` and resumes the role's session in the new pod at once,
+unless the role's issue waits on its open children, where it queues a role other than the architect that holds no task of the issue's work and works none of its running steps, with its session kept.
 It charges neither a launch failure nor a death.
 A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does.
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
@@ -466,7 +471,7 @@ A planner, tester, reviewer or merger that the daemon told to wait while another
 A merger that the daemon asked to merge the base forward in `merging` owes that phase, since the merge is its own work (cybermonklabs/legion#4979).
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own.
-It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
+It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one then and asks again at the reminder's interval (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
 The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
 A check report refused `CHECK_NOT_OPEN` gets one of two answers, and the reminder gives each its own instruction.
 Each answer comes in the route's words (`checkReport`, `packages/daemon/internal/api/handoff.go`) or, when the check changes between the route's read and the fact's transaction, in the engine's (`checkReported`, `packages/daemon/internal/workflow/check.go`).

@@ -59,7 +59,7 @@ func TestAReplacementByIssueThatALaunchOvertakesSettlesOneTarget(t *testing.T) {
 func TestALaunchThatFailsBeforeSuspensionLetsTheRoundReplaceItsPod(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
-	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
 	if records := rig.replacementRecords(); records != 1 {
@@ -140,7 +140,7 @@ func TestAReplacementThroughAProcessThatALaunchOvertakesSettlesOneTarget(t *test
 			return
 		}
 		launched = true
-		if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod); err != nil || !ends {
+		if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || !ends {
 			t.Errorf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 		}
 		rig.rt.ScriptSuspendedOver(podUpdatePod)

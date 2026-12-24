@@ -74,27 +74,27 @@ func readyWorker(role claim.Role) podUpdateRole {
 }
 
 type podUpdateRig struct {
-	t       *testing.T
-	ctx     context.Context
-	s       *supervision
-	sup     *supervisor
-	rt      *fake.Runtime
-	pool    *store.Pool
-	records record.Store
-	clock   *heldClock
-	conns   *fake.Conns
-	workers map[claim.Role]*fake.Conn
-	tokens  map[claim.Role]claim.Token
-	st *store.Store
-	logs *syncBuffer
-	log *slog.Logger
-	engine *workflow.Engine
+	t        *testing.T
+	ctx      context.Context
+	s        *supervision
+	sup      *supervisor
+	rt       *fake.Runtime
+	pool     *store.Pool
+	records  record.Store
+	clock    *heldClock
+	conns    *fake.Conns
+	workers  map[claim.Role]*fake.Conn
+	tokens   map[claim.Role]claim.Token
+	st       *store.Store
+	logs     *syncBuffer
+	log      *slog.Logger
+	engine   *workflow.Engine
 	listener *holderPublisher
-	lane *outbox
-	asked  map[int64]askedRow
-	second map[string]bool
+	lane     *outbox
+	asked    map[int64]askedRow
+	second   map[string]bool
 	wakePace func(supervise.Clock) supervise.WakePace
-	pod podFacts
+	pod      podFacts
 }
 
 type askedRow struct {
@@ -186,9 +186,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
-		applySweepFacts: w.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
@@ -1126,6 +1125,8 @@ func (r *podGoneAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known
 	return nil, runtime.ErrPodGone
 }
 
+// (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady). This rig
+// binds no ready as a fact, so what it reads is the end of the round alone.
 func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1166,7 +1167,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
 			if sent := conn.Prompts()[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody, and what prompts this worker is the silence sweep a bound later",
+				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody",
 					sent)
 			}
 		})
@@ -1228,9 +1229,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
-		applySweepFacts: r.s.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)

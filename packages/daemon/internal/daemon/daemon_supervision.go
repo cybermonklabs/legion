@@ -63,6 +63,7 @@ type supervision struct {
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
 	podWaitHeldTold         map[string]podWaitHeld
+	podOpeningHolds         map[string]*podOpeningHold
 	podUpdateBootMu         sync.Mutex
 	podUpdateBootSwept      bool
 	podUpdateBootRounds     map[string]bool
@@ -70,9 +71,8 @@ type supervision struct {
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
 	reportStore             capabilityReportStore
-	applySweepFacts         func(ctx context.Context, facts []sweptFact) error
-	openRuns                func(ctx context.Context, issues []string) (map[string][]record.Run, error)
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
+	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
 	backstopMu              sync.Mutex
 	backstopOwed            map[claim.Token]stallNoticeOwed
 
@@ -163,11 +163,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		rt = p.wrapRuntime(rt)
 	}
 	var sessionStops sessionStopsInFlight
+	conns, specs := stagedSupervision(listener,
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
+		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
-		Conns:                   listener,
-		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
+		Conns:                   conns,
+		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerPrompt:            p.workerPrompt,
 		WorkerRelease:           p.workerRelease,
@@ -184,6 +187,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
 		PhaseRole:               p.phaseRole,
+		WaitsOnChildren:         p.waitsOnChildren,
 		RootHears:               p.rootHears,
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
@@ -399,10 +403,11 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
+	s.raisePluginFloors(s.claims, bootTimeoutOf(s.supervisor.ctx))
 	deaths := recordedDeaths(s.claims)
 	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, or retires a claim whose issue now waits on its open children and that works none of its running steps",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {

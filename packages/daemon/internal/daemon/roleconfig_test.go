@@ -147,3 +147,44 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 		})
 	}
 }
+
+// Under dispatch_token_broker a fresh Oh My Pi pane starts with `--session-id <id>`, but the boot
+// gate does not check that flag: an Oh My Pi without it fails at the pane's launch with its own
+// error. So help that lists --resume-in-cwd and no --session-id passes the gate under the broker.
+// The --resume-in-cwd check stays the same: help that lists neither flag is refused for
+// --resume-in-cwd under the broker too.
+func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+	t.Parallel()
+	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
+	const neither = "printf '      --resume=<value>  Resume a session\\n'"
+	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	for _, tc := range []struct {
+		name, help, want string
+	}{
+		{"no --session-id under the broker", resumeOnly, ""},
+		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp := filepath.Join(dir, "omp")
+			script := "#!/bin/sh\ncase \"$*\" in\n--help) " + tc.help + " ;;\n--version) echo omp/18.18.6 ;;\n*) exit 64 ;;\nesac\n"
+			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+
+			err := checkPaneResumeInCWD(context.Background(), broker, image)
+
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
+			}
+		})
+	}
+}

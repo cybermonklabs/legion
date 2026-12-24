@@ -17,9 +17,13 @@ bazel test //scripts:owner_steps_client_test
 Bazel provides PostgreSQL, NATS, Dispatch and the two client trees.
 The test runs with no Git checkout or download.
 The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
-Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun: it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
-Its call `tool` runs a host's own `legion` tool with the call's arguments: for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`), whose `declare_wait` tells pi-shared's `createPhaseReminder` as `packages/pi-legion/extensions/legion.ts` wires it; for `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`), whose `declare_wait` tells the phase hook endpoint (`createPhaseHookEndpoint`, `packages/claude-envoy/src/legion-phase-hook.ts`).
-Its call `news` tells that host's reminder that news reached the session, with the delivery's key, and the reminder reports it on the wait it holds (`POST /legion/v1/claims/wait-news`); the script prints each answer of the daemon's as `told`.
+Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
+it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
+Its call `tool` runs a host's own `legion` tool with the call's arguments:
+for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`), whose `declare_wait` tells pi-shared's `createPhaseReminder` as `packages/pi-legion/extensions/legion.ts` wires it;
+for `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`), whose `declare_wait` tells the phase hook endpoint (`createPhaseHookEndpoint`, `packages/claude-envoy/src/legion-phase-hook.ts`).
+Its call `news` tells that host's reminder that news reached the session, with the delivery's key, and the reminder reports it on the wait it holds (`POST /legion/v1/claims/wait-news`);
+the script prints each answer of the daemon's as `told`.
 Both hosts run the same phase op and differ in their tool entry and in how their reminder keeps the wait, so one script runs either by its host argument.
 Each session's reminder record is kept in a directory of its own, Oh My Pi's transcript entry as a file and Claude Code's state file (`phaseStallFile`), and each run restores it as the host's relaunch does, so the wait one run declares is the wait the next reports news on.
 An Oh My Pi tool answers a refusal as its result's text, and the script reads the status and the code from its `failed with <status> <CODE>:`.

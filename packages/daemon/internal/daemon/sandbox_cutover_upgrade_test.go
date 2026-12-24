@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	cutoverOldSchema = 20261222013829
+	cutoverOldSchema = 20261223125516
 	cutoverNewSchema = 20261224005449
 	cutoverRoot      = "LEGION-880"
 	cutoverLauncher  = "LEGION-881"
@@ -210,6 +210,7 @@ func newSandboxCutoverUpgrade(t *testing.T) *sandboxCutoverUpgrade {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	st.Pool().UseProject("legion")
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)

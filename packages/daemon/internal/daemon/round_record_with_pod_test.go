@@ -184,7 +184,7 @@ func TestARoundThatYieldsDoesNotRetryAfterTheSandboxResumes(t *testing.T) {
 func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name    string
 		rig     func(*testing.T) *podUpdateRig
 		write   func(*podUpdateRig)
 		records int
@@ -218,7 +218,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			name: "settled by the walk", rig: podlessBreakingRound,
 			write: func(r *podUpdateRig) {
 				r.recordRoundByIssue()
-				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 					r.t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 				}
 				r.rt.ScriptSuspendedOver(podUpdatePod)

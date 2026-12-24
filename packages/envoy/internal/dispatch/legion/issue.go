@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
-// state the board's cards show a role for.
 const claimWorking = "working"
 
 // Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
@@ -64,7 +62,7 @@ type IssueState struct {
 }
 
 // RoleClaim is one role with a claim on an issue, and where that claim is in its life (the
-// daemon's supervise.ClaimState: `working`, `idle`, or whatever a later daemon names).
+// daemon's supervise.ClaimState: `working`, `idle`, `retired`, or whatever a later daemon names).
 type RoleClaim struct {
 	Role   string `json:"role"`
 	State  string `json:"state"`
@@ -127,8 +125,6 @@ func (s *IssueState) inTurnOf(role, state string) bool {
 	return s.inTurn[role] || state == claimWorking
 }
 
-// Working is the roles of the issue in a turn, their claim `working`, sorted by name: the roles a
-// board card shows. It is never nil, so a card with no role in a turn carries an empty list.
 func (s *IssueState) Working() []string {
 	working := []string{}
 	for role, state := range s.claims {

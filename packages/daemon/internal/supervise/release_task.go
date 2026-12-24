@@ -8,9 +8,9 @@ import (
 
 func ReleaseTask(round, issue string, bound time.Time) string {
 	at := bound.UTC().Format(time.RFC3339)
-	return fmt.Sprintf(`The project release waits for push answers until %[1]s (UTC). It can stop your role sooner if every asked role answers and all activity in the pod ends. If the release deletes this pod, it also deletes its disk. The daemon does not keep a copy of your workspace.
+	return fmt.Sprintf(`The project release waits for push answers until %[1]s (UTC). If the release deletes this pod, it also deletes its disk. The daemon does not keep a copy of your workspace.
 
-The ask is %[2]s. Your plugin reports background activity at the end of each turn. A turn in progress does not extend the deadline.
+The ask is %[2]s. If every asked role answers, the release can stop your role before that moment. It then stops it once no role is in a turn and each role's last report names no subagent and no background job that runs. Your plugin sends that report at the end of each turn. A turn in progress does not extend the deadline.
 
 This message can arrive while you are in a turn. Do these four steps now:
 

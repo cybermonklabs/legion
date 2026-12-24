@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -242,11 +243,12 @@ func overRegistrationOutcome(t *testing.T, keep bool, session string) (int, stri
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	trace := &claimsTrace{}
-	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	st, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
@@ -310,11 +312,12 @@ func overTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	trace := &claimsTrace{}
-	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	st, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)

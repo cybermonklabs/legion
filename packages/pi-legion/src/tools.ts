@@ -831,14 +831,12 @@ export function createLegionTool(deps: {
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken, unless no step attests that task: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
-        "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
-        "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a task with " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
         "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
@@ -1005,9 +1003,14 @@ export function createLegionTool(deps: {
         "replace_pod (issue) opens an update round for the current pod of an issue of this project. " +
         "The daemon asks eligible running roles to push their work and answer ready_for_update. " +
         "The replacement becomes due when the asked roles have answered, no turn runs, and activity reports show no running background work, or when the round reaches its time limit. " +
+        "If the replacement needs a repository cache, the daemon also waits for that cache to be ready. " +
+        "A replacement that reuses a complete checkout of the same repository on its kept volume does not wait for the cache pod to finish cloning. " +
+        "A needed cache that is not ready can hold the round open past its bound. If it is still stalled then, the daemon sends one update-stalled notice naming why. " +
+        "A pod-wait-held notice can name a cache that stops an automatic round from opening. " +
         "The answer names the round and its reasons. The opened field is false if the round was already open. " +
         "The answer does not confirm replacement. " +
         "To check whether Kubernetes replaced the pod, compare locator.sandbox.podUid in read_state before and after. " +
+        "Do not call replace_pod again because the bound passed: it answers the same round with opened false and opens nothing. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
         "already (POD_CHANGING), and while a limit of the project holds the round back (POD_UPDATE_LIMITED, which " +
