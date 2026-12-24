@@ -342,7 +342,7 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 				}
 			}
 		}
-		if store.Unresolved() {
+		if limit <= 0 {
 			if !owed {
 				fault("declares no byte limit while its input owes nothing")
 			}

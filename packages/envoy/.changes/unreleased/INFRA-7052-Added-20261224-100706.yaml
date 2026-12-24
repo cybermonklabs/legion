@@ -11,7 +11,12 @@ body: |-
   the create of `ENVOY_CI_EVENTS`, and it exits without acting unless the probe shows the grant its
   pod input expects. With `ENVOY_TOPOLOGY_REPORT` set it records its run, digest, result, refused
   and owed differences and `job-hold` in that ConfigMap. A create of `ENVOY_NOTIFICATIONS` now
-  carries its owner captures, and only its two keyed lanes are owed.
+  carries its owner captures, and only its two keyed lanes are owed. `ENVOY_NOTIFICATIONS` and
+  `ENVOY_MAILBOXES` state their `max_msg_size` as owed, to production's measurement of the largest
+  retained source and to that source limit plus the largest per-copy growth, so `apply` makes
+  neither and keeps a held stream's value, `check`, `apply` and the record report it owed as
+  `unresolved`, `list --json` names it under `maxMsgSizeOwed`, and `--fixture-msg-size` gives such
+  a stream a value on a fixture hub.
 time: 2026-12-24T10:07:06Z
 custom:
   Issue: INFRA-7052

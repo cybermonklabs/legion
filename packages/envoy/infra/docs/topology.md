@@ -26,8 +26,8 @@ INFRA-8633, so the row is unresolved: `apply` makes no such store, prints
 `left stream ENVOY_CONTROL unmade: its byte limit waits for INFRA-8632's capacity bound and
 INFRA-8633's capacity bound, so no apply makes it` and still exits `0`, and `check` prints the
 store missing as owed. On a fixture hub, `apply --fixture-capacity ENVOY_CONTROL=<bytes>` makes
-it at that byte limit with the row's other settings; the flag takes only an unresolved stream and
-is never for production.
+it at that byte limit with the row's other settings; the flag takes only a stream whose byte limit
+is owed and is never for production.
 
 `ENVOY_MAILBOXES` captures `notifications.envoy.mailbox.>` for 72 hours of duplicates, with
 per-message TTL, purges denied, atomic batches and the republish of
@@ -35,6 +35,14 @@ per-message TTL, purges denied, atomic batches and the republish of
 that INFRA-8633 and INFRA-8538 owe, so the row is unresolved: `apply` makes no such store, under
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
+
+The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
+retained source and at least 87,791 B, and of `ENVOY_MAILBOXES`, that source limit plus the
+largest per-copy growth of a copy writer and so at least 93,114 B, makes both rows unresolved too:
+`apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
+`check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
+it, the record owes it as `unresolved`, and on a fixture hub `apply` and `deny-check` take
+`--fixture-msg-size <stream>=<bytes>` for such a stream, as they take `--fixture-capacity`.
 
 Each store `apply` makes or updates carries the table's version in `envoy.topology.version` and
 the digest of its inputs in `envoy.topology.inputs`. The one input is the session bucket's age,
@@ -73,8 +81,8 @@ envoy-infra topology list --json
 `list --json` prints one JSON object without connecting, at the table's own inputs:
 `version`, the table's version; `fileStore`, the bytes each hub member's JetStream file store
 needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
-snapshots (`internal/topology.FileStore`; an unbounded bucket and an unresolved stream add
-nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
+snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
+owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
 `replicas` and `consumers`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
@@ -213,7 +221,7 @@ bucket missing, or left a reserved stream absent, a deny read's refusal and a wa
 `room` for an update the hub had no room for, and `{"missingBucket":"<bucket>"}` for each missing
 copied bucket.
 `owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store whose
-byte limit waits), `lane key`, `held update`, `waiting for the auth service` or `deny read` (a
+byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` or `deny read` (a
 stream the deny read did not admit), or `topology job` (a declared consumer of such a stream).
 `failure` holds the error, with `failed` alone.
 The end write is an update on the version the run read with its own run id; where another run's
@@ -246,6 +254,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit is owed or a stream whose deny read waits, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or a stream whose deny read waits, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
 Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a deny read's refusal, a failed request, record write or admission, or a run that exits without acting.
 Exit `2` means a usage error, including both credential flags or neither credential flag, and a malformed pod input.

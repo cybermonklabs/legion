@@ -46,8 +46,8 @@ func sessionConsumersSizing() *Sizing {
 }
 
 // SessionConsumersInput is the session consumers' bucket's row, with its input and its source,
-// which the table keeps beside its rows, outside Declared and DeclaredFor, until INFRA-8493's gate
-// opens and the bucket's owner adds it to the table. Each call returns fresh values.
+// which the table keeps beside its rows, outside Declared and DeclaredFor, until the bucket's owner
+// adds it to the table. Each call returns fresh values.
 func SessionConsumersInput() Store {
 	return Store{
 		Bucket: &nats.KeyValueConfig{

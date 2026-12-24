@@ -52,6 +52,10 @@ var (
 
 const fanoutAuthorityKeyBytes = 140
 
+const fanoutStateBatchHeaderBytes = 284
+
+const fanoutHeaderCounted = "since nats-server v2.15.4 counts a message's header block against max_msg_size (INFRA-8633's architect, Envoy 2026-12-24: f21c7397)"
+
 const (
 	fanoutSessionIDBytes  = 1905
 	fanoutContextIDBytes  = 64
@@ -61,7 +65,7 @@ const (
 
 const (
 	fanoutContextCap       = 8
-	fanoutContextCapSource = "the context cap, which INFRA-7055's architect set at 8 on 2026-12-20 (dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8633/comment/60cc5c05-877b-4bd6-b77c-b252623614c2) and INFRA-7052's storage table holds, from which ENVOY_MAILBOXES' max_msg_size of 93,085 B follows"
+	fanoutContextCapSource = "the context cap, which INFRA-7055's architect set at 8 on 2026-12-20 (dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8633/comment/60cc5c05-877b-4bd6-b77c-b252623614c2) and INFRA-7052's storage table holds, from which ENVOY_MAILBOXES' max_msg_size follows"
 )
 
 const (
@@ -414,7 +418,7 @@ func rowsINFRA8633() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:       fanoutState,
 				History:      1,
-				MaxValueSize: int32(fanoutAuthorityState.bytes),
+				MaxValueSize: int32(fanoutAuthorityState.bytes + fanoutStateBatchHeaderBytes),
 				MaxBytes:     floorMaxBytes,
 				Storage:      nats.FileStorage,
 				Replicas:     Replicas,
@@ -425,7 +429,7 @@ func rowsINFRA8633() []Store {
 			Writer:      "fan-out's partition owners and, in the read-once layout, its router (internal/fanout/store at " + fanoutLeadCommit + ")",
 			WriteRule:   "each partition's owner.<partition>, checkpoint.<partition>, authority.<partition>.<project>, context.<partition>.<sid>.<ctx> and nonce.<partition>.<copy id>, and the router's owner.router, checkpoint.router and routing.router.<sid>.<ctx>, each written in an atomic state batch conditional on the owner key's revision; a settled nonce key leaves by a purge marker with a 1-second Nats-TTL",
 			BackedUp:    true,
-			Source:      "packages/envoy/topology/fixed_infra-8633.go at " + fanoutLeadCommit + ", FanoutStateFixedSettings: one history, no age, max_value_size the authority state's encoded maximum, the largest value, atomic batch publishes and per-message TTLs; backed up, since fan-out relies on the restore procedure after a restore of the bucket (this issue's architect, Envoy 2026-12-21T19:55Z); the byte limit is Sizing's floor while a number of it is owed",
+			Source:      "packages/envoy/topology/fixed_infra-8633.go at " + fanoutLeadCommit + ", FanoutStateFixedSettings: one history, no age, max_value_size the authority state's encoded maximum, the largest value, plus its " + strconv.Itoa(fanoutStateBatchHeaderBytes) + "-byte state-batch header, " + fanoutHeaderCounted + ", atomic batch publishes and per-message TTLs; backed up, since fan-out relies on the restore procedure after a restore of the bucket (this issue's architect, Envoy 2026-12-21T19:55Z); the byte limit is Sizing's floor while a number of it is owed",
 			Sizing:      &Sizing{Terms: fanoutRowTerms("KV_" + fanoutState), Source: fanoutSizingSource},
 		},
 		{
@@ -433,7 +437,7 @@ func rowsINFRA8633() []Store {
 				Bucket:       fanoutLiveness,
 				History:      1,
 				TTL:          fanoutLivenessTTL,
-				MaxValueSize: int32(fanoutLivenessValue.bytes),
+				MaxValueSize: int32(fanoutLivenessValue.bytes + kvUpdateHeader),
 				MaxBytes:     floorMaxBytes,
 				Storage:      nats.FileStorage,
 				Replicas:     Replicas,
@@ -441,7 +445,7 @@ func rowsINFRA8633() []Store {
 			Owner:     "INFRA-8633",
 			Writer:    "fan-out's partition owners and, in the read-once layout, its router (internal/fanout/store at " + fanoutLeadCommit + ")",
 			WriteRule: "one key for each partition, <partition>, and the router's, router, each renewed every 5 seconds by a write conditional on its revision and gone 10 seconds after its last write",
-			Source:    "packages/envoy/topology/fixed_infra-8633.go at " + fanoutLeadCommit + ", FanoutLivenessFixedSettings: one history, a 10-second age and max_value_size the liveness value's encoded maximum; not backed up (this issue's architect, Envoy 2026-12-21T19:55Z); the byte limit is Sizing's floor while a number of it is owed",
+			Source:    "packages/envoy/topology/fixed_infra-8633.go at " + fanoutLeadCommit + ", FanoutLivenessFixedSettings: one history, a 10-second age and max_value_size the liveness value's encoded maximum plus kv Update's " + strconv.Itoa(kvUpdateHeader) + "-byte expected-sequence header (kvUpdateHeader), " + fanoutHeaderCounted + "; not backed up (this issue's architect, Envoy 2026-12-21T19:55Z); the byte limit is Sizing's floor while a number of it is owed",
 			Sizing:    &Sizing{Terms: fanoutRowTerms("KV_" + fanoutLiveness), Source: fanoutSizingSource},
 		},
 	}

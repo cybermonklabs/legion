@@ -11,7 +11,8 @@
 // 0.7⌉, rounded up to a MiB (Sizing), or its owner's recorded bound (Bound). A stream its spec
 // keeps half free, the CI events stream among them, takes ⌈that input ÷ 0.5⌉, rounded up to a MiB.
 // A keyed bucket keeps 64 MiB where its input ÷ 0.7 is smaller, or while a number of it is owed. A
-// stream whose input waits for its owners declares no byte limit at all: it is unresolved
+// stream whose input waits for its owners declares no byte limit at all, and one whose max_msg_size
+// waits for its owners declares no max_msg_size (Store.MaxMsgSizeOwed): either is unresolved
 // (Store.Unresolved), and no apply makes it.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
@@ -190,6 +191,10 @@ type Store struct {
 	Measured *MeasuredStore
 	// Sizing is the row's stated input.
 	Sizing *Sizing
+	// MaxMsgSizeOwed is, for a stream whose max_msg_size waits for inputs its owners owe, what it
+	// waits for. The stream then declares no max_msg_size, so Config renders none, and the row is
+	// unresolved.
+	MaxMsgSizeOwed *OwedLimit
 	// AllowMsgTTL is, for a bucket, whether its stream takes a per-message TTL (Nats-TTL) on its
 	// keys, with no subject delete-marker TTL; Config renders it.
 	AllowMsgTTL bool
@@ -230,6 +235,18 @@ type SourcedBound struct {
 	Owner  string
 	Source string
 }
+
+// OwedLimit is a limit that waits for inputs its owners owe: Floor, the least it can be; Owed, each
+// input still owed, beginning with the key of the issue that owes it, as Number.Owed does; and
+// Source, how the limit follows from its inputs, each with its source.
+type OwedLimit struct {
+	Floor  int32
+	Owed   []string
+	Source string
+}
+
+// OwedBy lists, sorted and once each, the issues that owe an input of the limit.
+func (l OwedLimit) OwedBy() []string { return owners(l.Owed) }
 
 type Consumer struct {
 	Config nats.ConsumerConfig
@@ -400,10 +417,11 @@ type WireConfig struct {
 	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
 }
 
-// Unresolved reports whether the row's byte limit waits for an input its owners owe: a row that
-// declares no byte limit, whose Sizing names each owed number (Owed). Apply makes no such store.
+// Unresolved reports whether the row waits for a limit its owners owe: it declares no byte limit,
+// its Sizing naming each owed number (Owed), or its max_msg_size is owed (MaxMsgSizeOwed). Apply
+// makes no such store.
 func (s Store) Unresolved() bool {
-	return s.Config().MaxBytes <= 0
+	return s.Config().MaxBytes <= 0 || s.MaxMsgSizeOwed != nil
 }
 
 // Owed lists each owed number of the row's Sizing, by the term it is in.
@@ -431,24 +449,29 @@ func (s Store) OwedBy() []string {
 	if s.Sizing == nil {
 		return nil
 	}
-	var owners []string
-	owe := func(owed string) {
-		if owner, _, ok := strings.Cut(owed, ":"); ok && !slices.Contains(owners, owner) {
-			owners = append(owners, owner)
-		}
-	}
+	var owed []string
 	for _, term := range s.Sizing.Terms {
 		for _, number := range []*Number{&term.Size, term.Hold, term.Count, term.History} {
 			if number != nil && number.Value == "" {
-				owe(number.Owed)
+				owed = append(owed, number.Owed)
 			}
 		}
 		if term.Rate != nil && term.Rate.Value == "" {
-			owe(term.Rate.Owed)
+			owed = append(owed, term.Rate.Owed)
 		}
 	}
-	slices.Sort(owners)
-	return owners
+	return owners(owed)
+}
+
+func owners(owed []string) []string {
+	var keys []string
+	for _, text := range owed {
+		if key, _, ok := strings.Cut(text, ":"); ok && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,

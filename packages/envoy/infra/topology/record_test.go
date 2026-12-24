@@ -112,8 +112,7 @@ func sameKeys(fields map[string]string, keys ...string) bool {
 	return slices.Equal(slices.Sorted(maps.Keys(fields)), slices.Sorted(slices.Values(keys)))
 }
 
-// readAgreedRecord reads the record in the form its writers and INFRA-8496's render agreed, and
-// refuses a key outside it.
+// The form is the one the record's writers and the render agreed.
 func readAgreedRecord(data map[string]string) (readRecord, error) {
 	r := readRecord{runID: data["run-id"], digest: data["digest"], result: data["result"]}
 	if !runIDForm.MatchString(r.runID) {
@@ -173,13 +172,12 @@ func readAgreedRecord(data map[string]string) (readRecord, error) {
 	return r, nil
 }
 
-// liftable is the render's reading of the record for a lift: the pin's digest, the result passed
-// and no refused key, whatever it owes.
+// liftable mirrors the render's lift rule, which ignores what the record owes.
 func liftable(r readRecord, pin string) bool {
 	return r.digest == pin && r.result == "passed" && !r.hasRefused
 }
 
-// The record a run writes holds each key in the form its writers and INFRA-8496's render agreed:
+// The record a run writes holds each key in the form its writers and the render agreed:
 // a run id of 32 lowercase hex characters, the bare hex SHA-256 digest, a result of passed, refused
 // or failed, the refused differences (a want of room as the field room, a missing copied bucket as
 // missingBucket), the owed entries with their reasons, a failure only with failed, and job-hold

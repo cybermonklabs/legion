@@ -253,9 +253,9 @@ func TestTheReleasedFamilyTableFailsClosed(t *testing.T) {
 	}
 }
 
-// The owed reasons the record can write are exactly the strings INFRA-8496's production check
-// accepts, each owed kind of the reconciler mapping to one of them. The break it catches is an
-// owed change written with any other reason.
+// The owed reasons the record can write are exactly the strings the production check accepts, each
+// owed kind of the reconciler mapping to one of them. The break it catches is an owed change written
+// with any other reason.
 func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	t.Parallel()
 	agreed := []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service", "deny read"}

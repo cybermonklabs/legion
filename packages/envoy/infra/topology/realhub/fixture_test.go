@@ -49,8 +49,8 @@ var (
 
 // TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
 // callout before its cut, under the hold, the production default: apply expects the pre-cut grant
-// and makes ENVOY_NOTIFICATIONS only past the deny read, which the release's empty family table
-// refuses.
+// and makes ENVOY_NOTIFICATIONS, given a fixture max_msg_size (fixtureMsgSizeArgs), only past the
+// deny read, which the release's empty family table refuses.
 func TestMain(m *testing.M) {
 	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
 		if err := os.Setenv(setting[0], setting[1]); err != nil {
@@ -834,10 +834,13 @@ func deniedReason() string {
 	return "the deny read refuses the captures of " + topology.Stream + ": " + strings.Join(refused, " | ")
 }
 
-// wantDenied reads an apply on a hub that lacks ENVOY_NOTIFICATIONS: the release's empty family
-// table refuses the protected families its create captures, so apply makes nothing of it, prints
-// it and its declared consumer owed in its row's place, the table's first, before lines, names the
-// refusal, and exits 1.
+// So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
+func fixtureMsgSizeArgs() []string {
+	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(1<<20)}
+}
+
+// The release's empty family table refuses the families ENVOY_NOTIFICATIONS' create captures, and
+// its row is the table's first, so its owed lines come before the others.
 func (got result) wantDenied(t *testing.T, lines ...string) {
 	t.Helper()
 	got.wantBesideOwed(t, 1, append([]string{"left consumer " + topology.ClickHouseNotificationsDurable + " on stream " + topology.Stream +
@@ -846,7 +849,6 @@ func (got result) wantDenied(t *testing.T, lines ...string) {
 	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": "+deniedReason()+"\n")
 }
 
-// heldLines are an apply's lines of ENVOY_NOTIFICATIONS once the stack's operator made it.
 func heldLines() []string {
 	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"}
 }

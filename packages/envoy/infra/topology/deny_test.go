@@ -41,9 +41,6 @@ const (
 	topologyKey  = "UTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
 )
 
-// denyFixture is a family table with a row for each protected family, whose writer no builder or
-// static user is, the topology builder alone, and a hub whose one static user publishes only on
-// the JetStream API.
 func denyFixture(proofs map[string]string) command.Fixture {
 	fixture := command.Fixture{
 		Builders: map[string]natsgrant.Permissions{"Topology": natsgrant.Topology()},
@@ -87,15 +84,15 @@ func familyLines(format string, families []string) []string {
 }
 
 // Under the hold, before the stack's cut, the topology Job makes ENVOY_NOTIFICATIONS, which the
-// hub lacks, only once the deny read and the layout gate pass the protected families its create
-// captures. Under wait it makes nothing of the stream, prints it owed and exits 0, its record
-// refused, naming the absent stream, and owing the stream to the auth service; a list that lacks
-// one family refuses, as an unset layout input, an absent key and a key naming another accounts
-// block do: each makes nothing of the stream, prints it owed and exits 1, its record refused and
-// owing a deny read. A key naming the applied block, and the no-block value with no key, let it
-// make the stream and its declared consumer, exiting 0 with its record passed. The breaks it
-// catches are a gate skipped or misread, a refusal that exits 0, a wait that exits 1, and a wait
-// recorded as passed.
+// hub lacks, at the fixture max_msg_size in place of the one production's measurement owes, only
+// once the deny read and the layout gate pass the protected families its create captures. Under
+// wait it makes nothing of the stream, prints it owed and exits 0, its record refused, naming the
+// absent stream, and owing the stream to the auth service; a list that lacks one family refuses,
+// as an unset layout input, an absent key and a key naming another accounts block do: each makes
+// nothing of the stream, prints it owed and exits 1, its record refused and owing a deny read. A
+// key naming the applied block, and the no-block value with no key, let it make the stream and its
+// declared consumer, exiting 0 with its record passed. The breaks it catches are a gate skipped or
+// misread, a refusal that exits 0, a wait that exits 1, and a wait recorded as passed.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T) {
@@ -105,7 +102,7 @@ func TestTopologyApplyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T) {
 	apply := func(t *testing.T, fixture command.Fixture) (int, string, string, readRecord) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := fixture.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr)
+		code := fixture.Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &stdout, &stderr)
 		return code, stdout.String(), stderr.String(), readRecordOf(t, fixture.ConfigMaps["envoy/envoy-topology-report"])
 	}
 	notificationsOwed := func(read readRecord) []map[string]string {
@@ -197,11 +194,12 @@ func TestTopologyApplyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T) {
 // deny-check reads what the topology Job's run would add and judges each protected family it
 // covers, without a write: each passes on a passing input, a list that lacks one family refuses
 // that family alone and exits 1, wait names each family not judged and exits 0, the release's
-// empty family table refuses every family, and an unset layout input refuses. A stream the hub
+// empty family table refuses every family, and an unset layout input refuses. Given the fixture
+// max_msg_size, it judges the families an apply given the same fixture gates. A stream the hub
 // holds without one of its captures adds that capture under off, and nothing under the hold, which
 // passes whatever the input. A pod input under which apply exits without acting adds nothing. The
-// breaks it catches are a refusal that exits 0, a wait that exits 1, and a read of what the run
-// adds that misses an update's capture.
+// breaks it catches are a refusal that exits 0, a wait that exits 1, a read of what the run adds
+// that misses an update's capture, and a deny-check that reads the rows other than its apply.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestTopologyDenyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T) {
@@ -212,7 +210,7 @@ func TestTopologyDenyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T) {
 	check := func(t *testing.T, run func(args []string, stdout, stderr *bytes.Buffer) int) (int, []string, []string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := run(h.args("deny-check"), &stdout, &stderr)
+		code := run(h.args("deny-check", fixtureMsgSizeArgs()...), &stdout, &stderr)
 		return code, lines(stdout.String()), lines(stderr.String())
 	}
 	fixture := func(proofs map[string]string) func([]string, *bytes.Buffer, *bytes.Buffer) int {
@@ -269,6 +267,29 @@ func TestTopologyDenyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T) {
 		require.Empty(t, stderr)
 	})
 	require.Empty(t, watch.take(t), "deny-check sent a write")
+
+	t.Run("the families a fixture apply gates", func(t *testing.T) {
+		t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", "wait")
+		var applied, stderr bytes.Buffer
+		require.Equal(t, 0, denyFixture(nil).Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &applied, &stderr), stderr.String())
+		const waiting = "left stream ENVOY_NOTIFICATIONS unmade: waiting for the auth service: ENVOY_TOPOLOGY_DENIED_FAMILIES is wait, so the deny of "
+		var gated []string
+		for _, line := range lines(applied.String()) {
+			if rest, ok := strings.CutPrefix(line, waiting); ok {
+				families, _, _ := strings.Cut(rest, " is not read yet")
+				gated = strings.Split(families, ", ")
+			}
+		}
+		require.NotEmpty(t, gated, applied.String())
+		code, stdout, _ := check(t, fixture(nil))
+		require.Equal(t, 0, code)
+		judged := make([]string, 0, len(stdout))
+		for _, line := range stdout {
+			family, _, _ := strings.Cut(strings.TrimPrefix(line, "family "), " of stream ENVOY_NOTIFICATIONS: not judged")
+			judged = append(judged, family)
+		}
+		require.Equal(t, gated, judged, "deny-check given the fixture judges the families the fixture apply gates")
+	})
 
 	h.makeReserved(t, rowOf(t, topology.Stream))
 	h.update(t, topology.Stream, func(config *nats.StreamConfig) {

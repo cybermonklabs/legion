@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The topology table's `envoy_fanout` and `envoy_fanout_liveness` rows size `max_value_size` to
+  hold the header block nats-server counts against it: 1,047,836 B, the largest authority state
+  plus the state batch's header, and 361 B, the largest liveness value plus kv Update's
+  expected-sequence header.
+time: 2026-12-24T17:02:00Z
+custom:
+    Issue: INFRA-7052

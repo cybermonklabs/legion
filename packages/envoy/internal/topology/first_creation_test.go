@@ -63,12 +63,13 @@ func owings(changes []reconcile.Change) map[changeKey]reconcile.Owing {
 // Admit passes the captures its create adds: one create of the complete row, its create-only
 // captures included and its keyed lanes left out, which a read back finds equal to the row, then
 // the row's declared consumers. It owes the keyed lanes and the fast batches to the held update.
-// The breaks it catches are a first creation that skips Admit, a create short of its row and a
-// declared consumer left unmade.
+// ENVOY_NOTIFICATIONS' row takes a fixture max_msg_size in place of the one production's
+// measurement owes. The breaks it catches are a first creation that skips Admit, a create short of
+// its row and a declared consumer left unmade.
 func TestApplyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	stores := []topology.Store{rowNamed(t, topology.Stream)}
+	stores := []topology.Store{atFixtureMsgSize(rowNamed(t, topology.Stream))}
 	var asked admissions
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
 	if err != nil {
@@ -118,12 +119,14 @@ func TestApplyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T) {
 	}
 }
 
-// ENVOY_MAILBOXES' row, at a fixture capacity in place of the counts its owners owe, takes the same
-// first creation once Admit passes its one capture: the stream is made with its republish, its
-// per-message TTLs, its denied purge and its atomic batches, and Check then finds no difference.
-// The table's own row, whose byte limit waits for those counts, is never made and never asked
-// about: Apply owes it as unresolved. The breaks it catches are a first creation that skips Admit,
-// a republish Check cannot match, and an unresolved reserved row made.
+// ENVOY_MAILBOXES' row, at a fixture capacity in place of the counts its owners owe and at a fixture
+// max_msg_size of its own, since the role service's growth term of it is owed too, so that
+// ENVOY_NOTIFICATIONS' fixture value would not give it one, takes the same first creation once
+// Admit passes its one capture: the stream is made with its republish, its per-message TTLs, its
+// denied purge and its atomic batches, and Check then finds no difference. The table's own row,
+// whose byte limit and max_msg_size wait for those inputs, is never made and never asked about:
+// Apply owes it as unresolved. The breaks it catches are a first creation that skips Admit, a
+// republish Check cannot match, and an unresolved reserved row made.
 func TestApplyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -136,8 +139,8 @@ func TestApplyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T) 
 	if _, there := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream); there {
 		t.Fatal("apply made ENVOY_MAILBOXES while its byte limit waits")
 	}
-	fixture := row
-	stream := *row.Stream
+	fixture := atFixtureMsgSize(row)
+	stream := *fixture.Stream
 	stream.MaxBytes = 64 << 20
 	fixture.Stream = &stream
 	changes, err = reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
@@ -316,15 +319,15 @@ func TestApplyNeverUpdatesAReservedStreamItsFirstCreationFindsMade(t *testing.T)
 	}
 }
 
-// ENVOY_NOTIFICATIONS made by its first creation takes the listener's own ensure of the stream, as
-// a listener that owns the stream opens it, and Check then finds only owed fields: the row carries
-// every subject a listener build carries and the settings its ensure sets, so the ensure changes
-// nothing Check compares. The break it catches is a row a listener's start would change, such as
-// one without a subject the listener carries.
+// ENVOY_NOTIFICATIONS made by its first creation, at a fixture max_msg_size, takes the listener's
+// own ensure of the stream, as a listener that owns the stream opens it, and Check then finds only
+// owed fields: the row carries every subject a listener build carries and the settings its ensure
+// sets, so the ensure changes nothing Check compares. The break it catches is a row a listener's
+// start would change, such as one without a subject the listener carries.
 func TestTheListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	row := rowNamed(t, topology.Stream)
+	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
 	if _, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil {
 		t.Fatalf("apply: %v", err)
 	}

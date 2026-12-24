@@ -17,14 +17,20 @@ type listing struct {
 }
 
 type listedStore struct {
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	Owner     string   `json:"owner"`
-	MaxBytes  int64    `json:"maxBytes"`
-	MaxMsgs   int64    `json:"maxMsgs"`
-	MaxAge    string   `json:"maxAge"`
-	Replicas  int      `json:"replicas"`
-	Consumers []string `json:"consumers"`
+	Name           string      `json:"name"`
+	Kind           string      `json:"kind"`
+	Owner          string      `json:"owner"`
+	MaxBytes       int64       `json:"maxBytes"`
+	MaxMsgs        int64       `json:"maxMsgs"`
+	MaxAge         string      `json:"maxAge"`
+	Replicas       int         `json:"replicas"`
+	Consumers      []string    `json:"consumers"`
+	MaxMsgSizeOwed *listedOwed `json:"maxMsgSizeOwed,omitempty"`
+}
+
+type listedOwed struct {
+	Floor  int32    `json:"floor"`
+	OwedBy []string `json:"owedBy"`
 }
 
 func list(args []string, stdout, stderr io.Writer) int {
@@ -82,11 +88,15 @@ func listingJSON() ([]byte, error) {
 		for _, consumer := range row.Consumers {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
-		out.Stores = append(out.Stores, listedStore{
+		listed := listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
-		})
+		}
+		if owed := row.MaxMsgSizeOwed; owed != nil {
+			listed.MaxMsgSizeOwed = &listedOwed{Floor: owed.Floor, OwedBy: owed.OwedBy()}
+		}
+		out.Stores = append(out.Stores, listed)
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

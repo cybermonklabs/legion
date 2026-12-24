@@ -217,6 +217,56 @@ func TestApplyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *tes
 	}
 }
 
+// ENVOY_NOTIFICATIONS' row, whose max_msg_size waits for production's measurement, is unresolved:
+// under the hold before the cut, Apply leaves its absent stream unmade as unresolved, asks Admit
+// nothing and makes none of its consumers, and Check reports the stream and its consumer missing
+// and owed. On a stream the hub holds, made at a fixture max_msg_size, Check owes the max_msg_size
+// as unresolved, and Apply, held or not, sends nothing, keeps the hub's max_msg_size and returns it
+// owed as unresolved. The breaks it catches are a stream made, or a max_msg_size written or
+// reported as a plain difference, while its max_msg_size is owed.
+func TestApplyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, topology.Stream)
+	var asked admissions
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
+	unmade := []reconcile.Change{{Stream: row.Name(), Owed: "its max_msg_size waits for INFRA-7052's input, so no apply makes it", Owing: reconcile.OwedUnresolved}}
+	if err != nil || !slices.Equal(changes, unmade) || len(asked.streams()) != 0 {
+		t.Fatalf("apply returned %v (%v), asking Admit for %v; want %v and Admit asked nothing", changes, err, asked.streams(), unmade)
+	}
+	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
+	}
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	if err != nil || len(differences) != 2 || differences[0].Field != "" || differences[0].Owing != reconcile.OwedUnresolved || differences[1].Owing != reconcile.OwedUnresolved {
+		t.Fatalf("Check returned %v (%v), want %s and its consumer missing and owed as unresolved", differences, err, row.Name())
+	}
+
+	fixture := atFixtureMsgSize(row)
+	if _, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil {
+		t.Fatalf("make %s at a fixture max_msg_size: %v", row.Name(), err)
+	}
+	h.settle(t, []topology.Store{fixture})
+	const owed = "its max_msg_size waits for INFRA-7052's input, so apply keeps the hub's"
+	owedSize := reconcile.Difference{Stream: row.Name(), Field: "max_msg_size", Declared: "at least 87791", Deployed: "1048576", Owed: owed, Owing: reconcile.OwedUnresolved}
+	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	if err != nil || !slices.Contains(differences, owedSize) || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
+		t.Fatalf("Check returned %v (%v), want owed differences alone, the max_msg_size among them as %+v", differences, err, owedSize)
+	}
+	keptSize := reconcile.Change{Stream: row.Name(), Field: "max_msg_size", From: "1048576", To: "at least 87791", Owed: owed, Owing: reconcile.OwedUnresolved}
+	for _, options := range []reconcile.Options{{Hold: true}, {}} {
+		watch := h.watchWrites(t)
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, options)
+		watch.requireNone(t, "an apply of the row whose max_msg_size is owed")
+		if err != nil || !slices.Contains(changes, keptSize) {
+			t.Fatalf("apply under %+v returned %v (%v), want the max_msg_size owed as %+v", options, changes, err, keptSize)
+		}
+		if size := h.stream(t, row.Name()).MaxMsgSize; size != fixtureMsgSize {
+			t.Fatalf("after the apply under %+v %s holds a max_msg_size of %d, want the hub's %d kept", options, row.Name(), size, fixtureMsgSize)
+		}
+	}
+}
+
 func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -231,16 +281,17 @@ func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
 	}
 }
 
-// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes, the owner captures
-// included, and with no fast batches, so that Check owes the lanes and the fast batches to the held
-// streams update and finds nothing else. On a stream that exists without an owner capture, Apply
-// adds none and refuses it, and Check names it as a difference, not as owed. Once the held update
-// adds all of them, Apply and Check find nothing. The break it catches is an owner capture left out
-// of the create or owed rather than refused, and a keyed lane made or refused.
+// Apply makes ENVOY_NOTIFICATIONS, at a fixture max_msg_size, with every capture but its two keyed
+// lanes, the owner captures included, and with no fast batches, so that Check owes the lanes and
+// the fast batches to the held streams update and finds nothing else. On a stream that exists
+// without an owner capture, Apply adds none and refuses it, and Check names it as a difference, not
+// as owed. Once the held update adds all of them, Apply and Check find nothing. The break it catches
+// is an owner capture left out of the create or owed rather than refused, and a keyed lane made or
+// refused.
 func TestApplyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	row := rowNamed(t, topology.Stream)
+	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
 	h.applied(t, []topology.Store{row})
 	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
 	if err != nil {

@@ -81,9 +81,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			}
 			passed := t.Run(fmt.Sprintf("forcing_%d", forcing), func(t *testing.T) {
 				h := newHub(t, bin, false)
-				// apply waits only while every failure of its run is momentary, and the deny read's
-				// refusal of an absent ENVOY_NOTIFICATIONS is not one; and with a member stopped,
-				// apply's make of the held stream's consumer fails waiting for that member's copy.
+				// apply holds ENVOY_NOTIFICATIONS only once the stack's operator made it, and leaves
+				// it unmade while its max_msg_size is owed; and with a member stopped, apply's make of
+				// the held stream's consumer fails waiting for that member's copy.
 				h.makeReserved(t)
 				h.makeReservedConsumers(t)
 				i := h.follower(t)
@@ -518,12 +518,11 @@ func (h *hub) initialApply(t *testing.T) {
 	h.initialApplyAs(t, service("topology"))
 }
 
-// initialApplyAs applies the table to a fresh hub as id: the deny read refuses ENVOY_NOTIFICATIONS
-// and apply makes every other row; then the stack's operator makes the stream, and a second
-// apply holds it and makes its declared consumer.
+// The deny read refuses ENVOY_NOTIFICATIONS, so the stack's operator makes it between the two
+// applies.
 func (h *hub) initialApplyAs(t *testing.T, id identity) {
 	t.Helper()
-	h.topology(t, "apply", id).wantDenied(t, madeLines()...)
+	h.topology(t, "apply", id, fixtureMsgSizeArgs()...).wantDenied(t, madeLines()...)
 	h.makeReserved(t)
 	h.topology(t, "apply", id).wantBesideOwed(t, 0, append(heldLines(),
 		"made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream)...)

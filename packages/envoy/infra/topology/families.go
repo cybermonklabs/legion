@@ -84,9 +84,6 @@ func (j judgment) names() string {
 
 const waitingReason = "waiting for the auth service: " + deniedEnv + " is wait, so the deny of %s is not read yet"
 
-// denyRead judges the families a run's captures add, as the topology Job and deny-check read them:
-// the release's family table and builders, the static users of the hub's auth.conf, the families
-// the auth service denies, and the layout gate. It reads each ConfigMap at most once.
 type denyRead struct {
 	table     familyTable
 	pod       podInput
@@ -175,9 +172,9 @@ func (d *denyRead) familyReasons(family string, users []staticUser) []string {
 	return slices.Compact(reasons)
 }
 
-// reaches reports whether a subject family matches lies in allow minus deny. A deny that covers
-// neither the family nor the allow entry is judged as no deny, which may refuse an identity whose
-// denies cover the overlap only together, never pass one that reaches the family.
+// A deny that covers neither the family nor the allow entry is judged as no deny: that may refuse an
+// identity whose denies cover the overlap only together, but never passes one that reaches the
+// family.
 func reaches(allow, deny []string, family string) bool {
 	if len(allow) == 0 {
 		allow = []string{">"}
@@ -264,7 +261,6 @@ func (v familyVerdict) String() string {
 	return v.family + ": " + strings.Join(v.reasons, "; ")
 }
 
-// admit is the topology Job's in-process read before it makes a stream (reconcile.Options.Admit).
 func (d *denyRead) admit(ctx context.Context, stream string, captures []string) error {
 	j := d.judge(ctx, captures)
 	switch {

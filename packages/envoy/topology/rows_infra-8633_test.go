@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -225,6 +228,48 @@ func TestTheFanoutMarkerCountsStateTheirSourcedBoundsAndStayOwed(t *testing.T) {
 			if !strings.Contains(count.Owed, part) {
 				t.Errorf("%s's %s count owes %q, which lacks %q", row.stream, row.term, count.Owed, part)
 			}
+		}
+	}
+}
+
+// Each fan-out bucket takes its largest value with the header block of the write that carries it,
+// since nats-server counts a message's header block against max_msg_size, and refuses a value one
+// byte longer: the authority state, 1,047,552 B, with the 284-byte state-batch header, and the
+// liveness value, 290 B, with kv Update's 71-byte expected-sequence header. The break it catches
+// is a max_value_size of the value alone, which refuses the value's own write.
+func TestEachFanoutBucketTakesItsLargestValueWithItsHeader(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		bucket        string
+		value, header int
+	}{
+		{topology.FanoutStateBucket, 1_047_552, 284},
+		{topology.FanoutLivenessBucket, 290, 71},
+	} {
+		config := rowNamed(t, "KV_"+row.bucket).Config()
+		config.Replicas = 1
+		if _, err := js.AddStream(&config); err != nil {
+			t.Fatalf("create %s: %v", config.Name, err)
+		}
+		put := func(key string, value int) error {
+			msg := nats.NewMsg("$KV." + row.bucket + "." + key)
+			msg.Header.Set("Pad", strings.Repeat("p", row.header-len("NATS/1.0\r\nPad: \r\n\r\n")))
+			msg.Data = make([]byte, value)
+			_, err := js.PublishMsg(msg)
+			return err
+		}
+		if err := put("largest", row.value); err != nil {
+			t.Errorf("%s refuses its largest value, %d B, with a %d-byte header block: %v", config.Name, row.value, row.header, err)
+		}
+		if err := put("longer", row.value+1); err == nil {
+			t.Errorf("%s takes a value of %d B with a %d-byte header block, one byte past its largest", config.Name, row.value+1, row.header)
 		}
 	}
 }

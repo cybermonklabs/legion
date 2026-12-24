@@ -47,6 +47,18 @@ func storeIn(t *testing.T, stores []topology.Store, name string) topology.Store 
 	return topology.Store{}
 }
 
+const fixtureMsgSize = 1 << 20
+
+func atFixtureMsgSize(row topology.Store) topology.Store {
+	if row.MaxMsgSizeOwed == nil {
+		return row
+	}
+	stream := *row.Stream
+	stream.MaxMsgSize = fixtureMsgSize
+	row.Stream, row.MaxMsgSizeOwed = &stream, nil
+	return row
+}
+
 type hub struct {
 	cluster *testnats.Cluster
 	js      nats.JetStreamContext
@@ -267,8 +279,8 @@ func (h *hub) seedCopied(t *testing.T, stores []topology.Store) {
 }
 
 // seedReserved makes each reserved stream among stores that the hub lacks by its first creation,
-// as the topology Job does under the hold before its stack's cut: an apply without the hold makes
-// none.
+// at a fixture max_msg_size where its owners owe one, as the topology Job does under the hold
+// before its stack's cut: an apply without the hold makes none.
 func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Change {
 	t.Helper()
 	var seeded []reconcile.Change
@@ -279,7 +291,7 @@ func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Ch
 		if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
 			continue
 		}
-		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
 		if err != nil {
 			t.Fatalf("make the reserved stream %s by its first creation: %v", store.Name(), err)
 		}
@@ -310,7 +322,7 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
-		if store.Unresolved() {
+		if atFixtureMsgSize(store).Unresolved() {
 			continue
 		}
 		config := store.Config()
@@ -510,7 +522,8 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 
 	h := startHub(t)
 	h.applied(t, topology.Declared())
-	for _, store := range topology.Declared() {
+	for _, row := range topology.Declared() {
+		store := atFixtureMsgSize(row)
 		if store.Unresolved() {
 			continue
 		}

@@ -32,9 +32,8 @@ func (u staticUser) String() string {
 
 var userLine = regexp.MustCompile(`^\s*\{.*"nkey":\s*"([A-Z0-9]+)"`)
 
-// staticUsersOf reads the static users of an auth.conf as nats-server reads it, each user of the
-// authorization block and of each account with its publish allow and deny. nats-server keeps no
-// name for an nkey user, so a user's name is the comment line the render writes above its entry.
+// nats-server keeps no name for an nkey user, so a user's name is the comment line the render
+// writes above its entry.
 func staticUsersOf(text string) ([]staticUser, error) {
 	parsed, err := conf.Parse(text)
 	if err != nil {

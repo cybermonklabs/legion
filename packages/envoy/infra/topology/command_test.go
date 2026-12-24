@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,18 +137,39 @@ func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
 }
 
 // makeReserved makes the reserved stream of store as its first creation does once the deny read
-// passes it, before the stack's cut: under off, which these tests apply under, the topology Job
-// makes no reserved stream.
+// passes it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
+// off, which these tests apply under, the topology Job makes no reserved stream.
 func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
 	t.Helper()
-	_, err := reconcile.Apply(testwait.Context(t), h.adminConn, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
+	_, err := reconcile.Apply(testwait.Context(t), h.adminConn, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
 	require.NoError(t, err)
+}
+
+const fixtureMsgSize = 1 << 20
+
+func atFixtureMsgSize(store topology.Store) topology.Store {
+	if store.MaxMsgSizeOwed == nil {
+		return store
+	}
+	stream := *store.Stream
+	stream.MaxMsgSize = fixtureMsgSize
+	store.Stream, store.MaxMsgSizeOwed = &stream, nil
+	return store
+}
+
+// So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
+func fixtureMsgSizeArgs() []string {
+	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(fixtureMsgSize)}
+}
+
+func heldBeforeApply(store topology.Store) bool {
+	return store.Copied || store.Reserved && !atFixtureMsgSize(store).Unresolved()
 }
 
 func (h *commandHub) settle(t *testing.T) {
 	t.Helper()
 	for _, store := range topology.Declared() {
-		if store.Unresolved() {
+		if atFixtureMsgSize(store).Unresolved() {
 			continue
 		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
@@ -166,11 +188,22 @@ func (h *commandHub) args(word string, extra ...string) []string {
 }
 
 func owedReason(store topology.Store) string {
-	bounds := make([]string, 0, len(store.OwedBy()))
-	for _, owner := range store.OwedBy() {
-		bounds = append(bounds, owner+"'s capacity bound")
+	var waits []string
+	if store.Config().MaxBytes <= 0 {
+		waits = append(waits, "its byte limit waits for "+owing(store.OwedBy(), "capacity bound"))
 	}
-	return "its byte limit waits for " + strings.Join(bounds, " and ") + ", so no apply makes it"
+	if owed := store.MaxMsgSizeOwed; owed != nil {
+		waits = append(waits, "its max_msg_size waits for "+owing(owed.OwedBy(), "input"))
+	}
+	return strings.Join(waits, ", and ") + ", so no apply makes it"
+}
+
+func owing(owners []string, what string) string {
+	each := make([]string, 0, len(owners))
+	for _, owner := range owners {
+		each = append(each, owner+"'s "+what)
+	}
+	return strings.Join(each, " and ")
 }
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
@@ -188,12 +221,10 @@ func appliedLines() []string {
 	var applied []string
 	for _, store := range topology.Declared() {
 		switch {
-		case store.Copied:
+		case heldBeforeApply(store):
 			continue
 		case store.Unresolved():
 			applied = append(applied, "left stream "+store.Name()+" unmade: "+owedReason(store))
-			continue
-		case store.Reserved:
 			continue
 		}
 		applied = append(applied, "made stream "+store.Name())
@@ -206,15 +237,12 @@ func appliedLines() []string {
 
 var owedFieldLine = regexp.MustCompile(`^left stream (\S+): (\S+) is (.*), declared (.*): owed, `)
 
-// owedDifferenceLine is check's line of a field only a held step sets, on a stream the hub holds.
 var owedDifferenceLine = regexp.MustCompile(`^stream (\S+): (\S+) is (.*), declared (.*): owed, `)
 
-// storeLines are apply's lines but those of the fields it leaves owed (owedFields).
 func storeLines(stdout string) []string {
 	return slices.DeleteFunc(lines(stdout), owedFieldLine.MatchString)
 }
 
-// owedFields are the fields apply's lines leave owed, each as its stream, field and declared value.
 func owedFields(stdout string) []string {
 	var owed []string
 	for _, line := range lines(stdout) {
@@ -225,12 +253,10 @@ func owedFields(stdout string) []string {
 	return owed
 }
 
-// wantOwedFields are the fields a hub apply made leaves owed: each stream's fast batches and each
-// of its keyed lanes.
 func wantOwedFields() []string {
 	var owed []string
 	for _, store := range topology.Declared() {
-		if store.Copied || store.Unresolved() {
+		if store.Copied || atFixtureMsgSize(store).Unresolved() {
 			continue
 		}
 		if store.AllowBatched {
@@ -238,6 +264,9 @@ func wantOwedFields() []string {
 		}
 		for _, subject := range store.HeldSubjects {
 			owed = append(owed, store.Name()+` subjects "`+subject+`"`)
+		}
+		if size := store.MaxMsgSizeOwed; size != nil {
+			owed = append(owed, store.Name()+" max_msg_size at least "+strconv.Itoa(int(size.Floor)))
 		}
 	}
 	return owed
@@ -254,7 +283,7 @@ func madeCount() int {
 func missingLines() []string {
 	var missing []string
 	for _, store := range topology.Declared() {
-		if store.Copied || store.Reserved && !store.Unresolved() {
+		if heldBeforeApply(store) {
 			continue
 		}
 		owed := ""
@@ -306,8 +335,7 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 	return w
 }
 
-// take returns the subject of each write request since the last take but the probe's: a create
-// whose body nats-server cannot parse, so it writes nothing.
+// take leaves out the probe's create: nats-server cannot parse its body, so it writes nothing.
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
 	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
@@ -612,7 +640,7 @@ func TestTopologyTakesTheSessionAgeFromTheEnvironment(t *testing.T) {
 	h.settle(t)
 	inputs := topology.Inputs{SessionMaxAge: 4 * time.Hour}
 	for _, store := range topology.DeclaredFor(inputs) {
-		if store.Unresolved() {
+		if atFixtureMsgSize(store).Unresolved() {
 			continue
 		}
 		info, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
@@ -724,6 +752,56 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 			require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr))
 			require.Empty(t, stdout.String())
 			require.Contains(t, stderr.String(), row.problem)
+			finish()
+		})
+	}
+}
+
+// apply and deny-check take --fixture-msg-size only for a stream whose max_msg_size is owed, as
+// they take --fixture-capacity only for one whose byte limit is owed: before they connect they
+// refuse it for a stream whose max_msg_size the table states, a stream it does not declare, a value
+// that is no positive byte count a max_msg_size holds and a stream named twice, and check and list
+// refuse the flag. The break it catches is a fixture value written over a max_msg_size the table
+// states.
+func TestTopologyRefusesAFixtureMsgSizeItCannotTake(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"apply", "deny-check"} {
+		for _, row := range []struct {
+			values  []string
+			problem string
+		}{
+			{[]string{"ENVOY_CONTROL=1048576"}, "--fixture-msg-size names ENVOY_CONTROL, whose max_msg_size the table states"},
+			{[]string{"KV_envoy_fanout=1048576"}, "--fixture-msg-size names KV_envoy_fanout, whose max_msg_size the table states"},
+			{[]string{"ENVOY_UNDECLARED=1048576"}, "--fixture-msg-size names ENVOY_UNDECLARED, which the table does not declare"},
+			{[]string{"ENVOY_NOTIFICATIONS=0"}, "a value it cannot parse"},
+			{[]string{"ENVOY_NOTIFICATIONS=2147483648"}, "a value it cannot parse"},
+			{[]string{"ENVOY_NOTIFICATIONS=1048576", "ENVOY_NOTIFICATIONS=1048576"}, "a value it cannot parse"},
+		} {
+			t.Run(word+" "+strings.Join(row.values, " "), func(t *testing.T) {
+				url, finish := connectionProbe(t)
+				args := []string{word, "--servers", url, "--token-file", "unread-token"}
+				for _, value := range row.values {
+					args = append(args, "--fixture-msg-size", value)
+				}
+				var stdout, stderr bytes.Buffer
+				require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
+				require.Empty(t, stdout.String())
+				require.Contains(t, stderr.String(), row.problem)
+				finish()
+			})
+		}
+	}
+	for _, word := range []string{"check", "list"} {
+		t.Run(word, func(t *testing.T) {
+			url, finish := connectionProbe(t)
+			args := []string{word, "--servers", url, "--token-file", "unread-token"}
+			if word == "list" {
+				args = []string{word, "--json"}
+			}
+			var stdout, stderr bytes.Buffer
+			require.Equal(t, 2, command.Command(testwait.Context(t), append(args, fixtureMsgSizeArgs()...), &stdout, &stderr))
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "a flag it does not take")
 			finish()
 		})
 	}
