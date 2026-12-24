@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+// AbsentField is one member that a past-time answer of a route can leave out, because the
+// records at the cut cannot give it. Pointer is an RFC 6901 JSON Pointer into the answer, in
+// which a segment * stands for every member of an array. Reason says why the records cannot
+// give the member.
 type AbsentField struct {
 	Pointer string
 	Reason  string
@@ -205,8 +209,13 @@ func eventLogFields() []AbsentField {
 	}
 }
 
+// UndatedCommentAttempt is the members of a comment's delivery attempt that a past-time answer
+// leaves out where no receipt or reply event at the cut dates the attempt (reasonDeliveryState):
+// the state, the members that a send writes with it, and the delivery mode and session that a
+// send resolves with no event.
 func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
 
+// UndatedMessageAttempt is UndatedCommentAttempt for a message's delivery attempt.
 func UndatedMessageAttempt() []string { return slices.Clone(undatedMessageAttempt) }
 
 var (
@@ -296,16 +305,20 @@ func searchFields() []AbsentField {
 	}
 }
 
+// Absent reports whether AbsentFields holds pointer for route.
 func Absent(route, pointer string) bool {
 	return slices.ContainsFunc(AbsentFields[route], func(field AbsentField) bool { return field.Pointer == pointer })
 }
 
+// HeaderValue is the value of the Dispatch-As-Of-Absent header (contracts.DispatchAsOfAbsentHeader)
+// that names pointers: each once, sorted, joined by commas.
 func HeaderValue(pointers []string) string {
 	names := slices.Clone(pointers)
 	slices.Sort(names)
 	return strings.Join(slices.Compact(names), ",")
 }
 
+// ValidAbsent refuses pointers that AbsentFields does not hold for route, and names each one.
 func ValidAbsent(route string, pointers []string) error {
 	var unknown []string
 	for _, pointer := range pointers {

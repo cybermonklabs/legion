@@ -167,6 +167,9 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	return input
 }
 
+// NewDeps builds no document service of its own: a service it built would have no holder to shut
+// it down, and its compaction worker would outlive every server it served. An input with none is
+// refused.
 func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	t.Parallel()
 	if _, err := NewDeps(DepsInput{}); err == nil {
@@ -1042,6 +1045,10 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 	}
 }
 
+// A quoted closing tag a tab ends opens a block of HTML in the browser editor's parser and none
+// in goldmark, and that block swallows the line under it, so nothing the document could be
+// stored as reads back as written and the create is refused, naming the line as written
+// (pmdoc's htmlFlowRefusal).
 func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1351,6 +1358,8 @@ func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
 	}
 }
 
+// An import names its project: a create that names external and no project, or an empty one,
+// is refused, and stores no issue and no link.
 func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1380,6 +1389,8 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 	}
 }
 
+// An external ref already linked to an issue of one project is not imported into another: the
+// refusal names the issue it is linked to.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -2302,6 +2313,8 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	}
 }
 
+// A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
+// Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -1,3 +1,5 @@
+// going_catalogue_test.go holds the catalogue to the tool specs it is built from and to the
+// route table it is served beside: every row a tool names is a write of that table.
 package api
 
 import (
@@ -75,6 +77,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 }
 
+// TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: each entry's schema accepts
+// the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
 	catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV1)
@@ -114,6 +118,9 @@ func (d *countingDoer) Do(request *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: request}, nil
 }
 
+// TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade: a proposal naming an action
+// nobody serves is refused with the caller's own error, and the client is never asked to send
+// anything. The action it does hold is the control: that one is sent.
 func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T) {
 	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
@@ -274,6 +281,10 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	})
 }
 
+// TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
+// write with its own results token, which no session holds, so the catalogue gives it no row: a
+// call that names project and no issue fills neither row of dispatch_result, and the caller
+// refuses it before any request, naming what the issue row needs.
 func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
@@ -295,6 +306,10 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	}
 }
 
+// TestAGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
+// contracts.GoingRunHeader on every request Do makes, whichever row the action takes, so the
+// server can name each node the write changes as changed by that run. A caller acting for no run
+// sends no such header.
 func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
@@ -403,6 +418,10 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 }
 
+// TestTheGoingCatalogueIsMountedOnTheServedTable: the server builds each catalogue from the table
+// it mounts, so each route serves what the tests above check rather than a copy built elsewhere:
+// GET /api/v1/going/catalogue the /api/v1 rows, and GET /api/v2/going-actions, read whole by
+// default, the /api/v2 rows with each state route's fixed body.
 func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -464,6 +483,14 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
+// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
+// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
+// row that names no Successor has
+// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
+// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
+// fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	t.Parallel()
 	v2 := goingtools.WritesV2()
@@ -517,6 +544,11 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
+// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
+// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
+// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
+// arguments fill, are answered the status the route answers, and send no body member their route
+// does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -568,6 +600,9 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 }
 
+// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
+// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
+// request, so no PATCH is sent and the issue keeps every link it had.
 func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
