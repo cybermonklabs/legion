@@ -31,7 +31,6 @@ import (
 const (
 	failureHeldIssue      = "LEGION-220"
 	failureLingeringIssue = "LEGION-221"
-	failureRetryRoot      = "LEGION-222"
 	failureStatusRoot     = "LEGION-225"
 )
 
@@ -156,14 +155,6 @@ func decodeFailureState(t *testing.T, body []byte) servedFailureState {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
 	return served
-}
-
-func heldForRetry(t *testing.T, h *harness, issue string) {
-	t.Helper()
-	root := failureRetryRoot
-	h.recordIssue(record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: root, Parent: &root, Project: testProject, Title: issue, Phase: phase.Held,
-		Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "V"})
 }
 
 func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string {
@@ -298,49 +289,12 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /legion/v1/phase/retry", func(t *testing.T) {
-		retries, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
-		retries.recordIssue(record.Issue{Key: failureRetryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: failureRetryRoot, Project: testProject, Title: failureRetryRoot, Phase: phase.Planning,
-			Generation: 1, Status: "in_progress", Rank: "U"})
-		architect := newLiveClaim(t, retries, failureRetryRoot, claim.RoleArchitect)
-		for _, tc := range []struct {
-			name, issue, reason, want string
-		}{
-			{name: "with a reason", issue: "LEGION-223", reason: "the node its pod ran on was drained",
-				want: "Reason: the node its pod ran on was drained."},
-			{name: "with none", issue: "LEGION-224", want: "Reason: retry held phase."},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				heldForRetry(t, retries, tc.issue)
-				body := map[string]any{"grantId": architect.grant(t), "issue": tc.issue, "decision": "retry"}
-				if tc.reason != "" {
-					body["reason"] = tc.reason
-				}
-				if got := retries.request(http.MethodPost, "/legion/v1/phase/retry", body, nil); got.Code != http.StatusOK {
-					t.Fatalf("retry %s = %d, want 200; body %s", tc.issue, got.Code, got.Body)
-				}
-				task := startedTask(t, retries, tc.issue, claim.RoleImplementer)
-				if task == "" {
-					t.Fatalf("the retry of %s started no implementer, so nothing carries its reason", tc.issue)
-				}
-				if !strings.Contains(task, tc.want) {
-					t.Errorf("the restarted implementer of %s is told %q, want it to carry %q", tc.issue, task, tc.want)
-				}
-				if !strings.Contains(task, "Phase: "+string(phase.Implementing)+".") {
-					t.Errorf("the restarted implementer of %s is told %q, want the phase the hold took it out of", tc.issue, task)
-				}
-			})
-		}
-	})
-
-	t.Run("a Dispatch todo releases a held root", func(t *testing.T) {
+	t.Run("a Dispatch todo restarts a stopped root", func(t *testing.T) {
 		statuses, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
 		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
-			Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
 		statuses.openTree(t, testProject, failureStatusRoot)
 		if err := store.Transact(t.Context(), statuses.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -352,18 +306,18 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
 		dispatchStatusMove(t, statuses, []intake.Handler{engine, facts}, statuses.handoffs, failureStatusRoot, "todo")
 		released := recordedChild(t, statuses, failureStatusRoot)
-		if released == nil || released.Phase != phase.Implementing || released.Hold != nil {
-			t.Fatalf("the held root after its Dispatch event = %#v, want it back in implementing with its hold cleared", released)
+		if released == nil || released.Phase != phase.Planning || released.Hold != nil {
+			t.Fatalf("the stopped root after its Dispatch event = %#v, want its task started again at planning with its hold cleared", released)
 		}
-		task := startedTask(t, statuses, failureStatusRoot, claim.RoleImplementer)
+		task := startedTask(t, statuses, failureStatusRoot, claim.RolePlanner)
 		if task == "" {
-			t.Fatalf("the todo on %s started no implementer, so nothing carries the reason for its release", failureStatusRoot)
+			t.Fatalf("the todo on %s started no planner, so nothing carries the reason for its restart", failureStatusRoot)
 		}
-		if want := "Reason: the issue was set to todo while its phase was held."; !strings.Contains(task, want) {
-			t.Errorf("the restarted implementer of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
+		if want := "Reason: the issue was set to todo while its task was stopped."; !strings.Contains(task, want) {
+			t.Errorf("the restarted planner of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
 		}
-		if !strings.Contains(task, "Phase: "+string(phase.Implementing)+".") {
-			t.Errorf("the restarted implementer of %s is told %q, want the phase the hold took it out of", failureStatusRoot, task)
+		if !strings.Contains(task, "Phase: "+string(phase.Planning)+".") {
+			t.Errorf("the restarted planner of %s is told %q, want the phase of its task's first step", failureStatusRoot, task)
 		}
 	})
 }

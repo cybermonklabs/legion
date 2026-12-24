@@ -17,8 +17,6 @@ The daemon is one pipeline, and each stage has one home:
 
 - Clients carry the daemon's own writes out to Dispatch, the Envoy listener and GitHub.
 
-One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the shim and helpers each pane and pod runs.
-
 ## Invariants
 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
@@ -79,7 +77,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so does a Dispatch status write, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `close_root` and, from accepting, `request_backward_move`.
+  A Dispatch status write can also move a phase, and the workflow acts on GitHub's review and merge events.
 
 - A caller moves an issue's status in Dispatch, which decides who may write the move.
   The daemon follows child status events without asking which session owns the child.

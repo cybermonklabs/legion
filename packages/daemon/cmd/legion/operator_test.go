@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
@@ -18,8 +20,8 @@ func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 		{"not the coded shape", `{"code":"ISSUE_CHANGED","error":7}`, `the daemon answered 409 Conflict: {"code":"ISSUE_CHANGED","error":7}`},
 		{"empty", "", "the daemon answered 409 Conflict"},
 	} {
-		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
-			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
+		if got := clicmd.Refusal(http.StatusConflict, []byte(row.body)); got != row.want {
+			t.Errorf("%s: clicmd.Refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
 		}
 	}
 }

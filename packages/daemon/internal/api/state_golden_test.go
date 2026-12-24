@@ -710,7 +710,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
-	golden(t, "phase-retry.json", PhaseRetryResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
 	golden(t, "review-assign.json", EmptyResponse{})

@@ -219,7 +219,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -755,7 +755,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {

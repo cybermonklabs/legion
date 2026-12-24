@@ -265,7 +265,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
-		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", record.HeldChildrenBeforeRetro,
+		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", heldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
@@ -499,8 +499,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, PhaseRetryResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, GateRegisterResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{

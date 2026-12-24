@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
@@ -216,7 +217,7 @@ func TestAMergeLeavesAHeldChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
-			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
+			return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
 		})
 		standAsRows(t, rig.pool, waitChild)
 	})
