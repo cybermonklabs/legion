@@ -5,8 +5,8 @@ It also shows, with a real Oh My Pi in tmux and in an issue pod, that a resumed 
 This proof changes no App, credential, repository rule, service authorization or verdict-publication rule.
 
 ```sh
-gh workflow run e2e.yaml --ref <branch> -f script=shared-review-kind
-gh workflow run e2e.yaml --ref <branch> -f script=review-head-relaunch
+bash scripts/e2e/shared-review-kind.sh
+bash scripts/e2e/review-head-relaunch.sh
 ```
 
 Run both at the same pushed head.
@@ -14,7 +14,7 @@ The second script retains the whole-daemon stale-head delivery and relaunch proo
 A local invocation on an eligible amd64 Linux host is `LEGION_OMP_PATH=<pinned omp> bash scripts/e2e/shared-review-kind.sh`.
 It needs Docker, Go, Git, Python 3, kubectl, curl, jq, zstd, tar with `--zstd`, and tmux.
 It also needs `LEGION_OMP_PATH`, which names the Oh My Pi that `.omp-pin` names, an executable whose help lists `--resume-in-cwd`.
-The existing `e2e.yaml` surface installs tmux and that Oh My Pi, which it names to the script as `LEGION_OMP_PATH`, and builds the branch head's worker image.
+Install tmux and the pinned Oh My Pi before starting the proof.
 No strace packages, native-debugger capability, new workflow or privilege exception are needed.
 
 The script creates and deletes its own kind cluster through `lib/kind-sandbox.sh`, with Agent Sandbox and gVisor.
@@ -23,7 +23,7 @@ Every kubectl call names that cluster's kubeconfig and context.
 Otherwise the script resolves the worker image tag for that commit.
 The script loads the image once into the kind node and checks that revision before launching pod roles.
 It records the node's full `crictl inspecti -o json` output, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
-The proof remains `dispatch_only`: it runs the worker image of its checkout's own commit, which e2e.yaml's `head-worker-image` job builds for a dispatch at a branch's head, and which the nightly's `main` may not have yet.
+If the checkout's worker image tag is absent, dispatch `worker-image.yaml` on a ref at that commit before running the proof.
 
 ## The two runtime arms
 
