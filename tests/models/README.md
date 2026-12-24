@@ -180,7 +180,7 @@ The command and its time appear on standard error, not in the model's checker or
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
-It builds the tests with `-trimpath`: each check runs in a scratch tree of its own, and without it Go keys every compiled package on the tree's directory, so each check compiled the module's packages again.
+On the source-build path the runner uses `-trimpath`: each check has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
@@ -188,7 +188,11 @@ It leaves each variable unset when the corresponding depth field is absent, also
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
-Ordinary Go tests run side by side, up to `--jobs`, whatever their package: each is a `go test` of its own in a tree of its own, and their rows come in manifest order.
+Ordinary Go tests run side by side, up to `--jobs`, and their rows come in manifest order.
+By default each check invokes `go test` in its own scratch tree.
+The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+executable and run it once per selected test with the declared `test2json` converter.
+Patched, tagged and fuzz tests use the source build.
 Fuzz targets run serially, each with `-parallel` and `GOMAXPROCS` set to the CPUs the runner may use, so the fuzzer starts one worker for each; they never receive the entry's optional subtest `parallel` setting.
 The CPUs the runner may use are the fewest of Go's own count (`GOMAXPROCS`, at most the CPUs the affinity mask allows) and the CPU quota of each cgroup from the process's own up to the root of the cgroup mount, rounded up to whole CPUs: cgroup v2's `cpu.max`, and cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`. `go -C tools run ./models/cmd/models cpus` prints the count.
 Go itself reads the quota of the process's own cgroup alone. On a box whose cgroup root grants 8 of 288 CPUs to the cgroups below it, the airlock's two-minute fuzz with no count, in a scope capped at 24 GiB, started 288 workers, each with its own model process: it reached that cap and its fuzz stage used 797 s of CPU, where 8 workers peaked at 2.6 GB and used 348 s.

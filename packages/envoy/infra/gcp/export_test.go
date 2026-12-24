@@ -46,7 +46,7 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 // listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
 // tests of each user's kind and of how the refusal names the hub's own users.
 func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
-	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false)
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
 }
 
 // RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
@@ -186,6 +186,10 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
+// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
+// for the connection budget's tests outside the package, which count every pod at it.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
 // exporting the component's internal representation.
 type DispatchSettings struct {
@@ -206,6 +210,8 @@ type DispatchSettings struct {
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	ConnectionBudget       int
+	ConnectionProcesses    int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -234,6 +240,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
