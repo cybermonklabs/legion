@@ -85,6 +85,14 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
 		statement: statementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
+	censusEngineEvents: {target: "/api/v2/engine/events?project=$project&after=0",
+		statement: statementOf(`\bfrom\s+engine_events\s+where\s+project\s*=\s*\$1\b`)},
+	censusWorkRecord: {target: "/api/v2/issues/$typedIssue/work-record",
+		statement:     statementOf(`\bfrom\s+work_records\s+where\s+issue_key\s*=\s*\$1\b`),
+		alsoStatement: statementOf(`\bfrom\s+work_session_requests\s+where\s+issue_key\s*=\s*\$1\b`)},
+	censusRuntimeHandle: {target: "/api/v2/runtime-handles/$runtimeHandle",
+		statement:     statementOf(`\bfrom\s+work_session_requests\s+w\s+join\s+issues\s+i\b`),
+		alsoStatement: statementOf(`\bfrom\s+work_reports\s+where\s+issue_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {
@@ -99,6 +107,10 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
 		statement: projectRowRead,
 		volatile:  []volatileMember{{"computed_at", readTime}},
+	},
+	"GET /api/v2/projects/{key}/labels": {
+		target:    "/api/v2/projects/$project/labels",
+		statement: statementOf(`\bcross\s+join\s+lateral\s+unnest\(i\.labels\)\s+with\s+ordinality\s+as\s+item\(label,\s*position\)\s+where\s+i\.project_key\s*=\s*\$1\b`),
 	},
 	"GET /api/v2/projects/{key}/pipeline": {
 		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
@@ -724,43 +736,31 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	if status == 0 {
 		status = http.StatusOK
 	}
-	for _, pair := range w.pairs() {
+	pairs := w.pairs()
+	service := censusReadToken(name, driveProject)
+	if service != "" {
+		reader := w.brokerSend(service, service)
+		withoutTrees := driveSend{who: service + " without display trees", request: func(t *testing.T, target string) *http.Request {
+			request := reader.request(t, target)
+			request.Header.Del(displayTreesHeader)
+			return request
+		}}
+		pairs = [][2]driveSend{{reader, withoutTrees}}
+	}
+	fixture := typedRouteFixture{issue: w.values["typedIssue"], handle: w.values["runtimeHandle"], requestID: w.values["runtimeRequest"]}
+	for _, pair := range pairs {
 		readOnly, writer := pair[0], pair[1]
 		what := readOnly.who + " on " + target
-		w.tracer.settle(t, "before "+what)
-		if readOnly.personal {
-			w.startPersonalPair(t)
+		answer := w.traceReadDrive(t, name, target, what, drive, readOnly, tally)
+		var answered *httptest.ResponseRecorder
+		if service != "" {
+			answered = w.traceReadDrive(t, name, target, writer.who+" on "+target, drive, writer, tally)
+		} else {
+			oracle := writer.request(t, target)
+			oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
+			answered = w.rig.serve(oracle)
+			w.tracer.settle(t, "after "+writer.who+" on "+target)
 		}
-		var answer *httptest.ResponseRecorder
-		statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(readOnly.request(t, target)) })
-		tally.windows++
-		tally.statements += len(statements)
-		for _, write := range requireReadsWrites(t, what, statements) {
-			tally.writes[write]++
-			if write == "insert text_trees" && !slices.Contains(tally.treesStored, name) {
-				tally.treesStored = append(tally.treesStored, name)
-			}
-		}
-		check := proofInsert
-		if readOnly.personal {
-			check = agentTokenLookup
-		}
-		if !holdsStatement(statements, check) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
-				what, check, len(statements), statementList(statements))
-		}
-		if drive.statement != nil && !holdsStatement(statements, drive.statement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
-				what, drive.statement, len(statements), statementList(statements))
-		}
-		if drive.alsoStatement != nil && !holdsStatement(statements, drive.alsoStatement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
-				what, drive.alsoStatement, len(statements), statementList(statements))
-		}
-		oracle := writer.request(t, target)
-		oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
-		answered := w.rig.serve(oracle)
-		w.tracer.settle(t, "after "+writer.who+" on "+target)
 		if drive.readOnlyRefused {
 			if why := notTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
 				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
@@ -772,6 +772,14 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		}
 		if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, cutBody(answer.Body.String()), status)
+		} else {
+			fixture.checkRead(t, name, answer)
+			if name == "GET /api/v2/projects/{key}/labels" {
+				labels := decodeBody[projectLabelsAnswer](t, answer).Labels
+				if !slices.Equal(labels, []string{driveLabel}) {
+					t.Errorf("%s: labels = %q, want only %q", what, labels, driveLabel)
+				}
+			}
 		}
 		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
 			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
@@ -784,6 +792,41 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		w.driveExpiredLink(t, target, drive, status)
 	}
 	tally.rows++
+}
+
+func (w *driveWorld) traceReadDrive(t *testing.T, name, target, what string, drive rowDrive, reader driveSend, tally *driveTally) *httptest.ResponseRecorder {
+	t.Helper()
+	w.tracer.settle(t, "before "+what)
+	if reader.personal {
+		w.startPersonalPair(t)
+	}
+	var answer *httptest.ResponseRecorder
+	statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(reader.request(t, target)) })
+	tally.windows++
+	tally.statements += len(statements)
+	for _, write := range requireReadsWrites(t, what, statements) {
+		tally.writes[write]++
+		if write == "insert text_trees" && !slices.Contains(tally.treesStored, name) {
+			tally.treesStored = append(tally.treesStored, name)
+		}
+	}
+	check := proofInsert
+	if reader.personal {
+		check = agentTokenLookup
+	}
+	if !holdsStatement(statements, check) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
+			what, check, len(statements), statementList(statements))
+	}
+	if drive.statement != nil && !holdsStatement(statements, drive.statement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
+			what, drive.statement, len(statements), statementList(statements))
+	}
+	if drive.alsoStatement != nil && !holdsStatement(statements, drive.alsoStatement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
+			what, drive.alsoStatement, len(statements), statementList(statements))
+	}
+	return answer
 }
 
 func (w *driveWorld) driveExpiredLink(t *testing.T, target string, drive rowDrive, status int) {

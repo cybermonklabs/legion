@@ -246,10 +246,12 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	rig := newBrokerTokenRigOn(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
+	handler, database, served := rig.handler, rig.database, rig.served
+	caller := newBrokerCaller(t)
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
@@ -267,6 +269,10 @@ func threeBadRequests(t *testing.T) {
 	}
 
 	owned := seedTwoProjects(t, handler, database)
+	owned.typed = seedTypedRouteFixture(t, rig, caller, "TEST")
+	seedCensusProjectTokens(rig, caller, owned.otherKey)
+	requireTaken(t, "seed an engine event in the other project", dispatchRequest(t, handler,
+		http.MethodPatch, "/api/v1/issues/"+owned.otherIssue, map[string]any{"status": "todo"}, "alice"), http.StatusOK)
 	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
 	fillCoverageCounts(t, database)
@@ -277,6 +283,11 @@ func threeBadRequests(t *testing.T) {
 			delete(reasoning, name)
 			probed = append(probed, name)
 			probeAcrossProjects(t, handler, name, request, owned)
+			continue
+		}
+		if unversionedRoute(route) == putNamedAttestationCensus {
+			t.Run(name, func(t *testing.T) { probeNamedAttestationAcrossProjects(t, rig, caller, route, owned) })
+			probed = append(probed, name)
 			continue
 		}
 		target, addressable := crossProjectPath(t, route, owned)
@@ -347,7 +358,14 @@ func threeBadRequests(t *testing.T) {
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		read := func(target string) *httptest.ResponseRecorder {
+			if token := censusReadToken(name, "TEST"); token != "" {
+				return rig.serve(caller.presenting(t, route.Method, target, token, nil))
+			}
+			return dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		}
+		plain := read(target)
+		probeTypedReadAcrossProjects(t, rig, caller, route, target, owned.otherKey)
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -362,7 +380,7 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := read(walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
@@ -373,6 +391,7 @@ func threeBadRequests(t *testing.T) {
 				name, plain.Code, target, firstLine(plain.Body.String()))
 		} else {
 			answered++
+			owned.typed.checkRead(t, name, plain)
 		}
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
@@ -502,6 +521,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/pods":                  url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
+		censusEngineEvents:                  url.Values{"project": {"TEST"}, "after": {"0"}}.Encode(),
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-reads":       referenceReads,
@@ -573,6 +593,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
 		{"/issues/{key}/artifacts/{slug}", "/issues/" + owned.issue + "/artifacts/" + owned.slug},
+		{"/issues/{key}/work-record", "/issues/" + owned.typed.issue + "/work-record"},
 		{"/projects/{key}/artifacts/{slug}", "/projects/TEST/artifacts/" + owned.documentSlug},
 		{"/projects/{key}", "/projects/TEST"},
 		{"/issues/{key}", "/issues/" + owned.issue},
@@ -588,6 +609,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
 		{"/going-runs/{id}", "/going-runs/" + owned.goingRun},
 		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
+		{"/runtime-handles/{handle}", "/runtime-handles/" + owned.typed.handle},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
@@ -646,6 +668,7 @@ type crossProject struct {
 	deployRepo                                     string
 	goingRun                                       string
 	tradeoff, premortem, constraint                lensOrConstraint
+	typed                                          typedRouteFixture
 }
 
 type lensOrConstraint struct{ address, id string }
@@ -917,6 +940,56 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, tar
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
 	return dispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
+}
+
+const putNamedAttestationCensus = "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}"
+
+func probeNamedAttestationAcrossProjects(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, route apiRoute, owned crossProject) {
+	t.Helper()
+	prefix := versionPrefix(route.Version)
+	const repo, number, pair = "acme/widgets", 12, "acme/widgets/12"
+	write := func(project, issue, step, verdict string) {
+		t.Helper()
+		target := namedAttestationPath(prefix, issue, pair)
+		response := rig.serve(caller.presenting(t, route.Method, target, censusDaemonToken(project),
+			attestationBody(daemonSessionOf(project), step, verdict)))
+		record := requireAttestationResponse(t, response)
+		if record.Issue != issue || record.Repo == nil || *record.Repo != repo ||
+			record.PullRequest == nil || *record.PullRequest != number || record.Verdict != verdict {
+			t.Fatalf("%s did not record the attestation under %s: %s", target, issue, response.Body.String())
+		}
+	}
+	write("TEST", owned.issue, owned.step, "pass")
+	write(owned.otherKey, owned.otherIssue, owned.step, "fail")
+	for _, want := range []struct{ issue, verdict string }{
+		{owned.issue, "pass"}, {owned.otherIssue, "fail"},
+	} {
+		rows := listedAttestations(t, rig.handler, prefix, want.issue)
+		if len(rows) != 1 || rows[0].Issue != want.issue || rows[0].Repo == nil || *rows[0].Repo != repo ||
+			rows[0].PullRequest == nil || *rows[0].PullRequest != number || rows[0].Verdict != want.verdict {
+			t.Errorf("%s reads %+v, want just its own %s for %s #%d", want.issue, rows, want.verdict, repo, number)
+		}
+	}
+}
+
+func probeTypedReadAcrossProjects(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, route apiRoute, target, otherProject string) {
+	t.Helper()
+	var token string
+	var status int
+	var code apicode.Code
+	switch route.Method + " " + route.Pattern {
+	case censusEngineEvents:
+		token, status, code = censusDaemonToken(otherProject), http.StatusForbidden, apicode.ServiceCallerRequired
+	case censusRuntimeHandle:
+		token, status, code = censusRuntimeToken(otherProject), http.StatusNotFound, apicode.NotFound
+	case censusWorkRecord:
+		token, status, code = censusRuntimeToken(otherProject), http.StatusNotFound, apicode.IssueNotFound
+	default:
+		return
+	}
+	want, _, _ := codePair(route.Version, code)
+	got := rig.serve(caller.presenting(t, route.Method, target, token, nil))
+	requireRefused(t, got, status, want)
 }
 
 func unversionedRoute(route apiRoute) string {

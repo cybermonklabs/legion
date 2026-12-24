@@ -35,6 +35,7 @@ const (
 	driveSession           = "ses_d71e0a5b3c9f"
 	driveUntiedSession     = "ses_4a8c2e6f0b1d"
 	driveProject           = "DRV"
+	driveLabel             = "drive-label"
 	driveRelatedProject    = "RELB"
 	precheckRelatedProject = "RELA"
 	driveRepo              = "acme/widgets"
@@ -42,7 +43,8 @@ const (
 	driveWindowRepo        = "acme/gadgets"
 	driveWindowCap         = 2
 	driveSessionsJSON      = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
-		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
+		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000},` +
+		`{"session_id":"` + censusWorkArchitect + `","title":"The drive's architect","roles":["architect"],"capabilities":[],"state":"live","last_seen":1763600000000}]`
 )
 
 type driveWorld struct {
@@ -72,6 +74,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedTypedRoutes(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -313,6 +316,7 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	issue := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "The drive reads every row", "spec": driveSpec,
+		"labels": []string{driveLabel},
 	}, http.StatusCreated))
 	w.values["issue"] = issue.Key
 	w.values["issueRef"] = url.QueryEscape("dispatch://" + issue.Key)
