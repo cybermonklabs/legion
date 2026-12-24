@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,19 +24,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The durable consumer the admin gives the notification stream, and the subject of the one message
-// it stores there, which the JetStream reader's reads name.
 const (
 	jsreadDurable = "example-durable"
 	jsreadSubject = "notifications.example.stored"
 )
 
-// jsreadHub is a lone hub with JetStream behind the auth service, on which an admin static user
-// made ENVOY_NOTIFICATIONS (subjects notifications.>), stored one message on it and gave it one
-// durable consumer, as the listener and Dispatch give it theirs. js is the admin's JetStream
-// context, through which a test stores more messages. The auth service admits the services its
-// settings list, reads every platform token without verifying it (readUnsignedToken), and counts
-// its decisions in registry.
 type jsreadHub struct {
 	server   *testnats.Server
 	url      string
@@ -43,7 +36,6 @@ type jsreadHub struct {
 	registry *metrics.Registry
 }
 
-// startJSReadHub starts a jsreadHub whose auth service admits services.
 func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -53,7 +45,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.Publish(jsreadSubject, []byte("stored"))
 	require.NoError(t, err)
@@ -66,8 +58,6 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	return jsreadHub{server: server, url: url, js: js, registry: registry}
 }
 
-// connectsAs connects a service presenting the platform token of account, with its inbox prefix
-// set to inbox, and requires the hub to have admitted it as name (/connz).
 func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
 	t.Helper()
 	conn := connectService(t, h.url, hourLong(account), inbox)
@@ -77,9 +67,6 @@ func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operat
 	return conn
 }
 
-// refusesUnlisted requires the hub to refuse a connection presenting the platform token of
-// account, with its inbox prefix set to inbox, and its auth service to count that refusal
-// service_not_listed.
 func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 	t.Helper()
 	option, _ := natscred.Service(hourLong(account))
@@ -93,10 +80,6 @@ func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 	})
 }
 
-// authorizedUser is the user server authorized its open client connection cid as, which for a
-// connection the auth service admitted is the name its decision gave: nats-server sets the
-// connection's user to the callout's user name, and /connz?auth=1 reports it (natscred's test of
-// the same name reads it so).
 func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	t.Helper()
 	response, err := http.Get(server.MonitorURL() + "/connz?auth=1&cid=" + strconv.FormatUint(cid, 10))
@@ -115,20 +98,9 @@ func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	return connz.Connections[0].AuthorizedUser
 }
 
-// TestAJSReadServiceReadsStreamStateThroughTheHub: on a hub behind the auth service, the JetStream
-// reader's connection, presenting the platform token of the account its jsread entry lists, with
-// its inbox prefix set to natsgrant.JSReadInbox, is admitted as jsread/<account> (/connz), and each
-// read it makes through nats.go's jetstream is answered: the stream names, the stream list of the
-// streams that capture notifications.>, the stream's info, and asked with a subject filter the
-// count of its one stored message by subject, its consumers' infos, its consumer names and its
-// durable's info. A stream update it publishes and a subscribe to notifications.> are each refused
-// by the server, by name. The same token on a connection with nats.go's own inbox prefix is
-// admitted and asks the stream names, and no answer reaches it: the server refuses its request
-// mux's subscribe to _INBOX.<nuid>.*. The control is the same hub with the jsread entry left out of
-// BROKER_NATS_SERVICES, which refuses the reader's connection service_not_listed.
 func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 	t.Parallel()
-	listed, err := config.ParseNATSServices("jsread/-/*=" + jsreadAccount)
+	listed, err := config.ParseNATSServices("jsread/-/*="+jsreadAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	t.Run("listed", func(t *testing.T) {
@@ -209,15 +181,9 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			plain := connectService(t, hub.url, hourLong(jsreadAccount), "")
 			plainJS, err := jetstream.New(plain.Conn)
 			require.NoError(t, err)
-			// The event is the server's refusal of the request mux's subscribe to its reply subject,
-			// not a message: no answer comes, so the lister ends only when the test cancels it. The
-			// connection is fresh, so a violation naming nats.go's inbox can only be that refusal.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			lister := plainJS.StreamNames(ctx)
-			// The collector hands over every name the lister yields once its channel closes, and
-			// each name as it arrives, so a name that comes before the refusal fails the wait at
-			// once.
 			arrived := make(chan string, 16)
 			collected := make(chan []string, 1)
 			go func() {
@@ -243,9 +209,6 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			cancel()
 			names := testwait.Receive(t, "the stream names' lister to end once its context is cancelled", collected)
 			require.Empty(t, names, "the stream names reached a reader whose replies come under nats.go's own inbox")
-			// The lister ends with its request's error, and a request waiting for its answer ends
-			// with the context's own error once that is cancelled (nats.go v1.55.0,
-			// jetstream/jetstream.go:1153-1157 and context.go:75-79).
 			require.ErrorIs(t, lister.Err(), context.Canceled)
 		})
 	})

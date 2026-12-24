@@ -15,11 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// keptWorkerStart is the id of key's one start of role's phase worker — the supervise start that
-// names a phase and carries that phase's task (workflow.StartOrOwe) — and whether that start is
-// marked for the issue's admission slot. It fails unless key holds exactly one such start of role.
 func keptWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) (int64, bool) {
 	t.Helper()
 	var ids []int64
@@ -50,9 +48,6 @@ func keptWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 	return ids[0], marks[0]
 }
 
-// keptDue says whether the lifecycle lane's listing of key at fixedNow holds row id: record.Store's
-// DueRows read in a read-only transaction of its own, as the lane lists its rows (daemon's
-// outbox.listDue).
 func keptDue(t *testing.T, pool *pgxpool.Pool, key string, id int64) bool {
 	t.Helper()
 	due := false
@@ -71,8 +66,6 @@ func keptDue(t *testing.T, pool *pgxpool.Pool, key string, id int64) bool {
 	return due
 }
 
-// keptClaim is a lane's claim of row id at fixedNow, made in a transaction of its own as the lane
-// makes it (daemon's outbox.runRow): the row it leased, and whether the claim was its.
 func keptClaim(t *testing.T, pool *pgxpool.Pool, id int64) (record.OutboxRow, bool) {
 	t.Helper()
 	var row record.OutboxRow
@@ -87,8 +80,6 @@ func keptClaim(t *testing.T, pool *pgxpool.Pool, id int64) (record.OutboxRow, bo
 	return row, claimed
 }
 
-// keptClaimsStartOf fails unless a lane's claim of row id is its and leases role's start into at,
-// and then finishes the row under that lease, as the lane does once it has delivered the task.
 func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Role, at phase.Phase) {
 	t.Helper()
 	row, claimed := keptClaim(t, pool, id)
@@ -109,8 +100,6 @@ func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Ro
 	}
 }
 
-// keptAdmittedNow fails unless key holds a slot granted at fixedNow, the clock of this test's
-// passes: a slot an ordinary promotion of this test gave it, not one it carried from before.
 func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	for _, slot := range slots(t, pool) {
@@ -124,35 +113,6 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Fatalf("slots = %#v, want %s holding one", slots(t, pool), key)
 }
 
-// A reviewed parent that keeps its slot through its approval gives that slot up to a Dispatch child
-// of its own by the children-first protocol, at a cap of one: the child takes the parent's only
-// slot as ordinary new work, no other issue takes one, and the parent comes back through the
-// ordinary line once the child is done.
-//
-// What runs: the approval (a maintainer's review applied through the mirror, the engine and the
-// admission pass), the architect's sign-off applied by the engine alone, the admission passes, the
-// child's done (a Dispatch event applied through the mirror, the engine and the admission pass),
-// and the lane's own DueRows and ClaimRow at their transaction boundaries. What is seeded: the
-// parent's slot, gate, pull request and reviewer completion (reviewedRoot), the two roots that never
-// started (seedWaiting), the child's record at admitted and its Dispatch mirror row (the release of
-// a child, written as a project listing writes the mirror), and the finish of the child's branch
-// row, which its own lane makes once GitHub holds the branch (runBranchRows).
-//
-// The readings, in order:
-//   - After the approval the parent stands in accepting on the slot tuple it held in reviewing, and
-//     the root that never started holds none.
-//   - With the child released, the sign-off is refused naming it, and the parent stays in accepting
-//     on that tuple.
-//   - One ordinary pass moves the parent into awaiting_children holding its acceptance and naming
-//     the child, gives the parent's slot up, and starts the child's planning on the only slot as a
-//     new grant. The cap counts one holder. No start of the parent is claimable. The child's
-//     planner start is marked for its slot, and the lane's listing and claim refuse it while its
-//     branch row stands, then list it and claim it.
-//   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
-//   - The child's done returns the parent to testing (record.ReturnStep of a held acceptance) on a
-//     new tester entry raised as a move back out of awaiting_children. The parent takes the freed
-//     slot as a new grant ahead of the root ranked above its tree, its tester's start is marked,
-//     listed and claimed, and the line holds the two roots that never started, in rank order.
 func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -178,7 +138,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	seedMirrorChild(t, pool, child, "todo", parent)
 
 	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(context.Background(), pool, "api", "sign-off",
+	signOff, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "sign-off",
 		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
 	if err != nil {
 		t.Fatalf("apply the sign-off of %s: %v", parent, err)
@@ -188,6 +148,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	}
 	standsIn(t, pool, parent, phase.Accepting, "a refused sign-off moves nothing")
 	assertSlots(t, pool, []record.Slot{kept})
+	seedFixtureRank(t, pool, admission)
 
 	spPass(t, pool, admission)
 	stopped := issue(t, pool, parent)
@@ -236,11 +197,21 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	if back.Phase != phase.Testing || back.ChildrenWait != nil {
 		t.Fatalf("%s after its child is done = phase %s, wait %+v; want testing, the return of a held acceptance, with no wait", parent, back.Phase, back.ChildrenWait)
 	}
-	if row := spPhaseRow(t, pool, parent, claim.RoleTester); row.Entry != 1 || !row.EntryMovedBack || row.EntryFrom != phase.AwaitingChildren {
-		t.Fatalf("the tester's row of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, row)
+	if run := entryRun(t, pool, parent, claim.RoleTester); run.Entry.Entry != 1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren {
+		t.Fatalf("the tester's run of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, run.Entry)
 	}
+	if got := pnSlotted(t, pool); !slices.Equal(got, []string{above}) {
+		t.Fatalf("slots = %v, want %s's alone: the decision read before the return ranks it and not %s", got, above, parent)
+	}
+	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{parent, never}) {
+		t.Fatalf("the waiting line = %v, want %s, which came back, ahead of %s", waiting, parent, never)
+	}
+
+	pwApplied(t, pool, admission, "dispatch", "above-done", intake.DispatchIssue{Key: above, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "done", Title: above, Rank: "A"})
+	spPass(t, pool, admission)
 	if got := pnSlotted(t, pool); !slices.Equal(got, []string{parent}) {
-		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s and %s", got, parent, above, never)
+		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s", got, parent, never)
 	}
 	keptAdmittedNow(t, pool, parent)
 	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
@@ -251,11 +222,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("the tester's start %d of %s is marked %t, want it marked and listed on the slot %s holds", tester, parent, marked, parent)
 	}
 	keptClaimsStartOf(t, pool, tester, claim.RoleTester, phase.Testing)
-	var waiting []string
-	for _, entry := range spLine(t, pool) {
-		waiting = append(waiting, entry.Issue.Key)
-	}
-	if want := []string{above, never}; !slices.Equal(waiting, want) {
-		t.Fatalf("the waiting line = %v, want %v: the two roots that never started, in rank order", waiting, want)
+	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{never}) {
+		t.Fatalf("the waiting line = %v, want %s, the root that never started", waiting, never)
 	}
 }

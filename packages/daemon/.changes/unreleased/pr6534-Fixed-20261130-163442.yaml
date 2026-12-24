@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The volume sweep no longer stops on a process that `/proc/<pid>/stat` shows dead (state Z or X with one thread), as gVisor answers EACCES for a dead process''s files. A process whose `stat` shows it exiting is read again for up to 100 ms. Every other process the sweep cannot read still stops it, and the refusal names the process''s name, its state and its thread count.'
+time: 2026-11-30T16:34:42Z
+custom:
+    Issue: pr6534

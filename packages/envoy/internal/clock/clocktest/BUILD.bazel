@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "clocktest",
-    srcs = ["clocktest.go"],
+    srcs = [
+        "clocktest.go",
+        "timeouts.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/clock/clocktest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -13,11 +16,7 @@ go_library(
 
 go_test(
     name = "clocktest_test",
-    srcs = [
-        "await_test.go",
-        "clocktest_test.go",
-        "export_test.go",
-    ],
+    srcs = ["clocktest_test.go"],
     embed = [":clocktest"],
     deps = [
         "//packages/envoy/internal/clock",

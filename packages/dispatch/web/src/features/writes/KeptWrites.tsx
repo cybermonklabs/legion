@@ -1,31 +1,42 @@
 import type { ReactNode } from "react";
 
+import { focusableIn } from "../../components/focus-place";
 import {
   dangerText,
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
-/** The writes a signed-out page still keeps for their person: every one they can see that
- *  Dispatch has not made. A read mark is never shown. */
 function keptWrites(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) => row.login !== undefined && row.presentation !== "quiet" && row.status !== "made"
   );
 }
 
-/**
- * What a lapsed session keeps, on the sign-in page: the person's writes by name, under the login
- * whose sign-in takes them up again (`Writes.signedIn`), so they see what waits for them; one
- * Dispatch refused, or one that ended without its verdict, says so and offers Discard, since only
- * they can drop it. Nothing while the page keeps none, as after a sign-out.
- */
+function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null {
+  const section = button.closest("section");
+  if (section === null) return null;
+  const buttons = [...section.querySelectorAll<HTMLButtonElement>("button")];
+  const index = buttons.indexOf(button);
+  const sibling = buttons[index + 1] ?? buttons[index - 1];
+  if (sibling !== undefined) return sibling;
+  const scope = section.parentElement?.closest("main") ?? section.parentElement;
+  if (scope === null) return null;
+  const controls = focusableIn(scope).filter((control) => !section.contains(control));
+  const after = controls.find(
+    (control) => (section.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  );
+  return after ?? controls.at(-1) ?? null;
+}
+
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("kept-while-signed-out", keptWrites);
+  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (
@@ -45,12 +56,7 @@ export function KeptWrites(): ReactNode {
                   {row.status === "refused" ? (
                     <>
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {/* One that ended without Dispatch's verdict after a request of it went
-                            out, or may have - stopped, interrupted by a reload after its request
-                            went out, or its key run out - may have landed: the sign-in page offers
-                            Discard and no Retry, so the row shows `notConfirmedRowText` alone,
-                            with no retry sentence. Dispatch's refusal, an error, and a write a
-                            reload interrupted before anything of it went out were not saved. */}
+                        {}
                         {row.refusal instanceof SendStoppedError &&
                         !(row.refusal instanceof SendInterruptedError)
                           ? notConfirmedRowText(row.label, row.made)
@@ -58,7 +64,14 @@ export function KeptWrites(): ReactNode {
                       </span>
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
+                        onClick={(event) => {
+                          const button = event.currentTarget;
+                          const next =
+                            document.activeElement === button && button.matches(":focus-visible")
+                              ? nextControlAfterDiscard(button)
+                              : null;
+                          if (discardWrite(writes, row)) next?.focus({ preventScroll: true });
+                        }}
                         type="button"
                       >
                         {DISCARD_LABEL}

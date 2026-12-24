@@ -9,22 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The issue's own merge that GitHub made before the run began counts for no leave of that run
-// (dispatch://INFRA-5910 D6, v16), also where a person removes the link and adds it again: such a
-// link is a new link, and its read records nothing of a pull request GitHub merged before the run
-// began (decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64, in place of
-// 8ab5708d's "its read records what GitHub shows" for such a pull request). LEGION-209 starts its
-// run with its own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while
-// #43 is open, which opens no check, and GitHub then merges #43. A person sets LEGION-209 back to
-// todo: its next run clears the merged row, and the read of the link that the clear queues records
-// nothing of it. The new run starts its first phase. A person then removes the link of #43 in
-// Dispatch and adds it again, and the read of the new link records nothing of #43 either, since
-// GitHub merged it before the run began. A person sets LEGION-209 done with no merge in the new
-// run: no check opens.
-//
-// The faults it catches: a read of the new link that records the merge GitHub made before the run
-// began, and a leave that counts the issue's own merge whenever GitHub made it (mergesOfRun),
-// under which the done opens the check of a merge made before the run began.
 func TestARelinkedMergeOfAnEarlierRunOpensNoCheck(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -47,13 +31,11 @@ func TestARelinkedMergeOfAnEarlierRunOpensNoCheck(t *testing.T) {
 	merge := retroOpened.Add(2 * time.Hour)
 	r.at(2 * time.Hour)
 	mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
-		MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+		MergeSHA: "merge-43", HeadSHA: "head-" + child, Base: "main", MergedAt: merge}))
 
 	r.at(3 * time.Hour)
 	r.person(t, child, "todo")
-	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Admitted || issue.Generation != 4 {
-		t.Fatalf("premise: %s set back to todo = %+v, want its next run (generation 4) at admitted", child, issue)
-	}
+	nextChangeOf43(t, r.pool)
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
 	read.HeadSHA, read.MergeSHA, read.MergedAt, read.UpdatedAt = "head-"+child, "merge-43", merge, merge.Add(time.Minute)

@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import type { Agent, DeliveryPR } from "../../api/types";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
@@ -50,8 +52,7 @@ const helper: Agent = {
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it: only the helper is running.
-  queryClient.setQueryData(["agents"], [helper]);
+  if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -74,7 +75,6 @@ function renderDrillDown(sessions: readonly string[], row = pr) {
   );
 }
 
-/** The `<dd>` that follows the `<dt>` named `term`. */
 function detail(term: string): HTMLElement {
   const dt = within(screen.getByRole("dialog", { name: "Details" })).getByText(term);
   const dd = dt.nextElementSibling;
@@ -82,9 +82,6 @@ function detail(term: string): HTMLElement {
   return dd;
 }
 
-// A pull request's sessions are agents, each linked to its live conversation and named by its
-// registry title, else the title the delivery read stored, else its short id (a stored title
-// that is the session's own id is no title).
 test("a pull request's sessions each link to their live conversation", () => {
   renderDrillDown(pr.sessions ?? []);
   try {
@@ -98,7 +95,6 @@ test("a pull request's sessions each link to their live conversation", () => {
     expect(
       links.map((link) => link.closest("[data-agent-name]")?.getAttribute("data-agent-state"))
     ).toEqual(["not-running", "running", "not-running"]);
-    // The Parent agent stays the facet value the server wrote, not an agent.
     expect(within(detail("Parent agent(s)")).queryByRole("link")).toBeNull();
     expect(detail("Parent agent(s)").textContent).toBe("Planner one");
   } finally {
@@ -132,7 +128,6 @@ test("the PR drill-down names the issue, its resolved P0, and its source as text
   }
 });
 
-// The list's Lead time cell and this row read one duration rule, so a PR reads the same in both.
 test("the drill-down writes the lead time as the PR list does", () => {
   renderDrillDown([], { ...pr, deployed_at: "2024-06-01T03:00:00Z", deployed_status: "deployed" });
   try {
@@ -142,9 +137,6 @@ test("the drill-down writes the lead time as the PR list does", () => {
   }
 });
 
-// A pull request merged before its repository's first recorded deploy reads deployed, but the
-// server sends `lead_timed: false`, so its drill-down shows no minutes. One not yet deployed
-// still says so, and a deployed one the server sends no `lead_timed` for shows its duration.
 test("the PR drill-down says a lead time is not measured for a pull request merged before the first recorded deploy", () => {
   const deployed: DeliveryPR = {
     ...pr,

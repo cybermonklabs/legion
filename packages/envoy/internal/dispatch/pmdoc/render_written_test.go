@@ -13,16 +13,25 @@ import (
 	"unicode/utf8"
 )
 
-// asWritten shares the input's nodes wherever it writes them as they are, and must give exactly
-// what the pipeline it replaced gave: StripAnchorMarks, then each textblock's line breaks written
-// (oracleWriteLineBreaksIn), then each U+0000 written as U+FFFD (oracleWriteNulsAsReplacement).
-// The two oracle functions are that pipeline's, kept here as they were.
-
 func oracleAsWritten(doc *Node) *Node {
 	out := StripAnchorMarks(doc)
+	oracleMergeWrittenAlike(out)
 	oracleWriteLineBreaksIn(out)
 	oracleWriteNulsAsReplacement(out)
 	return out
+}
+
+func oracleMergeWrittenAlike(node *Node) {
+	kept := node.Children[:0]
+	for _, child := range node.Children {
+		if last := len(kept) - 1; last >= 0 && kept[last].Type == "text" && child.Type == "text" && sameWrittenMarks(kept[last].Marks, child.Marks) {
+			kept[last].Text += child.Text
+			continue
+		}
+		oracleMergeWrittenAlike(child)
+		kept = append(kept, child)
+	}
+	node.Children = kept
 }
 
 func oracleWriteNulsAsReplacement(node *Node) {
@@ -57,8 +66,6 @@ func writtenAskMark(id string) Mark {
 	return Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}}
 }
 
-// writtenCases are documents holding every shape asWritten writes otherwise than it reads, and
-// shapes it writes as they are beside them.
 func writtenCases() map[string]*Node {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
@@ -99,6 +106,8 @@ func writtenCases() map[string]*Node {
 		"empty text":             doc(paragraph(text("a", strong), text("", emphasis), text("b", strong)), paragraph(text(""))),
 		"text with attributes":   doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{"note": "y"}}}, text("z"))),
 		"empty attributes":       doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{}}, Marks: []Mark{}}), &Node{Type: "hr", Attrs: Attrs{carried: carriedAttrs{}}}),
+		"runs differing in a marker": doc(paragraph(text("a", Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("_")}}}), text("b", Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}),
+			text("c", strong), text(" "), text("d", Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("_")}}}), text("e", emphasis))),
 		"hard breaks": doc(paragraph(text("a"), inlineBreak(), text("b"),
 			&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text("c"), &Node{Type: "hardbreak"}, text("d"))),
 		"line feed before text":       doc(paragraph(text("one\ntwo"), text(" three", strong))),
@@ -133,12 +142,6 @@ func writtenTable(header ...*Node) *Node {
 	}}
 }
 
-// writtenCorpus is the markdown of every corpus document, concatenated and repeated until it
-// holds at least size bytes. Every one of them stands in the concatenation: a list whose spacing
-// the lines alone do not decide is refused inside a document holding a shape the browser editor's
-// parser and this one read alike only since this one learned it (browserOnlyShape), and the
-// concatenation is one such document, so a corpus document whose own spacing that reader cannot
-// decide could not stand in it.
 func writtenCorpus(t *testing.T, size int) string {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -163,11 +166,6 @@ var writtenRealSize = struct {
 	docs map[int]*Node
 }{docs: map[int]*Node{}}
 
-// writtenRealSizeDoc is the corpus repeated to size bytes (writtenCorpus), parsed, with anchors,
-// line feeds, hard breaks and U+0000s put in at fixed strides (addWrittenBranches). Tests share it
-// and only read it. It is parsed as a rendering is read back (ParseRendering): the corpus is dense
-// with syntax, and repeated past about 100 KB it makes more elements than Parse takes from one
-// write (MaxDocumentElements).
 func writtenRealSizeDoc(t *testing.T, size int) *Node {
 	t.Helper()
 	writtenRealSize.Lock()
@@ -187,9 +185,6 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 	return doc
 }
 
-// addWrittenBranches splits text runs inside their words with anchor marks, and puts in line
-// feeds, hard breaks with and without isInline and U+0000s, each at its own fixed stride over the
-// document's text runs.
 func addWrittenBranches(doc *Node) {
 	count := 0
 	middle := func(value string, part int) int {
@@ -271,7 +266,6 @@ func writtenJSON(t *testing.T, name string, tree *Node) []byte {
 	return encoded
 }
 
-// firstDifference is where got and want first differ, with a little of each from there.
 func firstDifference(got, want []byte) string {
 	at := 0
 	for at < len(got) && at < len(want) && got[at] == want[at] {
@@ -323,8 +317,6 @@ func TestAsWrittenIsTheOldPipelineOnRealSizeDocuments(t *testing.T) {
 	}
 }
 
-// asWritten copies only what it writes otherwise: a document it writes as it is is the document
-// itself, written with no allocation, and beside a changed run every untouched block is shared.
 func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	cases := writtenCases()
 	for _, name := range []string{"plain", "plain with attributes"} {
@@ -345,10 +337,6 @@ func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	}
 }
 
-// Nothing that renders a document or reads one back writes it: asWritten shares the input's nodes
-// with the tree every renderer and read-back reads. The largest document is compared once, after
-// every step, as its encoding costs as much as a read-back; the others after each step, which
-// names the one that wrote.
 func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 	t.Parallel()
 	check := func(t *testing.T, name string, tree *Node, eachStep bool) {
@@ -397,8 +385,6 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 	}
 }
 
-// writtenMarks filters a bare URL's link out of the marks it writes in place (withoutMark), which
-// is safe only because visibleMarks gives it a slice of its own: the node's marks stay as they are.
 func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.com"

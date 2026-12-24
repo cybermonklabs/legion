@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,15 +8,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// seenClaim is one answer the list gives about architectClaim: its state, and whether the daemon
-// holds its suspension.
 type seenClaim struct {
 	state string
 	held  bool
@@ -28,16 +27,54 @@ var (
 	suspended   = seenClaim{"suspended", false}
 )
 
-// heldSuspendDaemon answers the suspend of architectClaim 202 with the claim working and its
-// suspension held, and each later list with the next of answers, the last repeated.
+const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
+
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	passed := make(chan time.Time, 1)
+	passed <- c.now
+	return passed
+}
+
+func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
+
 func heldSuspendDaemon(t *testing.T, answers ...seenClaim) (port string, lists func() int) {
 	t.Helper()
+	port, polls := heldSuspendServer(t, answers...)
+	return port, func() int { return len(polls()) }
+}
+
+func heldSuspendServer(t *testing.T, answers ...seenClaim) (port string, polls func() []string) {
+	t.Helper()
 	var mu sync.Mutex
-	served := 0
+	var asked []string
 	claimAs := func(seen seenClaim) api.OperatorClaim {
 		return api.OperatorClaim{Token: architectClaim, Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect",
 			State: seen.state, Generation: 1, SuspensionHeld: seen.held}
 	}
+	other := api.OperatorClaim{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209",
+		Role: "implementer", State: "suspended", Generation: 1}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -46,10 +83,10 @@ func heldSuspendDaemon(t *testing.T, answers ...seenClaim) (port string, lists f
 			_ = json.NewEncoder(w).Encode(claimAs(heldWorking))
 		case r.Method == http.MethodGet && r.URL.Path == claimsRoute:
 			mu.Lock()
-			seen := answers[min(served, len(answers)-1)]
-			served++
+			seen := answers[min(len(asked), len(answers)-1)]
+			asked = append(asked, r.URL.Query().Get("token"))
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(api.OperatorClaims{Claims: []api.OperatorClaim{claimAs(seen)}})
+			_ = json.NewEncoder(w).Encode(api.OperatorClaims{Claims: []api.OperatorClaim{other, claimAs(seen)}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -59,7 +96,7 @@ func heldSuspendDaemon(t *testing.T, answers ...seenClaim) (port string, lists f
 	if err != nil {
 		t.Fatal(err)
 	}
-	return parsed.Port(), func() int { mu.Lock(); defer mu.Unlock(); return served }
+	return parsed.Port(), func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(asked) }
 }
 
 func operatorTokenFile(t *testing.T) string {
@@ -71,22 +108,14 @@ func operatorTokenFile(t *testing.T) string {
 	return path
 }
 
-// suspendAgainst runs `legion claims suspend` of architectClaim against port, waiting up to wait,
-// with any extra flags.
 func suspendAgainst(t *testing.T, port, wait string, extra ...string) (int, string, string) {
 	t.Helper()
-	var out, errb bytes.Buffer
-	args := append([]string{"legion", "claims", "suspend", "--port", port,
-		"--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", wait}, extra...)
-	code := run(context.Background(), args, &out, &errb)
-	return code, out.String(), errb.String()
+	return claimsAgainst(t, port, "suspend", append([]string{"--claim", string(architectClaim), "--wait", wait}, extra...)...)
 }
 
-// A suspend the daemon holds for the agent's turn (202) is waited out: the command polls the
-// claims until the claim is suspended and prints it so, exiting 0.
 func TestClaimsSuspendWaitsForASuspensionHeldForTheTurn(t *testing.T) {
 	t.Parallel()
-	port, lists := heldSuspendDaemon(t, heldWorking, heldWorking, suspended)
+	port, polls := heldSuspendServer(t, heldWorking, heldWorking, suspended)
 
 	code, out, errb := suspendAgainst(t, port, "10s")
 
@@ -96,13 +125,11 @@ func TestClaimsSuspendWaitsForASuspensionHeldForTheTurn(t *testing.T) {
 	if want := "legion-legion-legion-208-architect architect LEGION-208 suspended - 1 0 - - - -\n"; out != want {
 		t.Fatalf("suspend printed %q, want %q", out, want)
 	}
-	if got := lists(); got != 3 {
-		t.Fatalf("the command listed the claims %d times, want until the third answer said suspended", got)
+	if got, want := polls(), []string{string(architectClaim), string(architectClaim), string(architectClaim)}; !slices.Equal(got, want) {
+		t.Fatalf("the command's polls asked for the tokens %q, want its own token in each of the three until the third said suspended", got)
 	}
 }
 
-// Under --json the claim a held suspension ended with prints as one JSON line, as every other
-// --json answer does.
 func TestClaimsSuspendJSONPrintsTheSuspendedClaimAsOneLine(t *testing.T) {
 	t.Parallel()
 	port, _ := heldSuspendDaemon(t, heldWorking, suspended)
@@ -118,9 +145,6 @@ func TestClaimsSuspendJSONPrintsTheSuspendedClaimAsOneLine(t *testing.T) {
 	}
 }
 
-// Every other end stops the poll at once, exiting 1 and saying what happened: the claim failed or
-// retired, or the daemon holds its suspension no longer — a start dropped it — rather than waiting
-// out --wait.
 func TestClaimsSuspendStopsAtEveryOtherEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -146,21 +170,5 @@ func TestClaimsSuspendStopsAtEveryOtherEnd(t *testing.T) {
 				t.Fatalf("the command listed the claims %d times, want it to stop at the second answer", got)
 			}
 		})
-	}
-}
-
-// A suspension still held when --wait runs out fails the command, naming the claim's state and why
-// a held suspension can outlast the stop timeout.
-func TestClaimsSuspendFailsWhenTheHeldSuspensionOutlastsTheWait(t *testing.T) {
-	// Not parallel: its call has 1 s to be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
-	port, _ := heldSuspendDaemon(t, heldWorking)
-
-	code, out, errb := suspendAgainst(t, port, "1s")
-
-	if code != 1 || out != "" {
-		t.Fatalf("suspend exited %d printing %q, want 1 and nothing printed", code, out)
-	}
-	if want := "is still working after the --wait bound of 1s, its suspension held"; !strings.Contains(errb, want) {
-		t.Fatalf("suspend said %q, want %q", errb, want)
 	}
 }

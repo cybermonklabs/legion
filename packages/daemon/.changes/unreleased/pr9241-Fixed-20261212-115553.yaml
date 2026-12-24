@@ -1,0 +1,5 @@
+kind: Fixed
+body: Select the image’s own Legion plugin when restarting a Claude Code role in an older worker pod, without changing current-image plugin order.
+time: 2026-12-12T11:55:53.363493195Z
+custom:
+    Issue: pr9241

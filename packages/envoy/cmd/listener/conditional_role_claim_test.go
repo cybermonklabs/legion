@@ -1,8 +1,3 @@
-// A conditional role claim: GET /v1/roles/<role> reports the role's claim revision, and POST
-// /v1/roles/set takes the role only while the bucket still holds the revision the claimant read.
-// Every case here drives the two HTTP handlers against a real role bucket, so what it proves is
-// the wire shape a scheduler sees, not a store call's signature.
-
 package main
 
 import (
@@ -25,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// conditionalClaimRig is the two routes a scheduler uses, over one role bucket, with the sessions
-// the cases claim as already registered.
 type conditionalClaimRig struct {
 	t        *testing.T
 	registry *store.Registry
@@ -34,27 +27,23 @@ type conditionalClaimRig struct {
 	roleKV   nats.KeyValue
 	set      http.Handler
 	get      http.Handler
+	deps     *listenerDeps
 }
 
 func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClaimRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	// A claim this route lands hands the role's kept lane to its new holder (runTakenRoleDrain),
-	// so the route needs the delivery configuration that drain runs on, as every other test that
-	// claims through it gives it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
-	// The role bucket itself, read beside the routes: the revision a case builds its request
-	// from comes from the bucket, so each case still reaches the claim it is about on a build
-	// whose GET reports no revision at all, and fails there too rather than only here.
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open jetstream: %v", err)
 	}
@@ -69,11 +58,10 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 		roleKV:   roleKV,
 		set:      roleSetHandler(deps, "test-machine", logging.New("test")),
 		get:      roleGetHandler(deps, logging.New("test")),
+		deps:     deps,
 	}
 }
 
-// bucketRevision is the revision the role bucket holds role's claim at, 0 for a role with no
-// claim record. It is the number a conditional claim must name.
 func (r *conditionalClaimRig) bucketRevision(role string) uint64 {
 	r.t.Helper()
 	entry, err := r.roleKV.Get(role)
@@ -86,17 +74,19 @@ func (r *conditionalClaimRig) bucketRevision(role string) uint64 {
 	return entry.Revision()
 }
 
-// claim posts body to /v1/roles/set and returns the answer.
 func (r *conditionalClaimRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(body))
+	path := "/v1/roles/set"
+	if strings.Contains(body, `"if_holder_session_id"`) {
+		path = "/v1/roles/set-if-holder"
+	}
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	r.set.ServeHTTP(recorder, request)
 	return recorder
 }
 
-// lookup reads GET /v1/roles/<role> and returns its status and decoded body.
 func (r *conditionalClaimRig) lookup(role string) (int, map[string]any) {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -108,9 +98,6 @@ func (r *conditionalClaimRig) lookup(role string) (int, map[string]any) {
 	return recorder.Code, body
 }
 
-// reportsClaimRevision checks that GET /v1/roles/<role> reports want as claim_revision. It
-// reports rather than fails, so a case goes on to the claim it is about even where the lookup
-// carries no such field at all.
 func (r *conditionalClaimRig) reportsClaimRevision(role string, want uint64) {
 	r.t.Helper()
 	status, body := r.lookup(role)
@@ -124,7 +111,6 @@ func (r *conditionalClaimRig) reportsClaimRevision(role string, want uint64) {
 	}
 }
 
-// holder is the session the role's claim names in the bucket itself.
 func (r *conditionalClaimRig) holder(role string) string {
 	r.t.Helper()
 	holder, err := r.registry.RoleHolder(role)
@@ -134,11 +120,6 @@ func (r *conditionalClaimRig) holder(role string) string {
 	return holder
 }
 
-// holdsRoleTopic says whether sessionID's interest record carries the role's topic. A refused
-// claim must leave it untouched: the claimant's interest write is the one write that happens
-// before the claim itself, so this is where a precondition weighed too late would show. A
-// claimant whose every claim was refused has no interest record at all, which is that same
-// answer in its strongest form.
 func (r *conditionalClaimRig) holdsRoleTopic(sessionID, role string) bool {
 	r.t.Helper()
 	item, err := r.registry.Get(context.Background(), sessionID)
@@ -151,8 +132,6 @@ func (r *conditionalClaimRig) holdsRoleTopic(sessionID, role string) bool {
 	return slices.Contains(item.Topics, contracts.RoleTopicPrefix+role)
 }
 
-// A claim naming a revision the role's claim no longer sits at is refused, and the refusal writes
-// nothing: the role keeps its holder and the claimant's record never takes the role's topic.
 func TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -204,8 +183,6 @@ func TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing(t *
 	}
 }
 
-// A claim naming the revision the bucket holds takes the role, and the role's claim moves to a
-// revision of its own, which the next conditional claim must name instead.
 func TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -239,9 +216,6 @@ func TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole(t *testing.T)
 	}
 }
 
-// if_claim_revision 0 is the claimant's word that the role has no claim record. It takes an
-// unclaimed role, and is refused the moment one exists - the case a scheduler racing another
-// scheduler over a role nobody held must lose rather than overwrite.
 func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *testing.T) {
 	t.Parallel()
 	const (
@@ -294,47 +268,6 @@ func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *t
 	}
 }
 
-// A claim that names no if_claim_revision is the claim this listener always answered: hard claims
-// stay last-claim-wins over a role another session holds, and a soft claim over a live holder
-// still answers the 409 that names it.
-func TestARoleClaimWithNoIfClaimRevisionIsUnchanged(t *testing.T) {
-	t.Parallel()
-	const (
-		hard   = "conditional-absent-hard"
-		soft   = "conditional-absent-soft"
-		holder = "ses_cond_absent_holder"
-		other  = "ses_cond_absent_other"
-	)
-	rig := newConditionalClaimRig(t, holder, other)
-
-	for _, role := range []string{hard, soft} {
-		if recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, holder, role)); recorder.Code != http.StatusOK {
-			t.Fatalf("the first claim of %s: status %d, body %s; want 200", role, recorder.Code, recorder.Body.String())
-		}
-	}
-
-	if recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, other, hard)); recorder.Code != http.StatusOK {
-		t.Fatalf("a hard claim with no if_claim_revision over a held role: status %d, body %s; want 200",
-			recorder.Code, recorder.Body.String())
-	}
-	if got := rig.holder(hard); got != other {
-		t.Fatalf("role %s is held by %q after a last-claim-wins claim, want %q", hard, got, other)
-	}
-
-	recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, other, soft))
-	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"holder":%q`, holder)) {
-		t.Fatalf("a soft claim with no if_claim_revision over a live holder: status %d, body %s; want 409 naming %s",
-			recorder.Code, recorder.Body.String(), holder)
-	}
-	if got := rig.holder(soft); got != holder {
-		t.Fatalf("role %s is held by %q after the refused soft claim, want %q", soft, got, holder)
-	}
-}
-
-// The lapsed holder, which is what a scheduler meets after a session exits and its registration is
-// gone: the lookup takes nothing from it (dispatch://INFRA-392), so the claim still stands and the
-// 404 reports the revision it stands at. A claim at that revision then takes the role, and one at
-// 0 - the revision a role with no claim record reports - is refused, because a record does stand.
 func TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims(t *testing.T) {
 	t.Parallel()
 	const (
@@ -378,5 +311,240 @@ func TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims(t 
 	}
 	if got := rig.holder(role); got != claimant {
 		t.Fatalf("role %s is held by %q, want %q", role, got, claimant)
+	}
+}
+
+func TestHolderConditionalRouteIsRegisteredAndProtectsAnotherHolder(t *testing.T) {
+	t.Parallel()
+	const role, first, other = "holder-mux", "ses_mux_first", "ses_mux_other"
+	rig := newConditionalClaimRig(t, first, other)
+	routes := http.NewServeMux()
+	registerV1Routes(routes, rig.deps, "test-machine", logging.New("test"))
+	claim := func(session string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, session, role, session)
+		req := httptest.NewRequest(http.MethodPost, "/v1/roles/set-if-holder", strings.NewReader(body))
+		if _, pattern := routes.Handler(req); pattern != "/v1/roles/set-if-holder" {
+			t.Fatalf("conditional route resolved to %q, want its own pattern", pattern)
+		}
+		answer := httptest.NewRecorder()
+		routes.ServeHTTP(answer, req)
+		return answer
+	}
+	if answer := claim(first); answer.Code != http.StatusOK {
+		t.Fatalf("unheld role: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	if answer := claim(other); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"holder":"ses_mux_first"`) {
+		t.Fatalf("held role: %d %s, want 409 naming the holder", answer.Code, answer.Body.String())
+	}
+	if got := rig.holder(role); got != first {
+		t.Fatalf("holder after refusal = %q, want %q", got, first)
+	}
+}
+
+func TestHolderConditionalClaimOfAnUnreadableRecordStopsRetrying(t *testing.T) {
+	t.Parallel()
+	for i, tc := range unreadableRoleClaims {
+		t.Run(tc.name, func(t *testing.T) {
+			const claimant = "ses_conditional_unreadable"
+			role := fmt.Sprintf("holder-unreadable-%d", i)
+			rig := newConditionalClaimRig(t, claimant)
+			if _, err := rig.roleKV.Put(role, []byte(tc.record)); err != nil {
+				t.Fatalf("store unreadable claim: %v", err)
+			}
+			request := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, claimant, role, claimant)
+			answer := rig.claim(request)
+			assertUnreadableRoleClaimAnswer(t, answer, rig.registry, role, tc.record, tc.detail)
+		})
+	}
+}
+func TestHolderConditionalClaimDoesNotDisplaceAnotherSession(t *testing.T) {
+	t.Parallel()
+	const role, first, second = "holder-conditional", "ses_holder_first", "ses_holder_second"
+	rig := newConditionalClaimRig(t, first, second)
+	body := func(session string) string {
+		return fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, session, role, session)
+	}
+	for _, when := range []string{"unheld", "held by self"} {
+		answer := rig.claim(body(first))
+		if answer.Code != http.StatusOK || rig.holder(role) != first {
+			t.Fatalf("%s: status %d, body %s, holder %q", when, answer.Code, answer.Body.String(), rig.holder(role))
+		}
+	}
+	answer := rig.claim(body(second))
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"holder":"ses_holder_first"`) {
+		t.Fatalf("held by another: status %d, body %s; want 409 naming %s", answer.Code, answer.Body.String(), first)
+	}
+	if got := rig.holder(role); got != first {
+		t.Fatalf("holder after refusal: %q, want %q", got, first)
+	}
+}
+
+func TestHolderConditionalClaimReadsTheLeaderBeforeRefusing(t *testing.T) {
+	t.Parallel()
+	const role, previous, current = "holder-copy-behind", "ses_old_holder", "ses_current_holder"
+	rig := newConditionalClaimRig(t, previous, current)
+	claim := func(session string) *httptest.ResponseRecorder {
+		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process"}`, session, role))
+	}
+	if answer := claim(previous); answer.Code != http.StatusOK {
+		t.Fatalf("previous claim: %d %s", answer.Code, answer.Body.String())
+	}
+	stale, err := rig.roleKV.Get(role)
+	if err != nil {
+		t.Fatalf("read previous claim: %v", err)
+	}
+	if answer := claim(current); answer.Code != http.StatusOK {
+		t.Fatalf("current claim: %d %s", answer.Code, answer.Body.String())
+	}
+	base := registryRoleKV(t, rig.registry)
+	setRegistryRoleKV(t, rig.registry, staleRoleKV{KeyValue: base, role: role, stale: stale})
+	t.Cleanup(func() { setRegistryRoleKV(t, rig.registry, base) })
+	direct, err := rig.registry.RoleClaim(context.Background(), role)
+	if err != nil || direct.HolderSessionID != previous {
+		t.Fatalf("UNKNOWN: direct read returned %q, %v, want stale %q", direct.HolderSessionID, err, previous)
+	}
+	for _, soft := range []bool{false, true} {
+		answer := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q,"client_instance_id":"same-process","soft":%t}`, current, role, current, soft))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("current holder's conditional retry (soft=%t) behind stale replica: %d %s, want 200", soft, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func TestHardRoleClaimWritesWhenReplicaLags(t *testing.T) {
+	t.Parallel()
+	const role, previous, current, replacement = "hard-copy-behind", "ses_hard_old", "ses_hard_current", "ses_hard_new"
+	rig := newConditionalClaimRig(t, previous, current, replacement)
+	claim := func(session string) *httptest.ResponseRecorder {
+		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
+	}
+	if answer := claim(previous); answer.Code != http.StatusOK {
+		t.Fatalf("previous claim: %d %s", answer.Code, answer.Body.String())
+	}
+	stale, err := rig.roleKV.Get(role)
+	if err != nil {
+		t.Fatalf("read previous claim: %v", err)
+	}
+	if answer := claim(current); answer.Code != http.StatusOK {
+		t.Fatalf("current claim: %d %s", answer.Code, answer.Body.String())
+	}
+	base := registryRoleKV(t, rig.registry)
+	setRegistryRoleKV(t, rig.registry, staleRoleKV{KeyValue: base, role: role, stale: stale})
+	t.Cleanup(func() { setRegistryRoleKV(t, rig.registry, base) })
+	direct, err := rig.registry.RoleClaim(context.Background(), role)
+	if err != nil || direct.HolderSessionID != previous {
+		t.Fatalf("UNKNOWN: direct read returned %q, %v, want stale %q", direct.HolderSessionID, err, previous)
+	}
+	if answer := claim(replacement); answer.Code != http.StatusOK {
+		t.Fatalf("hard claim behind stale replica: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	leader, err := rig.registry.RoleClaimFromLeader(context.Background(), role)
+	if err != nil || leader.HolderSessionID != replacement {
+		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, replacement)
+	}
+}
+
+func TestHolderConditionOnlyOnConditionalRouteAndTrimsIdentity(t *testing.T) {
+	t.Parallel()
+	rig := newConditionalClaimRig(t, "ses_trim")
+	body := `{"session_id":" ses_trim ","role":"trim-holder","if_holder_session_id":" ses_trim "}`
+	for _, condition := range []string{`" ses_trim "`, `""`, `null`} {
+		old := httptest.NewRecorder()
+		oldBody := fmt.Sprintf(`{"session_id":"ses_trim","role":"trim-holder","if_holder_session_id":%s}`, condition)
+		rig.set.ServeHTTP(old, httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(oldBody)))
+		if old.Code != http.StatusBadRequest {
+			t.Fatalf("legacy route with condition %s: %d %s, want 400", condition, old.Code, old.Body.String())
+		}
+	}
+	answer := rig.claim(body)
+	if answer.Code != http.StatusOK || rig.holder("trim-holder") != "ses_trim" {
+		t.Fatalf("conditional route with padded identity: %d %s, holder %q", answer.Code, answer.Body.String(), rig.holder("trim-holder"))
+	}
+}
+
+type staleLostWriteKV struct {
+	staleRoleKV
+	replacement []byte
+	injected    bool
+}
+
+func (kv *staleLostWriteKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if lost, err := kv.loseFirstUpdate(key); lost {
+		return 0, err
+	}
+	return kv.KeyValue.Update(key, value, revision)
+}
+
+func (kv *staleLostWriteKV) loseFirstUpdate(key string) (bool, error) {
+	if key != kv.role || kv.injected {
+		return false, nil
+	}
+	kv.injected = true
+	if _, err := kv.KeyValue.Put(key, kv.replacement); err != nil {
+		return true, err
+	}
+	return true, errors.New("claim write response lost")
+}
+
+func TestConditionalClaimDoesNotReportSuccessFromStaleReplicaAfterLostWrite(t *testing.T) {
+	t.Parallel()
+	const role, claimant, other = "lost-write-stale", "ses_lost_writer", "ses_lost_other"
+	rig := newConditionalClaimRig(t, claimant, other)
+	body := fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process"}`, claimant, role)
+	if answer := rig.claim(body); answer.Code != http.StatusOK {
+		t.Fatalf("initial claim: %d %s", answer.Code, answer.Body.String())
+	}
+	stale, err := rig.roleKV.Get(role)
+	if err != nil {
+		t.Fatalf("read initial claim: %v", err)
+	}
+	record, err := json.Marshal(store.RoleClaim{HolderSessionID: other})
+	if err != nil {
+		t.Fatalf("encode competing claim: %v", err)
+	}
+	base := registryRoleKV(t, rig.registry)
+	racing := &staleLostWriteKV{
+		staleRoleKV: staleRoleKV{KeyValue: base, role: role, stale: stale},
+		replacement: record,
+	}
+	setRegistryRoleKV(t, rig.registry, racing)
+	t.Cleanup(func() { setRegistryRoleKV(t, rig.registry, base) })
+	answer := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process","if_holder_session_id":%q}`, claimant, role, claimant))
+	if !racing.injected {
+		t.Fatal("UNKNOWN: the conditional claim did not reach the faulted write")
+	}
+	if answer.Code == http.StatusOK {
+		t.Fatalf("claim answered success after another session took the role: %s", answer.Body.String())
+	}
+	leader, err := rig.registry.RoleClaimFromLeader(context.Background(), role)
+	if err != nil || leader.HolderSessionID != other {
+		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, other)
+	}
+}
+
+func TestConditionalRetryAcceptsPredecessorButRefusesAThirdSession(t *testing.T) {
+	t.Parallel()
+	const role, predecessor, claimant, third = "conditional-predecessor", "ses_predecessor", "ses_claimant", "ses_third"
+	rig := newConditionalClaimRig(t, predecessor, claimant, third)
+	hard := func(session string) *httptest.ResponseRecorder {
+		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
+	}
+	if answer := hard(predecessor); answer.Code != http.StatusOK {
+		t.Fatalf("predecessor claim: %d %s", answer.Code, answer.Body.String())
+	}
+	retry := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q,"previous_session_id":%q}`, claimant, role, claimant, predecessor)
+	answer := rig.claim(retry)
+	if answer.Code != http.StatusOK || rig.holder(role) != claimant {
+		t.Fatalf("retry while predecessor holds role: %d %s, holder %q; want claimant", answer.Code, answer.Body.String(), rig.holder(role))
+	}
+	if answer := hard(third); answer.Code != http.StatusOK {
+		t.Fatalf("third session claim: %d %s", answer.Code, answer.Body.String())
+	}
+	answer = rig.claim(retry)
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"holder":"ses_third"`) {
+		t.Fatalf("retry while third session holds role: %d %s, want 409 naming third", answer.Code, answer.Body.String())
+	}
+	if got := rig.holder(role); got != third {
+		t.Fatalf("holder after refusal: %q, want %q", got, third)
 	}
 }

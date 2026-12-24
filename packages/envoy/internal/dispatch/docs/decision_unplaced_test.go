@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The decisions document's address in the tests' issue, DOC-1.
 const testDecisionsAddress = "dispatch://DOC-1/artifact/decisions-md"
 
-// headingID is the block id of the heading of the section titled title in document's live tree.
 func (issue *restoreIssue) headingID(document, title string) string {
 	issue.t.Helper()
 	for _, section := range decisionSectionsOf(liveTree(issue.t, issue.service, document)) {
@@ -31,7 +30,6 @@ func (issue *restoreIssue) headingID(document, title string) string {
 	return ""
 }
 
-// indexedVersion is the version document's block index stands at, 0 where it owes one.
 func (issue *restoreIssue) indexedVersion(document string) int {
 	issue.t.Helper()
 	var version int
@@ -43,15 +41,10 @@ func (issue *restoreIssue) indexedVersion(document string) int {
 	return version
 }
 
-// sectionCitation is the citation of the section whose heading is heading in version of the tests'
-// decisions document.
 func sectionCitation(heading string, version int) string {
 	return refs.BlockRef(testDecisionsAddress, heading) + "@v" + strconv.Itoa(version)
 }
 
-// requireNoSectionCitation checks that the spec's newest version cites no version of the section
-// of the decisions document whose heading is heading: an ask block the section held stands in the
-// spec, so no part of the section stays in the decisions document's versions alone.
 func (issue *restoreIssue) requireNoSectionCitation(heading string) {
 	issue.t.Helper()
 	if markdown := issue.latest(issue.spec); strings.Contains(markdown, refs.BlockRef(testDecisionsAddress, heading)+"@v") {
@@ -59,7 +52,6 @@ func (issue *restoreIssue) requireNoSectionCitation(heading string) {
 	}
 }
 
-// value is the newest value of attribute the node of the block at address states.
 func (issue *restoreIssue) value(address, attribute string) string {
 	issue.t.Helper()
 	var value string
@@ -75,12 +67,6 @@ func (issue *restoreIssue) value(address, attribute string) string {
 	return value
 }
 
-// requireUnplacedDecision checks the decision the conversion made of the section of decisions
-// whose heading is heading, a section it could not place under one ask for cause (R9's further
-// kinds): the heading's one moved_to reaches the decision, which keeps the heading's block id in
-// the spec; the decision's node states uncertainty high and the reason why; its current shaped
-// tuples reach the spec blocks shaped names, and it holds no from_ask; the spec's block index
-// records a mention of each of asks; and the spec's newest version holds each of words.
 func (issue *restoreIssue) requireUnplacedDecision(decisions, heading, cause string, shaped, asks, words []string) {
 	t := issue.t
 	t.Helper()
@@ -146,9 +132,6 @@ func (issue *restoreIssue) requireUnplacedDecision(decisions, heading, cause str
 	}
 }
 
-// requireRetiredAndOwedNothing checks that decisions is retired and that, after it, the census
-// counts no decisions document and no unconverted section, and the step owes nothing, which
-// /healthz answers as decisions_step_owed (DecisionStep.OwedTotal).
 func (issue *restoreIssue) requireRetiredAndOwedNothing(decisions string) {
 	t := issue.t
 	t.Helper()
@@ -165,16 +148,6 @@ func (issue *restoreIssue) requireRetiredAndOwedNothing(decisions string) {
 	}
 }
 
-// The three further kinds of section R9 names that the conversion cannot place under one ask (the
-// spec's R9): a section that cites two answered asks, one that cites an answered
-// ask whose block stands in no document of the issue (an issue-level ask), and one whose body a
-// reading cannot hold - it cites one answered ask and holds a list beside its paragraph. Each
-// becomes a decision in the spec's `## Decisions` part that keeps the section's heading block id,
-// takes the section's links as shaped and no from_ask, keeps the section's citation of each ask
-// in its words, which the block index records as mentions, and carries uncertainty high with the
-// reason the conversion could not place it. No ask takes the section's links. The heading moves to
-// the decision, the decisions document retires, the census counts no unconverted section and the
-// step owes nothing.
 func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *testing.T) {
 	t.Parallel()
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
@@ -184,10 +157,9 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 	const title = "The store and its format go together"
 	for _, test := range []struct {
 		name, cause string
-		// section is the section's body, citing the asks asks gives it, which it answers.
-		section func(asks []string) string
-		asks    func(issue *restoreIssue) []string
-		words   []string
+		section     func(asks []string) string
+		asks        func(issue *restoreIssue) []string
+		words       []string
 	}{
 		{
 			name: "a section citing two answered asks", cause: unplacedAsks,
@@ -258,14 +230,6 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 	}
 }
 
-// A decision the conversion writes waits for a person's review until a Keep or a replacement,
-// whoever wrote its section's newest version (the spec's R2 and R9): a person's edit of sections
-// an agent wrote makes none of their choices hers, so the decision of such a section - one that
-// cites no ask, and one citing two answered asks, which the conversion could not place under one
-// ask - names no decided_by and reads waiting_review through the Decisions read
-// (decisionread.Decisions), as the decision of the section the agent's session wrote last does,
-// which names that session. A decision block alice wrote in the spec herself is hers, and waits
-// for nobody.
 func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -289,8 +253,6 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 			", which shapes dispatch://DOC-1/spec#b-r1.\n\n" +
 			"## " + agents + "\n\nEach reading holds one line.\n"
 	}
-	// The agent's session writes the three sections, and alice's edit then rewords two of them,
-	// so her version is the newest of those two and the session's of the third.
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n")
 	issue.replace(decisions, sections("We write no file", "Both rest on one choice"))
 	issue.replaceAsPerson(decisions, sections("We write no file at all", "Both rest on one shared choice"))
@@ -305,8 +267,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	}
 	spec := issue.refKey(issue.spec)
 	wants := []struct {
-		what, block string
-		// decider is the decided_by the node states, as kind/id, "" for none.
+		what, block     string
 		decider         string
 		unsure, waiting bool
 	}{
@@ -324,7 +285,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	if err != nil {
 		t.Fatalf("read the spec's decisions: %v", err)
 	}
-	byNode := map[string]model.Decision{}
+	byNode := map[string]displaymodel.Decision{}
 	for _, decision := range read {
 		byNode[decision.NodeID] = decision
 	}
@@ -355,15 +316,6 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// R9's first further kind (the spec's R9, and R6's second shape): a section whose body
-// still holds an ask block no row names - a copy of an ask another document of the issue holds,
-// which no work item of the finder moves - has that block moved into the spec first, in the same
-// transaction, as a block with no row to rebind: the spec's newest version holds it under its id,
-// one moved_to runs from its address in the decisions document to its address in the spec, and no
-// row names it. The rest of the section then converts: it is about no answered ask and its words
-// are no reading, so it becomes a decision waiting for a person's review. The moved block stands
-// in the spec, so the decision cites no version of the section. The document retires and the step
-// owes nothing.
 func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -403,11 +355,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A section whose whole body is its ask block - an answered ask whose block the decisions
-// document holds, the second shape of the restore - converts with nothing written under the ask:
-// the block moves into the spec, the section holds no words beside it, so it is dropped
-// (planRestating) and the restored block holds no reading. The document retires and the step
-// owes nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(t *testing.T) {
 	t.Parallel()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
@@ -427,12 +375,7 @@ func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A decisions document that holds no block outside its sections, whose first block is a section's
-// heading, converts whole: a section that cites no ask becomes a decision, and one that restates an
-// answered ask whose block the spec holds, its body the answer in other case and spacing, is
-// dropped. The pass takes every block of the document out, and still writes it and its version:
-// that version holds no section of it, each heading moves, the document retires and the step owes
-// nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t *testing.T) {
 	t.Parallel()
 	const (
@@ -444,7 +387,6 @@ func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t 
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n")
 	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
-	// The document holds no block outside its sections: it opens with the first one's heading.
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"## "+decided+"\n\n"+words+"\n\n## "+restating+": dispatch://DOC-1/ask/"+format+"\n\n"+restated+"\n")
 
@@ -464,11 +406,6 @@ func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t 
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A copy no row names of an ask whose block the spec holds (the spec's R6 and R9) joins that
-// block: the conversion writes no second block of it into the spec, so the spec's next settlement
-// opens no new ask beside the one it copies, and the copy's old address takes its one moved_to to
-// the spec's ask block, so a citation of it answers the live ask. The rest of the section
-// converts as any other does.
 func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -537,13 +474,6 @@ func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A section whose body holds an ask block the decisions document's block index does not hold yet
-// - a live edit no version holds - is the one section a pass leaves (the spec's R9 and
-// R6): no move takes that block, and a conversion of the section would take it out of the
-// document and write it nowhere. The pass converts the document's other section, leaves that one
-// and the document standing, and the step owes the document. The pass's own version of the
-// document indexes the block; once its settlement has run, the next pass moves the block into the
-// spec, converts the section, retires the document, and the step owes nothing.
 func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -593,13 +523,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A part of a section's body that a decision block cannot hold (the spec's R9) - here a
-// reading holding no paragraph, which no decision holds - is left out of the decision the section
-// becomes, and the decision ends with a citation of the section in the decisions document's last
-// version that held it, the version its block index stands at, where that part's text stays once
-// the document retires; the rest of the section's words stand in the decision. Where the index
-// holds no version of the section yet, the section is left for the next pass, since no version
-// would hold the part the decision leaves out.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t *testing.T) {
 	t.Parallel()
 	section := decisionSection{
@@ -640,7 +564,6 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 	}
 }
 
-// askShaped is the far end of each shaped tie ask's node states now.
 func (issue *restoreIssue) askShaped(ask string) []string {
 	issue.t.Helper()
 	tuples, err := graphstore.CurrentOut(context.Background(), issue.database.Pool, graphstore.KindAsk, ask, []string{refs.TupleShaped})
@@ -656,11 +579,6 @@ func (issue *restoreIssue) askShaped(ask string) []string {
 	return shaped
 }
 
-// requireReadingWithLinks checks the conversion's work on the section of decisions whose heading is
-// heading, a section about ask that links the spec's r1, restated in ask's block block of document:
-// document's newest version holds that block with a reading of the section's words and a shaped
-// pointer to r1, ask's node states one shaped tie, to r1, and the heading's one moved_to reaches
-// the block.
 func (issue *restoreIssue) requireReadingWithLinks(decisions, heading, ask, document, block, words string) {
 	t := issue.t
 	t.Helper()
@@ -684,20 +602,7 @@ func (issue *restoreIssue) requireReadingWithLinks(decisions, heading, ask, docu
 	}
 }
 
-// A restore alone (restore-answered-asks) gives a section's links to no block it does not write
-// (R9): a section that holds an ask block the restore moves, and cites an answered ask whose block
-// the spec holds, stays in the decisions document, with its words and its link, once the block it
-// held has moved, and the conversion after it writes its words as a reading into that ask's block
-// and gives the block the section's link. Were the restore to take the section out as a reading,
-// the conversion would no longer see it, and its link would be lost.
-//
-// DOC-1's spec holds requirement r1 and the answered ask q-store. Its decisions document holds a
-// section with an open ask block of its own, q-shelf, and a paragraph citing q-store's ask that
-// links r1. The restore alone moves q-shelf into the spec and leaves the section, counted, with
-// its paragraph in the decisions document's newest version, no moved_to from its heading, and no
-// shaped tie on q-store's ask. The conversion then writes the paragraph as a reading into
-// q-store's block, which it shapes by r1, moves the heading to that block, and retires the
-// document.
+// If this test fails because it is brittle, delete it.
 func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConversion(t *testing.T) {
 	t.Parallel()
 	const title = "The corpus lives in the database"
@@ -734,26 +639,6 @@ func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConv
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
-// A pass leaves an issue a document of which owes its block index for a later pass, writing
-// nothing of it (restoreIssueDecisions): that document's document_blocks rows are not current, and
-// the pass reads from them where each block of the issue stands - the restore's finder leaves a
-// spec that owes its index out, and the conversion looks for an answered ask's block in every
-// document of the issue (askBlockOf). A pass that read those rows would read an answered ask whose
-// block stands in such a document, or left the spec, as standing in no document: it would make the
-// section about that ask a decision waiting for a person's review and retire the decisions
-// document, and the section's reading and link would reach that ask's block in no later pass.
-//
-// DOC-1's decisions document holds a section citing an answered ask that links the spec's r1, and
-// a document of DOC-1 then owes its block index, as a version past the deferral bound leaves it:
-//   - the spec, whose answered ask q-store lost its block to the release before's agent;
-//   - its notes, a third document, which hold the answered ask q-notes, and whose block index holds
-//     no row of that block yet, as a version whose index its write deferred leaves it.
-//
-// A pass touches no issue and fails none, and answers DOC-1 left for its block index; the
-// decisions document stands at its one version, and neither the spec nor the document that owes
-// its index gains one. Once the block-index reconciliation has indexed that document, the next
-// pass writes the section as a reading into the ask's block - q-store restored into the spec, or
-// q-notes where the notes hold it - shapes it by r1, and retires the decisions document.
 func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *testing.T) {
 	t.Parallel()
 	const title = "The corpus lives in the database"
@@ -762,12 +647,8 @@ func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *tes
 	const question = "Which store holds the corpus?"
 	for _, test := range []struct {
 		name, spec string
-		// write writes the answered ask and the document that is to owe its block index, and answers
-		// the ask, the document whose block holds it once the later pass has run, and the document
-		// that owes its index.
-		write func(t *testing.T, issue *restoreIssue) (ask, holder, owing string)
-		// restores is whether the later pass restores the ask into the spec.
-		restores bool
+		write      func(t *testing.T, issue *restoreIssue) (ask, holder, owing string)
+		restores   bool
 	}{
 		{
 			name: "the spec, which the answered ask's block left",

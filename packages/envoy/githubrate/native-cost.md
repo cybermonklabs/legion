@@ -33,7 +33,7 @@ Keep these quantities distinct:
 
 - Legacy `core_own` and `graphql_own` count accepted answered calls in the established reset window.
   They exclude 304 responses and `/rate_limit`, and can reject conflicting reset headers.
-  Their wire format and meaning do not change.
+  A daemon reading omits `core_own` when its core tuple describes a different reset window from the own-call ledger.
 
 - `http_attempts` counts sent HTTP attempts, including redirects and attempts without an answer.
   A request held before sending creates no attempt.
@@ -116,7 +116,7 @@ An already-running participant needs an opening receipt at or before the interva
 A participant that joins within the interval opens its stream before any sending client exists.
 Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one minute before it.
 After its `close`, no attempt of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
-Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its three installation-token clients (the API's, the CI reconcile's and the merge-group cancel App's) stay on the counter, so an attempt any of them makes after the `close` is refused.
+Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its three installation-token clients (the API's, the CI repair's and the merge-group cancel App's) stay on the counter, so an attempt any of them makes after the `close` is refused.
 Dispatch's webhook redelivery sweep calls with the App's JWT alone, which GitHub charges to no installation, so its client is on no counter and none of its calls has a receipt.
 The daemon closes its stream last in its stop, after it takes the counter off its REST transport.
 The exception: a daemon API handler that outlives the API drain's deadline (8 s of the 10 s stop budget) can reach GitHub through the default client after the stop, until the process exits, with no receipt.
@@ -173,8 +173,9 @@ A dirty unstamped build names no revision.
 | `unanswered` | Matching `attempt`, `outcome` of `timeout`, `canceled` or `transport`; `at` is when the client gave up; no amount or response-header time is invented |
 | `checkpoint`, `close` | `open` is the exact number of attempts not yet terminal; `at` is coverage time, and a `close` also covers a boundary (`min(end,left)`) up to one minute after it, as Independent membership says; no record may follow `close` |
 
-`credential` is `installation`, `app`, `unknown` or `none`.
-The counter registers App JWTs explicitly rather than guessing their type from a token's text.
+`credential` is `installation`, `app`, `user`, `unknown` or `none`.
+`user` is a linked person's user access token: its call spends that person's GitHub budget, no installation's, so it names no installation and is no installation's cost.
+The counter registers App JWTs and user access tokens explicitly rather than guessing their type from a token's text.
 An unregistered bearer remains `unknown`, with no installation silently assigned to it.
 A response body lost before pricing yields an unpriced or unfinished attempt, not zero.
 A received price is recorded before a cancellable pacing sleep and before an early error return.

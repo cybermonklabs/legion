@@ -5,33 +5,8 @@ import (
 	"testing"
 )
 
-// Both of Dispatch's Markdown writers keep a hard break that stands right before inline HTML: Go's
-// Render and the live Proof editor's writer (`createProofEditor`, gen.ts's `serialize`, the one a
-// person's browser runs) each write the text `x`, a hard break and inline HTML so that Go and the
-// browser editor's engine both read it back as that tree, the break kept. Each tree is the reading
-// of the text, a hard break and the complete tag `<i>a</i>`, at the top level, in a bullet list
-// item and in a quote, and that reading with its paragraph's first html node holding a comment or
-// a `<div>` instead and no node after it, or a `meta` tag (`<meta>` and, at the top level, `<META>`
-// and `<meta name="a">`), or a self-closing tag of a raw name (`<script/>`, `<pre/>`, `<style/>`,
-// `<textarea/>` and, at the top level, `<SCRIPT/>`). A complete tag of an inline name opens a block
-// of HTML of kind 7, which interrupts no paragraph, so both writers write it at the start of the
-// line after the break. A comment or a `<div>` there opens a block of HTML of kind 2 or 6, which
-// does interrupt one, and so do a `meta` tag and a self-closing raw tag to Go's reader, which keeps
-// goldmark's block parser: its list of block-level names holds `meta` where the engine's does not,
-// and it opens a block of kind 1 on a raw name `/>` ends (parser/html_block.go,
-// htmlBlockType1OpenRegexp), which the engine reads as a complete tag. Both writers write such
-// HTML four columns past the paragraph's content, where no block opens, so the line stays the
-// paragraph's.
-//
-// The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
-// text `y`, stand at the top level too. There the text's backslash is written escaped, and a
-// backslash for the break after it makes `x\\\` and a line ending, which the engine reads back
-// with the break but Go reads as text and no break: so both writers write the break there as two
-// spaces and a line ending, before HTML and before plain text alike.
 func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
-	// markdown is read and html, where it is set, replaces the value of the first html node of the
-	// paragraph it reads as; goWrites and editorWrites are what Go and the Proof editor write.
 	rows := []struct{ name, markdown, html, goWrites, editorWrites string }{
 		{"a complete tag at the top level", "x\\\n<i>a</i>\n", "", "x\\\n<i>a</i>\n", "x\\\n<i>a</i>\n"},
 		{"a comment at the top level", "x\\\n<i>a</i>\n", "<!-- c -->", "x\\\n    <!-- c -->\n", "x\\\n    <!-- c -->\n"},
@@ -69,8 +44,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	docs := make([]string, len(rows))
 	goWritings := make([]string, len(rows))
 	for index, row := range rows {
-		// A counter of the row's own stamps its blocks, so the JSON the editor is asked about is
-		// the same in every run.
 		tree, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
 		if err != nil {
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
@@ -82,8 +55,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 			}
 			return paragraph == nil
 		})
-		// The paragraph holds the text x, or x and a backslash, a hard break, and then inline
-		// HTML, or the text y where no html replaces it.
 		if paragraph == nil || len(paragraph.Children) < 3 ||
 			(paragraph.Children[0].Text != "x" && paragraph.Children[0].Text != "x\\") ||
 			paragraph.Children[1].Type != "hardbreak" ||
@@ -104,10 +75,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		}
 		trees[index], docs[index], goWritings[index] = tree, string(encoded), rendered
 	}
-	editorWritings := proofEditorWritings(t, docs)
-	// The engine reads the bytes each row pins for each writer, so a writer that writes other
-	// bytes fails on them below, with Go's reading of them, rather than on an engine question
-	// testdata/engine-answers.json does not hold.
+	editorWritings := liveProofWritings(t, docs)
 	pinned := make([]string, 0, 2*len(rows))
 	for _, row := range rows {
 		pinned = append(pinned, row.goWrites, row.editorWrites)
@@ -131,7 +99,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 					t.Errorf("%s writes the tree as %q, which Go reads back as\n\t%s\nwant\n\t%s", writing.name, writing.markdown, got, want)
 				}
 				if writing.markdown != writing.pinned {
-					// The engine read the pinned bytes, not these, which failed above.
 					continue
 				}
 				if engine := readings[2*index+writer]; engine == nil {
@@ -145,8 +112,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	}
 }
 
-// hardBreakRowTree is the reading of the container's text, a hard break and `<i>a</i>`
-// (hardBreakGridContainers), its paragraph holding children instead.
 func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	t.Helper()
 	tree, err := ParseWithBlockIDs(before+"<i>a</i>\n", counterBlockIDs())
@@ -157,15 +122,6 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	return tree
 }
 
-// Inline HTML holding a line feed on a line no hard break node opens is written as it is, each
-// later line as the value holds it: Go judges the later lines of HTML on the line a hard break
-// opens alone (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such
-// HTML, a later line of which ends in a space or a tab, at the top level, in a bullet list item and
-// in a quote, and Go writes it back as it is. Then the text `x`, a soft line break or a line feed
-// in text, and HTML whose later line opens with two spaces stand in each container: Go writes the
-// soft break as a space and the line feed as a backslash break, and the HTML as it is. So does the
-// text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
-// HTML whose later line is `-- `.
 func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -206,26 +162,62 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// In a heading and in a table cell, Go writes a hard break before inline HTML as it writes any
-// hard break there, and the HTML as it is: neither the line the break opens nor a later line of
-// the HTML is judged (htmlOnBreakLines). Each tree holds the text `x`, a hard break and either
-// `<div>`, on which both readers open a block of HTML at a line's start, or HTML whose second
-// line, `- y`, opens a list there: in a heading of level 1 and in one of level 2, which Go writes
-// setext, the break a backslash and a line ending; in a heading of level 3 in a quote, which Go
-// writes ATX, the break a space; and in a table's body cell, the break a space.
-// tests/hard-break-before-html.test.ts in packages/proof-editor holds the browser editor's writers
-// to the same rule.
-func TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
+func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph(t *testing.T) {
+	t.Parallel()
+	rows := []struct{ name, markdown, html, goWrites, editorWrites string }{
+		{"a block-level tag in a heading of level 1", "# h\n", "<div>", "x\\\n    <div>\n===\n", "x\\\n    <div>\n=========\n"},
+		{"a list on HTML's second line in a heading of level 1", "# h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n===\n", "x\\\n<span a=\"\n    - y\n\">\n==\n"},
+		{"a meta tag a tab ends in a heading of level 1", "# h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n===\n", "x\\\n    <meta\ta=\"b\">\n================\n"},
+		{"a block-level tag in a heading of level 2", "## h\n", "<div>", "x\\\n    <div>\n---\n", "x\\\n    <div>\n---------\n"},
+		{"a list on HTML's second line in a heading of level 2", "## h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n---\n", "x\\\n<span a=\"\n    - y\n\">\n--\n"},
+		{"a meta tag a tab ends in a heading of level 2", "## h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n---\n", "x\\\n    <meta\ta=\"b\">\n----------------\n"},
+	}
+	trees := make([]*Node, len(rows))
+	docs := make([]string, len(rows))
+	for index, row := range rows {
+		tree, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
+		if err != nil {
+			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
+		}
+		firstNodeOfType(tree, "heading").Children = []*Node{
+			{Type: "text", Text: "x"},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(row.html)}}},
+		}
+		encoded, err := tree.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of the tree: %v", row.name, err)
+		}
+		trees[index], docs[index] = tree, string(encoded)
+	}
+	editorWritings := liveProofWritings(t, docs)
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			goWriting, err := Render(trees[index])
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			for _, writing := range []struct{ name, markdown, pinned string }{
+				{"Go", goWriting, row.goWrites},
+				{"the Proof editor", editorWritings[index], row.editorWrites},
+			} {
+				if writing.markdown != writing.pinned {
+					t.Errorf("%s writes the tree as %q, want %q", writing.name, writing.markdown, writing.pinned)
+				}
+				hardBreakGridReadsBack(t, writing.name+" writes the tree as", writing.markdown, trees[index])
+			}
+		})
+	}
+}
+
+func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
-	// markdown reads as the block, whose text (a table cell's paragraph) the row's nodes replace;
-	// writes is Go's writing of each value there.
 	for _, row := range []struct {
 		name, markdown, block string
 		writes                [2]string
 	}{
-		{"a heading of level 1", "# h\n", "heading", [2]string{"x\\\n<div>\n===\n", "x\\\n<span a=\"\n- y\n\">\n===\n"}},
-		{"a heading of level 2", "## h\n", "heading", [2]string{"x\\\n<div>\n---\n", "x\\\n<span a=\"\n- y\n\">\n---\n"}},
+		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x <span a=\"\n- y\n\">\n"}},
 		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\"\n- y\n\">\n"}},
 		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\"\n- y\n\"> |\n"}},
 	} {
@@ -250,21 +242,10 @@ func TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs(t *testi
 	}
 }
 
-// After a hard break, text and marks can stand before inline HTML on the line the break opens: Go
-// judges a delimiter row on the HTML's second line after that line as written. After text under
-// emphasis, strong, strikethrough, a link or inline code with a pipe after it, the line holds two
-// cells, as the delimiter row does, so at the top level Go writes the row four columns in; with no
-// pipe it holds one, and Go writes the row bare. In a bullet list item and in a quote Go writes it
-// and the line after it bare, which continues the paragraph lazily, where no delimiter row stands.
-// Go reads its own writing back as the tree, the delimiter row's leading spaces off, and so the
-// browser editor's writing, which writes each later line behind its container's prefix and which
-// tests/hard-break-before-html.test.ts in packages/proof-editor pins: the same bytes but for a
-// bullet list's `*`. That test has the engine read both writings.
 func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten(t *testing.T) {
 	t.Parallel()
 	const value = "<span a=\"b\n|-|-|\nc\">"
 	for _, a := range []string{"*a*", "**a**", "~~a~~", "[a](u)", "`a`"} {
-		// The mark is as Go reads it, with the attributes its reader gives it.
 		marked, err := Parse(a + "\n")
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", a, err)

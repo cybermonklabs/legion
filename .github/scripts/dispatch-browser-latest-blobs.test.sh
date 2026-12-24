@@ -13,7 +13,7 @@
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_latest_blobs_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -41,26 +41,38 @@ fixture() {
   echo "$root"
 }
 
+# artifact <dir> <leg> <mark>: what one leg's upload holds. A shard leg shard-<k> holds its
+# manifest, rows/shard-<k>.targets, naming the one group it ran here, full-shard-<k>0, and that
+# group's blob report and row count; an alone leg holds its blob report and row count, named for
+# the leg. <mark> is written into the blob report and the count, so the output says which
+# attempt's copy arrived.
+artifact() {
+  local name=$2
+  mkdir -p "$1/blob-report" "$1/rows"
+  case "$2" in
+    shard-*)
+      name="full-shard-${2#shard-}0"
+      printf '%s\n' "$name" > "$1/rows/$2.targets"
+      ;;
+  esac
+  printf '%s\n' "$3" > "$1/blob-report/report-$name.zip"
+  printf '%s\n' "$3" > "$1/rows/$name.txt"
+}
+
 # leg <root> <leg> <attempt> <mark>: the artifact one leg's upload leaves at one attempt - a
-# directory named for the artifact, holding the leg's blob report and the row count beside it.
-# <mark> is written into both files, so the output says which attempt's copy arrived. The
-# artifact's name starts with $caller, the id of the job that calls dispatch-browser.yaml.
+# directory named for the artifact, holding what `artifact` writes. The artifact's name starts
+# with $caller, the id of the job that calls dispatch-browser.yaml.
 caller=dispatch-browser
 leg() {
-  local dir="$1/down/$caller-blob-$2-$3"
-  mkdir -p "$dir/blob-report" "$dir/rows"
-  printf '%s\n' "$4" > "$dir/blob-report/report-$2.zip"
-  printf '%s\n' "$4" > "$dir/rows/$2.txt"
+  artifact "$1/down/$caller-blob-$2-$3" "$2" "$4"
 }
 
 # lone_leg <root> <leg> <mark>: the same artifact when it is the only one the download matched,
 # which actions/download-artifact extracts into the download directory itself and not into a
 # directory named for it (the script's head names the note that cites the action's source), so
-# the leg's blob report and row count sit at the top.
+# its blob-report/ and rows/ sit at the top.
 lone_leg() {
-  mkdir -p "$1/down/blob-report" "$1/down/rows"
-  printf '%s\n' "$3" > "$1/down/blob-report/report-$2.zip"
-  printf '%s\n' "$3" > "$1/down/rows/$2.txt"
+  artifact "$1/down" "$2" "$3"
 }
 
 run_select() {
@@ -80,8 +92,9 @@ leg "$root" shard-1 1 first-attempt
 leg "$root" shard-1 2 second-attempt
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" second-attempt)"
-check "and attempt 2's rows" "$(is "$(held "$root" rows/shard-1.txt)" second-attempt)"
+check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" second-attempt)"
+check "and attempt 2's rows" "$(is "$(held "$root" rows/full-shard-10.txt)" second-attempt)"
+check "and the leg's manifest" "$(is "$(held "$root" rows/shard-1.targets)" full-shard-10)"
 check "and nothing of attempt 1" "$(is "$(grep -rl first-attempt "$root/out" | wc -l)" 0)"
 check "says which attempt it took" "$(contains "$out" '^shard-1: attempt 2, passing over attempt(s) 1$')"
 
@@ -94,9 +107,10 @@ leg "$root" shard-1 2 shard-1-second
 leg "$root" shard-2 1 shard-2-first
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "the re-run leg is at attempt 2" "$(is "$(held "$root" blob-report/report-shard-1.zip)" shard-1-second)"
-check "the leg not re-run keeps attempt 1's blob" "$(is "$(held "$root" blob-report/report-shard-2.zip)" shard-2-first)"
-check "and attempt 1's rows" "$(is "$(held "$root" rows/shard-2.txt)" shard-2-first)"
+check "the re-run leg is at attempt 2" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" shard-1-second)"
+check "the leg not re-run keeps attempt 1's blob" "$(is "$(held "$root" blob-report/report-full-shard-20.zip)" shard-2-first)"
+check "and attempt 1's rows" "$(is "$(held "$root" rows/full-shard-20.txt)" shard-2-first)"
+check "and its manifest" "$(is "$(held "$root" rows/shard-2.targets)" full-shard-20)"
 check "which it says it took" "$(contains "$out" '^shard-2: attempt 1$')"
 
 echo "case: attempt 10 beats attempt 9"
@@ -107,7 +121,7 @@ leg "$root" shard-1 9 ninth
 leg "$root" shard-1 10 tenth
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "the output holds attempt 10's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" tenth)"
+check "the output holds attempt 10's blob" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" tenth)"
 check "says it passed over attempt 9" "$(contains "$out" '^shard-1: attempt 10, passing over attempt(s) 9$')"
 
 echo "case: every leg shape reads"
@@ -118,7 +132,7 @@ leg "$root" shard-3 1 shard-3-blob
 leg "$root" alone-webkit-alone 1 webkit-blob
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "the shard leg is selected" "$(is "$(held "$root" blob-report/report-shard-3.zip)" shard-3-blob)"
+check "the shard leg is selected" "$(is "$(held "$root" blob-report/report-full-shard-30.zip)" shard-3-blob)"
 check "the alone leg is selected" "$(is "$(held "$root" blob-report/report-alone-webkit-alone.zip)" webkit-blob)"
 check "and named with its attempt" "$(contains "$out" '^alone-webkit-alone: attempt 1$')"
 
@@ -159,13 +173,14 @@ lone_leg "$root" shard-1 lone
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
 check "prints no error" "$(is "$(contains "$out" '::error::')" false)"
-check "the output holds that artifact's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" lone)"
-check "and its rows" "$(is "$(held "$root" rows/shard-1.txt)" lone)"
-check "and no other file" "$(is "$(find "$root/out" -type f | wc -l)" 2)"
+check "the output holds that artifact's blob" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" lone)"
+check "and its rows" "$(is "$(held "$root" rows/full-shard-10.txt)" lone)"
+check "and its manifest" "$(is "$(held "$root" rows/shard-1.targets)" full-shard-10)"
+check "and no other file" "$(is "$(find "$root/out" -type f | wc -l)" 3)"
 check "says which layout it read" \
   "$(contains "$out" 'holds blob-report/ and rows/ at its top, which is how actions/download-artifact extracts an artifact when exactly one matched')"
 check "and names the files it took" \
-  "$(contains "$out" 'taken whole: blob-report/report-shard-1.zip, rows/shard-1.txt\.$')"
+  "$(contains "$out" 'taken whole: blob-report/report-full-shard-10.zip, rows/full-shard-10.txt, rows/shard-1.targets\.$')"
 lone_out=$root/out
 root=$(fixture one-artifact-named)
 leg "$root" shard-1 1 lone
@@ -174,14 +189,16 @@ check "the same artifact in a directory named for it writes the same files" \
   "$(diff -r "$lone_out" "$root/out" > /dev/null && echo true || echo false)"
 
 echo "case: a lone artifact that holds no blob report keeps its rows"
-# A leg whose browser step wrote its row count and no blob uploads rows/ alone. Read in either
-# layout, the count is copied and the blob directory stays empty.
+# A leg whose browser step wrote its manifest and row count and no blob uploads rows/ alone. Read
+# in either layout, rows/ is copied and the blob directory stays empty.
 root=$(fixture one-artifact-rows-only)
 mkdir -p "$root/down/rows"
-printf 'rows-only\n' > "$root/down/rows/shard-2.txt"
+printf 'full-shard-20\n' > "$root/down/rows/shard-2.targets"
+printf 'rows-only\n' > "$root/down/rows/full-shard-20.txt"
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "copies its rows" "$(is "$(held "$root" rows/shard-2.txt)" rows-only)"
+check "copies its rows" "$(is "$(held "$root" rows/full-shard-20.txt)" rows-only)"
+check "and its manifest" "$(is "$(held "$root" rows/shard-2.targets)" full-shard-20)"
 check "and no blob" "$(is "$(find "$root/out/blob-report" -mindepth 1 | wc -l)" 0)"
 check "and says it found rows/ alone" "$(contains "$out" 'down holds rows/ at its top')"
 
@@ -268,8 +285,9 @@ done
 rm "$work/fail-bin/find"
 
 echo "case: the rows file travels with its blob"
-# A leg's rows are the count its log printed, which reading one holds against the merged report.
-# Taking one attempt's blob beside another's rows would report a mismatch that never happened.
+# A group's rows are the count its log printed, which reading one holds against the merged
+# report. Taking one attempt's blob beside another's rows would report a mismatch that never
+# happened.
 root=$(fixture rows-travel)
 leg "$root" shard-1 1 first-attempt
 leg "$root" shard-1 2 second-attempt
@@ -277,43 +295,43 @@ leg "$root" shard-2 2 shard-2-second
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
 check "each selected leg's blob and rows are the one attempt's" \
-  "$(is "$(held "$root" blob-report/report-shard-1.zip)" "$(held "$root" rows/shard-1.txt)")"
+  "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" "$(held "$root" rows/full-shard-10.txt)")"
 check "for every leg" \
-  "$(is "$(held "$root" blob-report/report-shard-2.zip)" "$(held "$root" rows/shard-2.txt)")"
-check "and the output holds one file per leg per directory" \
-  "$(is "$(find "$root/out" -type f | wc -l)" 4)"
+  "$(is "$(held "$root" blob-report/report-full-shard-20.zip)" "$(held "$root" rows/full-shard-20.txt)")"
+check "and the output holds each leg's blob, count and manifest, and no more" \
+  "$(is "$(find "$root/out" -type f | wc -l)" 6)"
 
-echo "case: the pull-request caller's artifacts read under its own id"
-# ci.yaml calls dispatch-browser.yaml from two jobs of a pull request's run, one at a time, and
-# every artifact name starts with the caller's id: the pull-request lane's merge job reads
+echo "case: another caller's artifacts read under its own id"
+# Every artifact name starts with the caller's id, so a caller other than the nightly's
+# dispatch-browser reads its own: a caller with the id dispatch-browser-pr has its merge job read
 # dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
-root=$(fixture pr-caller)
+root=$(fixture prefixed-caller)
 leg "$root" shard-1 1 first-attempt
 leg "$root" shard-1 2 second-attempt
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
-check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" second-attempt)"
+check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" second-attempt)"
 check "says which attempt it took" "$(contains "$out" '^shard-1: attempt 2, passing over attempt(s) 1$')"
 caller=dispatch-browser
 
 echo "case: the other caller's artifact is refused, never merged"
 # The download step's pattern takes only this caller's artifacts. One of the other caller's that
-# reached the directory anyway would merge that lane's rows into this one's report, so it fails
+# reached the directory anyway would merge that caller's rows into this one's report, so it fails
 # by name, as any name that does not read does.
 root=$(fixture other-caller)
-leg "$root" shard-1 1 full-lane
-caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-lane
+leg "$root" shard-1 1 this-caller
+caller=dispatch-browser-pr leg "$root" shard-1 1 other-caller
 run_select "$root"
 check "fails" "$(is "$status" 1)"
 check "names the other caller's directory" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 
 root=$(fixture other-caller-reversed)
-leg "$root" shard-1 1 full-lane
+leg "$root" shard-1 1 other-caller
 caller=dispatch-browser-pr
 run_select "$root"
-check "the pull-request caller refuses the full lane's artifact too" "$(is "$status" 1)"
+check "dispatch-browser-pr refuses dispatch-browser's artifact too" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-blob-shard-1-1 is not a leg')"
 caller=dispatch-browser
 
@@ -335,42 +353,6 @@ check "its blob lands under its own name" \
 check "and its rows travel with it" \
   "$(is "$(held "$root" 'rows/alone-chromium hidpi.txt')" spaced)"
 
-echo "case: the reference rows' merge job reads its own blobs and refuses the pull-request lane's"
-# The pull-request job's shard legs run the reference rows after their own, and an artifact name is
-# unique within a run, so the reference rows' blobs are named under the caller's id and
-# `references`, and their merge job passes that as <job>. A blob of the pull-request lane's own in
-# its download directory is a download pattern that took another selection's rows, which fails
-# rather than merging them into this report, and the pull-request lane's merge job refuses these
-# blobs the same way.
-caller=dispatch-browser-pr-references
-root=$(fixture references-caller)
-leg "$root" shard-1 1 references-first
-leg "$root" shard-1 2 references-second
-leg "$root" shard-4 1 references-shard-4
-run_select "$root"
-check "exits 0" "$(is "$status" 0)"
-check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" references-second)"
-check "and the other leg's" "$(is "$(held "$root" blob-report/report-shard-4.zip)" references-shard-4)"
-check "says which attempt it took" "$(contains "$out" '^shard-1: attempt 2, passing over attempt(s) 1$')"
-
-root=$(fixture references-caller-pull-request-blob)
-leg "$root" shard-1 1 references-blob
-caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-blob
-run_select "$root"
-check "a blob of the pull-request lane fails" "$(is "$status" 1)"
-check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
-check "and the name it must have" "$(contains "$out" 'dispatch-browser-pr-references-blob-<leg>-<attempt>')"
-check "and merges nothing" "$(is "$(grep -rl references-blob "$root/out" | wc -l)" 0)"
-
-root=$(fixture pull-request-caller-references-blob)
-caller=dispatch-browser-pr-references leg "$root" shard-1 1 references-blob
-caller=dispatch-browser-pr
-run_select "$root"
-check "the pull-request lane's merge job refuses a reference rows' blob" "$(is "$status" 1)"
-check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-references-blob-shard-1-1 is not a leg')"
-check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
-caller=dispatch-browser
-
 echo "case: a call that names no directories"
 set +e
 out=$("$select_script" 2>&1)
@@ -389,5 +371,39 @@ set -e
 check "fails" "$(is "$status" 1)"
 check "says what it takes" "$(contains "$out" '<download-dir> <out-dir> <job>')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f 2>/dev/null | wc -l)" 0)"
+
+echo "case: a leg's several groups travel with its latest attempt"
+root=$(fixture groups-retry)
+leg "$root" shard-1 1 old
+leg "$root" shard-1 2 new
+leg "$root" shard-2 1 other
+for attempt in 1 2; do
+  dir="$root/down/dispatch-browser-blob-shard-1-$attempt"
+  printf '%s\n' "seven-$attempt" > "$dir/blob-report/report-full-shard-7.zip"
+  printf '%s\n' "split-$attempt" > "$dir/blob-report/report-full-shard-301.zip"
+  printf '%s\n' full-shard-10 full-shard-7 full-shard-301 > "$dir/rows/shard-1.targets"
+done
+run_select "$root"
+check "exits 0" "$(is "$status" 0)"
+check "takes attempt 2's report of group 7" "$(is "$(held "$root" blob-report/report-full-shard-7.zip)" seven-2)"
+check "and of group 301" "$(is "$(held "$root" blob-report/report-full-shard-301.zip)" split-2)"
+check "and of group 10" "$(is "$(held "$root" blob-report/report-full-shard-10.zip)" new)"
+check "and the leg's manifest, naming its three groups" \
+  "$(is "$(held "$root" rows/shard-1.targets)" "$(printf '%s\n' full-shard-10 full-shard-7 full-shard-301)")"
+check "while the other leg keeps its own group" "$(is "$(held "$root" blob-report/report-full-shard-20.zip)" other)"
+
+echo "case: two selected legs cannot overwrite one group's report"
+# Each group runs on one leg, so one group's report in two legs' artifacts is a fault: whichever
+# copy landed last would hide the other's rows.
+root=$(fixture group-collision)
+leg "$root" shard-1 1 first
+leg "$root" shard-2 1 second
+printf 'first\n' > "$root/down/dispatch-browser-blob-shard-1-1/blob-report/report-full-shard-7.zip"
+printf 'second\n' > "$root/down/dispatch-browser-blob-shard-2-1/blob-report/report-full-shard-7.zip"
+run_select "$root"
+check "fails" "$(is "$status" 1)"
+check "names the report both legs supplied" \
+  "$(contains "$out" '::error::multiple selected legs supplied blob-report/report-full-shard-7.zip; refusing to overwrite it')"
+check "and leaves the first leg's copy as it was" "$(is "$(held "$root" blob-report/report-full-shard-7.zip)" first)"
 
 summary "dispatch-browser-latest-blobs.sh"

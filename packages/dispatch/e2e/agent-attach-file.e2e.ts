@@ -11,6 +11,7 @@ import { expectUncovered } from "./layout";
 import { frontLiveView } from "./live-views";
 import { expect, test } from "./test";
 
+// SLOW(>=2s): it loads the live view, writes a file and uploads it through the real chooser into
 test("Attach file adds a saved file to the live draft before Send delivers its reference @phone", async ({
   page,
 }, testInfo) => {
@@ -23,6 +24,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
       messagePosts += 1;
     }
   });
+  page.on("filechooser", () => {});
   await page.goto(`/agents/${sessionId}/live`);
 
   const composer = frontLiveView(page).getByTestId("agent-composer");
@@ -77,10 +79,10 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   const held = Promise.withResolvers<void>();
   await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    // Leave the browser's multipart POST unanswered through the reload.
     held.resolve();
   });
   page.on("dialog", (dialog) => void dialog.accept());
+  page.on("filechooser", () => {});
   await page.goto(`/agents/${sessionId}/live`);
 
   const composer = frontLiveView(page).getByTestId("agent-composer");

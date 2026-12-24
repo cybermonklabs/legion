@@ -26,6 +26,9 @@ including plain `codex` and `codex agents` threads on the shared app server. Eac
 gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
 id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
 register.
+Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
+the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
+tools, but Codex runs none of its hooks again, so restart that session.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
@@ -39,6 +42,32 @@ The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write 
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
 npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 ```
+
+The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
+until this session has taken them, including on resume before their frames arrive.
+During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
+The inbox's `taken/` rename is only a reservation.
+Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
+not consumed.
+Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
+It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
+A row of the same words typed at the terminal, or written before the run, takes nothing.
+Where two queued messages hold the same words, each row takes the message of the run that made its client id.
+A person's Send and a card are taken alike.
+Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
+Cards carry a separate take id, not the id that describes a person's own user turn.
+Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
+counts after its final reply posts.
+A `!` line is plain input, not a shell command.
+Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`.
+Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.
+The server also derives the installed plugin's data directory when both values are unset or blank.
+The hook reads no handled attempt or old inbox rename as proof.
+Unset or unreadable state excludes targeted items and logs why; lists from servers without the
+flag and unrelated items are unchanged.
+The shared stale-session sweep removes takes only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
+After that full cleanup, a fresh response at an old cut can exclude a previously taken targeted message whose take was removed, without changing unrelated items.
+A queued message's take is the exception: its record lives in the inbox's `sent/`, which the sweep keeps, so a resumed session's server records it again when it reads the transcript.
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
 describes both hosts: https://github.com/cybermonklabs/legion/tree/main/packages/claude-envoy

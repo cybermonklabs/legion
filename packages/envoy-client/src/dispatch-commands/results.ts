@@ -2,7 +2,9 @@ import type { Artifact, Ask, Comment } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { documentLabel, documentTopicOf, issueTopic, type OwnerTopic } from "../dispatch-owner";
 import { ownerSubscribeLine } from "../dispatch-subscribe";
-import type { ExecuteDispatchToolInput, ResolvedArtifact } from "./context";
+import { type WriteRecipientRow, writeRecipientsRow } from "../dispatch-write-rows";
+import { printableLine } from "../runner-log";
+import type { DispatchToolResult, ExecuteDispatchToolInput, ResolvedArtifact } from "./context";
 
 export function documentTopic(artifact: Artifact): OwnerTopic {
   return documentTopicOf(artifact.project, artifact.slug);
@@ -14,12 +16,6 @@ export function resolvedTopic(resolved: ResolvedArtifact): OwnerTopic {
   return issueTopic(resolved.issue.key);
 }
 
-/**
- * What a write says when the session follows none of `owner`'s events: ` (not subscribed to …)`,
- * with the `envoy_subscribe` line that would. Empty when one of the session's subscriptions covers
- * the owner, and when they could not be read (`subscriptions` unset or answering null), since
- * nothing then says what the session receives.
- */
 export async function notSubscribed(
   owner: OwnerTopic,
   subscriptions: ExecuteDispatchToolInput["subscriptions"]
@@ -28,8 +24,6 @@ export async function notSubscribed(
   return ` (not subscribed to ${owner.label}; envoy_subscribe ${owner.topic} for every event on it)`;
 }
 
-/** What an ask write says the session follows, with the line that subscribes it to every event on
- *  `owner` when no subscription of its covers the owner (`ownerSubscribeLine`). */
 export async function followsAsk(
   owner: OwnerTopic,
   subscriptions: ExecuteDispatchToolInput["subscriptions"]
@@ -56,7 +50,6 @@ export function writeResultDetails(
   return { issue: resolved.issue.key, ...fields };
 }
 
-/** Owner and ask ids for a result about one ask; no claim about following. */
 export async function askOwnerDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
@@ -72,7 +65,6 @@ export async function askOwnerDetails(
   return { ...documentResultDetails(owner), ask: ask.id };
 }
 
-/** Owner label and details for a result about one comment; the artifact is fetched when not supplied. */
 export async function commentOwnerResult(
   client: DispatchClient,
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,
@@ -91,15 +83,134 @@ export async function commentOwnerResult(
   };
 }
 
-/**
- * Details for a write that made the calling session a follower of the ask (opened it,
- * requested approval through it, followed it): `follows.ask` tells the host to say so once.
- * Editing or resolving an ask records no follower, so those results use askOwnerDetails.
- */
 export async function followedAskDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
   artifact?: Artifact
 ) {
   return { ...(await askOwnerDetails(client, ask, artifact)), follows: { ask: ask.id } };
+}
+
+function mergeRecipientAttempts(
+  existing: WriteRecipientRow["attempts"],
+  incoming: WriteRecipientRow["attempts"]
+) {
+  const attempts = existing ?? [];
+  for (const next of incoming ?? []) {
+    const index = attempts.findIndex(
+      (prior) =>
+        prior.item_id === next.item_id &&
+        prior.target === next.target &&
+        prior.attempt === next.attempt
+    );
+    if (index < 0) attempts.push(next);
+    else attempts[index] = next;
+  }
+  return attempts;
+}
+
+export function withWriteRecipients(
+  result: DispatchToolResult,
+  response: unknown,
+  options: { readonly additional?: readonly unknown[]; readonly json?: boolean } = {}
+): DispatchToolResult {
+  let present = false;
+  let known = true;
+  const items = new Map<string, WriteRecipientRow>();
+  const eventIds = new Set<number>();
+  for (const answer of [response, ...(options.additional ?? [])]) {
+    if (
+      typeof answer !== "object" ||
+      answer === null ||
+      !("write_recipients" in answer) ||
+      answer.write_recipients === undefined
+    ) {
+      known = false;
+      continue;
+    }
+    present = true;
+    const parsed = writeRecipientsRow.safeParse(answer.write_recipients);
+    if (!parsed.success) {
+      known = false;
+      continue;
+    }
+    known &&= parsed.data.known;
+    for (const id of parsed.data.event_ids) eventIds.add(id);
+    for (const item of parsed.data.items) {
+      if (
+        item.kind === "role" &&
+        (item.attempts ?? []).some((attempt) => attempt.session_id === undefined && !attempt.kept)
+      )
+        known = false;
+      const key = `${item.kind}:${item.id}`;
+      const previous = items.get(key);
+      if (
+        previous !== undefined &&
+        item.kind === "role" &&
+        item.state !== "skipped" &&
+        item.session_id !== undefined &&
+        previous.session_id !== item.session_id
+      ) {
+        const sessionKey = `session:${item.session_id}`;
+        if (!items.has(sessionKey))
+          items.set(sessionKey, { kind: "session", id: item.session_id, state: item.state });
+      }
+      items.set(
+        key,
+        previous === undefined
+          ? item
+          : {
+              ...previous,
+              attempts: mergeRecipientAttempts(previous.attempts, item.attempts),
+            }
+      );
+    }
+  }
+  if (!present) return result;
+  const audience = [...items.values()];
+  const holders = new Map<string, WriteRecipientRow>();
+  for (const item of audience) {
+    if (item.kind !== "role" || item.state === "skipped") continue;
+    if (item.session_id !== undefined) holders.set(item.session_id, item);
+    for (const attempt of item.attempts ?? []) {
+      if (attempt.session_id !== undefined) holders.set(attempt.session_id, item);
+    }
+  }
+  for (const item of audience) {
+    const role = item.kind === "session" ? holders.get(item.id) : undefined;
+    if (role === undefined) continue;
+    role.attempts = mergeRecipientAttempts(role.attempts, item.attempts);
+    if (role.state === "attempted" && (item.state === "routed" || item.state === "subscribed"))
+      role.state = item.state;
+  }
+  const recipients = {
+    known,
+    items: audience.filter((item) => item.kind !== "session" || !holders.has(item.id)),
+    event_ids: [...eventIds],
+  };
+  const names = recipients.items.map((item) => {
+    const facts = [
+      item.state === "will_keep" ? "no holder; Envoy keeps for the next holder" : item.state,
+    ];
+    if (item.kind === "role" && item.session_id !== undefined)
+      facts.unshift(`holder session:${item.session_id}`);
+    for (const attempt of item.attempts ?? []) {
+      facts.push(
+        `${attempt.target} attempt ${attempt.attempt}: ${attempt.state}, ${attempt.delivery}` +
+          (attempt.session_id === undefined ? "" : `, session:${attempt.session_id}`) +
+          (attempt.kept ? ", kept" : "")
+      );
+    }
+    return `${item.kind}:${item.id} (${facts.join(", ")})`;
+  });
+  const line = !known
+    ? `Recipients: unknown${names.length === 0 ? "." : `; known recipients: ${names.join("; ")}.`}`
+    : names.length === 0
+      ? "Recipients: nobody."
+      : `Recipients: ${names.join("; ")}.`;
+  return {
+    ...result,
+    text: options.json === true ? result.text : `${result.text}\n${printableLine(line)}`,
+    details: { ...result.details, write_recipients: recipients },
+  };
 }

@@ -10,8 +10,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// listMyReviews complements /me/answers: approval asks already occur there, so
-// this list holds only reviews with no ask, not the same decision a second time.
+type myReviewRead struct {
+	artifactReviewRead
+	Document model.MyReviewDocument `json:"document"`
+	Ref      string                 `json:"ref"`
+	Project  string                 `json:"project,omitempty"`
+	Root     string                 `json:"root,omitempty"`
+}
+
+type myReviewsRead struct {
+	Rows   []myReviewRead `json:"rows"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
+}
+
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -27,14 +40,16 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range response.Rows {
+		response.Rows[index].shape(reader)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// readMyReviews orders across owners like readMyAnswers: recorded time, then the
-// global event id. Owner-local review sequences cannot order another owner's
-// reviews. A legacy review with no event keeps its stored time and UUID tie break.
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (model.MyReviewsResponse, error) {
-	response := model.MyReviewsResponse{Rows: []model.MyReviewRow{}, Limit: limit, Offset: offset}
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
+	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
@@ -43,7 +58,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
-        review.kind, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
+        review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
         `+historyRoot("ar.issue_key")+`, count(*) over ()
@@ -64,10 +79,10 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row model.MyReviewRow
+		var row myReviewRead
 		var actor []byte
 		var issue, root *string
-		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind,
+		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
 			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source,
 			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
 			return response, fmt.Errorf("scan my review: %w", err)

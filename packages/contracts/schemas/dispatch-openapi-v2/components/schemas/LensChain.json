@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "lenses": {
+      "items": {
+        "$ref": "#/components/schemas/LensRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "stopped_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "lenses",
+    "stopped_at"
+  ],
+  "type": "object"
+}

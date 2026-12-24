@@ -55,6 +55,9 @@ prints no other part of the DSN, because the user name and the password are in i
 
 This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
 refused and the refusal names libpq: there is no second, weaker check to fall back on.
+
+Stage 1 also imports host_and_keywords and connection_string to construct its wrong-password
+and proxied connections to the run's own database.
 """
 
 import ctypes
@@ -64,7 +67,7 @@ import sys
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
-#: The three host names this helper accepts.
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -119,8 +122,8 @@ def parsed(library, dsn):
     message = ctypes.c_char_p()
     options = library.PQconninfoParse(dsn, ctypes.byref(message))
     if not options:
-        # libpq's own message quotes the text it stopped at, which can be the password, so the
-        # refusal says that libpq refused the DSN and not what it said about it.
+
+
         raise Refusal("is no connection string libpq can parse")
     read = {}
     index = 0
@@ -179,8 +182,8 @@ def host_and_keywords(dsn, what):
             " and a reader that stops at the end of a line reads less of it"
         )
     read = parsed(libpq(), dsn.encode("utf-8", "surrogateescape"))
-    # libpq decodes a percent sign, so a value it read can hold a character that does not print
-    # where the DSN's own text holds none. These three are the values a refusal prints.
+
+
     for keyword in ("host", "hostaddr", "service"):
         code = unprintable_character(read.get(keyword, ""))
         if code is not None:
@@ -221,8 +224,8 @@ def rewritten(dsn, what, database):
     Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
     """
     host, read = host_and_keywords(dsn, what)
-    # Every value the DSN sets reaches the rebuilt string, and libpq decodes a percent sign, so
-    # a value can hold a character that does not print where the DSN's own text holds none.
+
+
     for keyword in sorted(read):
         code = unprintable_character(read[keyword])
         if code is not None:

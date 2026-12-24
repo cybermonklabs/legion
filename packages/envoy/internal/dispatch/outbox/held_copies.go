@@ -10,28 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// heldCopies is what this process's fallback passes found of the comment_fallback_copies rows that
-// wait behind an earlier event of their owner (fallbackWaitsForAnEarlierEvent): for each, its
-// owner, when a pass first found it waiting, when one last did, and whether it was reported. Two
-// gauges read it, with no label: how many copies wait (envoy_dispatch_outbox_fallback_copies_held)
-// and how long the oldest has (envoy_dispatch_outbox_fallback_copy_held_oldest_seconds). They name
-// no owner, since /metrics answers whoever reaches the server's port and an owner's key is neither
-// bounded nor public. A copy that waits past the warn threshold is logged once at WARN, naming its
-// owner, the event it waits behind and that event's last publish error, beside the ERROR the
-// outbox writes for that event's own failed publish (backOff) - the cause, which is what an
-// operator acts on.
-//
-// The wait itself has no bound - a bound would let the copy pass the event - so this is how it
-// shows. A row leaves the record when a pass decides it otherwise (forget). An entry no pass has
-// found waiting for fallbackClaim - the hold moved to another process, whose passes read the row
-// now - is out of the gauges (samples, which only read), and the passes drop it: hold drops every
-// such entry at most once each fallbackClaim, so the record holds no more than the rows this
-// process last found waiting. A nil record, a pass's that New did not make, records nothing.
 type heldCopies struct {
-	clock clock.Clock
-	mu    sync.Mutex
-	rows  map[heldCopyKey]*heldCopy
-	// swept is when hold last dropped the entries no pass had found waiting for fallbackClaim.
+	clock      clock.Clock
+	mu         sync.Mutex
+	rows       map[heldCopyKey]*heldCopy
 	swept      time.Time
 	registered sync.Once
 }
@@ -56,7 +38,7 @@ func (h *heldCopies) register(registry *metrics.Registry) {
 	}
 	h.registered.Do(func() {
 		registry.NewGaugeFunc("envoy_dispatch_outbox_fallback_copies_held",
-			"Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their session may take",
+			"Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their recipient may take",
 			func() int64 { count, _ := h.samples(h.clock.Now()); return count })
 		registry.NewGaugeFunc("envoy_dispatch_outbox_fallback_copy_held_oldest_seconds",
 			"How long the oldest fallback copy of a comment mention has waited behind an earlier event of its owner, in whole seconds",

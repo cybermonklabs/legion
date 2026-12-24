@@ -83,15 +83,48 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	}
 }
 
+func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	for _, version := range deployVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			path := "/api/" + version + "/deploys"
+			const key = "a-new-deploy"
+			first := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", key)
+			if first.Code != http.StatusCreated {
+				t.Fatalf("POST %s: %d %s, want 201", path, first.Code, first.Body)
+			}
+			var owed int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 1 {
+				t.Fatalf("%d deploys owe their deploy.recorded events (read error %v), want the one recorded", owed, err)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, first).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("POST %s of a new deploy answered the recipients %+v, want an unknown audience", path, recipients)
+			}
+			again := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", key)
+			if again.Code != http.StatusCreated || !replayed(again) {
+				t.Fatalf("POST %s repeated under its key: %d replayed=%t %s, want the stored 201 replayed", path, again.Code, replayed(again), again.Body)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, again).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("POST %s repeated under its key answered the recipients %+v, want the unknown audience its first answer named", path, recipients)
+			}
+			same := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", "the-current-build-again")
+			if same.Code != http.StatusOK {
+				t.Fatalf("POST %s of the current build again: %d %s, want 200", path, same.Code, same.Body)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, same).Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+				t.Errorf("POST %s of the current build again answered the recipients %+v, want a known empty audience", path, recipients)
+			}
+		})
+	}
+}
+
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	// Every row is refused before the route reads GitHub (results_deploys.go checks the repo, the
-	// program, the commit and deployed_at first), so the server holds no App.
 	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
-		// name is the subtest's name where the field and its value make a poor one, as a time
-		// value does.
 		name  string
 		field string
 		value any
@@ -103,9 +136,6 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 		{name: "image_digest of upper-case hexadecimal", field: "image_digest", value: "sha256:" + strings.Repeat("AB", 32)},
 		{field: "image_digest", value: "sha512:abc"}, {field: "config_fingerprint", value: ""},
 		{name: "config_fingerprint of 129 characters", field: "config_fingerprint", value: strings.Repeat("f", 129)},
-		// The route judges deployed_at against its own clock plus five minutes
-		// (results_deploys.go); this value is a microsecond past that on the fake the server runs
-		// on.
 		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: fake.Now().Add(5*time.Minute + time.Microsecond)},
 	} {
 		name := test.name
@@ -185,13 +215,12 @@ func requireNotCounted(t *testing.T, check liveCheckAnswer, id, reason string) {
 }
 
 func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	for _, subject := range []string{"production", "graph"} {
 		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
 			rig := newAfterMergeRig(t)
-			restore := useTheNextReleasesManifest(t)
 			issue := rig.issue(t, "A running program", fmt.Sprintf(":::check{#live when=\"after_merge\" subject=%q program=\"renderer\"}\nThe running program answers.\n:::\n", subject))
-			restore()
 			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
 			rig.github.carry("main", afterMergeM, afterMergeC0, afterMergeC1, afterMergeC2)
 			rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)

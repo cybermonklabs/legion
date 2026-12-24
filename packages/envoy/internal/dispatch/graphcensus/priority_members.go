@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// PriorityMemberDifference is one disagreement between priority_members and the recursive walk
-// over priority_tuples and issues: a pair one side holds and the other does not hold with the same
-// own and inherited, with the values of the side that holds it. A pair both sides hold with other
-// values is one difference in each direction, so the report shows both sides' values.
 type PriorityMemberDifference struct {
 	PriorityID string
 	IssueKey   string
@@ -30,11 +26,6 @@ func (d PriorityMemberDifference) censusFields() string {
 	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t", d.PriorityID, d.IssueKey, d.Own, d.Inherited)
 }
 
-// PriorityMemberFields are the issue values priority_members stores on each row (migration
-// 20261206010100), as a row stores them or as its issue holds them: the project, the status,
-// when it closed, whether a session holds it (claimed_by is not null), its last_seq and its
-// newest-event pair (last_event_at, last_event_at_seq). A row written before that migration and
-// not yet filled holds them null.
 type PriorityMemberFields struct {
 	Project        *string
 	Status         *string
@@ -43,20 +34,20 @@ type PriorityMemberFields struct {
 	LastSeq        *int64
 	LastEventAt    *time.Time
 	LastEventAtSeq *int64
+	Rank           *string
+	CreatedAt      *time.Time
 }
 
 func (f PriorityMemberFields) String() string {
-	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s",
+	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
 		fieldText(f.Project), fieldText(f.Status), fieldText(f.ClosedAt), fieldText(f.Claimed),
-		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq))
+		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.Rank), fieldText(f.CreatedAt))
 }
 
-// scanTargets are f's targets in the order priorityMemberFieldsDifferingQuery answers them.
 func (f *PriorityMemberFields) scanTargets() []any {
-	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq}
+	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.Rank, &f.CreatedAt}
 }
 
-// fieldText is the value p points to as the census prints it, and null for none.
 func fieldText[T any](p *T) string {
 	if p == nil {
 		return "null"
@@ -67,8 +58,6 @@ func fieldText[T any](p *T) string {
 	return fmt.Sprint(*p)
 }
 
-// PriorityMemberFieldsDifference is a row of priority_members whose stored fields are not its
-// issue's: the pair, what the row stores and what the issue holds.
 type PriorityMemberFieldsDifference struct {
 	PriorityID string
 	IssueKey   string
@@ -76,33 +65,20 @@ type PriorityMemberFieldsDifference struct {
 	Issue      PriorityMemberFields
 }
 
-// PriorityMembersReport is the census of priority_members against the recursive walk over its two
-// sources (`priority_tuples` and `issues.parent_key`), and of the fields each row stores against
-// its issue's, taken in one read-only repeatable-read transaction so both sides read one snapshot:
-// the walk's census of the pairs (tableWalkReport) and the rows whose stored fields are not their
-// issue's.
 type PriorityMembersReport struct {
 	tableWalkReport[PriorityMemberDifference]
 	FieldsDiffering         int64
 	ReportedFieldsDiffering []PriorityMemberFieldsDifference
 }
 
-// Differences is the total number of disagreements: the pairs of each direction, and the rows
-// whose stored fields are not their issue's.
 func (r *PriorityMembersReport) Differences() int64 {
 	return r.tableWalkReport.Differences() + r.FieldsDiffering
 }
 
-// Equal answers whether priority_members matches the walk and its issues: zero differences in
-// either direction and no row whose fields are not its issue's. Zero differences of the pairs alone
-// makes the two counts and the two digests equal (tableWalkReport.Equal); Write still prints both
-// counts and both digests.
 func (r *PriorityMembersReport) Equal() bool {
 	return r.Differences() == 0
 }
 
-// Write prints the census summary, up to reportedDifferences disagreements per direction, and the
-// count of the rows whose fields differ with up to reportedDifferences of them.
 func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeSides(w)
 	fmt.Fprintf(w, "census: priority_members fields_differing=%s\n", pgmigrate.Thousands(r.FieldsDiffering))
@@ -114,12 +90,6 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeVerdict(w, r.Differences())
 }
 
-// priorityMembersCensus is the census of priority_members against the authoritative `advances`
-// membership, which its walk computes from priority_tuples and issues.parent_key with the
-// priorities read's own downward walk (prioritystore.AdvancesMemberWalk, which
-// api/priority_queries.go's priorityMemberTerms splice), over live and gone priorities alike and
-// restricted to existing issues, bounded by refs.IssueDepthCap (32). No field of a pair is null,
-// and each side's digest reads the rows in (priority_id, issue_key) order under collate "C".
 var priorityMembersCensus = tableWalkCensus{
 	table: "priority_members",
 	terms: `member_children as materialized (
@@ -146,23 +116,15 @@ members_seed as (
 	sample: `priority_id, issue_key, own, inherited`,
 }
 
-// priorityMemberFieldsDifferingQuery reads the rows of priority_members whose stored fields are not
-// their issue's (PriorityMemberFields), each with both: the census counts them and takes its
-// samples from them, so the count and the samples read one predicate. A row whose issue is gone has
-// no issue to differ from, and the pairs' census names it (only_in_table).
 const priorityMemberFieldsDifferingQuery = `
 	select m.priority_id, m.issue_key,
-	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq,
-	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq
+	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
+	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
 	from priority_members m
 	join issues i on i.key = m.issue_key
-	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
-	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`
+	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at)
+	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
 
-// CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
-// and issues on database (priorityMembersCensus), and the fields each of its rows stores against
-// its issue's, in one repeatable-read read-only transaction. Zero differences means the projection
-// equals its sources, counted and digested.
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
 	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)
 	if err != nil {
@@ -188,8 +150,6 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 	return report, nil
 }
 
-// readPriorityMemberFieldsDiffs reads the first reportedDifferences rows of
-// priorityMemberFieldsDifferingQuery in the order the report prints them.
 func readPriorityMemberFieldsDiffs(ctx context.Context, tx pgx.Tx) ([]PriorityMemberFieldsDifference, error) {
 	rows, err := tx.Query(ctx, priorityMemberFieldsDifferingQuery+`
 		order by m.priority_id collate "C", m.issue_key collate "C"

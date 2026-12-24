@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// secondPrefixRow is what TestEachStoreTakesAStandOnTheSecondPrefix needs of one store: a
-// configuration its ParseConfig accepts (prefix and env), a second prefix to set beside it, whether
-// the store refuses every second prefix, and, for a store that reads one in a form of its own, a
-// second prefix of another form ("" for a store with no form).
 type secondPrefixRow struct {
 	prefix    string
 	env       map[string]string
@@ -20,8 +16,6 @@ type secondPrefixRow struct {
 	malformed string
 }
 
-// secondPrefixRows are the stores' rows, by Backend.ID. A store the registry holds that has no row
-// here fails the test: adding a store means saying here whether it reads a second prefix.
 var secondPrefixRows = map[string]secondPrefixRow{
 	"aws": {
 		prefix:  "example/agent-secrets/",
@@ -40,20 +34,19 @@ var secondPrefixRows = map[string]secondPrefixRow{
 		env:    map[string]string{"BROKER_MEMORY_SECRETS_FILE": "/run/agent-secrets/memory-secrets.json"},
 		second: "example/old-agent-secrets/",
 	},
+	"onepassword": {
+		prefix: "cipher-",
+		env: map[string]string{
+			"BROKER_ONEPASSWORD_VAULT":          "vault0000000000000000000aa",
+			"BROKER_ONEPASSWORD_TOKEN_FILE":     "/run/agent-secrets/onepassword-token",
+			"BROKER_ONEPASSWORD_DAILY_REQUESTS": "900",
+		},
+		second:  "old-cipher-",
+		refuses: true,
+	},
 }
 
-// TestEachStoreTakesAStandOnTheSecondPrefix: every store the registry holds takes a stand on
-// BROKER_SECRETS_SECOND_PREFIX (secretstore.SecondPrefixVariable), which config.Load reads only
-// through the store (Config.SecondPrefix). With the variable set, its ParseConfig either refuses
-// the start, naming the variable, or reads it and answers it as SecondPrefix, and both prefixes in
-// its sources' own form (SourcePrefixes), which the grant re-checks compare in; its row says
-// which. One that does neither would start a broker that counts no move and says nothing. A store
-// that reads one in a form of its own refuses a value of another form, naming the variable. With
-// the variable unset, every store answers no second prefix, in either form.
-//
-// The named reverts: have the memory store's ParseConfig drop the value, and the memory row fails
-// as neither refusing nor reading; have it answer no second source prefix, and the memory row
-// fails naming SourcePrefixes; take a store's row out, and the test names the store.
+// If this test fails because it is brittle, delete it.
 func TestEachStoreTakesAStandOnTheSecondPrefix(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
@@ -96,8 +89,6 @@ func TestEachStoreTakesAStandOnTheSecondPrefix(t *testing.T) {
 			case cfg.SecondPrefix() != row.second:
 				t.Fatalf("ParseConfig with %s=%s accepted it and answers %q: the store neither refuses the variable nor reads it", secretstore.SecondPrefixVariable, row.second, cfg.SecondPrefix())
 			}
-			// A store that reads one hands the grant re-checks both prefixes in its sources' own
-			// form (SourcePrefixes); with either empty, or the two the same, they count no move.
 			if prefix, second := cfg.SourcePrefixes(); prefix == "" || second == "" || prefix == second {
 				t.Fatalf("SourcePrefixes = %q, %q; a store that reads %s answers both prefixes in its sources' form, and two of them", prefix, second, secretstore.SecondPrefixVariable)
 			}

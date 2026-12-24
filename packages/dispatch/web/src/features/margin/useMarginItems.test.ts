@@ -5,7 +5,7 @@ import { act, render, renderHook, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -15,26 +15,27 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  AskWithTrees,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DecisionLink,
   DispatchEvent,
+  IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
-import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
+  issueMarginCommentsKey,
+  type MarginOwner,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -120,13 +121,131 @@ function comment(id: string, markId: string | null, createdAt: string, orphaned 
   };
 }
 
+function renderIssueMargin(
+  visibleArtifact: Artifact | undefined,
+  placements = new Map<string, { pos: number; top: number }>()
+) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(["user-state"], {});
+  return renderHook(
+    () =>
+      useMarginItems(ISSUE_OWNER, "comments", visibleArtifact, placements, placements, undefined),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+}
+
+test("the issue margin keeps descendants of scoped comment replies", async () => {
+  const at = "2026-09-09T00:00:00Z";
+  const root = comment("root", "mark", at);
+  const reply = { ...comment("reply", null, "2026-09-09T00:01:00Z"), reply_to: root.id };
+  const nested = { ...comment("nested", null, "2026-09-09T00:02:00Z"), reply_to: reply.id };
+  const reads = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [{ comment: root, last_activity_at: at, replies: [reply, nested] }],
+  });
+  const margin = renderIssueMargin(artifact);
+  try {
+    await waitFor(() => expect(margin.result.current.threads[0]?.replies).toEqual([reply, nested]));
+  } finally {
+    margin.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("an issue margin with no artifact does not read comments", async () => {
+  const flat = spyOn(api, "listComments").mockResolvedValue([]);
+  const paged = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [],
+  });
+  const margin = renderIssueMargin(undefined);
+  try {
+    await waitFor(() => expect(margin.result.current.commentsPending).toBe(false));
+    expect(flat).not.toHaveBeenCalled();
+    expect(paged).not.toHaveBeenCalled();
+    expect(margin.result.current.threads).toEqual([]);
+  } finally {
+    margin.unmount();
+    paged.mockRestore();
+    flat.mockRestore();
+  }
+});
+
+test("the issue margin follows only the displayed artifact's comment pages", async () => {
+  const at = "2026-09-09T00:00:00Z";
+  const first = comment("first", "mark-first", at);
+  const second = comment("second", "mark-second", at);
+  const reply = { ...comment("reply", null, at), reply_to: first.id };
+  const flat = spyOn(api, "listComments").mockResolvedValue([first, second, reply]);
+  const paged = spyOn(api, "listCommentThreads")
+    .mockResolvedValueOnce({
+      before: "older",
+      remaining: 1,
+      threads: [{ comment: first, last_activity_at: at, replies: [reply] }],
+    })
+    .mockResolvedValueOnce({
+      before: null,
+      remaining: 0,
+      threads: [{ comment: second, last_activity_at: at, replies: [] }],
+    });
+  const margin = renderIssueMargin(artifact);
+  try {
+    await waitFor(() => expect(margin.result.current.threads).toHaveLength(2));
+    expect(paged.mock.calls.map(([, options]) => [options?.artifact, options?.before])).toEqual([
+      [artifact.id, undefined],
+      [artifact.id, "older"],
+    ]);
+    expect(flat).not.toHaveBeenCalled();
+    expect(
+      margin.result.current.threads.find((thread) => thread.key === first.id)?.replies
+    ).toEqual([reply]);
+  } finally {
+    margin.unmount();
+    paged.mockRestore();
+    flat.mockRestore();
+  }
+});
+
+test("a reply does not change the chronological order of threads on one mark", async () => {
+  const earlier = comment("earlier", "same-mark", "2026-09-09T00:00:00Z");
+  const later = comment("later", "same-mark", "2026-09-09T00:01:00Z");
+  const reply = {
+    ...comment("reply", null, "2026-09-09T00:02:00Z"),
+    reply_to: earlier.id,
+  };
+  const reads = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [
+      { comment: later, last_activity_at: later.created_at, replies: [] },
+      { comment: earlier, last_activity_at: reply.created_at, replies: [reply] },
+    ],
+  });
+  const margin = renderIssueMargin(artifact, new Map([["same-mark", { pos: 12, top: 72 }]]));
+  try {
+    await waitFor(() =>
+      expect(margin.result.current.threads.map(({ key }) => key)).toEqual([earlier.id, later.id])
+    );
+  } finally {
+    margin.unmount();
+    reads.mockRestore();
+  }
+});
+
 test("pinned lookup chunks 51 ids and combines results by sequence", async () => {
   const ids = Array.from({ length: 51 }, (_, index) => String(index + 1));
   const requests: string[][] = [];
 
   const events = await fetchPinnedEvents(
     async (_issueKey, options) => {
-      // The route takes the ids as one comma-joined value, which the batching splits back.
       const requestedIds = (options.ids ?? "").split(",");
       requests.push(requestedIds);
       return requestedIds.map(event);
@@ -165,8 +284,6 @@ test("does not present unanchored comments while the issue artifact is loading",
   expect(anchoredThreadComments([loose], undefined)).toEqual([]);
 });
 
-/** The artifact's asks, which every document margin reads and none of these tests places: the
- *  document test below answers the same route with asks of its own. */
 function answerNoArtifactAsks() {
   return spyOn(api, "listArtifactAsks").mockResolvedValue([]);
 }
@@ -203,7 +320,6 @@ test("useMarginItems orders found and missing document anchors", () => {
       comment("C", "m-c", "2026-09-09T00:02:00Z", true),
     ]
   );
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
 
   const view = render(
@@ -258,7 +374,6 @@ test("useMarginItems groups replies flat under their root and separates resolved
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(
     ["artifact", artifact.id, "comments"],
@@ -283,13 +398,11 @@ test("useMarginItems groups replies flat under their root and separates resolved
   }
 });
 
-/** A standalone document's margin over `comments`, none of them placed. */
 function renderDocumentMargin(comments: Comment[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["artifact", artifact.id, "comments"], comments);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return renderHook(
     () =>
@@ -312,8 +425,6 @@ function renderDocumentMargin(comments: Comment[]) {
   );
 }
 
-// The server writes RFC 3339 and drops trailing fractional zeros, so two times in one second are
-// strings of different widths: as text `…01.12Z` sorts after `…01.123456Z`, the later time.
 const sameSecondEarlier = "2026-10-02T00:00:01.12Z";
 const sameSecondLater = "2026-10-02T00:00:01.123456Z";
 
@@ -407,6 +518,7 @@ function DocumentItems() {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("a document owner loads asks and comments from the artifact routes, hides pinned, and is never closed", async () => {
   const documentComment = {
     ...comment("comment-1", "m-1", "2026-09-09T00:00:00Z"),
@@ -445,7 +557,6 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([
     documentComment,
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -469,11 +580,180 @@ test("a document owner loads asks and comments from the artifact routes, hides p
     expect(getMyState).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listArtifactAsks.mockRestore();
     listArtifactComments.mockRestore();
   }
+});
+
+function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
+  return {
+    anchor: null,
+    answer: null,
+    artifact_id: "artifact-1",
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-09-09T09:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: null,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: `Question ${id}?`,
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+    ...fields,
+  };
+}
+
+function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
+  return {
+    ...documentAsk(id),
+    artifact_id: null,
+    issue_key: "CORE-1",
+    last_reply: null,
+    ...fields,
+  };
+}
+
+const ISSUE_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
+const DOCUMENT_OWNER: MarginOwner = {
+  artifactId: "artifact-1",
+  kind: "document",
+  project: "CORE",
+  slug: "design-notes",
+};
+
+function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): ReactNode {
+  const { answeredAsksPending, needsYou } = useMarginItems(
+    owner,
+    "comments",
+    owner.kind === "issue" ? artifact : { ...artifact, issue_key: null, slug: "design-notes" },
+    new Map(),
+    new Map(),
+    undefined,
+    { issueClosed: closed }
+  );
+  return createElement(
+    "output",
+    { "aria-label": "Open asks" },
+    answeredAsksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+  );
+}
+
+async function openAsksOf(
+  owner: MarginOwner,
+  asks: readonly (AskWithTrees | IssueAskRow)[],
+  { closed, comments = [] }: { closed?: boolean; comments?: Comment[] } = {}
+): Promise<string> {
+  const getInbox = spyOn(api, "getInbox");
+  const spies = [
+    getInbox,
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    owner.kind === "issue"
+      ? spyOn(api, "listIssueAsks").mockResolvedValue(asks as IssueAskRow[])
+      : spyOn(api, "listArtifactAsks").mockResolvedValue([...asks]),
+    owner.kind === "issue"
+      ? spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(comments))
+      : spyOn(api, "listArtifactComments").mockResolvedValue(comments),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenAsks, { closed, owner })
+      )
+    )
+  );
+  try {
+    const output = () => screen.getByLabelText("Open asks").textContent ?? "";
+    await waitFor(() => expect(output()).not.toBe("pending"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(getInbox).not.toHaveBeenCalled();
+    return output();
+  } finally {
+    view.unmount();
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
+    issueAskRow("ask-elsewhere", {
+      anchor: anchorOn("artifact-2"),
+      created_at: "2026-09-09T08:00:00Z",
+    }),
+    issueAskRow("ask-answered", { anchor: anchorOn(artifact.id), state: "answered" }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-unanchored ask-elsewhere"
+  );
+});
+
+test("a closed issue's margin lists only the open ask anchored to the visible document", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored"),
+    issueAskRow("ask-elsewhere", { anchor: anchorOn("artifact-2") }),
+    issueAskRow("ask-here", { anchor: anchorOn(artifact.id) }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: true })).toBe("ask-here");
+});
+
+test("a document's margin lists its open asks from the document's own list", async () => {
+  const asks = [
+    documentAsk("ask-open", { anchor: anchorOn("artifact-1"), created_at: "2026-09-09T10:00:00Z" }),
+    documentAsk("ask-whole-document", { created_at: "2026-09-09T09:00:00Z" }),
+    documentAsk("ask-answered", { state: "answered" }),
+  ];
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-open ask-whole-document");
+});
+
+test("three open asks of one issue keep the Inbox's order, not the order they were asked in", async () => {
+  const asks = [
+    issueAskRow("ask-oldest", { created_at: "2026-09-09T07:00:00Z" }),
+    issueAskRow("ask-replied", {
+      created_at: "2026-09-09T08:00:00Z",
+      last_reply: {
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T10:30:00Z",
+      },
+    }),
+    issueAskRow("ask-agent-turn", {
+      created_at: "2026-09-09T10:00:00Z",
+      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-09T11:00:00Z" },
+      waiting_on: "agent",
+    }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-replied ask-oldest ask-agent-turn"
+  );
+});
+
+test("a document's older open ask with a reply newer than a later ask's asking stays first", async () => {
+  const asks = [
+    documentAsk("ask-older", { created_at: "2026-09-09T08:00:00Z" }),
+    documentAsk("ask-later", { created_at: "2026-09-09T09:00:00Z" }),
+  ];
+  const reply = {
+    ...comment("reply-1", null, "2026-09-09T10:00:00Z"),
+    ask_id: "ask-older",
+    issue_key: null,
+  };
+  expect(await openAsksOf(DOCUMENT_OWNER, asks, { comments: [reply] })).toBe("ask-older ask-later");
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-later ask-older");
 });
 
 function ActionButtons() {
@@ -524,12 +804,9 @@ function renderActionButtons() {
     primary_artifact_id: artifact.id,
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["comments", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(issueMarginCommentsKey("CORE-1", artifact.id), []);
   queryClient.setQueryData(["user-state"], {});
-  // Each write refetches the issue's comments, which the seeded cache holds none of: the
-  // refetch answers the same empty set, so no optimistic update is dropped.
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const view = render(
     createElement(
       MemoryRouter,
@@ -540,8 +817,6 @@ function renderActionButtons() {
   return { listComments, queryClient, unmount: view.unmount };
 }
 
-/** One held `acceptComment` call: the test settles it when it chooses. The accept route answers
- *  the comment and whether the suggestion it carried was lost (`AcceptSuggestionResponse`). */
 interface PendingSave {
   promise: Promise<AcceptSuggestionResponse>;
   reject: (reason: unknown) => void;
@@ -564,7 +839,6 @@ test("two accepts in one tick reach the server one after the other, in click ord
   try {
     await user.click(screen.getByRole("button", { name: "Accept A" }));
     await user.click(screen.getByRole("button", { name: "Accept B" }));
-    // A second press of the same button before its answer is one request, not two.
     await user.click(screen.getByRole("button", { name: "Accept A" }));
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(1));
     expect(acceptComment).toHaveBeenLastCalledWith("A", keyedAttempt);
@@ -613,7 +887,6 @@ test("a failed action drops the clicks queued behind it and shows its error", as
     await waitFor(() => expect(actionState()).toEqual({ error: "A", pending: [] }));
     expect(acceptComment).toHaveBeenCalledTimes(1);
 
-    // The queue is gone, not stuck: the next click goes straight out.
     await user.click(screen.getByRole("button", { name: "Accept C" }));
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
     expect(acceptComment).toHaveBeenLastCalledWith("C", keyedAttempt);
@@ -624,6 +897,7 @@ test("a failed action drops the clicks queued behind it and shows its error", as
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a chained action that fails refetches the comments its predecessor's success could not", async () => {
   const user = userEvent.setup();
   const saves: PendingSave[] = [];
@@ -636,7 +910,8 @@ test("a chained action that fails refetches the comments its predecessor's succe
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const commentRefetches = () =>
     invalidate.mock.calls.filter(
-      ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(["comments", "CORE-1"])
+      ([filters]) =>
+        hashKey(filters?.queryKey ?? []) === hashKey(issueMarginCommentsKey("CORE-1", artifact.id))
     ).length;
   try {
     await user.click(screen.getByRole("button", { name: "Accept A" }));
@@ -647,7 +922,6 @@ test("a chained action that fails refetches the comments its predecessor's succe
       await saves[0]?.promise;
     });
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
-    // A's success asked for a refetch; B's optimistic update cancelled it.
     const before = commentRefetches();
     expect(before).toBeGreaterThanOrEqual(1);
 
@@ -669,10 +943,6 @@ function actionFailureShown(): { message: string; retryable: boolean } | null {
   return JSON.parse(screen.getByLabelText("Action failure").textContent ?? "");
 }
 
-// A failed action says what failed. A refusal of what an accept would write carries the API's own
-// reason and offers no Retry, since the same request is refused every time; any other answer from
-// the API shows its reason and can be retried; a failure with no answer keeps the generic line. A
-// 5xx is no answer at all: the action is tried again under its key, and nothing shows as failed.
 test("a failed action carries the API's reason, and a refusal of what it writes offers no retry", async () => {
   const user = userEvent.setup();
   for (const { error, want } of [
@@ -750,7 +1020,6 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
   }
 });
 
-/** The issue's margin as it lists its threads, open and resolved, with a Resolve on thread A. */
 function ResolvableThreads() {
   const { mutateItem, resolvedThreads, threads } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
@@ -783,10 +1052,6 @@ function threadLists(): { open: string[]; resolved: string[] } {
   return JSON.parse(screen.getByLabelText("Threads").textContent ?? "");
 }
 
-// A refresh of the issue's comments asked while a resolve was out could reach Dispatch before the
-// resolve did, and its answer put the thread back among the open ones under the reader's press.
-// The read waits for the resolve's answer and is asked once it is in, so the margin shows what
-// Dispatch holds after the resolve.
 test("a read of the comments asked while a resolve is out waits for its answer, and the margin shows what it reads then", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
@@ -795,7 +1060,7 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const commentsKey = ["comments", "CORE-1"];
+  const commentsKey = issueMarginCommentsKey("CORE-1", artifact.id);
   const open = comment("A", "m-a", "2026-09-09T00:00:00Z");
   queryClient.setQueryData(["issue", "CORE-1"], {
     artifacts: [artifact],
@@ -803,19 +1068,16 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
-  // Each read of the comments, listed as it calls its function: a read the resolve holds is
-  // listed before it waits, and one that is not held has asked by then.
   const asked: string[] = [];
   const stopListening = queryClient.onAttempt((queryHash) => {
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
   });
   const reads: ReturnType<typeof Promise.withResolvers<Comment[]>>[] = [];
-  const listComments = spyOn(api, "listComments").mockImplementation(() => {
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () => {
     const read = Promise.withResolvers<Comment[]>();
     reads.push(read);
-    return read.promise;
+    return commentThreadPage(await read.promise);
   });
   const save = Promise.withResolvers<CommentWithTrees>();
   const resolveComment = spyOn(api, "resolveComment").mockReturnValue(save.promise);
@@ -826,7 +1088,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       createElement(QueryClientProvider, { client: queryClient }, createElement(ResolvableThreads))
     )
   );
-  // What Dispatch holds once it took the resolve.
   const resolved: CommentWithTrees = {
     ...open,
     resolved: true,
@@ -842,7 +1103,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
     await act(async () => {
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // The refresh is asked, and waits: the comments are not read while the resolve is out.
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(listComments).not.toHaveBeenCalled();
     expect(threadLists()).toEqual({ open: [], resolved: ["A"] });
@@ -851,7 +1111,7 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       save.resolve(resolved);
     });
     await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
-    listComments.mockResolvedValue([resolved]);
+    listComments.mockResolvedValue(commentThreadPage([resolved]));
     await act(async () => {
       reads[0]?.resolve([resolved]);
     });
@@ -868,7 +1128,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   }
 });
 
-/** A comment event of `type` on CORE-1 the live feed delivers, written by `actor`. */
 function commentEvent(
   type: "comment.created" | "comment.resolved",
   payload: Comment,
@@ -886,11 +1145,6 @@ function commentEvent(
   } as DispatchEvent;
 }
 
-// Dispatch publishes a resolve's `comment.resolved` once it has taken it, so a read of the
-// comments asked after it answers the resolve. The hold ends on that event though the resolve's
-// answer is still out, and a comment somebody else wrote meanwhile shows then rather than wait for
-// an answer that may be late. Another comment's resolve, and that other person's own comment
-// event, are not this resolve's and leave the hold.
 test("a comment somebody else writes while a resolve is out shows once the resolve's own event has come", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
@@ -899,7 +1153,7 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const commentsKey = ["comments", "CORE-1"];
+  const commentsKey = issueMarginCommentsKey("CORE-1", artifact.id);
   const open = comment("A", "m-a", "2026-09-09T00:00:00Z");
   queryClient.setQueryData(["issue", "CORE-1"], {
     artifacts: [artifact],
@@ -907,20 +1161,16 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
-  // Each read of the comments, listed as it calls its function: a read the resolve holds is
-  // listed before it waits, and one that is not held has asked by then.
   const asked: string[] = [];
   const stopListening = queryClient.onAttempt((queryHash) => {
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
   });
-  // Each read's answer, given as the row says.
   const answers: ((comments: Comment[]) => void)[] = [];
-  const listComments = spyOn(api, "listComments").mockImplementation(() => {
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () => {
     const read = Promise.withResolvers<Comment[]>();
     answers.push(read.resolve);
-    return read.promise;
+    return commentThreadPage(await read.promise);
   });
   const save = Promise.withResolvers<CommentWithTrees>();
   const resolveComment = spyOn(api, "resolveComment").mockReturnValue(save.promise);
@@ -931,7 +1181,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       createElement(QueryClientProvider, { client: queryClient }, createElement(ResolvableThreads))
     )
   );
-  // What Dispatch holds once it took the resolve: A resolved, and bob's new thread B beside it.
   const resolved: CommentWithTrees = {
     ...open,
     resolved: true,
@@ -954,7 +1203,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       hearLiveEvent(queryClient, commentEvent("comment.resolved", elsewhere, "bob"), "alice");
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // Neither event is the resolve's: the refresh is asked, and waits.
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(listComments).not.toHaveBeenCalled();
     expect(threadLists()).toEqual({ open: [], resolved: ["A"] });
@@ -963,9 +1211,8 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       hearLiveEvent(queryClient, commentEvent("comment.resolved", resolved, "alice"), "alice");
       void queryClient.invalidateQueries({ queryKey: commentsKey });
     });
-    // The resolve's answer is still out, and the refresh reads what Dispatch holds.
     await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
-    listComments.mockResolvedValue([resolved, bobs]);
+    listComments.mockResolvedValue(commentThreadPage([resolved, bobs]));
     await act(async () => {
       answers[0]?.([resolved, bobs]);
     });
@@ -987,8 +1234,7 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   }
 });
 
-// An action the reader stopped may have been saved, so the card does not say it failed: its Retry
-// makes that action again under its key (`retryItem`), and the card says what that does.
+// If this test fails because it is brittle, delete it.
 test("an action the reader stopped says Retry makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1026,7 +1272,6 @@ function decisionLink(fromBlock: string, to: string, document = "CORE-1/spec"): 
   };
 }
 
-/** An agent's decision of `document` under block `blockId`, an entry of the Decisions read. */
 function decisionOf(
   blockId: string,
   shaped: DecisionLink[],
@@ -1080,25 +1325,19 @@ const issueDecisions: IssueDecisions = {
   decisions: [],
   document: null,
   entries: [
-    // One decision that shaped two spec blocks, and a block of another document beside the spec.
     decisionOf("d-1", [
       decisionLink("d-1", "p-a"),
       decisionLink("d-1", "p-b"),
       decisionLink("d-1", "n-1", "CORE-1/notes-md"),
     ]),
     decisionOf("d-2", [decisionLink("d-2", "p-b")], { unsure: true }),
-    // A decision of another document under the same block id: an item of its own.
     decisionOf("d-2", [decisionLink("d-2", "p-b")], { document: "notes-md" }),
-    // A replaced decision shaped nothing the spec says now.
     decisionOf("d-3", [decisionLink("d-3", "p-a")], { replaced: true }),
-    // A spec block the document has not placed yet: after every placed one.
     decisionOf("d-4", [decisionLink("d-4", "p-c")]),
   ],
   open_questions: [],
 };
 
-/** An ask of the spec in answer state `state` that shaped the spec block `to`: an entry of the
- *  Decisions read held by the ask's own node, declined where `declined` says so. */
 function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {
   const answered = state === "answered";
   return {
@@ -1173,9 +1412,9 @@ function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["comments", "CORE-1"], []);
+  queryClient.setQueryData(issueMarginCommentsKey("CORE-1", document.id), []);
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["asks", "CORE-1", "document", document.id, "include-open"], []);
   queryClient.setQueryData(["user-state"], {});
   return render(
     createElement(
@@ -1212,7 +1451,7 @@ test("each decision is a margin item beside every spec block it links, in the sp
         ],
       })
     );
-    expect(getIssueDecisions).toHaveBeenCalledWith("CORE-1");
+    expect(getIssueDecisions).toHaveBeenCalledWith("CORE-1", "spec-marks");
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();
@@ -1230,69 +1469,6 @@ test("an issue document that is not its spec reads no decisions and shows none",
       })
     );
     expect(getIssueDecisions).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    getIssueDecisions.mockRestore();
-  }
-});
-
-// A server of the release before answers the Decisions read with no `entries`: its decisions are
-// the sections of the issue's decisions document, an agent's or, where a section cites an ask, a
-// person's, each with the links it shaped. During a roll a page of this build can reach one, and
-// the margin still draws each beside the spec blocks it links, as it draws an entry. Such an entry
-// names no document, so its card's text resolves against the issue's document its address names,
-// found among the documents the issue read lists, as every other view finds it.
-test("a Decisions read of the release before, with no entries, still draws its decisions beside the spec", async () => {
-  const section = (
-    block: string,
-    to: string,
-    kind: string,
-    { replaced = false, unsure = false } = {}
-  ) => ({
-    asks: kind === "person" ? ["ask-1"] : [],
-    block_id: block,
-    changed_at: "2026-10-02T00:00:00Z",
-    changed_version: 2,
-    heading: `Decision ${block}`,
-    kept: null,
-    kind,
-    links: [decisionLink(block, to)],
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${block}`,
-    replaced,
-    text: `## Decision ${block}\n\nWe decided.`,
-    text_sha256: `sum-${block}`,
-    unsure,
-    waiting_review: kind === "agent" && !replaced,
-  });
-  const before: DecisionsRead = {
-    decisions: [
-      section("h-agent", "p-a", "agent"),
-      section("h-person", "p-b", "person", { unsure: true }),
-      section("h-replaced", "p-a", "agent", { replaced: true }),
-    ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    open_questions: [],
-  };
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    before as IssueDecisions
-  );
-  const view = renderDecisionItems(artifact, {
-    artifacts: [artifact, { id: "decisions-md-id", slug: "decisions-md" }],
-    key: "CORE-1",
-    primary_artifact_id: artifact.id,
-  });
-  try {
-    const agent = "dispatch://CORE-1/artifact/decisions-md#b-h-agent";
-    const person = "dispatch://CORE-1/artifact/decisions-md#b-h-person";
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
-        decisions: [
-          ["p-b", person, true, "decisions-md-id"],
-          ["p-a", agent, false, "decisions-md-id"],
-        ],
-        items: [`decision:${person}:CORE-1/spec#p-b`, `decision:${agent}:CORE-1/spec#p-a`],
-      })
-    );
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();

@@ -7,9 +7,11 @@ import (
 	"math"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type ShortID struct {
@@ -18,46 +20,11 @@ type ShortID struct {
 	Prefix string
 }
 
-// ResolvePrefixes is ResolvePrefix for many short ids at once. The read that resolves a set of
-// references (GET /api/v1/reference-targets) uses it, so that a set costs one statement per kind
-// of item, two for the blocks of a document, and not a statement per short id. It reads one
-// statement for each kind that the ids name, however many ids and owners they hold: the asks,
-// the comments, the messages, the documents, the blocks of the latest indexed version of a
-// document, and the blocks of a version that a reference pins, which are read from other tables.
-// A kind that no id names costs no statement, so a set of no id costs none. For each id, the
-// statement reads the candidates that the query of ResolvePrefix reads for that id alone: the
-// same range on the uuid key or the same match on the block id, the same owner, the same
-// visibility predicate for who, the same order, and at most prefixCandidateLimit of them. Each
-// id is then answered by the rule that ResolvePrefix answers by (choosePrefixCandidate), so an
-// id names the same item through either function for the same reader.
-//
-// It answers for who, as ResolvePrefix does: an item who may not see is no candidate, its
-// kind's own predicate bound into the statement of that kind ahead of its limit (VisibleKind,
-// through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
-// id that it shares with one item who may see names that item and is not ambiguous. A nil who
-// is no person and reads every item.
-//
-// The first answer, whole, holds the one item that each id names, under that id. An id that
-// nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
-// query: a prefix that text.IsIDPrefix refuses or that can start no uuid, a kind that it does
-// not know, and a scope that the kind cannot have. The second answer, ambiguous, is true for
-// each id that two items or more carry, which has no entry in whole: where ResolvePrefix
-// refuses such an id with ErrPrefixAmbiguous, this function answers it under its own id and
-// answers every other id of the call too. ambiguous is nil when no id is ambiguous. An id that
-// ids holds twice is read once.
-//
-// Every candidate is read as a Viewer that is no person and no session reads it, with origins the
-// server's, whose dashboard URLs a first line cuts around (FirstLine), as ResolvePrefix reads
-// it with that Viewer. A short message id in a reference always
-// names the issue of its message (PrefixScope), so a message is resolved within its issue alone.
-// Thus no direct message is ever a candidate, and this function needs no part that decides
-// which session can read the first line of a direct message, as ResolvePrefix has. A message id
-// whose scope names no issue is no match.
-func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
+func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
 	var asks, comments, messages, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
 	for _, id := range ids {
-		if seen[id] || !text.IsIDPrefix(id.Prefix) {
+		if seen[id] || !mentions.IsIDPrefix(id.Prefix) {
 			continue
 		}
 		seen[id] = true
@@ -82,13 +49,14 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, ids
 		order = append(order, id)
 	}
 	found := make(map[ShortID][]Candidate, len(order))
+	reads, origins := viewer.Projects, viewer.Origins
 	for _, read := range []func() error{
-		func() error { return itemShortIDCandidates(ctx, q, who, "ask", asks, origins, found) },
-		func() error { return itemShortIDCandidates(ctx, q, who, "comment", comments, origins, found) },
-		func() error { return messageShortIDCandidates(ctx, q, who, messages, origins, found) },
-		func() error { return artifactShortIDCandidates(ctx, q, who, documents, origins, found) },
-		func() error { return blockShortIDCandidates(ctx, q, who, latest, false, origins, found) },
-		func() error { return blockShortIDCandidates(ctx, q, who, pinned, true, origins, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
+		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, origins, found) },
+		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
+		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, origins, found) },
+		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, origins, found) },
 	} {
 		if err := read(); err != nil {
 			return nil, nil, err
@@ -111,7 +79,7 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, ids
 	return whole, ambiguous, nil
 }
 
-func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, kind string, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -134,7 +102,9 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
-		args.andVisible(who, kind, `item.id::text`)+`
+		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
+		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
 		left join issues issue on issue.key = item.issue_key
@@ -162,7 +132,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return rows.Err()
 }
 
-func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -175,7 +145,7 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
 			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
-		args.andVisible(who, "message", `m.id::text`)+`
+		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
 			order by m.id limit `+prefixLimit+`
 		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
 		left join issues i on i.key = m.issue_key
@@ -202,7 +172,7 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	return rows.Err()
 }
 
-func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -214,7 +184,7 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 			select a.id
 			from artifacts a
 			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
-		args.andVisible(who, "artifact", `a.ref_key`)+`
+		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
 			order by a.id limit `+prefixLimit+`
 		) hit
 		join artifacts a on a.id = hit.id
@@ -236,15 +206,7 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	return rows.Err()
 }
 
-// blockShortIDCandidates reads into found, under each of ids, the blocks of its document that
-// its prefix names, in block id order, as blockPrefixCandidates reads them for one id. Without
-// pinned, every id is of the latest indexed version of its document, whose blocks
-// document_blocks holds. With pinned, every id is of the version that its reference pins, whose
-// blocks are the ids that document_block_texts records a text of at or before that version, the
-// latest of those texts each, and none at all unless a block-aware build indexed that version.
-// A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
-// block id, whichever version names it.
-func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
+func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -262,7 +224,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			select d.block_id, d.excerpt
 			from document_blocks d
 			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
-			args.andVisible(who, "block", `d.node_id`) + `
+			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 			order by d.block_id limit ` + prefixLimit + `
 		) d
 		order by p.n, d.block_id`
@@ -284,7 +246,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 					order by b.block_id, b.version desc
 				) t
 				where t.text is not null` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + `
+			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 				order by t.block_id limit ` + prefixLimit + `
 			) t
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)
@@ -308,9 +270,6 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	return rows.Err()
 }
 
-// shortIDRanges is, for each of ids, the uuid range that its prefix names (uuidRange) and the
-// issue that its scope names, "" for none. Every prefix of ids can start a uuid
-// (ResolvePrefixes).
 func shortIDRanges(ids []ShortID) (lows, highs, issues []string) {
 	lows, highs, issues = make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {

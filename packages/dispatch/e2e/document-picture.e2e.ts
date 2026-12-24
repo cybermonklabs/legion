@@ -24,6 +24,7 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
+import { watchDocumentWrites } from "./document-writes";
 import {
   copy,
   documentEditor,
@@ -33,6 +34,8 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
+import { watchWritesUnder } from "./keyed-writes";
+import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
@@ -84,7 +87,6 @@ function paragraph(page: Page, text: string) {
 }
 
 async function moveToParagraph(source: Locator, target: Locator) {
-  // Scroll the destination first: scrolling after the press can cancel the drag in Chromium.
   await target.scrollIntoViewIfNeeded();
   await expect(source).toBeInViewport();
   await source.dragTo(target);
@@ -172,6 +174,7 @@ test("adds a picture: drops a JPEG at the pointer and a PDF as a link", async ({
 // SLOW(>=2s): the real file chooser uploads two formats and Dispatch saves both edits.
 test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) => {
   const document = await spec.seed("Before GIF.\n\nBefore WebP.\n\nAfter WebP.\n");
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before GIF.");
   const gif = { name: "motion.gif", mimeType: "image/gif", base64: GIF };
   const webp = { name: "still.webp", mimeType: "image/webp", base64: WEBP };
@@ -191,6 +194,7 @@ test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) =
 // SLOW(>=2s): touch controls open a real file chooser, then Dispatch stores the upload and edit.
 test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }) => {
   const document = await spec.seed("Before.\n\nAfter.\n");
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before.");
   await pickFile(page, "Before.", shot, true);
   const pic = await uploaded(page, document, shot);
@@ -285,12 +289,8 @@ async function openPendingSpec(page: Page, text = original) {
 
 async function removePendingWithBackspace(page: Page) {
   await placeCaret(page, "before", "catXha");
-  // Start from the paragraph end: the first `t` is before the picture.
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowLeft");
-  // ProseMirror reads a caret move on the selectionchange after it, as a person's pause before
-  // the next key lets the browser fire it. Before that read, Backspace beside the picture runs the
-  // browser's own delete, which removes the other reader's caret label instead of the picture.
   await documentEditor(page).evaluate(() => document.dispatchEvent(new Event("selectionchange")));
   await page.keyboard.press("Backspace");
   await expect(pendingPicture(page)).toHaveCount(0);
@@ -312,11 +312,7 @@ test("office paste: a 2x2 HTML table beside a PNG stores the cells without uploa
   await expect(table).toHaveCount(1);
   await expect(table.locator("tr").nth(0).locator("th, td")).toHaveText(["A1", "B1"]);
   await expect(table.locator("tr").nth(1).locator("th, td")).toHaveText(["A2", "B2"]);
-  await expectSaved(
-    page,
-    document,
-    "Before\n\n| A1 | B1 |\n| :--- | :--- |\n| A2 | B2 |\n\nAfter\n"
-  );
+  await expectSaved(page, document, "Before\n\n| A1 | B1 |\n| --- | --- |\n| A2 | B2 |\n\nAfter\n");
   await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
   expect(uploads.posts()).toBe(0);
   expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);
@@ -408,7 +404,6 @@ test("pending picture: follows a peer's split and edit and draws in a saved vers
     await expect(paragraph(page, "bat")).toBeVisible(withinFive);
     await placeCaret(page, "before", "bat");
     await page.keyboard.type("Z");
-    // The peer's paragraph also contains the uploader's cursor label; read the saved text.
     await expectSaved(page, document, pending.replace("catXha", "Zbat\n\nXha"));
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
@@ -426,7 +421,6 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
   browser,
 }) => {
   const words = `${pendingName}…`;
-  // Found by its mark rather than by its name, so that the name is read below, not assumed.
   const mark = "[data-dispatch-pending-picture]";
   const readsWords = async (picture: Locator) => {
     await expect(picture).toHaveText(words, { useInnerText: true });
@@ -447,12 +441,10 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
     await pickVersion(peer, numbered);
     await readsWords(past);
     await openSpec(peer, document.owner.issue, "catXha");
-    // The words are in the current editor until the release, so their absence below can fail.
     await readsWords(live);
 
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
-    // expectPixels finds the stored picture in the peer's editor, where the absence is read.
     await expectPixels(peer, document, shot, pic.slug, 1);
     await expect(documentEditor(peer)).not.toContainText("Uploading", { useInnerText: true });
     await pickVersion(peer, numbered);
@@ -548,6 +540,7 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   page,
 }) => {
   const tail = "\n\nDrop here.\n";
+  const sent = await watchDocumentWrites(page);
   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
@@ -566,13 +559,18 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expectSaved(page, document, pending);
 
+  await sent.heard();
+  const before = sent.writes.length;
+  const posted = watchWritesUnder(page, [path]);
   await pasteFiles(editor, [shot]);
   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
   await editor.press("/");
   await expect(insertButton(page)).toHaveCount(0);
   await expect(page.getByRole("menu", { name: "Insert" })).toHaveCount(0);
-  // An absence window: an accepted file could start a POST after the event handler returns.
-  await page.waitForTimeout(1_000);
+  await sent.heard();
+  await requestRoundTrip(page);
+  expect(sent.writes.slice(before), "the closed spec sent its document a write").toEqual([]);
+  expect(posted, "the closed spec started an upload").toEqual([]);
   expect(await savedDocument(page, document)).toBe(pending);
   expect(uploads.posts()).toBe(1);
 });

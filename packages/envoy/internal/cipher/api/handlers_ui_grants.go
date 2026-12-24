@@ -1,7 +1,3 @@
-// handlers_ui_grants.go: GET /v1/grants, POST /v1/grants/{id}/revoke-by-approver — a person's own
-// live-grant list and human revocation route. Part of the routes a listed service calls with its
-// own ServiceAccount token (accountAuth), relaying a person's own page: the token proves which
-// service is calling, and the person is the one the service names.
 package api
 
 import (
@@ -33,10 +29,11 @@ func (s *server) listGrantsForApprover(w http.ResponseWriter, r *http.Request, _
 	s.writeApproverGrants(w, r, approver)
 }
 
-// writeApproverGrants answers every live grant of a session approver operates, automatic or
-// approved by anyone, and every grant approver approved on anyone's session
-// (requests.Machine.GrantsForApprover). Dispatch's Live grants page and the operator's own grant
-// list both answer through it, so the two agree.
+// writeApproverGrants answers approver's grant list (requests.Machine.GrantsForApprover): each
+// live grant whose recorded approver is approver or a group that lists approver, and each live
+// grant of a session that acts for approver now, automatic or approved. Dispatch's Live grants
+// page and the operator's own grant list both answer through it, so the two agree. The list is
+// not the set of grants approver may revoke by id: revokeGrantAs decides that by its own rule.
 func (s *server) writeApproverGrants(w http.ResponseWriter, r *http.Request, approver string) {
 	rows, err := s.deps.Machine.GrantsForApprover(r.Context(), approver)
 	if err != nil {
@@ -85,8 +82,6 @@ func (s *server) revokeByApprover(w http.ResponseWriter, r *http.Request, caller
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	// The approver is the caller's word, of any length requireApprover takes, so the line cuts it
-	// (answer.ClipFields).
 	slog.Info("grant revocation relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "grant", id})...)
 	s.revokeGrantAs(w, r, id, body.Approver, record.HumanActor(body.Approver))
 }
@@ -131,26 +126,14 @@ func writeRevokeRefusal(w http.ResponseWriter, err error) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// Dispatch could not say whether the person may see the grant's project, so nothing was
-		// revoked; the same revoke succeeds once Dispatch answers.
 		writeProjectAccessUnavailable(w, "revoke grant", err)
 	case errors.Is(err, requests.ErrNotApprover):
 		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
 	case writeMemberKindUncheckable(w, "the revoke", err):
-		// The grant admits the person only as an approver, and the broker could not read what kind
-		// of member they are: Dispatch answered what the broker cannot read, the caller went away,
-		// or Dispatch did not answer and the grant does not name the person as its approver.
-		// Nothing was revoked.
 	case errors.Is(err, requests.ErrGrantMoving):
-		// Adoptions kept moving the grant between the person rule and the transaction, so the
-		// revoke decided nothing; it succeeds once the grant stays on one session.
 		slog.Warn("broker: revoke grant: the grant kept moving", "error", err)
 		writeError(w, http.StatusConflict, "GRANT_MOVING", grantMoving)
 	case errors.Is(err, context.Canceled):
-		// The caller hung up, and a read or the transaction after the member-kind read failed on
-		// the request's own cancellation: that says nothing of the broker or of Dispatch, so it
-		// writes no line and is counted cancelled, as a hang-up during that read is
-		// (writeMemberKindUncheckable).
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the revoke finished; send it again")
 	default:

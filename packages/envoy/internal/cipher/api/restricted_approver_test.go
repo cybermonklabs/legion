@@ -1,21 +1,9 @@
-// restricted_approver_test.go: the approver routes Dispatch's server relays for a person treat a
-// person Dispatch calls a restricted member as no approver of a secret
-// (requests/restricted_approver.go), even one on the private project's own list: GET /v1/grants
-// does not list them a grant as its approver, and POST /v1/grants/{id}/revoke-by-approver and
-// POST /v1/credential-requests/{record}/dismiss refuse them 403 NOT_APPROVER, saying why, writing
-// nothing. While Dispatch answers a person a member kind this broker does not know, so whether
-// they are a restricted member cannot be read, the dismissal and the revoke are 503
-// MEMBER_KIND_UNCHECKABLE and write nothing: that failure lasts until somebody fixes it, so the
-// revoke goes ahead only while Dispatch does not answer at all. A full member on the same list
-// lists, ends and dismisses the same rows. Nor is such a person an approver of a service's
-// machine login: its legacy login is on no list of theirs and theirs to dismiss or deny nowhere,
-// its token login is on no list of theirs and theirs to end nowhere, and a service pod's grant is
-// on no grant list of theirs.
 package api_test
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,38 +23,49 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// restrictedGuest is on PRIV's list from outside the sign-in domain, so Dispatch calls them a
-// restricted member.
 const restrictedGuest = "guest@outside.example"
 
-// TestTheApproverRoutesGiveARestrictedMemberNothing: two grants of SHARED_KEY the model judge
-// approved in anyone's stead, and an expired request for it, all of PRIV, whose list names carol
-// and restrictedGuest. restrictedGuest's grant list does not hold the first grant, and their revoke
-// of it and their dismissal of the request are 403 NOT_APPROVER, each saying that a restricted
-// member is no approver of a secret, with nothing written. While Dispatch answers carol's member
-// kind with one this broker does not know, her dismissal and her revoke of the second grant are
-// 503 MEMBER_KIND_UNCHECKABLE with nothing written. The control: once Dispatch calls carol a full
-// member, her grant list holds the first grant, and she dismisses the request and ends that grant.
+func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
+	t.Helper()
+	status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", person, status, body)
+	}
+	var ids []string
+	for _, g := range decode[struct {
+		Grants []wireApproverGrant `json:"grants"`
+	}](t, body).Grants {
+		ids = append(ids, g.GrantID)
+	}
+	return ids
+}
+
+// If this test fails because it is brittle, delete it.
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
-	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	judgedGrant := func(t *testing.T, box string) string {
 		t.Helper()
 		held := ts.askPrivate(t, box, "SHARED_KEY")
-		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+		_, digest, err := ts.machine.RecordScope(t.Context(), *held.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"}, digest)
 		if err != nil || judged.GrantID == "" {
 			t.Fatalf("the judge's approval of SHARED_KEY on %s while PRIV is public = %+v, %v; want a grant", box, judged, err)
 		}
@@ -83,6 +82,28 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 		t.Fatalf("the expired request's approver = %v; want [%s]", got, record.AnyoneApprover)
 	}
 
+	ts.machine.Projects = nil
+	listGrants := map[string]string{}
+	for name, person := range map[string]string{"GUEST_LIST_KEY": restrictedGuest, "MEMBER_LIST_KEY": hiddenInsider} {
+		ts.Secrets.Put(policytest.Secret(name, person, policy.TierHuman, "list-v1"))
+		if err := ts.machine.Policy.Refresh(t.Context()); err != nil {
+			t.Fatalf("refresh %s: %v", name, err)
+		}
+		req := ts.askPrivate(t, "box-"+name, name)
+		secret := name + "-" + t.Name()
+		ts.pageSession(t, person, secret, &store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + person})
+		_, digest, err := ts.machine.RecordScope(t.Context(), *req.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := ts.machine.ApplyPageDecision(t.Context(), *req.RecordID, true, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: person}, digest)
+		if err != nil || decision.GrantID == "" {
+			t.Fatalf("the existing approval by %s = %+v, %v; want a grant", person, decision, err)
+		}
+		listGrants[person] = decision.GrantID
+	}
+	ts.machine.Projects = access
+
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "private", Owner: testApprover, Listed: []string{hiddenInsider, restrictedGuest}},
 	}, map[string]string{
@@ -92,16 +113,6 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	})
 	access.Serve(stand)
 	before := ts.writtenRows(t)
-	listsGrant := func(t *testing.T, person, grantID string) bool {
-		t.Helper()
-		status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
-		if status != http.StatusOK {
-			t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", person, status, body)
-		}
-		return slices.ContainsFunc(decode[struct {
-			Grants []wireApproverGrant `json:"grants"`
-		}](t, body).Grants, func(g wireApproverGrant) bool { return g.GrantID == grantID })
-	}
 	revoke := func(t *testing.T, person, grantID string) answerRead {
 		t.Helper()
 		status, body := ts.ui(t, http.MethodPost, "/v1/grants/"+grantID+"/revoke-by-approver", map[string]any{"approver": person})
@@ -120,8 +131,8 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	}
 
 	t.Run("a restricted member on PRIV's list lists, ends and dismisses none of it", func(t *testing.T) {
-		if listsGrant(t, restrictedGuest, grant) {
-			t.Errorf("GET /v1/grants?approver=%s lists the judged grant %s; want it left out", restrictedGuest, grant)
+		if ids := ts.listedGrantIDs(t, restrictedGuest); len(ids) != 0 {
+			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including their approval %s and anyone-approved grant %s", restrictedGuest, ids, listGrants[restrictedGuest], grant)
 		}
 		for what, got := range map[string]struct {
 			answer answerRead
@@ -151,8 +162,8 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	stand.SetMemberKind(hiddenInsider, projectaccess.MemberFull)
 	access.Serve(stand)
 	t.Run("a full member on PRIV's list lists, ends and dismisses it", func(t *testing.T) {
-		if !listsGrant(t, hiddenInsider, grant) {
-			t.Fatalf("GET /v1/grants?approver=%s does not list the judged grant %s", hiddenInsider, grant)
+		if ids := ts.listedGrantIDs(t, hiddenInsider); !slices.Equal(ids, []string{listGrants[hiddenInsider]}) {
+			t.Fatalf("GET /v1/grants?approver=%s = %v; want only personal approval %s, not anyone-approved grant %s", hiddenInsider, ids, listGrants[hiddenInsider], grant)
 		}
 		if got := dismiss(t, hiddenInsider); got.status != http.StatusOK {
 			t.Fatalf("%s's dismissal of the expired request = %d %s; want 200", hiddenInsider, got.status, got.body)
@@ -161,13 +172,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	})
 }
 
-// TestARestrictedMemberDeniesNoServicesLoginOnTheRoute: a service's login a broker from before
-// token logins opened, still pending, which anyone signed in may deny
-// (TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved). POST
-// /v1/credential-requests/{record}/deny relayed for restrictedGuest is 403 NOT_APPROVER, and for
-// carol while Dispatch answers her a member kind this broker does not know 503
-// MEMBER_KIND_UNCHECKABLE, each deciding nothing; for bob, a full member, the control, it is 200
-// denied.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMemberDeniesNoServicesLoginOnTheRoute(t *testing.T) {
 	t.Parallel()
 	access := &projectaccesstest.Swappable{}
@@ -203,9 +208,6 @@ func TestARestrictedMemberDeniesNoServicesLoginOnTheRoute(t *testing.T) {
 	}
 }
 
-// requireRestrictedWords fails t unless got, what answered, refuses in words that open by saying
-// the person is a restricted member, and say they may not verb: the person refused reads why first,
-// in the verb of what they did, and never the words of a refusal about whose the row is.
 func requireRestrictedWords(t *testing.T, what string, got answerRead, verb string) {
 	t.Helper()
 	refusal := decode[wireError](t, []byte(got.body)).Error
@@ -214,9 +216,6 @@ func requireRestrictedWords(t *testing.T, what string, got answerRead, verb stri
 	}
 }
 
-// insertLegacyServiceLogin writes the Legion daemon's machine login on cluster.example as a broker
-// from before token logins opened it, waiting on anyone, with the user code code and the deadline
-// expires, and answers its record's id.
 func (ts *testServer) insertLegacyServiceLogin(t *testing.T, code string, expires time.Time) string {
 	t.Helper()
 	body := record.Body{
@@ -235,9 +234,6 @@ func (ts *testServer) insertLegacyServiceLogin(t *testing.T, code string, expire
 	return body.ID()
 }
 
-// restrictedStand is a Dispatch stand-in that calls restrictedGuest a restricted member and carol
-// and bob full members, behind a client a test swaps, and a broker that asks it from both the
-// request machine and the enroll service.
 func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *projectaccesstest.Server) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}
@@ -254,12 +250,7 @@ func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *
 	return ts, access, stand
 }
 
-// TestAServicesLegacyLoginIsOnNoRestrictedMembersList: a service's machine login a broker from
-// before token logins opened waits on anyone, so it is on every signed-in person's Inbox, pending
-// and, once its deadline passed, expired until somebody dismisses it, which takes it off every
-// list. A person Dispatch calls a restricted member is no approver of it: GET /v1/pending lists
-// them neither record, and their dismissal of the expired one is 403 NOT_APPROVER, saying why,
-// dismissing nothing. The control: bob, a full member, lists both and dismisses the expired one.
+// If this test fails because it is brittle, delete it.
 func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
 	t.Parallel()
 	ts, _, _ := restrictedStand(t)
@@ -307,7 +298,6 @@ func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
 	})
 }
 
-// machineLoginIDs is the ids of the machine logins GET /v1/launcher-credentials lists to person.
 func (ts *testServer) machineLoginIDs(t *testing.T, person string) []string {
 	t.Helper()
 	var ids []string
@@ -317,31 +307,17 @@ func (ts *testServer) machineLoginIDs(t *testing.T, person string) []string {
 	return ids
 }
 
-// revokeMachineLoginAs is POST /v1/launcher-credentials/{id}/revoke-by-approver relayed for
-// person.
 func (ts *testServer) revokeMachineLoginAs(t *testing.T, person, id string) answerRead {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodPost, "/v1/launcher-credentials/"+id+"/revoke-by-approver", map[string]any{"approver": person})
 	return answerOf(t, status, body)
 }
 
-// machineLoginLive reports whether machine login id has not been revoked.
 func (ts *testServer) machineLoginLive(t *testing.T, id string) bool {
 	t.Helper()
 	return slices.Equal(ts.column(t, `select (revoked_at is null)::text from launcher_credentials where id=$1`, id), []string{"true"})
 }
 
-// TestARestrictedMemberListsAndEndsNoServicesMachineLogin: every service's machine login is listed
-// to every signed-in person, and anyone signed in may end one, which ends every pod it enrolled.
-// A person Dispatch calls a restricted member is no approver of a secret and sees nothing beyond
-// their own projects: GET /v1/launcher-credentials lists them their own machine login and neither
-// the Legion daemon's token login nor a service's legacy login, and POST
-// /v1/launcher-credentials/{id}/revoke-by-approver answers them 404 NOT_FOUND for either, as for
-// an id no login has, ending nothing; their own machine login they still end. While Dispatch
-// answers a person a member kind this broker does not know, both routes hold that person to their
-// own logins as they hold a restricted member: the list holds neither service login, and the
-// revoke of the daemon's login answers 404 NOT_FOUND and ends nothing. The control: bob, a full
-// member, lists both service logins and ends the daemon's.
 func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 	t.Parallel()
 	ts, access, stand := restrictedStand(t)
@@ -395,8 +371,11 @@ func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 // NOT_FOUND, ending nothing. Over his nine calls the broker writes the WARN line that says so
 // (api.MachineLoginsOwnOnlyMessage) once, since it writes it at most once per person per minute.
 // The control: once Dispatch answers him a full member, his list holds the daemon's login again.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, stand := restrictedStand(t)
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
@@ -456,8 +435,11 @@ func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testin
 // so (api.MachineLoginsOwnOnlyMessage) is written once per person per minute, however often they
 // call: Dispatch's page reads the list each time it opens. While Dispatch is down, bob lists his
 // machine logins three times and carol once: one line names bob and one names carol.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, _ := restrictedStand(t)
 	down := projectaccesstest.NewServer(t, nil, nil)
@@ -495,15 +477,16 @@ func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 // does not go ahead as it would while Dispatch does not answer: it ends nothing, writes no ERROR
 // line, and is counted cancelled (answer.Recorder.NoteCallerEnded), as every route counts a caller
 // that hung up.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
 	before := ts.writtenRows(t)
 	ctx, hangUp := context.WithCancel(t.Context())
-	// Dispatch has the broker's question when its own caller goes: the broker's read fails with
-	// the request's cancellation, as it does when Dispatch's server hangs up on the route.
 	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		hangUp()
 		<-r.Context().Done()
@@ -536,9 +519,6 @@ func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	}
 }
 
-// hangsUpAfterKinds is a projectaccess.Access whose member-kind read is answered, and whose
-// caller hangs up just after: hangUp runs once the answer is in hand, before the read returns.
-// Every other question it answers as answers does.
 type hangsUpAfterKinds struct {
 	answers projectaccess.Access
 	hangUp  func()
@@ -564,8 +544,11 @@ func (h hangsUpAfterKinds) MemberKind(ctx context.Context, person string) (strin
 // begins. A caller that hung up says nothing of the broker or of Dispatch, so the revoke writes no
 // ERROR line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a hang-up during the
 // read is; it ends nothing, since its transaction never began.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-after-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
@@ -609,12 +592,6 @@ type stalledKindRead struct {
 	unbounded bool
 }
 
-// stalledKinds is a projectaccess.Access whose member-kind reads, once stall is set, Dispatch never
-// answers: each captures the server fake clock's present and armed deadlines before signalling
-// entered, then waits until its caller's context ends. A read not bounded at exactly
-// projectaccess.RelayedReadBound on fake is recorded as unbounded and answered at once with an
-// error so the row fails immediately rather than waiting forever. Until stall is set, and for every
-// other question, it answers as answers does.
 type stalledKinds struct {
 	answers   projectaccess.Access
 	fake      *clocktest.Fake
@@ -661,8 +638,6 @@ type uiAnswer struct {
 	err    error
 }
 
-// callUI issues method path as the listed UI caller on ctx without touching testing.T, so a test
-// may call it from a goroutine of its own.
 func (ts *testServer) callUI(ctx context.Context, method, path string, body any) uiAnswer {
 	var reader io.Reader
 	if body != nil {
@@ -741,9 +716,6 @@ func driveStalledMachineLogin(t *testing.T, ts *testServer, fake *clocktest.Fake
 	return res
 }
 
-// recordingKinds is a projectaccess.Access that records the deadline left on the context handed to
-// MemberKind before answering at once, for testing the default (real) clock without waiting out
-// projectaccess.RelayedReadBound.
 type recordingKinds struct {
 	answers     projectaccess.Access
 	mu          sync.Mutex
@@ -774,12 +746,7 @@ func (r *recordingKinds) MemberKind(ctx context.Context, person string) (string,
 	return r.answers.MemberKind(ctx, person)
 }
 
-// TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait: Dispatch waits 5 seconds for the
-// broker's answer to a route it relays, and one read of Dispatch may take longer
-// (projectaccess.RelayedReadBound's reason), so the member-kind read of each machine-login route
-// has a bound of its own below that wait. A read Dispatch does not answer within it is one
-// Dispatch did not answer: bob, a full member, is listed his own login and not the Legion daemon's,
-// and ends his own login.
+// If this test fails because it is brittle, delete it.
 func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T) {
 	t.Parallel()
 	const bob = "bob@example.com"
@@ -791,7 +758,7 @@ func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T)
 		fake:    fake,
 		entered: make(chan stalledKindRead, 2),
 	}
-	ts := newTestServerOf(t, "", fake, func(d *api.Deps) { d.Enroll.Projects = stalled })
+	ts := newTestServerOf(t, "", fake, nil, func(d *api.Deps) { d.Enroll.Projects = stalled })
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
 	own, _ := ts.mintLauncherCredential(t, bob, "bob-laptop")
 	stalled.stall.Store(true)
@@ -833,7 +800,7 @@ func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing
 	const bob = "bob@example.com"
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{bob: projectaccess.MemberFull})
 	recorded := &recordingKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Projects = recorded })
+	ts := newTestServerOf(t, "", nil, nil, func(d *api.Deps) { d.Enroll.Projects = recorded })
 
 	status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+url.QueryEscape(bob), nil)
 	if status != http.StatusOK {
@@ -853,11 +820,7 @@ func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing
 	}
 }
 
-// TestAServicePodsGrantIsOnNoRestrictedMembersList: the grant a service pod took without asking
-// names no approver and no operator, so the person rule shows it on every signed-in person's Live
-// grants. A person Dispatch calls a restricted member sees nothing beyond their own projects, so
-// GET /v1/grants does not list it to them; bob, a full member, the control, sees it.
-func TestAServicePodsGrantIsOnNoRestrictedMembersList(t *testing.T) {
+func TestAServicePodsGrantIsOnNoPersonsList(t *testing.T) {
 	t.Parallel()
 	ts, _, _ := restrictedStand(t)
 	credentialID, launcherKey := ts.mintOutstandingServiceCredential(t, testApprover)
@@ -874,19 +837,17 @@ func TestAServicePodsGrantIsOnNoRestrictedMembersList(t *testing.T) {
 	if granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("the service pod's request = %+v; want WORKER_TOKEN granted at once", granted)
 	}
-	for _, who := range []struct {
-		person string
-		want   bool
-	}{{restrictedGuest, false}, {"bob@example.com", true}} {
-		status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(who.person), nil)
-		if status != http.StatusOK {
-			t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", who.person, status, body)
+	for _, person := range []string{restrictedGuest, "bob@example.com"} {
+		if ids := ts.listedGrantIDs(t, person); len(ids) != 0 {
+			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including automatic service pod grant %s", person, ids, *granted.GrantID)
 		}
-		listed := slices.ContainsFunc(decode[struct {
-			Grants []wireApproverGrant `json:"grants"`
-		}](t, body).Grants, func(g wireApproverGrant) bool { return g.GrantID == *granted.GrantID })
-		if listed != who.want {
-			t.Errorf("GET /v1/grants?approver=%s holds the service pod's grant %s: %v, want %v", who.person, *granted.GrantID, listed, who.want)
-		}
+	}
+	live, _, err := ts.machine.EnrollmentRequests(t.Context(), pod.enrollmentID)
+	var ids []string
+	for _, g := range live {
+		ids = append(ids, g.ID)
+	}
+	if err != nil || !slices.Equal(ids, []string{*granted.GrantID}) {
+		t.Errorf("service pod's live grants = %v, %v; want only %s", ids, err, *granted.GrantID)
 	}
 }

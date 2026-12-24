@@ -21,10 +21,13 @@ go_library(
 
 go_test(
     name = "provider_test",
+    size = "small",  # keep
     srcs = [
         "integers_test.go",
         "provider_test.go",
     ],
+    check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
+    deadline = 60,  # keep
     embed = [":provider"],
     deps = [
         "//packages/envoy/infra/internal/pulumitest",

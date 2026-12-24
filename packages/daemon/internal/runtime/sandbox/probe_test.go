@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The probe Sandbox testImage gets in testProject: the project, then the digest's first 12 hex.
 const (
 	probeSandboxName = "legion-probe-legion-1d10089a0000"
 	testDigestHex    = "1d10089a0000000000000000000000000000000000000000000000000000beef"
@@ -42,10 +40,6 @@ const (
 
 var sandboxesResource = schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}
 
-// probeRig is a rig whose controller stand-in leaves the pods it creates Pending, with a stand-in
-// for the probe's container finishing (finish, applied once to each probe pod whose name held does
-// not hold back), for the garbage collector (a probe pod whose owning Sandbox is gone is deleted),
-// and for the pod's log and the API's answers to the probe's own requests.
 type probeRig struct {
 	*rig
 	creates atomic.Int32
@@ -61,9 +55,6 @@ type probeRig struct {
 
 func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *probeRig {
 	t.Helper()
-	// The controller stand-in starts no pod from its first pass (withoutAutoStart): the probe rig
-	// finishes its pods itself, and an autoStart turned off once newRig had returned left a pass in
-	// that gap that could make a seeded Running Sandbox's pod scheduled and Running.
 	g := &probeRig{rig: newRig(t, objects, append([]rigOption{withoutAutoStart()}, options...)...), finishedUID: map[types.UID]bool{}}
 	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if action.GetSubresource() != "log" {
@@ -89,14 +80,12 @@ func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption
 	return g
 }
 
-// with edits what the stand-ins answer.
 func (g *probeRig) with(edit func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	edit()
 }
 
-// succeeds finishes the probe's container with exit 0 and log; fails with exit 1 and log.
 func (g *probeRig) succeeds(log string) *probeRig { return g.ends(corev1.PodSucceeded, 0, log) }
 func (g *probeRig) fails(log string) *probeRig    { return g.ends(corev1.PodFailed, 1, log) }
 
@@ -112,7 +101,6 @@ func (g *probeRig) ends(phase corev1.PodPhase, exit int32, log string) *probeRig
 	})
 }
 
-// finishes ends the probe's pod as finish writes its status, on a node.
 func (g *probeRig) finishes(finish func(*corev1.Pod)) *probeRig {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -123,10 +111,8 @@ func (g *probeRig) finishes(finish func(*corev1.Pod)) *probeRig {
 	return g
 }
 
-// waits leaves the probe's container waiting for reason.
 func (g *probeRig) waits(reason string) *probeRig { return g.waitsSaying(reason, "") }
 
-// waitsSaying leaves the probe's container waiting for reason, the kubelet's message message.
 func (g *probeRig) waitsSaying(reason, message string) *probeRig {
 	return g.finishes(func(p *corev1.Pod) {
 		p.Status = corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
@@ -135,16 +121,10 @@ func (g *probeRig) waitsSaying(reason, message string) *probeRig {
 	})
 }
 
-// pullFails leaves the probe's container waiting for reason, ErrImagePull or ImagePullBackOff,
-// with the kubelet's message for a pull that failed with code and cause (pullFailure), and records
-// the kubelet's Failed event for two such pulls, as it records one at every failed pull: so a row
-// is judged by its message, never retried merely for want of a second pull.
 func (g *probeRig) pullFails(reason, code, cause string) *probeRig {
 	return g.waitsSaying(reason, pullFailure(reason, code, cause)).pullsFailed(2, code, cause)
 }
 
-// pullsFailed records the kubelet's Failed event for count pulls of testImage that failed with
-// code and cause (pullFailure), folded into one event as the kubelet folds a repeat.
 func (g *probeRig) pullsFailed(count int32, code, cause string) *probeRig {
 	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".pull-failed", Namespace: testNamespace},
@@ -157,14 +137,6 @@ func (g *probeRig) pullsFailed(count int32, code, cause string) *probeRig {
 	return g
 }
 
-// pullFailure is the kubelet's waiting message for a pull of testImage that failed with cause,
-// containerd's error after its `failed to pull and unpack image "<ref>": `, prefixed by the gRPC
-// code code when the message carries one ("" when it carries none): as ErrImagePull, the error
-// itself; as ImagePullBackOff, the error after the back-off's own words
-// (pkg/kubelet/images/image_manager.go). Each case's code and cause are containerd 2.0.2's own,
-// read off a kind node's pods with the registry's host and repository swapped for testImage's. Any
-// other reason panics: a misspelt one would leave the container waiting for a reason no pull has,
-// and a row expecting the probe to retry would pass without reading the message.
 func pullFailure(reason, code, cause string) string {
 	failed := `failed to pull and unpack image "` + testImage + `": ` + cause
 	if code != "" {
@@ -180,13 +152,10 @@ func pullFailure(reason, code, cause string) string {
 	}
 }
 
-// resolving is containerd's error for a pull that failed resolving testImage's manifest, for
-// cause.
 func resolving(cause string) string {
 	return `failed to resolve reference "` + testImage + `": ` + cause
 }
 
-// testManifest is testImage's manifest URL, as containerd quotes it.
 const testManifest = "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/sha256:" + testDigestHex
 
 func (g *probeRig) containerAndCollector() {
@@ -219,7 +188,6 @@ func (g *probeRig) containerAndCollector() {
 	}
 }
 
-// probePods are the namespace's pods carrying the probe label, whoever's probe each is.
 func (g *probeRig) probePods() []corev1.Pod {
 	object, err := g.kube.Tracker().List(podsGVR, corev1.SchemeGroupVersion.WithKind("Pod"), testNamespace)
 	if err != nil {
@@ -238,19 +206,12 @@ func (g *probeRig) probePods() []corev1.Pod {
 	return pods
 }
 
-// testRoleReferences are role prompts' references, and testRoleReferencesJSON the encoding
-// Names.Encode writes for them: the daemon always hands the probe some.
 var testRoleReferences = promptrefs.Names{
 	promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}, promptrefs.Skills: {},
 }
 
 const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/core/planner.md"]},"LEGION_PROMPT_SKILLS":{}}`
 
-// probeOptions allow two attempts, so a definitive verdict shows as one attempt and a transient one
-// as two. Each attempt's budget is long enough that a pod the stand-ins answer at once is judged
-// within it on a loaded machine too; an attempt ends as soon as the pod answers, so it costs a
-// passing test nothing. For attempts that must run out, table rows use probeRow; direct tests
-// set unfinishedBudget themselves.
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
 		Contract: 3, Budget: 10 * time.Second, RoleReferences: testRoleReferences,
@@ -259,10 +220,6 @@ func probeOptions(t *testing.T) ImageProbe {
 	}
 }
 
-// probeOptionsToDeadline is probeOptions with an attempt budget of what is left before the
-// test's margin (testwait.Remaining), rather than probeOptions' 10 s budget. newProbeRig's parent
-// context still ends all attempts at that margin; this larger per-attempt budget lets its probe
-// pod finish on the event the rig brings when a loaded machine delays it.
 func probeOptionsToDeadline(t *testing.T) ImageProbe {
 	t.Helper()
 	p := probeOptions(t)
@@ -270,11 +227,8 @@ func probeOptionsToDeadline(t *testing.T) ImageProbe {
 	return p
 }
 
-// unfinishedBudget is the attempt budget of a test in which no pod ever answers, so the attempt
-// runs out.
 const unfinishedBudget = 300 * time.Millisecond
 
-// probe runs the image probe through the rig's Prober when it has one, else its runtime.
 func (g *probeRig) probe(p ImageProbe) error {
 	g.t.Helper()
 	var err error
@@ -286,10 +240,6 @@ func (g *probeRig) probe(p ImageProbe) error {
 	return err
 }
 
-// probeRow keeps the real-clock budget for a row expecting refusal: the attempt ends as soon as
-// the runtime reads the planted status, but a short wall-clock budget could expire before a loaded
-// runtime reads it. Each attempt of a row that must run out uses the runtime's fake wait clock,
-// advanced past the budget only after the planted state is read.
 func (g *probeRig) probeRow(refused bool) error {
 	g.t.Helper()
 	if refused {
@@ -319,26 +269,16 @@ func wantContains(t *testing.T, err error, wants ...string) {
 	}
 }
 
-// okLine is the OK line an image prints when every check of the daemon's boot run passed, the run
-// the probe Sandbox starts (session-storage=skipped): confirming contract, the prompt-named
-// agents' models resolved, the capability list checked, model fallback off, and an Oh My Pi
-// omp/18.18.6 whose help lists --session-id.
 func okLine(contract int) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken)
+	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken)
 }
 
-// Role references whose encoding the image's Decode refuses would fail the probe pod, and the
-// failure would be blamed on the image, so ProbeImage refuses them before it creates anything: the
-// zero Names (every kind nil, written as `null`) by name, and with the decoder's own reason one
-// kind left nil and a name no prompt can write, which no check of the kinds alone would catch. The
-// rig's pod would pass each one.
 func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name       string
 		references promptrefs.Names
-		// want is the refusal's own words; empty, the image's decoder's refusal of the encoding.
-		want string
+		want       string
 	}{
 		{"zero", promptrefs.Names{}, "ImageProbe.RoleReferences is required"},
 		{"a kind left nil", promptrefs.Names{promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}}, ""},
@@ -368,10 +308,6 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 	}
 }
 
-// The probe is a Sandbox named for the project and the image, running the image's Go `legion
-// probe-image` with the daemon's contract on the cluster's general nodes; it passes on the OK line
-// confirming that contract — which names no model: Legion's probe makes no model round trip — and
-// it deletes its Sandbox when it is done.
 func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
@@ -399,8 +335,6 @@ func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
 func TestProbeImagePassesTheRemainingAttemptBudgetToItsCommand(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
-	// The rig's own present (Options.Now reads it atomically): the runtime's now function is read
-	// by its informers' goroutines, so a test that replaced it after the rig started raced them.
 	now := time.Date(2026, 10, 28, 13, 30, 0, 0, time.UTC)
 	g.now.Store(&now)
 	g.succeeds(okLine(3) + "\n")
@@ -475,17 +409,15 @@ func TestProbeImageRefusesAProbePodThatDoesNotStart(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
-	// The verdict is read from the runtime's store (unstarted), so the startup is released only once
-	// the store, not merely the tracker, holds the waiting pod: then nothing is left to the 100 ms.
 	g.eventually("the runtime's store to hold the probe pod pending before the startup bound", func() bool {
 		pod := g.r.storedPod(probeSandboxName)
 		return pod != nil && pod.Status.Phase == corev1.PodPending && probeWaiting(pod) != nil
 	})
 	close(releaseStartup)
-	wantContains(t, <-result, "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
+	wantContains(t, testwait.Receive(t, "the probe", result), "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
 }
 
 func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
@@ -501,7 +433,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
 	g.eventually("the probe pod pending before startup completes", func() bool {
@@ -513,7 +445,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		}}}
 	})
-	if phase := <-phases; phase != "command" {
+	if phase := testwait.Receive(t, "the probe's command phase", phases); phase != "command" {
 		t.Fatalf("second phase = %q, want command", phase)
 	}
 	g.update(g.pod(probeSandboxName), func(pod *corev1.Pod) {
@@ -521,11 +453,9 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 		}}}
 	})
-	wantContains(t, <-result, "capability eval-python is missing", "context deadline exceeded")
+	wantContains(t, testwait.Receive(t, "the probe", result), "capability eval-python is missing", "context deadline exceeded")
 }
 
-// A passing probe reports what its OK line said of the image: the model-fallback mark, as the
-// line carries it, on the table the pod printed before it.
 func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 	t.Parallel()
 	for _, mark := range []string{"off", "on", bootprobe.ModelFallbackUnread} {
@@ -533,7 +463,7 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
 				"probe-image: capability model-fallback: reported (the daemon reports it from the image probe's read at boot, or the plugin gate's under tmux)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.SessionIDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -547,10 +477,6 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 	}
 }
 
-// A passing probe passes the lines of either run of `legion probe-image`: the image build's, whose
-// OK line says session-storage=probed, and the daemon's boot run's, whose line says
-// session-storage=skipped, each after a capability line; the probe reads no session-storage mark,
-// and each report carries the line's model-fallback mark.
 func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct{ name, sessionStorage string }{
@@ -560,7 +486,7 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.SessionIDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -574,17 +500,6 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	}
 }
 
-// A daemon built after the boot run's variable passes the boot run of an image built before it:
-// that image's legion probe-image ignores LEGION_IMAGE_PROBE_RUN, makes every launch probe as the
-// image build's run does, and prints session-storage=probed. The fixture is the log tail of such a
-// run, byte for byte and with no line feed at its end, as a daemon logged it in the `log` field of
-// its "sandbox runtime: the worker image passed its probe" line. The entry it takes is one whose
-// OK line holds agent-models=resolved and no omp-session-id= mark, from a daemon that sets no NATS
-// user and no exchange audience, as testOptions sets neither; the test passes judge that line's
-// contract, 256. The pass's report carries the line's model-fallback mark, on. The fixture was
-// captured, from this package's directory, with:
-//
-//	mkdir -p testdata/probe && gcloud logging read 'insertId="<the entry's insertId>" AND jsonPayload.msg="sandbox runtime: the worker image passed its probe"' --freshness=30d --limit=1 --format=json | jq -j '.[0].jsonPayload.log' > testdata/probe/boot-run-before-the-boot-signal.log
 func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testing.T) {
 	t.Parallel()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "probe", "boot-run-before-the-boot-signal.log"))
@@ -597,7 +512,7 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256)
+	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256, false)
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)
@@ -607,26 +522,22 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 }
 
-// ompLine is okLine(3) as the image build's run prints it (session-storage=probed), with the
-// omp-version mark version and the omp-session-id mark sessionID.
 func ompLine(version, sessionID string) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID)
+	return resumeLine(version, sessionID, bootprobe.OmpFlagTaken)
 }
 
-// lineBeforeTheOmpMarks is the OK line of an image whose legion predates the omp-version and
-// omp-session-id marks: every mark the probe otherwise requires, and neither of those two.
+func resumeLine(version, sessionID, resumeInCWD string) string {
+	return bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID, resumeInCWD)
+}
+
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=3"
 
-// Under an exchange audience every new Oh My Pi role starts with --session-id, so the probe passes
-// only an image whose OK line says its Oh My Pi takes it: a help that lists no such flag, a help
-// the probe could not read, and an older image's line, which carries neither omp mark, are each
-// refused once, naming what the line says of the image's Oh My Pi (its version, or that its legion
-// reports none), the flag, the setting, why the setting needs the flag, and both remedies.
 func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *testing.T) {
 	t.Parallel()
 	why := []string{
-		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
-			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start",
+		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity " +
+			"with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
+			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start",
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, " +
 			"or unset runtime.kubernetes.agent_secrets.exchange_audience — log tail: probe-image: OK",
 	}
@@ -634,11 +545,11 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 		name, log string
 		want      string
 	}{
-		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent),
+		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent),
 			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --session-id (omp-session-id=absent: its help lists no such flag)"},
-		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.SessionIDFlagUnread),
+		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --session-id (omp-session-id=unread: the log tail says why)"},
-		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.SessionIDFlagUnread),
+		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, whose version the probe could not read, takes --session-id"},
 		{"an older image's OK line, with neither mark", lineBeforeTheOmpMarks,
 			"Succeeded, but its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"},
@@ -657,11 +568,6 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 	}
 }
 
-// An image whose Oh My Pi takes --session-id passes under an exchange audience, and the pass's log
-// line carries what the line says of that Oh My Pi. With no exchange audience nothing starts a role
-// with the flag, so the mark is never judged: a help that lists no such flag passes, under an
-// enrollment with no exchange audience as with none, and so does an older image's line with
-// neither mark, whose pass logs none.
 func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -670,11 +576,11 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 		log                string
 		version, sessionID string
 	}{
-		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.SessionIDFlagTaken), "omp/18.18.6", bootprobe.SessionIDFlagTaken},
-		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent), "omp/18.18.6", bootprobe.SessionIDFlagAbsent},
+		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagTaken},
+		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
 		{"no --session-id under an enrollment with no exchange audience", withOptions(func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-		}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent), "omp/18.18.6", bootprobe.SessionIDFlagAbsent},
+		}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
 		{"an older image's OK line, with neither mark, and no exchange audience", withOptions(func(*Options) {}), lineBeforeTheOmpMarks, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -690,9 +596,9 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 			if report.ModelFallback != "off" {
 				t.Errorf("report.ModelFallback = %q, want off", report.ModelFallback)
 			}
-			passed := fmt.Sprintf("model-fallback=off omp-version=%s omp-session-id=%s log=", testCase.version, testCase.sessionID)
+			passed := fmt.Sprintf("model-fallback=off omp-version=%s omp-session-id=%s omp-resume-in-cwd=taken log=", testCase.version, testCase.sessionID)
 			if testCase.version == "" {
-				passed = `model-fallback=off omp-version="" omp-session-id="" log=`
+				passed = `model-fallback=off omp-version="" omp-session-id="" omp-resume-in-cwd="" log=`
 			}
 			if !strings.Contains(logged.String(), passed) {
 				t.Errorf("log = %s, want the pass's line carrying %q", logged.String(), passed)
@@ -701,8 +607,64 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 	}
 }
 
-// A pod that ran is judged by its log: only a Succeeded pod whose OK line confirms this daemon's
-// contract passes, and every other ending is an answer no retry changes — so the probe runs once.
+const lineBeforeTheResumeMark = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken daemon-api-version=3"
+
+func TestProbeImageRequiresResumeInCWDForAnOhMyPiDeployment(t *testing.T) {
+	t.Parallel()
+	why := []string{
+		"this deployment runs Oh My Pi roles, and the daemon resumes each with --resume-in-cwd, so that the session runs in its launch directory rather than in the directory it was saved in",
+		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it — log tail: probe-image: OK",
+	}
+	for _, testCase := range []struct {
+		name, log, want string
+	}{
+		{"a help that lists no --resume-in-cwd", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent),
+			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"},
+		{"a help the probe could not read", resumeLine("omp/18.18.6", bootprobe.OmpFlagUnread, bootprobe.OmpFlagUnread),
+			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"},
+		{"a legion that predates the mark and reports the version", lineBeforeTheResumeMark,
+			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark: its OK line reports Oh My Pi omp/18.18.6 and nothing that shows it takes --resume-in-cwd"},
+		{"a legion that predates every Oh My Pi mark", lineBeforeTheOmpMarks,
+			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			g := newProbeRig(t, nil)
+			g.succeeds(testCase.log + "\n")
+			probe := probeOptionsToDeadline(t)
+			probe.RequireResumeInCWD = true
+
+			err := g.probe(probe)
+
+			wantContains(t, err, append([]string{"worker image sha256:" + testDigestHex + " failed its probe: pod " + probeSandboxName + " " + testCase.want}, why...)...)
+			if n := g.creates.Load(); n != 1 {
+				t.Errorf("ran the probe %d times for a definitive answer, want once", n)
+			}
+		})
+	}
+	for _, testCase := range []struct {
+		name, log, resumeInCWD string
+		require                bool
+	}{
+		{"--resume-in-cwd taken under the requirement", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), bootprobe.OmpFlagTaken, true},
+		{"no --resume-in-cwd and no requirement", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), bootprobe.OmpFlagAbsent, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			logged := &lockedLog{}
+			g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }))
+			g.succeeds(testCase.log + "\n")
+			probe := probeOptionsToDeadline(t)
+			probe.RequireResumeInCWD = testCase.require
+
+			if _, err := g.r.ProbeImage(g.ctx, probe); err != nil {
+				t.Fatalf("ProbeImage = %v, want a pass", err)
+			}
+			if passed := "omp-resume-in-cwd=" + testCase.resumeInCWD + " log="; !strings.Contains(logged.String(), passed) {
+				t.Errorf("log = %s, want the pass's line carrying %q", logged.String(), passed)
+			}
+		})
+	}
+}
+
 func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -736,11 +698,11 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 				"legion probe-image: capability browser is missing: /nonexistent/chromium (PUPPETEER_EXECUTABLE_PATH) --version: fork/exec /nonexistent/chromium: no such file or directory")
 		}, []string{"Failed (container probe terminated", "exit code 1", "capability browser is missing"}},
 		{"a build-time probe's result", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: skipped, where the daemon's probe requires resolved)"}},
 		{"a probe that left the browser row unchecked", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"Succeeded without checking the whole capability list (its OK line's capabilities mark: browser-skipped, where the daemon's probe requires checked)"}},
 		{"a CLI that predates the discovery-on pod lane", func(g *probeRig) {
@@ -750,8 +712,6 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 			[]string{"container probe waiting: InvalidImageName"}},
 		{"an image the node may never pull", func(g *probeRig) { g.waits("ErrImageNeverPull") },
 			[]string{"container probe waiting: ErrImageNeverPull"}},
-		// The registry answered 404 for the reference: no retry of the pull finds the image, on the
-		// first pull or the back-off after it, once the kubelet has met that answer on two pulls.
 		{"an image the registry does not have", func(g *probeRig) {
 			g.pullFails("ErrImagePull", "NotFound", resolving(testImage+": not found"))
 		}, []string{"worker image sha256:" + testDigestHex + " failed its probe: the registry does not have image " + testImage + ": pod " + probeSandboxName + " Pending, container probe waiting: ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image", ": " + testImage + ": not found"}},
@@ -775,11 +735,6 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 	}
 }
 
-// With a NATS nkey seed, the probe passes only on a pod that named the user of the daemon's own
-// seed (Options.NATSUser, bootprobe.NATSUser): one that named none is an image whose CLI predates
-// the user line — a current CLI whose pointer holds a blank or invalid seed exits 1 instead, and a
-// missing key never mounts — so it is refused naming the rebuild; one that named another user is
-// refused naming both public keys; each once.
 func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 	t.Parallel()
 	const daemons, other = "UDAEMONSUSERPUBLICKEY", "UANOTHERUSERPUBLICKEY"
@@ -819,19 +774,8 @@ func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 	}
 }
 
-// neverFinishedBudget is the attempt budget of a row whose probe never finishes,
-// on the rig's fake clock: longer than one recheckInterval, so a check of the attempt's wait runs
-// after what the row planted reaches the store and before the budget runs out (runsOut).
 const neverFinishedBudget = 4 * recheckInterval
 
-// runsOut drives one attempt of the probe under test on fc, the clock the rig's runtime waits on
-// (g.r.clock), to the end of budget: once the attempt is in its wait for the pod to start
-// (onPhase, reported on phases), the runtime's store holds what the row's stand-ins planted
-// (planted), the attempt has moved on to its wait for a started pod to finish, and a check of the
-// attempt's wait has run after all that (step), it moves fc past budget. So the attempt's verdict
-// reads what the row planted, and a status the probe refused would have been refused by that check.
-// It returns at once when the probe under test has ended (ended): a probe that refused its pod runs
-// no further attempt.
 func (g *probeRig) runsOut(fc *clocktest.Fake, phases <-chan string, budget time.Duration, ended func() bool) {
 	g.t.Helper()
 	if !g.reaches(phases, "startup", ended) {
@@ -848,8 +792,6 @@ func (g *probeRig) runsOut(fc *clocktest.Fake, phases <-chan string, budget time
 	fc.Advance(budget)
 }
 
-// reaches reads phases until the attempt in progress reports phase (onPhase), skipping any other,
-// and reports false once the probe under test has ended (ended) before it did.
 func (g *probeRig) reaches(phases <-chan string, phase string, ended func() bool) bool {
 	g.t.Helper()
 	got := testwait.Until(g.t, "the probe's attempt to reach its "+phase+" phase", func() (string, bool) {
@@ -863,10 +805,6 @@ func (g *probeRig) reaches(phases <-chan string, phase string, ended func() bool
 	return got == phase
 }
 
-// planted is whether the runtime's store holds what the row's stand-ins planted for the probe pod of
-// the attempt in progress, the one of the Sandbox the API holds now: that Sandbox's pod as finish
-// leaves it, or, where the rig makes no pod (hold), that Sandbox and no pod of it. A pod of an
-// earlier attempt's Sandbox, which a lagging store may still hold, is never the answer.
 func (g *probeRig) planted() bool {
 	current := g.sandbox(probeSandboxName)
 	if current == nil {
@@ -888,11 +826,6 @@ func (g *probeRig) planted() bool {
 	return equality.Semantic.DeepEqual(want.Status, pod.Status) && want.Spec.NodeName == pod.Spec.NodeName
 }
 
-// A pod that never finished within the budget, or a Sandbox that never got one, says nothing
-// about the image: the probe runs again, and gives up only when its retry does. Each attempt's
-// waits run on the rig's fake clock, which is moved past the attempt's budget only once a check of
-// its wait has read what the row planted (runsOut): a probe that refused one of these pods would
-// refuse it there, on any machine.
 func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -902,9 +835,6 @@ func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 	}{
 		{"an image still being pulled", func(g *probeRig) { g.waits("ImagePullBackOff") },
 			[]string{"probe pod " + probeSandboxName + " did not start within " + neverFinishedBudget.String() + " (phase Pending) (container probe waiting: ImagePullBackOff)"}},
-		// A pull that failed for any reason but the registry not having the image says nothing
-		// about the image: credentials, the network and a rate limit may all change by the next
-		// attempt.
 		{"the kubelet's image-pull QPS is exceeded", func(g *probeRig) {
 			g.waitsSaying("ErrImagePull", "pull QPS exceeded")
 		}, []string{"(container probe waiting: ErrImagePull)"}},
@@ -929,33 +859,23 @@ func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 		{"a pull the registry answered with a server error", func(g *probeRig) {
 			g.pullFails("ImagePullBackOff", "", resolving("unexpected status from HEAD request to "+testManifest+": 500 Internal Server Error"))
 		}, []string{"(container probe waiting: ImagePullBackOff)"}},
-		// The manifest resolved and its fetch then answered 404: NotFound past resolution, which is
-		// not the registry saying it lacks the reference.
 		{"a manifest the registry lost after resolving it", func(g *probeRig) {
 			g.pullFails("ImagePullBackOff", "NotFound", "failed to copy: httpReadSeeker: failed open: content at "+testManifest+" not found: not found")
 		}, []string{"(container probe waiting: ImagePullBackOff)"}},
-		// The resolver's other ErrNotFound answers are the node's registry configuration and
-		// containerd's manifest size limit, not the registry's contents (containerd's
-		// core/remotes/docker/resolver.go, Resolve).
 		{"a node with no host to resolve the reference on", func(g *probeRig) {
 			g.pullFails("ErrImagePull", "NotFound", resolving("no resolve hosts: not found"))
 		}, []string{"(container probe waiting: ErrImagePull)"}},
 		{"a manifest past containerd's size limit", func(g *probeRig) {
 			g.pullFails("ErrImagePull", "NotFound", resolving("rejecting 8388609 byte manifest for "+testImage+": not found"))
 		}, []string{"(container probe waiting: ErrImagePull)"}},
-		// A not-found message under another waiting reason is not a pull's, so it is not read.
 		{"a not-found message on a container that is not pulling", func(g *probeRig) {
 			g.waitsSaying("ContainerCreating", pullFailure("ErrImagePull", "NotFound", resolving(testImage+": not found"))).pullsFailed(2, "NotFound", resolving(testImage+": not found"))
 		}, []string{"(container probe waiting: ContainerCreating)"}},
-		// The manifest-404 met on one pull only: containerd 2 also answers it for a manifest
-		// request the network cut followed by a blob request the registry answered 404, so it waits
-		// for the kubelet's next pull.
 		{"a missing manifest met on one pull", func(g *probeRig) {
 			g.waitsSaying("ErrImagePull", pullFailure("ErrImagePull", "NotFound", resolving(testImage+": not found"))).pullsFailed(1, "NotFound", resolving(testImage+": not found"))
 		}, []string{"(container probe waiting: ErrImagePull)"}},
 		{"no pod at all", func(g *probeRig) { g.setHold(true) },
 			[]string{"probe pod " + probeSandboxName + " did not start within " + neverFinishedBudget.String() + ": no pod"}},
-		// A pod whose probe outlasts the attempt: what it logged so far is quoted.
 		{"a pod still probing", func(g *probeRig) {
 			g.with(func() {
 				g.log = "probe-image: pi.agents answered\nprobe-image: the load probe is waiting"
@@ -983,10 +903,6 @@ func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 	}
 }
 
-// A pod the kubelet failed for reasons of its own — evicted under node pressure, stopped by a node
-// shutdown, refused at node admission — never ran the image to its end, so it says nothing about
-// the image: the probe runs again. Only a pod whose probe container exited on its own is the
-// image's answer (TestProbeImageRefusesWhatTheProbePodAnswered).
 func TestProbeImageRetriesAPodTheKubeletFailed(t *testing.T) {
 	t.Parallel()
 	killed := []corev1.ContainerStatus{{Name: probeContainer, State: corev1.ContainerState{
@@ -1032,11 +948,6 @@ func TestProbeImageRetriesAPodTheKubeletFailed(t *testing.T) {
 	}
 }
 
-// A probe pod whose `legion probe-image` exited 75 with its no-verdict line ran checks its
-// deadline stopped short of an answer, and none that failed: that says nothing of the
-// image, so the attempt is transient, logged naming what had no verdict, and the next attempt's
-// pod, which passes, passes the probe. The exit code and the line are written out, not read from
-// bootprobe, so the test also runs on a daemon that predates them, which refuses the first pod.
 func TestProbeImageRunsAnotherAttemptAfterAProbeThatExits75(t *testing.T) {
 	t.Parallel()
 	const noVerdict = "capability browser: not checked"
@@ -1075,10 +986,6 @@ func TestProbeImageRunsAnotherAttemptAfterAProbeThatExits75(t *testing.T) {
 	g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
 }
 
-// Attempts that each exit 75 (bootprobe.NoVerdictExit) spend the daemon's six (bootprobe.Image),
-// and the probe then ends naming the last attempt's pod and every step its no-verdict
-// line names, with the log after them: what the operator reads of a probe that never reached a
-// verdict.
 func TestProbeImageEndsAfterSixAttemptsThatEachExit75NamingEachRunWithNoVerdict(t *testing.T) {
 	t.Parallel()
 	const noVerdict = "capability lsp: not checked; capability browser: not checked; " +
@@ -1107,9 +1014,6 @@ func TestProbeImageEndsAfterSixAttemptsThatEachExit75NamingEachRunWithNoVerdict(
 	g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
 }
 
-// A probe pod whose `legion probe-image` exited 1 found a failure: the image's refusal, after one
-// attempt. The exit code decides, not the log: a no-verdict line beside the failure leaves it a
-// refusal.
 func TestProbeImageRefusesAProbeThatExits1AfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	const failed = "legion probe-image: capability browser is missing: chromium is not on PATH, and PUPPETEER_EXECUTABLE_PATH names no executable"
@@ -1136,9 +1040,6 @@ func TestProbeImageRefusesAProbeThatExits1AfterOneAttempt(t *testing.T) {
 	}
 }
 
-// The API refusing what the probe sent — RBAC, credentials, a manifest it rejects, a namespace
-// that does not exist — refuses it again, so the probe stops naming it; anything else is the
-// cluster's moment, retried.
 func TestProbeImageClassifiesTheAPIsAnswers(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -1196,8 +1097,6 @@ func TestProbeImageClassifiesTheAPIsAnswers(t *testing.T) {
 	}
 }
 
-// A probe Sandbox of this project and image left by a crashed boot is replaced; one carrying
-// another project's label, or none, is not this daemon's to delete, and the probe says so.
 func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 	t.Parallel()
 	t.Run("this project's", func(t *testing.T) {
@@ -1226,10 +1125,6 @@ func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 		"an unlabelled one": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			// No pod: the fakes' watches ignore label selectors, so a pod of another project's
-			// Sandbox would reach the runtime's store, which a real API server never sends it. So
-			// the controller stand-in is held from its first pass (withHeld): a hold set once the
-			// rig is made let a pass make that pod first.
 			g := newProbeRig(t, []k8sruntime.Object{sandboxObject(t, probeSandboxName, "uid-foreign", modeRunning, labels)}, withHeld())
 
 			err := g.probe(probeOptions(t))
@@ -1246,10 +1141,6 @@ func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 	}
 }
 
-// Every boot probes the image: no pass is remembered, since the probe pod's spec cannot show the
-// operator's ConfigMap and Secret contents, which decide whether the agents' models resolve. A
-// second boot on the same image creates its own probe pod, and refuses when the operator's
-// configuration stopped resolving an agent's model in between.
 func TestEveryBootProbesTheImage(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
@@ -1269,14 +1160,6 @@ func TestEveryBootProbesTheImage(t *testing.T) {
 	}
 }
 
-// A providers Secret the kubelet cannot mount leaves the probe pod Pending, never Failed: a
-// FailedMount event saying the Secret, or one of the keys provider_keys asks of it, is missing is
-// the answer, a refusal naming the Secret, the settings whose keys every pod mounts, and the fault
-// in its own words, given once rather than retried to the budget. Any other FailedMount on the
-// volume is one the kubelet retries (its Secret watch not yet synced, kubernetes/kubernetes#99475),
-// and the attempt runs to its budget. The refusal names a key by the setting that names it and
-// quotes no key of the Secret, nor the kubelet's message, which quotes one: a provider_keys value
-// can be a provider's key pasted where its name goes, here a made-up one.
 func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 	t.Parallel()
 	const pasted = "MadeUpProviderKey0123456789abcdefXYZ"
@@ -1328,8 +1211,6 @@ func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 	}
 }
 
-// Two provider_keys variables that read one key of the providers Secret are both named, sorted, so
-// the refusal is the same on every run, whatever order the map yields them in.
 func TestAMissingKeyNamesEveryVariableThatReadsIt(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{providerKeys: map[string]string{"OPENAI_API_KEY": "shared", "ANTHROPIC_API_KEY": "shared", "GEMINI_API_KEY": "gemini"}}
@@ -1340,15 +1221,9 @@ func TestAMissingKeyNamesEveryVariableThatReadsIt(t *testing.T) {
 	}
 }
 
-// The image probe's refusal and the pod events print no provider_keys variable that holds a token's
-// run, in any case: providerVarName takes capitals, so an upper-case token pasted where the
-// variable goes, such as an access key's id, passes the loader. They name it as a provider_keys
-// variable that holds a token's run, and an ordinary variable as written. It runs with two such
-// ids, one whose base32 suffix holds no digit.
 func TestTheProbeNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	t.Parallel()
 	const shown = "a provider_keys variable that holds a token's run"
-	// Made up, and joined so that no scanner of this file reads an access key id in them.
 	for _, pasted := range []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"} {
 		r := &Runtime{providerKeys: map[string]string{pasted: "shared", "OPENAI_API_KEY": "shared"}}
 		if got, want := r.providersEntries(), []string{shown, "provider_keys.OPENAI_API_KEY"}; !slices.Equal(got, want) {
@@ -1360,15 +1235,6 @@ func TestTheProbeNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	}
 }
 
-// An operator volume the kubelet cannot mount — a ConfigMap or Secret runtime.kubernetes.pod.volumes
-// gives the pod — leaves the probe pod Pending, never Failed: a FailedMount event saying the
-// ConfigMap or Secret, or one of the keys the volume asks of it, is missing is the answer, a
-// refusal naming the volume, the object the pod block gives it from, and the kubelet's message,
-// given once rather than retried to the budget. A projected volume is named by each of its
-// ConfigMap and Secret sources, its token source not among them; a volume the pod block does not
-// name is said so. Any other FailedMount is one the kubelet retries (its ConfigMap cache not yet
-// synced, the object not yet registered with its manager, the pod's volumes not all mounted yet),
-// and the attempt runs to its budget.
 func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 	t.Parallel()
 	configMap := func(volume, name string) corev1.Volume {
@@ -1382,8 +1248,6 @@ func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 		secret("operator-token", "legion-operator-token"),
 		configMap("operator-missing", "legion-missing"),
 		secret("operator-secret-missing", "legion-missing"),
-		// The token source first, as the operator route's own token volume has one: a refusal
-		// lists the ConfigMap and Secret sources alone.
 		{Name: "operator-projected", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 			{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "operator-audience", Path: "token"}},
 			{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "a"}}},
@@ -1455,12 +1319,6 @@ func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 	}
 }
 
-// The kubelet's first FailedMount lands after the probe's first event read, as a rule: the pod is
-// bound, the store shows its node, and stuck reads events on that pass, before the kubelet has
-// tried the mount. The event is then found on the next read, mountRecheck later, rather than
-// waited out to the budget: with no event yet, the first read leaves the attempt waiting and no
-// read follows while the clock stands; once the event exists and the clock has moved past
-// mountRecheck, the next pass reads again and refuses, one Sandbox created, two event reads made.
 func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 	t.Parallel()
 	volume := corev1.Volume{Name: "operator-route", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-route"}}}}
@@ -1468,40 +1326,44 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		o.Pod.Volumes = []corev1.Volume{volume}
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: volume.Name, MountPath: "/etc/legion-operator/" + volume.Name, ReadOnly: true}}
 	}))
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
 	var eventReads atomic.Int32
+	firstRead := make(chan struct{})
 	g.kube.PrependReactor("list", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-		eventReads.Add(1)
+		if eventReads.Add(1) == 1 {
+			close(firstRead)
+		}
 		return false, nil, nil
 	})
 	g.waits("ContainerCreating")
+	result := make(chan error, 1)
+	go func() { result <- g.probe(probeOptions(t)) }()
+	ended := func() bool { return len(result) > 0 }
+	testwait.Receive(t, "the probe's first read of its pod's events", firstRead)
+	for range 3 {
+		g.step(fc, ended)
+	}
+	if n := eventReads.Load(); n != 1 {
+		t.Fatalf("read the pod's events %d times by a check of the wait with the clock still short of mountRecheck, want the first pass's read alone", n)
+	}
 	message := `MountVolume.SetUp failed for volume "operator-route" : configmap "legion-operator-route" not found`
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		// The kubelet's turn: after the first read, the event, then time passes.
-		for eventReads.Load() == 0 {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-		time.Sleep(50 * time.Millisecond) // a few passes of the wait loop with the clock still
-		if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
-			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
-			Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
-		}, metav1.CreateOptions{}); err != nil {
-			t.Error(err)
-			return
-		}
-		g.advance(mountRecheck)
-		if pod := g.pod(probeSandboxName); pod != nil {
-			g.update(pod, func(*corev1.Pod) {}) // nudge the wait loop rather than waiting on its tick
-		}
-	}()
-
-	err := g.probe(probeOptions(t))
+	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
+		Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(mountRecheck)
+	if pod := g.pod(probeSandboxName); pod != nil {
+		g.update(pod, func(*corev1.Pod) {})
+	}
+	g.step(fc, ended)
+	if !ended() {
+		t.Fatal("the probe still waits after a check of its wait once the clock moved past mountRecheck, want the FailedMount found on that read")
+	}
+	err := testwait.Receive(t, "the probe", result)
 
 	wantContains(t, err, `cannot mount volume "operator-route"`, `ConfigMap "legion-operator-route"`, message)
 	if err != nil && strings.Contains(err.Error(), "never completed within its retry budget") {
@@ -1515,12 +1377,6 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 	}
 }
 
-// A container the kubelet cannot configure — its environment or a mount reading a ConfigMap or
-// Secret that is missing, or a key of one — leaves the probe pod Pending with the container
-// waiting CreateContainerConfigError, never Failed: a waiting message saying the ConfigMap or
-// Secret, or the key, is missing is the answer, a refusal naming the container and the kubelet's
-// message, given once rather than retried to the budget. A CreateContainerConfigError saying
-// anything else is left to the budget, whose detail quotes the waiting reason.
 func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -1560,20 +1416,8 @@ func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
 	}
 }
 
-// A share the pod block gives the pod — an NFS export, or a PersistentVolumeClaim — whose mount the
-// kubelet ran and that failed leaves the probe pod Pending, never Failed: a FailedMount event in the
-// kubelet's `… : mount failed: …` or a CSI driver's `… : rpc error: code = …` grammar is the answer,
-// a refusal naming the volume, the share the pod block gives it from, and the kubelet's message,
-// given once. The kubelet names an NFS volume by the pod's own name for it but a claim's by the
-// PersistentVolume it is bound to, which the runtime cannot read, so an event naming no volume of
-// the pod block is the one claim's; with two claims it names the PersistentVolume and both. The
-// kubelet's `Unable to attach or mount volumes` summary is left to the budget, and so is a share
-// failure in a pod block naming no share at all. The messages are the kubelet's own, read from
-// gVisor pods on a kind node and from a gVisor pod on GKE Autopilot.
 func TestProbeImageRefusesAShareThePodCannotMount(t *testing.T) {
 	t.Parallel()
-	// retried is the event's count: 1 for a failure the kubelet has met once, else 2, the least
-	// the probe refuses a CSI failure at.
 	retried := func(once bool) int32 {
 		if once {
 			return 1
@@ -1597,16 +1441,13 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 	}
 	secretMissing := `MountVolume.SetUp failed for volume "pvc-1b2c" : fetching NodePublishSecretRef legion/smb-creds failed: kubernetes.io/csi: failed to find the secret smb-creds in the namespace legion with error: secrets "smb-creds" not found`
 	for _, testCase := range []struct {
-		name    string
-		volumes []corev1.Volume
-		message string
-		refused bool
-		want    []string
-		// pulledAfter records the kubelet's Pulling event after the FailedMount: every volume
-		// mounted since.
+		name        string
+		volumes     []corev1.Volume
+		message     string
+		refused     bool
+		want        []string
 		pulledAfter bool
-		// once records the failure once: a first failure the kubelet has not yet retried.
-		once bool
+		once        bool
 	}{
 		{"an NFS export that never answers", []corev1.Volume{route, nfs}, timedOut("nas", "10.0.0.2:/share"), true,
 			[]string{`cannot mount volume "nas", which runtime.kubernetes.pod.volumes gives it from NFS export 10.0.0.2:/share`}, false, false},
@@ -1676,14 +1517,6 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 	}
 }
 
-// A probe pod whose operator claim is missing never reaches a node: the scheduler leaves it Pending,
-// PodScheduled=False Unschedulable, saying `persistentvolumeclaim "<name>" not found` (or `is being
-// deleted`, or `bound to non-existent persistentvolume "<pv>"`), the first of them the message GKE Autopilot's scheduler gave a gVisor pod naming a claim that did not
-// exist. That is a refusal naming the volume and the claim, given on the first pass whatever the
-// pod's age, and never a capacity wait: no node the pool adds places it. A claim the pod block does
-// not name is no operator's mistake and falls to the capacity rule, and so does a claim that exists
-// but is not bound yet (`pod has unbound immediate PersistentVolumeClaims`), which is left to the
-// budget rather than counted as waiting on capacity, since it may yet bind.
 func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	team := corev1.Volume{Name: "team", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"}}}
@@ -1737,9 +1570,6 @@ func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 	}
 }
 
-// A CSI driver's final failure the kubelet has met twice is refused, whether the event records the
-// repeat in its Count or, as an events.k8s.io/v1 recorder does, in its Series alone; a CSI failure
-// met once is left to the budget.
 func TestProbeImageCountsACSIFailureBySeries(t *testing.T) {
 	t.Parallel()
 	message := `MountVolume.MountDevice failed for volume "pvc-1b2c" : rpc error: code = Internal desc = mount failed: exit status 32`
@@ -1779,9 +1609,6 @@ func TestProbeImageCountsACSIFailureBySeries(t *testing.T) {
 	}
 }
 
-// A ReadWriteOncePod claim another pod holds leaves the probe pod Unschedulable for as long as any
-// issue pod runs, since every Legion pod mounts the pod block's claims: the scheduler's
-// ErrReasonReadWriteOncePodConflict is a refusal naming the claims, at once, never a capacity wait.
 func TestProbeImageRefusesAReadWriteOncePodClaimInUse(t *testing.T) {
 	t.Parallel()
 	message := "0/3 nodes are available: 3 node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod. preemption: not eligible"
@@ -1806,9 +1633,6 @@ func TestProbeImageRefusesAReadWriteOncePodClaimInUse(t *testing.T) {
 	}
 }
 
-// A FailedMount for a volume an admission webhook injected into the probe pod names a volume the
-// admitted pod carries but the pod block does not: it is that volume's, never blamed on the pod
-// block's one claim as its PersistentVolume would be.
 func TestProbeImageNeverBlamesAClaimForAnInjectedVolume(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil, withOptions(func(o *Options) {
@@ -1841,13 +1665,6 @@ func TestProbeImageNeverBlamesAClaimForAnInjectedVolume(t *testing.T) {
 	wantContains(t, err, "the worker image probe never completed within its retry budget (2 attempts)")
 }
 
-// A share the kubelet mounted on the node but whose root the node cannot read — an NFS server that
-// accepts the mount and fails every read after it, `Remote I/O error` — fails a gVisor container's
-// start rather than its mount: runsc cannot read the mount list its gofer wrote, and the kubelet
-// records StartError, exit code 128, `… reading mounts file: …`. That message, observed from a
-// gVisor pod on a kind node over such a server, names no volume, so with a share in the pod block
-// the refusal names every share and quotes it, and does not blame the image; without one, the same
-// failure stays the image's.
 func TestProbeImageNamesTheSharesWhenGVisorCannotReadTheMounts(t *testing.T) {
 	t.Parallel()
 	const message = "failed to start containerd task \"3c5f\": OCI runtime start failed: starting container: reading mounts file: error unmarshaling mounts: unexpected end of JSON input\nJSON bytes:\n"
@@ -1883,9 +1700,6 @@ func TestProbeImageNamesTheSharesWhenGVisorCannotReadTheMounts(t *testing.T) {
 	}
 }
 
-// unschedulable leaves a probe pod as the scheduler leaves one the pool has no room for: Pending,
-// on no node, with PodScheduled=False Unschedulable and the scheduler's message, since age before
-// the rig's clock.
 func unschedulable(age time.Duration) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		p.Spec.NodeName = ""
@@ -1899,17 +1713,10 @@ func unschedulable(age time.Duration) func(*corev1.Pod) {
 
 const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 node(s) didn't match Pod's node affinity/selector. preemption: 0/83 nodes are available: 25 No preemption victims found for incoming pod, 58 Preemption is not helpful for scheduling."
 
-// A probe pod the pool has no room for says nothing about the image, and no number of them does: a
-// pod Pending with PodScheduled=False Unschedulable for longer than the boot timeout ends the
-// attempt waiting on capacity (bootprobe.Outcome.Waiting) — well within the attempt's budget, its
-// Sandbox deleted — logged as a capacity wait and never a transient failure, so it spends none of
-// the retry's attempts; the next attempt's pod schedules and passes, and the report counts the one
-// wait with the scheduler's reason. A pod Unschedulable for less than the boot timeout is a pool
-// still adding a node: the attempt waits on it to its budget, as it does any Pending pod.
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
-	// Not parallel: its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before
-	// they run out, and other tests' load could delay that read past them.
+	t.Parallel()
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.with(func() { g.log = okLine(3) + "\n" })
@@ -1923,7 +1730,6 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 				Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
 			}}}
 		})
-		// One attempt: the pass needs two, so a wait that spent an attempt would fail the run.
 		p := probeOptions(t)
 		p.Retry.Attempts = 1
 
@@ -1952,16 +1758,15 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	})
 
 	t.Run("unschedulable within the boot timeout waits to the budget", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.finishes(unschedulable(testOptions().BootTimeout / 2))
-		p := probeOptions(t)
-		p.Budget = unfinishedBudget
 
-		err := g.probe(p)
+		err := g.probeRow(false)
 
 		wantContains(t, err, "the worker image probe never completed within its retry budget (2 attempts)",
-			"probe pod "+probeSandboxName+" did not start within 300ms (phase Pending)")
+			"probe pod "+probeSandboxName+" did not start within "+neverFinishedBudget.String()+" (phase Pending)")
 		if strings.Contains(logged.String(), "waiting on capacity") {
 			t.Errorf("a pod unschedulable for less than the boot timeout was read as a capacity wait:\n%s", logged.String())
 		}
@@ -1971,36 +1776,18 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	})
 }
 
-// The capacity stop (stuck) only fires once a probe pod's Unschedulable age passes the boot
-// timeout, and an attempt only sees that if its own budget outlives the real wall-clock time that
-// takes — the race LEGION-636 found: a deployment whose worker_boot_timeout_seconds reached
-// slow_command_timeout_seconds gave every attempt's budget no room to see it, so the daemon's six
-// attempts all timed out "still Pending" instead. Each case starts a pod Unschedulable from its
-// creation (age 0) and, after a real delay standing in for the boot timeout's wall-clock cost,
-// jumps the rig's clock once and nudges the pod so the attempt's wait notices without waiting on
-// the recheck interval; a budget shorter than that delay can never observe the jump.
 func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing.T) {
-	// Not parallel: it moves the rig's clock after 600 ms of wall clock against attempt budgets of
-	// 300 ms and 1.6 s, spans other tests' load would move.
+	t.Parallel()
 	const bootTimeout = 600 * time.Millisecond
-	ageOutAfter := func(t *testing.T, g *probeRig, delay time.Duration) {
-		t.Helper()
-		stop := make(chan struct{})
-		t.Cleanup(func() { close(stop) })
-		go func() {
-			select {
-			case <-stop:
-				return
-			case <-time.After(delay):
-			}
-			g.advance(bootTimeout + time.Second)
-			if pod := g.pod(probeSandboxName); pod != nil {
-				g.update(pod, func(*corev1.Pod) {})
-			}
-		}()
+	unscheduled := func(g *probeRig) func() bool {
+		return func() bool {
+			pod := g.r.storedPod(probeSandboxName)
+			return pod != nil && len(pod.Status.Conditions) == 1 && pod.Status.Conditions[0].Reason == corev1.PodReasonUnschedulable
+		}
 	}
 
 	t.Run("a budget that outlives the boot timeout ends the attempt waiting on capacity", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.with(func() { g.log = okLine(3) + "\n" })
@@ -2014,18 +1801,32 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 				Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
 			}}}
 		})
-		ageOutAfter(t, g, bootTimeout)
+		fc := clocktest.New(rigNow)
+		g.r.clock = fc
+		phases := make(chan string, 8)
 		p := probeOptions(t)
-		p.Budget = bootTimeout + time.Second // ProbeBudget's shape: the boot timeout plus a margin that outlasts the rig's recheckInterval.
+		p.Budget = bootTimeout + time.Second
 		p.Retry.Attempts = 1
-
-		report, err := g.r.ProbeImage(g.ctx, p)
-
-		if err != nil {
-			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", err)
+		p.onPhase = func(phase string) { phases <- phase }
+		type probed struct {
+			report bootprobe.ImageReport
+			err    error
 		}
-		if report.CapacityWaits != 1 {
-			t.Errorf("report = %d capacity waits, want 1", report.CapacityWaits)
+		result := make(chan probed, 1)
+		go func() { report, err := g.r.ProbeImage(g.ctx, p); result <- probed{report, err} }()
+		ended := func() bool { return len(result) > 0 }
+		g.reaches(phases, "startup", ended)
+		g.eventually("the runtime's store to hold the pod unscheduled", unscheduled(g))
+		g.step(fc, ended)
+		g.advance(bootTimeout + time.Second)
+		g.step(fc, ended)
+
+		got := testwait.Receive(t, "the probe", result)
+		if got.err != nil {
+			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", got.err)
+		}
+		if got.report.CapacityWaits != 1 {
+			t.Errorf("report = %d capacity waits, want 1", got.report.CapacityWaits)
 		}
 		if got := strings.Count(logged.String(), "boot probe is waiting on capacity; running it again"); got != 1 {
 			t.Errorf("logged %d capacity waits, want 1:\n%s", got, logged.String())
@@ -2033,16 +1834,26 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 	})
 
 	t.Run("a budget below the boot timeout never sees the capacity wait", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.finishes(unschedulable(0))
-		// The pod ages out exactly as above, but the one attempt's budget has run out by then.
-		ageOutAfter(t, g, bootTimeout)
+		fc := clocktest.New(rigNow)
+		g.r.clock = fc
+		phases := make(chan string, 8)
 		p := probeOptions(t)
-		p.Budget = 300 * time.Millisecond // slow_command_timeout_seconds's old shape: below the boot timeout.
+		p.Budget = 300 * time.Millisecond
 		p.Retry.Attempts = 1
+		p.onPhase = func(phase string) { phases <- phase }
+		result := make(chan error, 1)
+		go func() { result <- g.probe(p) }()
+		ended := func() bool { return len(result) > 0 }
+		g.reaches(phases, "startup", ended)
+		g.eventually("the runtime's store to hold the pod unscheduled", unscheduled(g))
+		g.step(fc, ended)
+		g.advance(bootTimeout + time.Second)
 
-		err := g.probe(p)
+		err := testwait.Receive(t, "the probe", result)
 
 		wantContains(t, err, "the worker image probe never completed within its retry budget (1 attempts)",
 			"probe pod "+probeSandboxName+" did not start within 300ms (phase Pending)")
@@ -2052,12 +1863,6 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 	})
 }
 
-// The probe runs as a worker runs: it resolves the daemon's role prompts' references, always, and
-// reads the providers Secret's keys as the worker's shim does, with or without a provider key —
-// under the postgres store goldenOptions configures, the probe's pod mounts that Secret for the
-// session database's URL key at least (mountsProviders). A pod that mounts none is told no
-// directory (TestTheProvidersDirectoryIsToldWhereThePodMountsIt). It also runs a role generation's
-// namespaces over its own volume at RoleProbeDir, as an issue pod's launcher runs every role.
 func TestTheProbeRunsAsAWorkerRuns(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -2093,8 +1898,6 @@ func TestTheProbeRunsAsAWorkerRuns(t *testing.T) {
 	}
 }
 
-// The daemon's probe name is scoped to the project and the image, a Prober's to its run as well, and
-// each fits a DNS label however long the project is, the run's suffix taken from the project's share.
 func TestProbeNameIsTheProjectAndTheImage(t *testing.T) {
 	t.Parallel()
 	if got := probeName(testProject, testDigestHex, ""); got != probeSandboxName {
@@ -2113,8 +1916,46 @@ func TestProbeNameIsTheProjectAndTheImage(t *testing.T) {
 	}
 }
 
-// The probe container is told the operator's variables as written, as a worker's container is,
-// although the kubelet expands `$(NAME)` and `$$` in a container's env values (kubeletLiteral).
+func TestPreflightAndBootFingerprintTheSameEffectiveProbe(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	boot, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight.probeRun = "preflight"
+	input := probeOptions(t)
+	want, err := boot.ProbeInputDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (&Prober{r: preflight}).ProbeInputDigest(input); err != nil || got != want || got == "" {
+		t.Fatalf("preflight digest = %q, %v; want the boot's %q", got, err, want)
+	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-b.toml"}
+	changed, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed container environment digest = %q, %v; want a distinct digest", got, err)
+	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	opts.NATSUser = "U_OTHER_PANE_IDENTITY"
+	changed, err = configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed pane NATS identity digest = %q, %v; want a distinct digest", got, err)
+	}
+}
+
 func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2130,9 +1971,6 @@ func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	}
 }
 
-// The probe's container is told that it runs as the daemon's boot run through its env, not its
-// command: LEGION_IMAGE_PROBE_RUN=boot once, as the env's last entry, after the operator's
-// variable and the pointers the runtime sets, with an operator's pod env and a provider key set.
 func TestTheProbeIsToldItIsTheDaemonsBootRun(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2156,9 +1994,6 @@ func TestTheProbeIsToldItIsTheDaemonsBootRun(t *testing.T) {
 	}
 }
 
-// The golden pins every byte of the probe Sandbox, and every field is one the v1.0.3 CRD declares
-// with that type: the lifecycle fields the worker Sandboxes never set included. Its container
-// carries what the daemon hands it, the probe's own reservation (probeReservation).
 func TestProbeManifestGoldenAndSchema(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -2196,25 +2031,8 @@ func TestProbeManifestGoldenAndSchema(t *testing.T) {
 	}
 }
 
-// The probe pod carries Karpenter's `do-not-disrupt` annotation alone; probeManifest says why.
-func TestTheProbePodCarriesNoGKEExtendedDurationAnnotation(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{doNotDisruptAnnotation: "true"}
-	manifest := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC))
-	if got := manifest.Spec.PodTemplate.Metadata.Annotations; !maps.Equal(got, want) {
-		t.Errorf("probe pod annotations = %v, want exactly %v", got, want)
-	}
-}
-
-// slogTo is a logger that records everything the runtime says into w.
 func slogTo(w io.Writer) *slog.Logger { return slog.New(slog.NewTextHandler(w, nil)) }
 
-// TestLastBytesKeepsTheEndOfTheTail: the probe log tail is kept from its end, not its start, so a
-// log whose OK line falls after lines longer than the keep bound still ends on that line.
 func TestLastBytesKeepsTheEndOfTheTail(t *testing.T) {
 	t.Parallel()
 	const keep = 64 << 10
@@ -2273,19 +2091,13 @@ func TestLastBytesKeepsTheEndOfTheTail(t *testing.T) {
 	})
 }
 
-// A tail whose cut falls inside a URL of one long line, with no newline after the cut, keeps no
-// part of that URL's user name or query: lastBytes starts the tail after the first byte that ends
-// a URL, where the line it cut holds no newline to start from. A tail started at the cut leaves
-// the user name or the query's tail with no "://" or "?" before it, where the URL rule probeLog
-// gives the tail through (redact.Read) finds neither.
 func TestLastBytesKeepsNoPartOfAURLItsCutFallsInside(t *testing.T) {
 	t.Parallel()
 	const keep = 4 << 10
 	const user, query = "legion-reader", "token=planted-query-token-9"
 	rest := " the image said more " + strings.Repeat("z", keep)
 	for _, tc := range []struct {
-		name string
-		// head is the line up to the cut, and after the part of the URL the tail starts with.
+		name                 string
 		head, after, planted string
 	}{
 		{"a cut inside the user name", strings.Repeat("w", 100) + " https://legion-", "reader@h.example/p?" + query, user},
@@ -2311,12 +2123,6 @@ func TestLastBytesKeepsNoPartOfAURLItsCutFallsInside(t *testing.T) {
 	}
 }
 
-// A container's log tail whose byte cut falls inside a URL's user name, in a log of one line with
-// no newline, keeps no part of that user name: readLog drops the head of a read whose older bytes
-// it cut as lastBytes does (dropCutHead), after the first byte that ends a URL where the tail
-// holds no newline to start from. A tail kept whole from the cut leaves the user name's end with
-// no "://" before it, where the URL rule a death cause is kept under (storetext.FarSideText) finds
-// no userinfo.
 func TestALogTailWithNoNewlineKeepsNoPartOfAURLItsCutFallsInside(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withoutController())
@@ -2341,10 +2147,6 @@ func TestALogTailWithNoNewlineKeepsNoPartOfAURLItsCutFallsInside(t *testing.T) {
 	}
 }
 
-// tailBytes holds a log's newest keep bytes and no more, however long the log: a log of a hundred
-// times keep is read to its end, its last keep bytes come back with the cut reported, and the
-// buffer never grew past the 2×keep it started with, so a log's size never decides what the daemon
-// holds (readLog's memory, which io.ReadAll let a 2000-line tail grow to its whole size).
 func TestTailBytesHoldsOnlyTheNewestBytes(t *testing.T) {
 	t.Parallel()
 	const keep = 4 << 10
@@ -2373,7 +2175,6 @@ func TestTailBytesHoldsOnlyTheNewestBytes(t *testing.T) {
 	}
 }
 
-// countingReader counts the bytes read through it.
 type countingReader struct {
 	r io.Reader
 	n int
@@ -2385,8 +2186,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// A probe pod's log a hundred lines of a kilobyte, the OK line last, still passes: probeLog keeps
-// its tail from the end, so the OK line is read however much came before it.
 func TestProbeImagePassesOnALongLogWithTheOKLineLast(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
@@ -2405,10 +2204,6 @@ func TestProbeImagePassesOnALongLogWithTheOKLineLast(t *testing.T) {
 	}
 }
 
-// TestRegistryHasNoImage accepts only containerd's whole manifest-404 grammar, naming one
-// reference throughout, in the waiting state and in the kubelet's Failed events for two pulls or
-// more, and leaves the kubelet's pull throttle, any other wording and a single pull's answer to the
-// retry (pkg/kubelet/images/image_manager.go, EnsureImageExists).
 func TestRegistryHasNoImage(t *testing.T) {
 	t.Parallel()
 	manifestNotFound := func(image string) string {
@@ -2452,8 +2247,6 @@ func TestRegistryHasNoImage(t *testing.T) {
 				`": failed to resolve reference "`+testImage+`": `+portImage+`: not found`)}, false},
 		{"a missing manifest in the kubelet's back-off message", "ImagePullBackOff",
 			`Back-off pulling image "` + testImage + `": ErrImagePull: ` + manifestNotFound(testImage), twice, true},
-		// A pull through containerd's transfer service (2.1 and later, configured as stock),
-		// measured on 2.3.4: the resolution wrapper names no reference.
 		{"a missing manifest, pulled through the transfer service", "ErrImagePull",
 			`rpc error: code = NotFound desc = failed to pull and unpack image "` + testImage + `": failed to resolve image: ` + testImage + `: not found`,
 			[]corev1.Event{failed(2, `rpc error: code = NotFound desc = failed to pull and unpack image "`+testImage+`": failed to resolve image: `+testImage+`: not found`)}, true},

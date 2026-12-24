@@ -13,25 +13,15 @@ go_library(
     ],
 )
 
-# The Postgres image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
 # keep
 exports_files(
-    [
-        "testpg.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
+    ["testpg.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 go_test(
     name = "testpg_test",
-    srcs = ["textsearch_test.go"],
+    size = "small",  # keep
+    srcs = ["image_test.go"],
     embed = [":testpg"],
-    deps = [
-        "//packages/envoy/internal/testpg/testdb",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-    ],
 )
