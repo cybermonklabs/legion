@@ -190,7 +190,6 @@ go_test(
         "outbox_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test_shard_2.tsv",
     },
     data = [
-        # The listener's fixture the tests of listener_kept_copies_test.go write.
         "//packages/envoy/cmd/listener:testdata/dispatch-kept-copies.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.

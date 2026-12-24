@@ -14,21 +14,13 @@ import (
 
 const payloadSession = "ses_v"
 
-// dispatchFramesFile holds frames and events as Dispatch's own types write them, the keys two of
-// those types can write, and the requests Dispatch's envoy client makes of the listener: a test of
-// Dispatch's (TestTheListenersDispatchFramesAreWhatDispatchWrites in internal/dispatch/envoy)
-// writes it, and fails once Dispatch writes otherwise, so the tests here judge the frames and
-// answer the requests Dispatch makes now. testdata/README.md says how to write it again.
 const dispatchFramesFile = "testdata/dispatch-frames.json"
 
-// dispatchRequestTarget and dispatchRequestRole are the session and the role each request of
-// dispatchFramesFile names, which a test puts its own in place of (listenerRig.dispatchRequest).
 const (
 	dispatchRequestTarget = "ses_fixture_target"
 	dispatchRequestRole   = "fixture-role"
 )
 
-// dispatchFrames is the whole of dispatchFramesFile.
 type dispatchFrames struct {
 	EventKeys        []string          `json:"event_keys"`
 	MessageEventKeys []string          `json:"message_event_keys"`
@@ -59,7 +51,6 @@ var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
 	return frames, json.Unmarshal(data, &frames)
 })
 
-// loadDispatchFrames is dispatchFramesFile, read once for the package's tests.
 func loadDispatchFrames(t *testing.T) dispatchFrames {
 	t.Helper()
 	frames, err := readDispatchFrames()
@@ -69,7 +60,6 @@ func loadDispatchFrames(t *testing.T) dispatchFrames {
 	return frames
 }
 
-// dispatchFrame is the frame dispatchFramesFile holds under name, as the bytes Dispatch sent.
 func dispatchFrame(t *testing.T, name string) []byte {
 	t.Helper()
 	frame, ok := loadDispatchFrames(t).Frames[name]
@@ -79,7 +69,6 @@ func dispatchFrame(t *testing.T, name string) []byte {
 	return []byte(frame)
 }
 
-// dispatchEventJSON is the event dispatchFramesFile holds under name, as Dispatch marshals it.
 func dispatchEventJSON(t *testing.T, name string) string {
 	t.Helper()
 	event, ok := loadDispatchFrames(t).Events[name]
@@ -98,12 +87,6 @@ func payloadJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// readdressed is the frame dispatchFramesFile holds under name, on topic in place of
-// payloadSession's agent subject. The outbox's copies of one event differ in their topic alone
-// (TestTwoSessionsCopiesOfAnEventDifferOnlyInTheirTopic in internal/dispatch/outbox), so the
-// readdressed frame is the one Dispatch writes to topic. A frame that names payloadSession
-// anywhere but its topic, its dedupe key or its payload among them, is refused: a new topic
-// would leave that name behind.
 func readdressed(t *testing.T, name, session string) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
@@ -128,7 +111,6 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
-// payloadOf is frame's payload.
 func payloadOf(t *testing.T, frame []byte) string {
 	t.Helper()
 	var item contracts.Envelope

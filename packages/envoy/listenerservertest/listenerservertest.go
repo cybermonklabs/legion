@@ -50,12 +50,9 @@ const (
 	DispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
 	// SharedToken is the listener's shared bearer (ENVOY_API_TOKEN).
 	SharedToken = "listener-shared-token"
-	// audience is the audience the listener verifies a projected token for (ENVOY_OIDC_AUDIENCE).
-	audience = "envoy"
-	// machineID is the machine the listener runs on (ENVOY_MACHINE_ID).
-	machineID = "test-machine"
-	// command is the name a test target's ENVOY_TEST_BINARIES gives the listener's build.
-	command = "envoy-listener"
+	audience    = "envoy"
+	machineID   = "test-machine"
+	command     = "envoy-listener"
 )
 
 // Main runs the package's tests and then removes the listener binaries they built: a package whose
@@ -83,17 +80,13 @@ func WithKeysFailing(status int) Option {
 // Server is one listener process the test started, with the NATS server and the issuer it runs
 // on.
 type Server struct {
-	// URL is where the listener serves, http://127.0.0.1:<port>.
 	URL     string
 	natsURL string
 	issuer  *oidctest.Issuer
 	key     *oidctest.Key
 	client  *bus.Client
 	process *cmdtest.Process
-	// http is the server's own client: a test server another part of the test closes closes the
-	// idle connections of http.DefaultTransport, which would break a request of the server's own
-	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-	http *http.Client
+	http    *http.Client
 }
 
 // Start starts the listener on a NATS server of its own, provisioned with the stream and the
@@ -143,8 +136,6 @@ func Start(t *testing.T, options ...Option) *Server {
 	return s
 }
 
-// listenerDir is cmd/listener's directory of the checkout this package's source is in, which go
-// build builds the listener from.
 func listenerDir(t *testing.T) string {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
@@ -154,9 +145,6 @@ func listenerDir(t *testing.T) string {
 	return filepath.Join(filepath.Dir(source), "..", "cmd", "listener")
 }
 
-// awaitHealthy waits until the listener answers /healthz with status healthy: it answers 200
-// starting from the moment it serves, before NATS connects, and healthy only once /v1 serves. A
-// listener that exited fails the test at once.
 func (s *Server) awaitHealthy(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -213,9 +201,6 @@ func (s *Server) AccountTokenFile(t testing.TB) string {
 	return path
 }
 
-// call makes one request of the listener on its shared token under ctx, with body as JSON when it
-// is not nil, and answers its status and body. It fails no test, so a row can run it on the
-// goroutine of a request it holds (ClaimFor).
 func (s *Server) call(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -353,7 +338,6 @@ func (s *Server) StoredForRole(t testing.TB, role, text string) int {
 	return s.storedWith(t, bus.KeptRoleSubject(role), text)
 }
 
-// storedWith is how many of the messages the stream holds on subject carry text.
 func (s *Server) storedWith(t testing.TB, subject, text string) int {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -424,16 +408,11 @@ type Session struct {
 	closed atomic.Bool
 }
 
-// The words a session's plugin answers a relayed frame with, which the listener reads
-// (relayReplyReceived and relayReplyDone in cmd/listener/session_relay.go): a stand-in answers
-// each frame received and done at once, and the connection probe a registration makes done.
 const (
 	replyReceived = "received"
 	replyDone     = "done"
 )
 
-// standIn subscribes a connection of its own to sessionID's relay subject (bus.DeliverSubject), as
-// the session's plugin does, answering the listener's connection probe and every frame.
 func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 	t.Helper()
 	stand := &Session{ID: sessionID, server: s, frames: make(chan Frame, 256), conn: testnats.Connect(t, s.natsURL)}
@@ -463,8 +442,6 @@ func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 	return stand
 }
 
-// reply sends word on subject, and fails the test when it cannot, unless the stand-in was closed
-// under it.
 func (stand *Session) reply(t *testing.T, subject, word string) {
 	if subject == "" {
 		return

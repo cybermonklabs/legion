@@ -22,49 +22,28 @@ import (
 var updateListenerFixtures = flag.Bool("update", false,
 	"rewrite the listener's fixture these tests write, packages/envoy/cmd/listener/testdata/dispatch-frames.json, rather than compare with it")
 
-// listenerFramesFixture is the file of the listener's tests that read Dispatch's frames
-// (edge_dispatch_payload_test.go, edge_withheld_log_test.go, role_keep_hour_test.go and the
-// dispatch_*_test.go files in cmd/listener) and make the requests this client makes: no package
-// outside internal/dispatch reads Dispatch's types, so those tests read what Dispatch writes from
-// here.
 const listenerFramesFixture = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
 
-// listenerFrames is the whole of listenerFramesFixture.
 type listenerFrames struct {
-	// EventKeys and MessageEventKeys are every JSON key model.Event and model.MessageEventPayload
-	// can write, which the listener's direct-message rule lists or names a reason for.
-	EventKeys        []string `json:"event_keys"`
-	MessageEventKeys []string `json:"message_event_keys"`
-	// Frames are envelopes as Dispatch sends them to a session, by the name of the listener's row
-	// that judges each.
-	Frames map[string]string `json:"frames"`
-	// Events are events as Dispatch writes them, by name.
-	Events map[string]string `json:"events"`
-	// QueuedMessage is the message of the copy Dispatch queues for a session no store of the
-	// listener's holds.
-	QueuedMessage queuedMessage `json:"queued_message"`
-	// Requests are the requests this client makes of the listener, by name, each for
-	// requestTarget and, a send for a role, requestRole: the listener's tests that stand in for
-	// Dispatch make them for their own sessions and roles.
-	Requests map[string]listenerRequest `json:"requests"`
+	EventKeys        []string                   `json:"event_keys"`
+	MessageEventKeys []string                   `json:"message_event_keys"`
+	Frames           map[string]string          `json:"frames"`
+	Events           map[string]string          `json:"events"`
+	QueuedMessage    queuedMessage              `json:"queued_message"`
+	Requests         map[string]listenerRequest `json:"requests"`
 }
 
-// listenerRequest is one request this client made of the listener: its method, its path with its
-// query, and its body.
 type listenerRequest struct {
 	Method string `json:"method"`
 	Target string `json:"target"`
 	Body   string `json:"body,omitempty"`
 }
 
-// requestTarget and requestRole are the session and the role the requests of listenerFrames name.
 const (
 	requestTarget = "ses_fixture_target"
 	requestRole   = "fixture-role"
 )
 
-// clientRequests are the requests Client makes of the listener for the reads and the sends a
-// delivery makes, each to requestTarget, as a listener that answers each at once meets them.
 func clientRequests(t *testing.T) map[string]listenerRequest {
 	t.Helper()
 	made := make(chan listenerRequest, 1)
@@ -122,9 +101,6 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 	return requests
 }
 
-// queuedMessage is contracts.Message as SendInput.EnvelopeMessage writes it, with the target and
-// key of its send, from which the listener builds the queued envelope
-// (contracts.AgentSendEnvelope).
 type queuedMessage struct {
 	TargetSession  string                 `json:"target_session"`
 	IdempotencyKey string                 `json:"idempotency_key"`
@@ -143,9 +119,7 @@ const (
 	frameBroadcast = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"
 	frameComment   = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
 	frameDocument  = "6c1f3a52-0000-4000-8000-000000000001"
-	// withheldMark is the word edge_withheld_log_test.go in cmd/listener finds in each frame it
-	// withholds (withheldPayloadMark there), so a log line that held the payload would hold it.
-	withheldMark = "WITHHELD-PAYLOAD-MARK"
+	withheldMark   = "WITHHELD-PAYLOAD-MARK"
 )
 
 var (
@@ -227,21 +201,11 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 		Delivery any         `json:"delivery"`
 	}{event, delivery})
 	item := contracts.AgentSendEnvelope(frameSession, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
-	// The listener mints the envelope's ids and stamps its time at each send; the fixture holds
-	// fixed ones so it is the same file at every run, and no row that reads it judges them.
 	item.EventID, item.SourceEventID, item.TraceID, item.IssuedAt = "sent-event", "sent-source-event", "sent-trace", frameCreated.UnixMilli()
 	item.Role = role
 	return frameJSON(t, item)
 }
 
-// edgeVerdictFrames are the frames the listener's edge frame rule and private rule judge
-// (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
-// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
-// TestTheEdgeRequiresBothProjectsOfAChildEvent, edge_issue_visibility_test.go, edge_withheld_log_test.go,
-// edge_notice_isolation_test.go, delivery_outcomes_test.go, dispatch_resolution_test.go,
-// private_frames_test.go and private_scope_test.go in cmd/listener),
-// each by its row's name: every kind Dispatch sends an issue's or a document's event to a session
-// by, and the outbox's copy of a child's event on its parent's subject, built as Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -436,11 +400,6 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	return frames
 }
 
-// listenerEvents are events as Dispatch writes them, which the listener's tests read whole: the
-// payload of an outbox copy (TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt in
-// role_keep_hour_test.go), the events the edge frame rule's rows edit
-// (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject), and the direct message whose ids
-// a stored Send's frame puts its own in place of (session_relay_test.go).
 func listenerEvents(t *testing.T) map[string]string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -553,9 +512,6 @@ func jsonKeysOf(of reflect.Type) []string {
 	return keys
 }
 
-// holdListenerFixture fails t unless the file at path, from the repository root, holds want as
-// JSON, or writes it there under -update. It compares values rather than bytes, since the
-// repository's formatter lays the committed file out (cmd/listener/testdata/README.md).
 func holdListenerFixture(t *testing.T, path string, want any) {
 	t.Helper()
 	encoded, err := json.MarshalIndent(want, "", "  ")

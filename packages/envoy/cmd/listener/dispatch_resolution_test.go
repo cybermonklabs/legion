@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendText is the message the send of dispatchFramesFile named name carries, which a frame that
-// send stores holds.
 func sendText(t *testing.T, name string) string {
 	t.Helper()
 	var body struct {
@@ -34,8 +32,6 @@ func sendText(t *testing.T, name string) string {
 	return body.Message
 }
 
-// requireFound fails the test unless answer is the cold listener's 200 to Dispatch's read of
-// s by its id, naming s and the title its record carries.
 func requireFound(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	var info listenerwire.SessionInfo
@@ -45,8 +41,6 @@ func requireFound(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder
 	}
 }
 
-// requireSent fails the test unless answer is the cold listener's 200 to Dispatch's send to s,
-// naming s as its recipient.
 func requireSent(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	var sent struct {
@@ -86,10 +80,6 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	}
 }
 
-// stalledReadAnswers holds the cold listener's answer to Dispatch's read of a session by its id
-// while its session bucket cannot be read: the test of TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer's
-// name in internal/dispatch/api has Dispatch read that answer, so Dispatch is held to the wire
-// this listener writes. -update writes it (testdata/README.md).
 const stalledReadAnswers = "testdata/stalled-session-read-answer.json"
 
 func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {

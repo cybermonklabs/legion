@@ -212,8 +212,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			return item
 		}
 	}
-	// directMessage is Dispatch's frame of a person's message in payloadSession's own
-	// conversation, whose payload names that session, so its row runs as payloadSession.
 	directMessage := func(t *testing.T, _ string) contracts.Envelope {
 		var item contracts.Envelope
 		if err := json.Unmarshal(dispatchFrame(t, "a person's message in the session's own conversation"), &item); err != nil {

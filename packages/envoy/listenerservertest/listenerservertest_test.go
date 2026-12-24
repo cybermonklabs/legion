@@ -15,8 +15,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(listenerservertest.Main(m)) }
 
-// send posts a send of text to target as Dispatch makes it, marked with role where it is set, on
-// authorize, and answers the listener's status, Retry-After and body.
 func send(t *testing.T, server *listenerservertest.Server, authorize, target, role, text string) (int, string, string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":%q,"payload":"{}","idempotency_key":%q,"role":%q}`, target, text, "key-"+text, role)

@@ -24,8 +24,6 @@ go_test(
     name = "listenerservertest_test",
     srcs = ["listenerservertest_test.go"],
     data = ["//packages/envoy/cmd/listener"],  # keep
-    # The server runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",

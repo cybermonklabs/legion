@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roleRouteListener is the cold listener of rig behind apiAuth, as Dispatch reaches it: the shared
-// token, a projected-token verifier over a local issuer admitting Dispatch's account and one other
-// service's, and broker tokens over a stub broker. It returns that listener, its issuer, the stub
-// broker and a caller of the broker.
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
 	t.Helper()
 	useDispatchPrincipal(rig.cold, rigDispatchPrincipal)

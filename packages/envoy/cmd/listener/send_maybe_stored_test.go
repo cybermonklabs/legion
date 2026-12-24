@@ -30,17 +30,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendMaybeStoredAnswers holds the listener's answers to the sends of
-// TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored, by its row's name: the test of that
-// name in internal/dispatch/envoy has Dispatch's client read each, so the client is held to the
-// wire this listener writes. The test compares the whole file with the rows it answered, so a row
-// whose subtest is gone fails it rather than staying for Dispatch's test to read. -update writes
-// it (testdata/README.md).
 const sendMaybeStoredAnswers = "testdata/send-maybe-stored-answers.json"
 
-// sentAnswer is one answer of the send route as sendMaybeStoredAnswers holds it: its status, its
-// Retry-After and its body, whose error is cut to the listener's own prefix, which names what went
-// wrong, before the message bus's error after it, which names how.
 type sentAnswer struct {
 	Status     int            `json:"status"`
 	RetryAfter string         `json:"retry_after"`
@@ -73,7 +64,6 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		requireSentAnswers(t, answers)
 	})
-	// hold records answer as row's, for the cleanup above to hold sendMaybeStoredAnswers to.
 	hold := func(row string, answer sentAnswer) {
 		answersMu.Lock()
 		defer answersMu.Unlock()
@@ -200,9 +190,6 @@ func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target stri
 	return got.answer
 }
 
-// listenerPrefixOf is reason cut to the listener's own prefix, "envoy: " and the one clause after
-// it (contracts.BusUnansweredPrefix, contracts.MessageNotSentPrefix and the rest), which a send's
-// 503 opens its error with before the message bus's error.
 func listenerPrefixOf(reason string) string {
 	parts := strings.SplitN(reason, ": ", 3)
 	if len(parts) < 3 {
@@ -211,8 +198,6 @@ func listenerPrefixOf(reason string) string {
 	return parts[0] + ": " + parts[1]
 }
 
-// requireSentAnswers fails t unless sendMaybeStoredAnswers holds answers and no other row: each
-// row's answer as the listener answered it, and no row whose subtest is gone.
 func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	t.Helper()
 	var held map[string]sentAnswer
@@ -230,7 +215,6 @@ func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	}
 }
 
-// writeSentAnswers writes answers into sendMaybeStoredAnswers.
 func writeSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	t.Helper()
 	data, err := json.MarshalIndent(answers, "", "  ")

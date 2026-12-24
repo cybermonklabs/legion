@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dispatchKeptCopiesFile holds, by the name of the test of internal/dispatch/outbox that kept
-// them, the copies Dispatch's outbox kept on a role's kept lane, and the keys of the mentions they
-// repeat. That test fails once the outbox keeps otherwise, so the tests here hand over the copies
-// Dispatch keeps now.
 const dispatchKeptCopiesFile = "testdata/dispatch-kept-copies.json"
 
 type dispatchKeptCopies struct {
@@ -36,7 +32,6 @@ var readDispatchKeptCopies = sync.OnceValues(func() (map[string]dispatchKeptCopi
 	return kept, json.Unmarshal(data, &kept)
 })
 
-// dispatchKeptCopiesOf is the entry of dispatchKeptCopiesFile of t's test, holding count copies.
 func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
 	t.Helper()
 	all, err := readDispatchKeptCopies()
@@ -51,13 +46,8 @@ func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
 	return kept
 }
 
-// keepAsTheOutbox stores item on role's kept lane as Dispatch's outbox keeps a copy: one stored
-// publish on the lane under the keep's own Nats-Msg-Id (bus.KeptAttemptMsgID of its first attempt,
-// outbox roleForward.keep).
 func keepAsTheOutbox(t *testing.T, client *bus.Client, role string, item contracts.Envelope) {
 	t.Helper()
-	// The keep's window is the shared wait's give-up, the bound every wait of the test keeps to;
-	// a run with no deadline of its own takes the outbox's own window for one publish.
 	giveUp, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		giveUp = time.Now().Add(contracts.ListenerCallTimeout)

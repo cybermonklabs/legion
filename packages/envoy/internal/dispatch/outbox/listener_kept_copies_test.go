@@ -32,39 +32,21 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// This file is Dispatch's half of the checks that a copy Dispatch's outbox keeps on a role's kept
-// lane reaches the role's next holder through the listener's drain. The listener's half of each is
-// the test of the same name in cmd/listener (dispatch_kept_role_test.go and
-// dispatch_kept_second_mention_test.go): it puts on a lane the copies this half's outbox kept, as
-// keptCopiesFixture holds them, and has its own drain hand them over.
-
-// keptCopiesFixture holds the copies the outbox kept in each test of this file, by the test's name,
-// for the listener's half of that test.
 const keptCopiesFixture = "packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json"
 
-// keptCopiesEntry is one test's entry of keptCopiesFixture: the copies the outbox kept, in the
-// order the lane holds them, and the dedupe keys of the mentions they repeat, by name.
 type keptCopiesEntry struct {
 	Copies []contracts.Envelope `json:"copies"`
 	Keys   map[string]string    `json:"keys,omitempty"`
 }
 
-// keptCopiesRun is what the tests of this file kept in this run, which TestMain holds
-// keptCopiesFixture to once they have all run (holdKeptCopiesFixture): each test's entry by its
-// name, and the fixture's path, which the tests find from the repository root
-// (testcheckout.RepositoryRoot) and TestMain has no test to find it with.
 var keptCopiesRun struct {
 	sync.Mutex
 	file    string
 	entries map[string]keptCopiesEntry
 }
 
-// normalizedMoment is every moment keptCopiesFixture holds.
 var normalizedMoment = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// holdKeptCopies records entry, as keptCopiesFixture holds it (normalizedKeptCopies), as t's
-// test's entry of this run, and fails t unless keptCopiesFixture holds it under t's name. Under
-// -update it compares nothing: TestMain writes the file once every test has run.
 func holdKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) {
 	t.Helper()
 	normalized := normalizedKeptCopies(t, eventIDs, entry)
@@ -89,14 +71,6 @@ func holdKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) {
 	}
 }
 
-// normalizedKeptCopies is entry as keptCopiesFixture holds it, the same file at every run, each
-// value read from the field that holds it. The database id of each of eventIDs is written as 1, 2
-// and on in their order: in each copy's event id, source event id, trace id and dedupe key, and in
-// the id of the event its payload carries, which is the outbox's envelope payload (model.Event and
-// quiet). The id of the message or comment that event carries is written as a uuid of its own in
-// the order of the copies, there and in each dedupe key that names it. The event's created_at and
-// its payload's, and each copy's issued_at, are written as one fixed moment. The listener's drain
-// reads none of these.
 func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) keptCopiesEntry {
 	t.Helper()
 	numbers := make(map[int64]int64, len(eventIDs))
@@ -174,7 +148,6 @@ func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry)
 	return normalized
 }
 
-// readKeptCopies is the file of keptCopiesFixture at file, by test name.
 func readKeptCopies(file string) (map[string]keptCopiesEntry, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -184,14 +157,6 @@ func readKeptCopies(file string) (map[string]keptCopiesEntry, error) {
 	return held, json.Unmarshal(data, &held)
 }
 
-// holdKeptCopiesFixture holds keptCopiesFixture whole to what the tests of this file kept in this
-// run (keptCopiesRun), once code, the run's exit code, says every test passed, and answers the
-// exit code to end with. Each test held its own entry (holdKeptCopies); this refuses a row of a
-// test the run selected (selectedByTheRun) that no test kept: its test is gone, and the listener's
-// half would go on reading the row with nothing here to keep it true. Under -update it writes the
-// file as the run kept it, without those rows, and with the rows of the tests the run did not
-// select left as they were. A run that kept nothing, none of these tests selected or each skipped
-// for want of a database, holds nothing.
 func holdKeptCopiesFixture(code int) int {
 	keptCopiesRun.Lock()
 	defer keptCopiesRun.Unlock()
@@ -236,12 +201,6 @@ func holdKeptCopiesFixture(code int) int {
 	return 0
 }
 
-// selectedByTheRun is whether this run selects the top-level test named name: its -test.run and
-// -test.skip, each matched whole against the name, as cmd/dispatch's early builds match them
-// (selectedTopLevel), and, in one shard of a go_test with shards, the shard's own list. A test the
-// binary declares in another shard is not this run's; a name the binary does not declare, a test
-// that is gone, is every shard's, so each shard refuses its row (bazel/go/wrapper.sh --shard
-// writes both lists before the binary runs).
 func selectedByTheRun(name string) bool {
 	if run := flag.Lookup("test.run").Value.String(); run != "" {
 		if matched, err := regexp.MatchString(run, name); err != nil || !matched {
@@ -259,14 +218,11 @@ func selectedByTheRun(name string) bool {
 	return true
 }
 
-// listedIn is whether file, one test name a line, lists name. A file it cannot read lists nothing.
 func listedIn(file, name string) bool {
 	data, err := os.ReadFile(file)
 	return err == nil && slices.Contains(strings.Split(strings.TrimSpace(string(data)), "\n"), name)
 }
 
-// runOutboxOn runs the outbox on deps until the test ends, as cmd/dispatch runs it, woken by the
-// LISTEN connection on the rig's database.
 func (r *roleRig) runOutboxOn(t *testing.T, deps Deps) {
 	t.Helper()
 	deps.Listen = r.database.Pool.Listener
@@ -282,8 +238,6 @@ func (r *roleRig) runOutboxOn(t *testing.T, deps Deps) {
 	})
 }
 
-// issueMessage appends one message event on the issue key names, committed as Dispatch's API
-// commits it, so the outbox reads it on its LISTEN wake.
 func (r *roleRig) issueMessage(t *testing.T, key, messageID, body string) model.Event {
 	t.Helper()
 	return appendEvent(t, r.database, r.broker, model.Event{
@@ -292,7 +246,6 @@ func (r *roleRig) issueMessage(t *testing.T, key, messageID, body string) model.
 	})
 }
 
-// awaitPublished waits until the outbox marked event published.
 func (r *roleRig) awaitPublished(t *testing.T, what string, event model.Event) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's outbox to publish "+what, func() bool {
@@ -300,7 +253,6 @@ func (r *roleRig) awaitPublished(t *testing.T, what string, event model.Event) {
 	})
 }
 
-// keptCopyNamed waits until role's kept lane holds a copy carrying eventID, and answers it.
 func (r *roleRig) keptCopyNamed(t *testing.T, role, eventID string) contracts.Envelope {
 	t.Helper()
 	return testwait.Until(t, "role "+role+"'s kept lane to hold "+eventID, func() (contracts.Envelope, bool) {
@@ -541,9 +493,6 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	firstKey := fmt.Sprintf("dispatch-%d", first.ID)
 	firstKept := rig.keptCopyNamed(t, role, firstKey)
 
-	// The listener's drain, having handed the first copy over, writes the cursor at the first
-	// copy's sequence with no claim under way (the listener's half of this test): written here as
-	// that drain writes it, a compare-and-swap of the cursor subject's first write.
 	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
 	if err != nil || stored.Sequence == 0 {
 		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)

@@ -39,8 +39,6 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
-// markedDispatchFrame is the Dispatch frame dispatchFramesFile holds under name, which carries
-// withheldPayloadMark in its payload: a frame without it would prove nothing of the log.
 func markedDispatchFrame(t *testing.T, name string) []byte {
 	t.Helper()
 	frame := dispatchFrame(t, name)

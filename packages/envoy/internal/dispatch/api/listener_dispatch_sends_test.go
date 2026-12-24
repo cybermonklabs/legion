@@ -41,22 +41,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// This file is Dispatch's half of the checks that span Dispatch and the listener: Dispatch's API
-// resolves a session by its id, and sends for a route to a role, through the listener's own binary
-// (listenerservertest), over one NATS and one Postgres. The listener's half of each is the test of
-// the same name in cmd/listener (dispatch_resolution_test.go, dispatch_role_route_test.go,
-// registration_key_test.go and session_relay_test.go),
-// which makes of the listener the requests Dispatch's envoy client makes, for what only the
-// listener's own process shows: a cache that has not refilled, a read that never answers, its
-// relay's clock, its auth's other credentials and its wake reports.
-
 const (
 	rigHuman        = "alice"
 	rigAgentToken   = "agent-token"
 	rigDeliveryMode = "steer"
 )
 
-// rigCapabilities are the delivery modes every session here advertises.
 var rigCapabilities = []string{"aside", "btw", "steer"}
 
 type sendWatch struct {
@@ -449,9 +439,6 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	rig.awaitBroadcastDeliveries(t, created.ID)
 }
 
-// stalledReadAnswer holds the listener's answer to Dispatch's read of a session by its id while
-// its session bucket cannot be read, as cmd/listener's
-// TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer fixes it.
 const stalledReadAnswer = "packages/envoy/cmd/listener/testdata/stalled-session-read-answer.json"
 
 func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {

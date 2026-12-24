@@ -18,11 +18,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// targetedDeliveryFixture is the targeted frame the contracts hold for every reader of a delivery
-// frame (packages/contracts/fixtures), whose delivery.mode is btw.
 const targetedDeliveryFixture = "packages/contracts/fixtures/dispatch-targeted-delivery.json"
 
-// readTargetedDelivery is targetedDeliveryFixture's bytes.
 func readTargetedDelivery(t *testing.T) []byte {
 	t.Helper()
 	payload, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), targetedDeliveryFixture))
@@ -32,9 +29,6 @@ func readTargetedDelivery(t *testing.T) []byte {
 	return payload
 }
 
-// throughProxy serves the listener at server behind an HTTP server of the test's own, which hands
-// see each request's body and the listener's answer before the client reads it, and answers that
-// server's URL.
 func throughProxy(t *testing.T, server *listenerservertest.Server, see func(r *http.Request, body string, answer *httptest.ResponseRecorder)) string {
 	t.Helper()
 	target, err := url.Parse(server.URL)

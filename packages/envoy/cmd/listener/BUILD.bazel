@@ -996,8 +996,6 @@ go_test(
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
-    # The broker rig of delegation_test.go (ciphertest.NewRig) opens the broker's store on
-    # BROKER_TEST_DATABASE_URL, which only this service sets; the listener opens no Dispatch store.
     services = ["postgres"],  # keep
     shards = 24,  # keep
     tags = ["resources:memory:5000"],  # keep
@@ -1213,8 +1211,6 @@ exports_files(
     ],
 )
 
-# The fixtures Dispatch's envoy client tests write from Dispatch's types (dispatch-frames.json) and
-# read as the listener answered (send-maybe-stored-answers.json), named in their data.
 # keep
 exports_files(
     [
@@ -1226,7 +1222,6 @@ exports_files(
     ],
 )
 
-# The fixture Dispatch's outbox tests write from the copies its outbox keeps, named in their data.
 # keep
 exports_files(
     ["testdata/dispatch-kept-copies.json"],
@@ -1235,7 +1230,6 @@ exports_files(
     ],
 )
 
-# The listener's answer Dispatch's API tests read, named in their data.
 # keep
 exports_files(
     ["testdata/stalled-session-read-answer.json"],

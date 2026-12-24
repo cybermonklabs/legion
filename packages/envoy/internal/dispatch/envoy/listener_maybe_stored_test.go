@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// sendMaybeStoredAnswers holds the listener's answers to a send whose publish went out and was
-// never acknowledged, and to one that sent nothing, as cmd/listener's
-// TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored fixes them: their status, their
-// Retry-After and their body, whose error is cut to the listener's prefix.
 const sendMaybeStoredAnswers = "packages/envoy/cmd/listener/testdata/send-maybe-stored-answers.json"
 
-// listenerAnswer is one of sendMaybeStoredAnswers' answers.
 type listenerAnswer struct {
 	Status     int             `json:"status"`
 	RetryAfter string          `json:"retry_after"`

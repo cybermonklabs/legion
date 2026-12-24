@@ -32,13 +32,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// This file is the listener's side of the checks that span the listener and Dispatch: the
-// listener tests that stand in for Dispatch's sends (dispatch_*_test.go), the listeners they
-// serve, and Dispatch's principal at the listener. Dispatch's side of each such check is a test of
-// internal/dispatch (its API's, its outbox's and its envoy client's tests), which drives the
-// listener's own binary (listenerservertest) or writes the requests and the frames these tests
-// make (dispatchFramesFile).
-
 const (
 	rigMachineID         = "test-machine"
 	rigDispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
@@ -171,39 +164,16 @@ func roleOf(frames []relayedFrame) string {
 	return frames[0].item.Role
 }
 
-// listenerRig is the pair of listeners a test that stands in for Dispatch drives.
 type listenerRig struct {
-	// warm is the listener the sessions register through. Put is write-through, so its cache
-	// holds every session this rig registers, and its delivery loop is the one that pushes
-	// their frames - the listener process the agents are talking to.
-	warm *listenerDeps
-	// cold is the listener Dispatch asks. Its session cache stopped following the bucket before
-	// any of these sessions registered (trailingListeners), which is the state a listener is in
-	// while its cache refills after the session bucket was recreated, and the state it is in for
-	// the moment after another listener registered a session. Asking it is therefore asking with
-	// a cold cache while the record is in the bucket.
-	cold *listenerDeps
-	// listener is the cold listener's /v1 behind the API auth of a listener that names Dispatch's
-	// principal (dispatchsListener), as Dispatch reaches it, and token is Dispatch's identity
-	// there.
-	listener http.Handler
-	token    string
-	// deliveryLog is the warm listener's delivery log, which a test reads for the lines its
-	// delivery of a copy writes.
-	deliveryLog *cmdtest.LockedBuffer
-	// sessionClock is the clock both listeners' session registries stamp each registration with
-	// and judge each session's state by, and both listeners' routes bound their own work on
-	// (stillRouteListeners) unless a test gave the cold listener a clock of its own: a fake that
-	// stands at the moment the rig was built until a row moves it.
+	warm         *listenerDeps
+	cold         *listenerDeps
+	listener     http.Handler
+	token        string
+	deliveryLog  *cmdtest.LockedBuffer
 	sessionClock *clocktest.Fake
-	// nats is the rig's own NATS account, where a session a row registers stands in.
-	nats string
+	nats         string
 }
 
-// newListenerRig builds both listeners over one NATS, the warm one with its delivery running, the
-// cold one behind the API auth of a listener that names Dispatch's principal, and coldClock, when
-// it is set, as the clock of the bounds the cold listener holds in its own process
-// (listenerDeps.clock), set before it serves a request.
 func newListenerRig(t *testing.T, coldClock clock.Clock, configureRelay ...func(*sessionRelays)) *listenerRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
@@ -218,9 +188,6 @@ func newListenerRig(t *testing.T, coldClock clock.Clock, configureRelay ...func(
 		deliveryLog: deliveryLog, sessionClock: sessionClock, nats: testnats.URL(t)}
 }
 
-// dispatchRequest is the request of dispatchFramesFile named name, as Dispatch's envoy client
-// makes it of the listener, made of the cold listener for target and, a send for a role, role, on
-// Dispatch's own identity, and the listener's answer.
 func (rig *listenerRig) dispatchRequest(t *testing.T, name, target, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -228,9 +195,6 @@ func (rig *listenerRig) dispatchRequest(t *testing.T, name, target, role string)
 	return recorder
 }
 
-// dispatchsRequest is the request of dispatchFramesFile named name, as Dispatch's envoy client
-// makes it of the listener, for target and, a send for a role, role, presenting authorize, and,
-// where text is set, a send of text under a key of its own.
 func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) *http.Request {
 	t.Helper()
 	made, ok := loadDispatchFrames(t).Requests[name]

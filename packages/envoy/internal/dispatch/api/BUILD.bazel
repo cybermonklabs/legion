@@ -182,8 +182,6 @@ BOARD_TELEMETRY = [
 ]
 
 _API_ENV = {
-    # listenerservertest runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES), for the tests of listener_dispatch_sends_test.go.
     "ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-listener",
         "binaries": [{
@@ -280,8 +278,6 @@ go_test(
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
-        # The listener the tests of listener_dispatch_sends_test.go start (listenerservertest,
-        # ENVOY_TEST_BINARIES in _API_ENV), and the listener's answer one of them reads.
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
