@@ -239,10 +239,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 			call.project() == key && call.holds(model.ScopeLegionStatus)
 		return callerExpect(daemon, true)
 	},
-	callerSignInOrBrokerToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	callerPageOrBrokerToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		credential := call.credential()
 		limited := credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly || credential.Delegated
-		return callerExpect(call.human || call.dpop && !limited, false)
+		personal := !call.human && !call.dpop && credential.TokenID != "" && credential.Holds(model.ScopePerson) &&
+			credential.Cut.IsZero() && !credential.ResultsOnly && !credential.ApproveOnly
+		return callerExpect(call.human || call.dpop && !limited || personal, false)
 	},
 	callerExclusionRosterReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		credential, reader := call.credential(), callerExclusionRosterReaders[call.path["key"]]

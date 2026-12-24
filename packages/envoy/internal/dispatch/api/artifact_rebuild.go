@@ -11,7 +11,8 @@ import (
 )
 
 type rebuildArtifactInput struct {
-	Markdown *string `json:"markdown"`
+	Markdown    *string `json:"markdown"`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
 }
 
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	s.pauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
 		var ok bool
 		if r, ok = s.withDocumentWriter(w, r); !ok {
@@ -51,7 +53,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
+	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
 		writeError(w, r, apicode.DocumentLive, err.Error())
 		return
@@ -59,6 +61,11 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	if errors.Is(err, docs.ErrDocumentLoads) {
 		writeError(w, r, apicode.DocumentLoads, err.Error())
 		return
+	}
+	if errors.Is(err, docs.ErrDocumentDeleted) {
+		if refusal := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+			err = refusal
+		}
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

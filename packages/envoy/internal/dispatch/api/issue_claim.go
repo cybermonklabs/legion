@@ -422,6 +422,7 @@ func (s *server) claimCycle(
 	if applied.event.ID != 0 {
 		s.publish(r.Context(), applied.event)
 	}
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &applied.issue)
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 

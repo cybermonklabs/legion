@@ -55,11 +55,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -279,6 +281,8 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the test switches shared with the document service.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
 	// id of the post it writes; its error rolls that write back. nil, which every deployment
@@ -676,6 +680,8 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
@@ -872,6 +878,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
+		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
 		CredentialCheck:              check,
@@ -1066,12 +1073,11 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes every credential the API takes, a bearer among them. The
-// document websocket takes a sign-in or a broker-issued token, and reads no bearer. Both run
-// under decideBrokerToken (liveSocketHandler, documentSocketHandler). It also holds the
-// event stream relay (INFRA-66), which every events subscription reads and which starts its own
-// listening connection on the first of them, also on lifetime. lifetime is the process's own
-// context, cancelled when the server is shutting down (server.lifetime says what else it ends).
+// websocket. Both run under decideBrokerToken. The document socket separately restricts the
+// credentials it admits (documentSocketHandler). The server also holds the event stream relay,
+// which every events subscription reads and which starts its own listening connection on the
+// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
+// server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
@@ -1098,6 +1104,7 @@ func (s *server) background() Background {
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
+		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
@@ -1128,6 +1135,11 @@ type Background struct {
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
+	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
+	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
+	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
+	// A refusal is written, and ok is false.
+	PageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
@@ -1755,7 +1767,8 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
+		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
+		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
 
@@ -1787,11 +1800,10 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
-// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
-// cookie, or an Identity-Aware Proxy assertion) - and never of a bearer sent beside the cookie. A
-// check that resolved anything the request carries would let a credential that admitted nothing
-// keep the socket open once the one that did had ended. The check runs beside the handler, which
+// admitted it, and the document socket's is documentSocketStillResolves, which checks only the
+// selected credential: a broker-issued token, a personal bearer, a cookie, or an Identity-Aware
+// Proxy assertion. A different credential cannot keep the socket open once the selected one
+// ends. The check runs beside the handler, which
 // holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
 // its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
@@ -1871,6 +1883,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
+			if recorded := socketAdmissionRecorded(check); recorded != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-recorded:
+				}
+			}
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
 				select {
@@ -1998,41 +2017,13 @@ func (credentialExpired) CloseCode() (int, string) {
 // signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
 // cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
-// that the API's caller (optionalActor), the document socket's credential rule
-// (refuseDocumentSocketCredential), that socket's checks (documentSocketStillResolves) and its
-// project reads (signInStillReadsRoom) make.
+// that the API's caller (optionalActor) and the document socket's credential check
+// (documentSocketStillResolves) make.
 func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
 	return s.deps.Identity.Login(r)
-}
-
-// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
-// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
-// and whether the person it names still reads the project of the room's document (roomReadBy), the
-// rule the socket was opened by (seenDocumentSocket). It is the project read of a socket no
-// broker-issued token opened (documentSocketStillReadsRoom), at the first check from each
-// roomReadInterval on (roomReadDue), while the checks between resolve the credential alone from
-// the process's identity cache (documentSocketStillResolves): so a revoked sign-in closes the
-// socket within the credential's bound, and a lost read of the project at the interval after it,
-// with no statement at the checks between. The api package admits such a socket by that
-// credential and nothing else (refuseDocumentSocketCredential, signInLogin), and this asks the
-// same Identity the same question. It reads no Authorization header. A bearer sent beside the
-// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the
-// socket open for the bearer's whole life after the cookie ended, a read-only token's included,
-// which may read a document through the API's reads and never through this socket. A person taken
-// off a private project's access list, or whose project is made private, is refused as a sign-in
-// that no longer resolves is, so the socket closes as it does then, with no close frame.
-func (s *server) signInStillReadsRoom(r *http.Request) error {
-	login, err := s.signInLogin(r)
-	if err != nil {
-		return err
-	}
-	if !s.roomReadBy(r, model.BrowserActor(login)) {
-		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
-	}
-	return nil
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
@@ -2172,8 +2163,10 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		page := pageCaller{caller: actor, human: human}
 		login := strings.TrimSpace(pressed[0])
-		if len(pressed) == 1 && login != "" && human && model.CanonicalLogin(actor.ID) == model.CanonicalLogin(login) {
+		if actor.Credential.Holds(model.ScopePerson) && pressesOnAPage(page) && len(pressed) == 1 && login != "" &&
+			page.person().ID == model.CanonicalLogin(login) {
 			handler(w, r)
 			return
 		}
@@ -2181,6 +2174,12 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
 			login))
 	}
+}
+
+// pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a
+// personal token.
+func pressesOnAPage(page pageCaller) bool {
+	return page.human || page.caller.Credential.TokenID != ""
 }
 
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
@@ -2851,20 +2850,18 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 		return model.Actor{}, false
 	}
 	if !actor.Credential.Holds(model.ScopePerson) {
-		s.writeHandlerError(w, r, errors.New("actingPerson: the request reached it with no caller that holds the person scope"))
+		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
 	return actingPersonOf(w, r, actor)
 }
 
 func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
-	person, _ := personLogin(actor)
-	credential := actor.Credential
-	var act *model.ActorAct
-	if credential.TokenID != "" || credential.Session != "" {
+	session := actor.Credential.Session
+	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
 		warnOfALoneCR(r, "session", sent)
-		session := credential.Session
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
@@ -2874,6 +2871,25 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 			}
 			session = named
 		}
+	}
+	personWithCredential := personActor(actor, session)
+	personWithCredential.Credential = actor.Credential
+	return personWithCredential, true
+}
+
+// personActor is the actor of the person caller's credential acts for, as actingPerson answers
+// it: the cookie caller's own login, else the owner the credential names, in its canonical form,
+// with an act naming the credential that acted where that credential names an agent (a personal
+// token, or a broker-issued token's session), session the session the act records. The credential
+// holds the person scope, so it is not nil.
+func personActor(caller model.Actor, session string) model.Actor {
+	credential := caller.Credential
+	person := caller.ID
+	if caller.Owner != nil {
+		person = *caller.Owner
+	}
+	var act *model.ActorAct
+	if credential.TokenID != "" || credential.Session != "" {
 		act = &model.ActorAct{
 			Session: session,
 			// Only the session the credential itself proved; one a personal token's `?session=`
@@ -2886,7 +2902,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: person, Act: act, Credential: credential, Proven: true}, true
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}
 }
 
 // personLogin is the person a credential acts for, as actingPerson records them: the cookie
@@ -3373,6 +3389,9 @@ func (s *server) pollClock() clock.Clock {
 	return clock.Real()
 }
 
+// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
+// caller's first lock.
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
@@ -3380,6 +3399,10 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
 }

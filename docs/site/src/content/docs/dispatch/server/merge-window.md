@@ -466,7 +466,8 @@ An older run from another App that failed still fails an unpinned check beside a
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, is still running, is left unread by a gap of the record, or has no run from a required App leaves the pull request not ready.
 The verdict names the check and how it stands.
-The window's and bot's own check runs do not hold readiness, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
+The window's own check runs do not hold readiness, nor does the bot's own `merge-bot`: a run of App 5341240, or a `merge-bot` that no rule pins to an App, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
+A `merge-bot` that the rules take from another App holds readiness as any pinned check does, and the decision journal records its concluded runs.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
 

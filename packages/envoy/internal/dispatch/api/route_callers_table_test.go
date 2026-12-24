@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	callerAnswersBaseCommit = "278819222ed235d50d43111bb5c9085935f38617"
+	callerAnswersBaseCommit = "cad8df69e376aa4be21f163b19303b9fc8336cb9"
 	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
 	callerAnswersPath = "testdata/caller_answers_base.json"

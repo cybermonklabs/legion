@@ -2,10 +2,11 @@ kind: Changed
 body: |-
   Each Dispatch route and both sockets declare who may call them, a caller rule, and the router
   enforces the rule once, before the handler: no credential, any signed-in caller, a bearer token,
-  a person at a browser (the GitHub-account routes), a sign-in or a broker-issued token under DPoP
-  (the document socket), a credential that holds `person`, one that holds `person` and `approve`,
-  the person themself, never a person's pod's token (an ask's answer, decline and hand-on at
-  `/api/v1`), the caller's own session, the Legion daemon of the issue, a CI job's results token,
+  a person at a browser (the GitHub-account routes), a sign-in, a personal token that holds
+  `person` or a broker-issued token under DPoP (the document socket), a credential that holds
+  `person`, one that holds `person` and `approve`, the person themself, never a person's pod's
+  token (an ask's answer, decline and hand-on at `/api/v1`), the caller's own session, the Legion
+  daemon of the issue, a CI job's results token,
   a credential that names an author, an ask's or a comment thread's follower, a service account
   that `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service account that
   `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service account that

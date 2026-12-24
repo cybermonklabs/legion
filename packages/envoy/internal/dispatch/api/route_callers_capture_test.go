@@ -141,7 +141,7 @@ var capturedCallers = []capturedCaller{
 		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personalToken(t, model.ScopePerson)
 		})},
-	{id: "personal-person-login", what: "the same personal token, sending the Dispatch-Login alice: a write that names who pressed it runs only for that person at a browser",
+	{id: "personal-person-login", what: "the same personal token, sending the Dispatch-Login alice, its owner: a write that names who pressed it runs only for that person, at a browser or as the owner of a personal token that holds person",
 		present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personalToken(t, model.ScopePerson)
 		}), "alice")},

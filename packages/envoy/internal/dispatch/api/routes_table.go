@@ -131,6 +131,8 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
+	WritesContent bool
+
 	ID *idRoute
 
 	Read readEntry

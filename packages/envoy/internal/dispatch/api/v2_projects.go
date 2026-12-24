@@ -454,6 +454,10 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := projectNearCopyParents(r.Context(), pool, checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, newPage(checks, total, query.pageQuery))
 }
 

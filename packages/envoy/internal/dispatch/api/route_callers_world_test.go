@@ -260,9 +260,11 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.values["goingRun"] = stoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.values["goingRun"], drive.values["issue"])
 	if server.hooks {
-		pause := "/api/v1/artifacts/" + drive.values["spec"] + "/_test/live-write-pauses/after-commit"
-		if armed := dispatchRequest(t, drive.rig.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
-			t.Fatalf("arm the pause %s: status=%d body=%s", pause, armed.Code, cutBody(armed.Body.String()))
+		for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read"} {
+			target := "/api/v1/artifacts/" + drive.values["spec"] + "/_test/" + pause
+			if armed := dispatchRequest(t, drive.rig.handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
+				t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, cutBody(armed.Body.String()))
+			}
 		}
 	}
 	world := &callerWorld{
@@ -420,6 +422,10 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	arch := (&fakeGitHubApp{
 		installations: map[string]string{callerArchRepo: "read"},
 		repos:         map[string]*fakeArchitectureRepo{callerArchRepo: {commit: shaArch, files: archFiles()}},
+		workflows: map[string]string{
+			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
+			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
+		},
 	}).handler(t)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+specResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
@@ -539,6 +545,9 @@ func (w *callerWorld) sessionCaller(session string, target callerTarget) string 
 }
 
 func (w *callerWorld) says(answer ciphertoken.Introspection) string {
+	if answer.ValidFor == nil {
+		answer.ValidFor = new(int64(8))
+	}
 	named := answer
 	named.ExpiresAt = 0
 	encoded, err := json.Marshal(named)

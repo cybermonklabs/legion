@@ -5,55 +5,63 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const documentSocketPattern = "/ws/doc/{room}"
 
-const docSocketCredentialRefusal = "the document socket takes a sign-in, or an access token the secrets broker issued under DPoP: nothing ran"
+const docSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	process := ""
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.paceRoomReads(
-		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(
-			s.socketGate(documentSocketPattern, s.refuseUnstorableParameters(documentSocketPattern,
-				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom,
-					s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
-						s.seenDocumentSocket(socket)))))))))))))), s.clock(), s.deps.Logger)
+	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+		s.seenDocumentSocket(socket))
+	checks := recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room))
+	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
+	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.socketGate(documentSocketPattern, caller))))
+	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger)
 }
 
 type documentSocketReaderKey struct{}
 
-func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, reader model.Actor) context.Context {
-	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, reader)
+type documentSocketReader struct {
+	actor      model.Actor
+	credential socketProjectCredential
 }
 
-// - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
-func (s *server) documentSocketStillResolves(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); !presented {
-		_, err := s.signInLogin(r)
-		return err
+func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
+	argument, err := access.CredentialArgument(actor)
+	if err != nil {
+		return nil, err
 	}
-	return s.brokerTokenCheck(r)
+	credential := socketProjectCredential(argument)
+	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
+		actor: actor, credential: credential,
+	}), nil
 }
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); !presented {
-		return s.signInStillReadsRoom(r)
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
+	if !judged || s.deps.Store == nil {
+		return errSocketNotAdmitted
 	}
-	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
-	if !judged {
-		return errorf(apicode.ArtifactNotFound, "the token's socket of document %s has no caller its upgrade decided", r.PathValue("room"))
+	room := r.PathValue("room")
+	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.Store.Pool, room)
+	if err != nil {
+		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+		return err
 	}
-	if !s.roomReadBy(r, reader) {
-		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", reader.ID, r.PathValue("room"))
+	if !allowed {
+		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
 	}
 	return nil
 }
@@ -77,57 +85,90 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	rule := declaredSocket(documentSocketPattern).Caller
-	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
-		caller, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), admittedCallerKey{}, resolvedCaller{actor: caller, human: human})))
-	})
-	return func(w http.ResponseWriter, r *http.Request) {
+	admit := func(w http.ResponseWriter, r *http.Request) {
+		var caller resolvedCaller
 		if _, presented := ciphertoken.Presented(r); presented {
-			token(w, r)
-			return
-		}
-		_, bearer := auth.BearerToken(r)
-		timed := authTimeOf(r.Context())
-		timed.start()
-		timed.name(credentialSignIn, s.deps.Identity, r)
-		login, err := s.signInLogin(r)
-		timed.stop()
-		if err != nil {
-			if bearer {
-				s.refuseCaller(w, r, rule)
+			actor, human, err := s.optionalActor(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			s.writeAuthenticationError(w, r, err)
-			return
+			caller = resolvedCaller{actor: actor, human: human}
+		} else {
+			page, err := s.pageCallerOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			caller = resolvedCaller{actor: page.caller, human: page.human}
 		}
-		accesslog.Note(r.Context(), accesslog.KindUser, login)
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.PersonCaller(login), model.BrowserActor(login))))
+		ctx := r.Context()
+		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
+		}
+		next(w, r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller)))
+	}
+	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, admit)
+	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
+		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	}}, admit)
+	return func(w http.ResponseWriter, r *http.Request) {
+		kind, _ := s.credentialOf(r)
+		switch kind {
+		case credentialBrokerToken:
+			broker(w, r)
+		case credentialPersonalToken:
+			personal(w, r)
+		case credentialSharedToken, credentialServiceToken:
+			s.refuseCaller(w, r, rule)
+		default:
+			admit(w, r)
+		}
 	}
 }
 
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, presented := ciphertoken.Presented(r); !presented {
-			next(w, r)
-			return
-		}
-		caller, _, ok := s.admittedCaller(w, r)
+		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		noted := r
-		if caller.Owner == nil || *caller.Owner == "" {
-			noted = r.WithContext(accesslog.Detached(r.Context()))
+		var socket docs.SocketCaller
+		if _, presented := ciphertoken.Presented(r); !presented {
+			page := pageCaller{caller: caller, human: human}
+			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: caller.Credential.ReadOnly}
+		} else {
+			noted := r
+			if caller.Owner == nil || *caller.Owner == "" {
+				noted = r.WithContext(accesslog.Detached(r.Context()))
+			}
+			recorded, err := bearerSessionActor(noted, caller, nil)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			socket = docs.SocketCaller{Actor: recorded, ReadOnly: true}
 		}
-		recorded, err := bearerSessionActor(noted, caller, nil)
+		ctx, err := withDocumentSocketCaller(r.Context(), socket, caller)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded}, caller)))
+		next(w, r.WithContext(ctx))
 	}
 }
+
+type socketProjectCredential []byte
+
+func (credential socketProjectCredential) canReadRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
+	var allowed bool
+	err := q.QueryRow(ctx, socketProjectAccessSQL, room, []byte(credential)).Scan(&allowed)
+	return allowed, err
+}
+
+var socketProjectAccessSQL = `
+	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select ` + access.ViewerFlag("current_viewer.arg", "open") + ` and
+		(a.project_key is null or ` + access.ProjectClause("a.project_key", "current_viewer.arg") + `)
+	from public.artifacts a cross join current_viewer
+	where a.id = $1`

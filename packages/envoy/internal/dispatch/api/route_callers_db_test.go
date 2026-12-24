@@ -49,7 +49,7 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		if browser, refused := mount.refusesAlicesBrowser(base); sight && refused {
 			return decisionBeforeSight, want.reply().refusedAs(browser), true
 		}
-	case "personal-person", "personal-person-approve":
+	case "personal-person", "personal-person-login", "personal-person-approve":
 		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
 		if browser, refused := mount.refusesAlicesBrowser(base); daemon && want.Status == http.StatusNotFound && refused {
 			return decisionDaemonPerson, want.reply().refusedAs(browser), true
