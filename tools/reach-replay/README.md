@@ -30,8 +30,11 @@ to `$HOME/.bazelrc`.
    `query_xml` is replaced so that nothing runs but the capture). That is every test without the
    held inner tests, the `ci-step` tests and the rig's executables, with no route's exclusions
    (`left_out`), and never only the tests whose graph reaches the edited file.
-2. List the population's external tests: `let p = (<population>) in attr(tags, "\bexternal\b", $p)`.
-   They are never cached, so they run on every change and are listed apart from the cacheable count.
+2. List external tags with `let p = (<population>) in attr(tags, "\bexternal\b", $p)`. Use
+   `bazel cquery --config=ci` on the selected labels to identify targets whose configured
+   graph has `IncompatiblePlatformProvider`. Keep a separate list of those targets. Every test
+   phase uses the remaining population and its external subset. External tests run whether or
+   not there is an edit.
 3. `base`: `bazel test --config=ci --run_under="$SCRATCH/reach-replay-noop" --keep_going` over the population.
    Each test builds as for a real run, but the wrapper does not run the test body.
    When Bazel sets `TEST_SHARD_STATUS_FILE`, the wrapper touches that file so Bazel accepts the shard result.
@@ -74,6 +77,7 @@ The base is UNKNOWN, and with it every edit of the base, when:
 
 - the checkout fails, the population query fails, or the population is empty;
 - the external query fails, or the external list is empty or contains labels outside the population;
+- the platform compatibility census fails, or a selected label has no unambiguous classification;
 - the `base`, `base-again` or `positive` run cannot be counted (see below);
 - `base-again` reruns a cacheable test that had a result in `base`: a key that changes with no change
   would add that test to every edit's count and to its revert's alike;
@@ -104,9 +108,12 @@ Under `$SCRATCH/out`, for each base label:
 
 | File | Content |
 | --- | --- |
-| `<label>-status.txt` | `sha`, `checkout`, `population_exit` and `external_exit` lines |
-| `<label>-population.query`, `.txt`, `.err` | the population query, its labels, its stderr |
-| `<label>-external.query`, `.txt`, `.err` | the same for the external tests |
+| `<label>-status.txt` | `sha`, `checkout`, `population_exit`, `external_exit`, and `compatibility_exit` lines |
+| `<label>-population.query`, `.err`, `<label>-unconfigured.txt` | initial selection query, stderr and labels before platform analysis |
+| `<label>-external.query`, `.err`, `<label>-external-unconfigured.txt` | initial external tag query, stderr and labels |
+| `<label>-compatibility.query`, `.err`, `.tsv` | configured query, stderr and each target's compatibility classification |
+| `<label>-population.txt`, `<label>-external.txt` | compatible labels and the compatible external subset used by the replay |
+| `<label>-incompatible.txt`, `<label>-compatibility-counts.txt` | incompatible labels and the counts of both classes |
 | `<label>-<phase>.bep.json`, `.log`, `.count.txt` | each run's BEP, Bazel's output and its count, for the phases `base`, `base-again`, `eNN`, `rNN` and `positive` |
 | `<label>-edits.tsv` | `NN`, path, and `applied` or why the edit was not made |
 | `<label>-phases.tsv` | phase, Bazel exit code and elapsed Bazel wall seconds (includes building; no test bodies) |
