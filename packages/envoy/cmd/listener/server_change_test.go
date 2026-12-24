@@ -100,6 +100,8 @@ type serverChangeSoak struct {
 	client  *http.Client
 	stopped chan struct{}
 
+	sendStart time.Time
+
 	dropped     chan time.Time
 	reconnected chan string
 	calls       sync.WaitGroup
@@ -202,6 +204,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
 	sendStart := time.Now()
+	s.sendStart = sendStart
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
@@ -612,8 +615,9 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
 	s.mu.Unlock()
-	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
-		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
+	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s; dropped %s and recovered %s after sending began",
+		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond),
+		dropped.Sub(s.sendStart).Round(time.Millisecond), time.Since(s.sendStart).Round(time.Millisecond))
 }
 
 func drain[T any](signal chan T) {
