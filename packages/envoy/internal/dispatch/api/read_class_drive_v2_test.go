@@ -95,6 +95,7 @@ func init() {
 	}
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
+	read("/issues/{key}/tree", "/issues/$issue/tree", `\bfrom\s+comments\s+c\s+where\s+p\.kind='issue'`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := readRowDrives["GET /api/v2/asks"]
 	asks.volatile = []volatileMember{{"as_of", readTime}}
@@ -205,5 +206,12 @@ func init() {
 	readRowDrives["GET /api/v2/projects/{key}/labels"] = rowDrive{
 		target:    "/api/v2/projects/$project/labels",
 		statement: statementOf(`\bunnest\(i\.labels\)`),
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/me/push"] = rowDrive{
+			target:     version + "/me/push",
+			fromMemory: "it refuses 403 BROWSER_SIGN_IN_REQUIRED a token, as the drive's is, before it reads anything",
+			status:     http.StatusForbidden,
+		}
 	}
 }
