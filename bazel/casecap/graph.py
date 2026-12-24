@@ -8,7 +8,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from bazel_patterns import consume_move, path_of
+from bazel_patterns import path_of
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
 HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"

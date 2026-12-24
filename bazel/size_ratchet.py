@@ -10,7 +10,8 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from bazel_patterns import QueryFailed, RuleGraph, consume_move, values
+from bazel_patterns import QueryFailed, RuleGraph, values
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
