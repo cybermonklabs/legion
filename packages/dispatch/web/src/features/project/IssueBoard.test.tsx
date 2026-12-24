@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -24,9 +25,11 @@ import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pick, pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -990,6 +993,40 @@ test("Shift+J uses the next page to move the last loaded card down one position"
   } finally {
     cleanup();
     patchIssue.mockRestore();
+  }
+});
+
+test("Load more pressed from the keyboard keeps the focus, says it is busy and sends no second read while the next page is read", async () => {
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const nextPage = Promise.withResolvers<void>();
+  let nextReads = 0;
+  const user = userEvent.setup();
+  const { cleanup } = renderBoard({}, undefined, rows);
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("status") !== "todo" || params.get("offset") !== "50") return;
+      nextReads += 1;
+      await nextPage.promise;
+      return Response.json({ items: rows.slice(50), total: rows.length, limit: 50, offset: 50 });
+    })
+  );
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+    await pressHeld(user, more, { name: "Load more", sent: () => nextReads });
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+  } finally {
+    nextPage.resolve();
+    cleanup();
   }
 });
 

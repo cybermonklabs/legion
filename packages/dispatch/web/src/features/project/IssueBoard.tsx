@@ -25,6 +25,7 @@ import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
@@ -284,16 +285,17 @@ const BoardColumnView = memo(function BoardColumnView({
       )}
       {read.hasMore ? (
         <button
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${boardFocusRing}`}
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${boardFocusRing}`}
           data-board-next
-          disabled={read.loadingMore}
-          onClick={() => {
+          {...heldPress(read.loadingMore, () => {
             void read.loadMore({ cancelRefetch: false });
-          }}
+          })}
           ref={end}
           type="button"
         >
-          Load more {statusLabel(column.status)} cards
+          {read.loadingMore
+            ? `Loading more ${statusLabel(column.status)} cards…`
+            : `Load more ${statusLabel(column.status)} cards`}
         </button>
       ) : null}
     </section>
@@ -637,7 +639,7 @@ export function IssueBoard({
       active.index === cell.issues.length - 1
     ) {
       const column = laneColumnSelector(active.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = { held, column, shown: cell.issues.length };
@@ -667,7 +669,7 @@ export function IssueBoard({
     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
     if (direction === "down" && from?.issues.at(-1)?.key === key) {
       const column = laneColumnSelector(from.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = {

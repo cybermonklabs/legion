@@ -1369,3 +1369,49 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
   await page.unroute(read, refuse);
   await checkPress(button(sheet, "Retry"), "Margin issue Retry", /Retrying/, "GET", read);
 });
+
+test("Board Load more keeps keyboard focus and says it is busy while it reads the next page", async ({
+  page,
+}) => {
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0')
+      from generate_series(1, 52) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  const todo = page
+    .getByRole("region", { name: "Project board", exact: true })
+    .getByRole("region", { name: "Todo", exact: true });
+  await expect(todo.getByRole("article"), "Board Load more: the first page is drawn").toHaveCount(
+    50
+  );
+  const label = "Board Load more";
+  const held = await holdRequests(
+    page,
+    "GET",
+    /\/api\/v2\/projects\/PAGE\/issues\?/,
+    (request) => new URL(request.url()).searchParams.get("offset") === "50"
+  );
+  try {
+    const control = await captureControl(button(todo, "Load more Todo cards"), label);
+    // Focus scrolls the button into view, and the column reads its next page once it is seen.
+    await control.focus();
+    await expect
+      .poll(held.count, { message: `${label}: the button in view reads the next page once` })
+      .toBe(1);
+    await afterPress(page);
+    await expectRetainedFocus(control, `${label} while its read runs`);
+    await expectHeld(control, label, /Loading more Todo cards/);
+    await page.keyboard.press("Enter");
+    await afterPress(page);
+    expect.soft(held.count(), `${label}: a press must not send another read`).toBe(1);
+    await expectRetainedFocus(control, `${label} after its press`);
+  } finally {
+    await held.release();
+  }
+});
