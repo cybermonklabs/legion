@@ -1,12 +1,3 @@
-// Command envoy-probe is the probe of Envoy's delivery: it holds a test session of its own on the
-// listener its settings name, sends that session a direct message and a role message every
-// interval as a second session of its own, and serves on /metrics how long each took to arrive and
-// which never did, on its own clock. README.md has its settings, its standard output, its series
-// and the observation build's control; package probe is its logic.
-//
-// It takes no command-line argument: every setting is a variable of its environment. It exits 2
-// for settings parsing or refused observation settings, 1 for runtime setup or run failures
-// (token-file reads, socket binds and NATS setup among them), and 0 at SIGTERM or an interrupt.
 package main
 
 import (

@@ -49,10 +49,6 @@ func refuseStaleContent(ctx context.Context, tx pgx.Tx, room string) error {
 	return refuseStaleContentAt(ctx, deletes)
 }
 
-// DocumentDeletes is the document artifactID's count of deletes as q reads it
-// (artifact_deletions.delete_count), 0 for a document never deleted: the count a write Dispatch
-// makes itself from the document as it stands is made at, and the count a rebuild from a caller's
-// markdown is judged by (refuseStaleContent).
 func DocumentDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var deletes int64
 	if err := q.QueryRow(ctx, `

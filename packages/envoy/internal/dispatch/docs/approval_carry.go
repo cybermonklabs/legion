@@ -89,7 +89,6 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
-	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
 		return nil
 	}
@@ -202,8 +201,6 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 
 type copiedCarryActorsKey struct{}
 
-// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
-// These are not document authors. The caller must not modify the slice.
 func CopiedCarryActors(ctx context.Context) []model.Actor {
 	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
 	return actors

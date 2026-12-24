@@ -26,13 +26,6 @@ func laneOwed(t *testing.T, pool *store.Pool, c contracts.CILaneControl, seq uin
 	}
 }
 
-// A lane control that applies decides whether any head reads whole: a suspension starts the lane's
-// own gap of every name (GapLaneSuspended) and an activation ends it, though no fact of any head
-// changes. MarkOwed then marks owed every issue that holds an open pull request, whatever its head,
-// as an intake's take-over does, so the settler reads each head's record again; a repeat of the
-// same control applies nothing and marks nothing.
-//
-// Mutant: MarkOwed reads no lane change (the issue is unmarked after the suspension; fails).
 func TestALaneControlMarksEveryOpenHeadOwed(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

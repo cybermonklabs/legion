@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// StatusListAnswer is the body of a repair or backfill answer of one status context (plan D7's need
-// 5, D15, D17): the context's newest status GitHub gave, none where it gave none. The answer's
-// CIRepair names the context (ObjectName) and the commit (HeadSHA); a status here carries neither
-// Owner, Repo nor SHA.
 type StatusListAnswer struct {
 	Statuses []StatusObservation
 }
@@ -19,9 +15,6 @@ type statusListBody struct {
 	Statuses []map[string]any `json:"statuses"`
 }
 
-// StatusListAnswerBody is the JSON body of a status answer: statuses, GitHub's REST status objects
-// as GitHub gives them (id, state, context, created_at, target_url, description; a creator they name
-// is not read).
 func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
 	if statuses == nil {
 		statuses = []map[string]any{}
@@ -30,10 +23,6 @@ func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
 	return body
 }
 
-// DecodeStatusListAnswer reads a status answer's body (StatusListAnswerBody). Each status maps as
-// a delivery's does (GithubStatusEventObservation): every state, each text capped, a context past
-// the cap kept as its digest, and no creator. A status with no context, no state or no created_at is
-// an error.
 func DecodeStatusListAnswer(body json.RawMessage) (StatusListAnswer, error) {
 	var decoded struct {
 		Statuses *[]map[string]any `json:"statuses"`

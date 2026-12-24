@@ -37,12 +37,6 @@ func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, pub
 	}
 }
 
-// A repair answer the intake parked still counts as a read of the run it names, so the repair waits
-// as it does after any read (plan D6, D7): RecordParkedRead writes the run's read_at with the
-// answer's read time, read_status 0 and the answer's phase, and changes nothing else of the run. A
-// newer read already recorded stays; a replay reads nothing; a kind whose table this build lacks
-// writes nothing; a run the record does not hold gets a stub of that read, at the parked message's
-// position. Mutant: no stub for a lacking run (the run is read every pass; fails).
 func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -102,8 +96,6 @@ func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	}
 }
 
-// The reader the routes and the settler are given (StoreReader) answers a head's record as Read does
-// over its database, and a head the record holds no row of as not known.
 func TestTheStoreReaderAnswersAHeadsRecord(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)

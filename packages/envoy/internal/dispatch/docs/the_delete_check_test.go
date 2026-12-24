@@ -383,12 +383,6 @@ func TestTheDeleteCheck(t *testing.T) {
 	}
 }
 
-// A delete closes every socket of its document's room before the room's eviction ends them, each
-// with its own code: an earlier page's with 4412, on which it keeps its editor and its typing, and
-// a page with the capability's with 4410. ygo writes each close frame from the socket's context
-// watcher, after the eviction could have ended the socket with no frame, so the listener holds each
-// close frame until the eviction is waiting for it, or has ended a socket without it. The switch
-// earlier_page_close_4410 closes the earlier page with 4410 instead, for the controls that need it.
 func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

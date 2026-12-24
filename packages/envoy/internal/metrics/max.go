@@ -21,15 +21,6 @@ func parseMaxWindow(value string) time.Duration {
 	return window
 }
 
-// NewFixedHistogramWithMax creates, registers, and returns a histogram as NewFixedHistogram does,
-// and beside it the gauge <name>_max over the same labels: for each series of the histogram, its
-// largest observation in the last two minutes (maxWindowBuild), exact over a sliding window, and 0
-// while the window holds none. The window runs on clk, which stamps each observation and places
-// each read, so a test that moves its clock moves the window; a nil clk is the real clock.
-// Clock readings across observations and reads must be nondecreasing for the gauge's lifetime:
-// reads discard expired samples too. Set a test's initial epoch before its first observation or
-// read, then only advance it. The real clock retains time.Now's monotonic component. A rewind
-// neither resets the maximum nor recovers discarded history; a new scenario needs a fresh gauge.
 func (r *Registry) NewFixedHistogramWithMax(name, help string, buckets []float64, clk clock.Clock, labels ...Label) *FixedHistogram {
 	if clk == nil {
 		clk = clock.Real()

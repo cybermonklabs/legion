@@ -25,16 +25,12 @@ var (
 	fanSessionKey = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
 )
 
-// Binding locates a pod using the recorded session on its Sandbox, not the listener's host.
-// Owner is an email only when the Sandbox and the pod both attest the same owner handle.
 type Binding struct {
 	Pod string
 	Location
 	Owner string
 }
 
-// Bindings returns a read-only snapshot keyed by the exact recorded session id. A refresh that
-// fails cannot authorize reads from an expired snapshot.
 func (r *Reader) Bindings(ctx context.Context) (map[string]Binding, error) {
 	if len(r.cfg.Locations) == 0 {
 		return nil, ErrNoLocations
@@ -135,7 +131,6 @@ func (r *Reader) currentOwnerSeries(metric, extra string) string {
 	up := `up{` + project + ownerExporter + `}`
 	fresh := ` == on (project_id, location, cluster, namespace, job, instance) group_left() ` +
 		`((timestamp(` + up + `) > time() - 90) and (` + up + ` == 1))`
-	// Applying timestamp to a union yields the evaluation time instead of the scrape time.
 	for _, at := range r.cfg.Locations {
 		selector := metric + `{` + project + ownerExporter + `,cluster=` + strconv.Quote(at.Cluster) +
 			`,exported_namespace=` + strconv.Quote(at.Namespace) + extra + `}`
@@ -198,7 +193,6 @@ func (r *Reader) recordedBindings(sandboxes, pods []promSample) map[string]Bindi
 	return bindings
 }
 
-// A standing fan records "id key"; the key names its launcher slot, not a session.
 func recordedSessionID(annotation string) string {
 	id, key, keyed := strings.Cut(annotation, " ")
 	if strings.ContainsFunc(id, unicode.IsSpace) || keyed && !fanSessionKey.MatchString(key) {

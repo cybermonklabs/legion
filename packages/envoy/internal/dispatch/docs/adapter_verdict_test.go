@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The bytes a frame parks are outside the report: such a frame is answered 0 (ygo's
-// AnswerParkedNotApplied) until they land. There is one row for each case of the rule.
 // If this test fails because it is brittle, delete it.
 func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 	t.Parallel()

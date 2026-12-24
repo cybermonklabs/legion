@@ -139,26 +139,6 @@ func ambiguousOpen(t *testing.T, server *rulesServer, project, title, repo strin
 	return issue
 }
 
-// The check c-ambiguous-surface: through dispatch results, with each check_run, workflow_run,
-// workflow_job and check_suite delivery posted to the listener as GitHub posts it, whose copy
-// Dispatch's CI-lane intake writes into Dispatch's CI record, the server built from the head counts
-// the runs R11d counts, passes the LINUX-3358 case from the workflow the map names once it names
-// one, lets the suite of the latest run of one workflow decide, tells a re-run from a second job of
-// one name by the recorded attempts, and lets no skipped run replace a run of its name. Each
-// synthetic row has a head and an issue of its own, so no row's runs or suites reach another's
-// read; the record of a head serves each pull request at that head, whichever pull request its
-// deliveries named. A name a gap of the record touches reads unread (read_failed), with a detail
-// that names the gap, whatever its runs say: a suite that has not completed, a GitHub Actions suite
-// with no workflow run, a suite whose attempts the record holds with a hole, and a suite whose
-// check_suite counts more runs than the record holds; a head no delivery reached reads unread at
-// every name. Where a row needs a completed suite that holds a run not yet concluded, the suite's
-// check_suite completion reaches Dispatch before the run's own completion, as GitHub's deliveries
-// can arrive in any order. The missing deliveries of three rows arrive late, and their reads
-// follow. Before the late deliveries and after them, the stored check state of each row reads as
-// dispatch results last read it, and no process of the test reads CI at GitHub: the results read
-// and the check states settler read Dispatch's record alone.
-//
-// The mutants each changed row catches are named above it.
 func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)

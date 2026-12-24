@@ -56,10 +56,6 @@ func (m *settledMessage) NakWithDelay(d time.Duration) error {
 	return nil
 }
 
-// An answer whose write failed is handed back to be folded again after the retry pause, unless the
-// write was refused for a record's bounds, which no try changes, or it succeeded: those, like an
-// answer the fold cannot read, are acknowledged. A copy that cannot be served yet (kvwatch's
-// ErrRefilling) is a failed write like any other.
 func TestARepairAnswerWhoseWriteFailedIsHandedBack(t *testing.T) {
 	t.Parallel()
 	body := json.RawMessage(`{"id":11,"name":"build","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +

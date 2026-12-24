@@ -85,8 +85,6 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 			return
 		}
 		started[session] = at
-		// A session the daemon's own records name must not rank below a registered session of its
-		// token in the mirror, as a scanned row would.
 		source := store.ConversationScanned
 		if registeredToken[c.Token] {
 			source = store.ConversationRegistered

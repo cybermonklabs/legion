@@ -2,10 +2,6 @@ package contracts
 
 import "strconv"
 
-// GithubWorkflowRunObservation maps a workflow run of owner/repo, as a workflow_run delivery's
-// workflow_run object or Dispatch's read of it (GET …/actions/runs/{id}, or …/attempts/{n} for one
-// attempt) gives it, to what it says of its GitHub Actions check suite, with no pull request
-// (Number empty). ok is false where it names no suite id, no event or no head commit.
 func GithubWorkflowRunObservation(owner, repo string, run map[string]any) (SuiteEventObservation, bool) {
 	observation := SuiteEventObservation{
 		Owner:        owner,

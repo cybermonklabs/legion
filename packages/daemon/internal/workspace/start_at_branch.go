@@ -11,14 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 )
 
-// WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.
 type WorkingCopyStart struct {
 	Branch, From, Base, MergedHead string
 }
 
-// Prepare ensures the branch exists on origin. For the issue's first or next change it also
-// starts the issue workspace; task workspaces are provisioned separately.
-// A failed create reports whether the server said the ref already exists.
 func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
 	issue, err := locationOf(dir)
 	if err != nil {

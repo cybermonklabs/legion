@@ -340,8 +340,6 @@ func (m versionManifest) differences(reading versionManifest, builds readingBuil
 	return lines, additions
 }
 
-// v42.2.0 predates the repo field on results checks. Compare its historical
-// answers without the marker for that field, not without the entire header.
 func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, reading versionManifest) versionManifest {
 	const release = "854c264ee3aa8477c7c4077acd9e76796c06094d"
 	const header = "Dispatch-As-Of-Absent"

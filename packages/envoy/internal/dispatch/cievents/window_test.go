@@ -17,15 +17,6 @@ func windowRun(id int64, name string, app, suite int64, status cievidence.RunSta
 		URL: "https://github.com/acme/widgets/runs/" + name}
 }
 
-// Each name is judged by the newest run of each App that posts it, every name here by one App: a
-// pass or no result passes it with its conclusion, a fail or a cancellation fails it, a run that has
-// not concluded runs it, and a name a gap of the record touches reads not passed, unread, whatever
-// its run says. A tester run another App than the verdict App created is dropped, a run of another
-// App counts like any other, and a ci-ok that started after contracts.CIOKEvidenceEnd passes as GitHub
-// reads it. Runs holds the newest run of each name the verdict rule keeps. Mutants: the oldest run
-// deciding (lint and unit read failed; fails); the gap not read (e2e passes; fails); the verdict rule
-// not applied (tester fails; fails); a run of another App than GitHub Actions dropped (codeql reads
-// in no set; fails); the ci-ok end applied (ci-ok reads in no set; fails).
 func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t *testing.T) {
 	t.Parallel()
 	before := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -81,11 +72,6 @@ func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t
 	}
 }
 
-// A required check named in two workflow files is judged as GitHub's required check judges it: its
-// newest run decides, whatever workflow file each run is of, so a newer pass passes it and a newer
-// failure fails it; the results routes' ambiguous rule does not apply to the window. Mutants: the
-// oldest run deciding (fails both rows); the selection's ambiguous rule applied (test held not
-// passed; fails the first row).
 func TestTheWindowTakesTheNewestRunOfARequiredCheckAcrossWorkflows(t *testing.T) {
 	t.Parallel()
 	started := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -115,12 +101,6 @@ func TestTheWindowTakesTheNewestRunOfARequiredCheckAcrossWorkflows(t *testing.T)
 	}
 }
 
-// A name two Apps post is judged by each App's newest run, as #11225 and #11280 judge it: the
-// newest run of one App failing fails the name, though the other App's run of it is newer and
-// passed, and a name passes only where each App's newest run passed, strict only where each
-// concluded success. AppRuns holds one run of each name and App, the highest id of each, with its
-// App, in the order of name and then App; Runs still names each check once, by its newest run of
-// any App. Mutant: the newest run across Apps deciding (test reads passed success; fails).
 func TestWindowViewJudgesANameByTheNewestRunOfEachApp(t *testing.T) {
 	t.Parallel()
 	started := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -159,9 +139,6 @@ func TestWindowViewJudgesANameByTheNewestRunOfEachApp(t *testing.T) {
 	}
 }
 
-// The record's commit statuses reach the view through WindowView: each context's newest status, in
-// any state, with its time, merged with the runs of its name. Mutant: WindowView reading no status
-// (ci/legacy in no set; fails).
 func TestTheWindowViewHoldsEachContextsNewestStatus(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
@@ -177,12 +154,6 @@ func TestTheWindowViewHoldsEachContextsNewestStatus(t *testing.T) {
 	}
 }
 
-// A commit status merges with the runs of its name, as GitHub's required check reads it: a failure
-// or an error fails the name whatever its runs say; a pending status runs a name its runs passed,
-// and leaves a failed or unread name as it is; a success passes a name no run decides, and leaves a
-// name a neutral run passed not strict, a running name running and a failed name failed. Statuses
-// holds each status in context order. Mutants: a success that passes a running name (fails); a
-// pending status over a failed name (fails); a failure that leaves a passed name passed (fails).
 func TestWindowStatusesMergeWithRunsOfTheirName(t *testing.T) {
 	t.Parallel()
 	view := WindowChecks{

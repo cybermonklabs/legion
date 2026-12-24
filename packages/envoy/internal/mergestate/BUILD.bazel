@@ -59,7 +59,7 @@ go_test(
         "//tests/models:stall_notice_envoy",  # keep
     ],
     embed = [":mergestate"],
-    shared_inner = True,  # The model supplies its own selector.
+    shared_inner = True,
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

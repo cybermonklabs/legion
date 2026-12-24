@@ -80,11 +80,6 @@ func controlRows(t *testing.T, pool *store.Pool) []controlRow {
 	return out
 }
 
-// A control applies only as the lane's next generation, in the order activate, suspend, activate;
-// a repeat of the same request leaves its row and time as they are; anything else is poison and
-// writes nothing. An activation's time is the database's clock at its write.
-// Mutants: a repeat with another request accepted; an activation while active accepted; a
-// suspension while suspended accepted; the time taken from the message.
 func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	before := time.Now()
@@ -186,11 +181,6 @@ func latestActivation(t *testing.T, pool *store.Pool) time.Time {
 	return at
 }
 
-// Before the first activation, and while the latest control is a suspension, no head reads whole,
-// whatever its facts: the lane's own gap touches every name. A head whose every fact was made more
-// than 5 minutes after the activation reads whole, with no head set taken at the activation: the
-// head first appears after it.
-// Mutants: no gap before the first activation; a suspension that does not block reads.
 func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	sha := headSHA(10)
@@ -212,13 +202,6 @@ func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) 
 	}
 }
 
-// A fact proves it was made after the activation only where its GitHub source time is more than 5
-// minutes after the activation's time: a status created exactly 5 minutes after reads incomplete,
-// its head held as a whole, and one created a second later reads whole (GitHub's created_at counts
-// whole seconds). A status of the same context made after clears the context's hold, and the head
-// stays held as a whole (ci_lane_head_holds) until a complete read covers it.
-// Mutants: the margin taken as at-or-after; no margin; the newer status not superseding; no hold
-// written on the replacement.
 func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
@@ -254,12 +237,6 @@ func runAt(t *testing.T, run testRun, suiteCreated, started time.Time, seq uint6
 	}), seq)
 }
 
-// A check run's source time is its suite's GitHub created_at, which its own delivery carries, never
-// its started_at, which the App creating it may set: a run whose suite was created before the
-// activation reads incomplete however late its started_at, and a run whose suite was created after
-// reads whole however early its started_at. A run of the same name made after supersedes one made
-// before.
-// Mutant: the run's started_at as its source time.
 func TestACheckRunIsDatedByItsSuitesCreationNotItsStart(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
@@ -305,11 +282,6 @@ func laneHead(t *testing.T, pool *store.Pool, sha string) Head {
 	return head
 }
 
-// A workflow job is dated by its own attempt's run_started_at, never another attempt's: while the
-// record holds no row of its attempt its run reads incomplete; once its attempt's row arrives with a
-// start after the activation it does not; and a job of attempt 1 reads incomplete beside an attempt
-// 2 that started after, when attempt 1 started before.
-// Mutant: a job dated by its run's newest attempt.
 func TestAJobIsDatedByItsOwnAttemptsStart(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
@@ -371,14 +343,6 @@ func applyCover(t *testing.T, pool *store.Pool, msg Message) (Applied, error) {
 	return applied, nil
 }
 
-// A cover clears a head's facts made before the activation only where it is complete, of a read on
-// the message's epoch at or after the position of the activation it names, and every answer it
-// names is applied with no hold pending: an incomplete cover, a stale epoch and a read from before
-// the activation write nothing; an answer not yet applied hands the cover back (RetryLater), and a
-// parked one makes it cover nothing. A cover of an earlier activation covers nothing after a later
-// one.
-// Mutants: complete not checked; the epoch not checked; the boundary not checked; components not
-// checked; a cover of any activation counting.
 func TestACoverClearsOnlyItsActivationWhenCompleteAndEveryAnswerIsApplied(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 40); err != nil {
@@ -443,12 +407,6 @@ func TestACoverClearsOnlyItsActivationWhenCompleteAndEveryAnswerIsApplied(t *tes
 	}
 }
 
-// The head hold is written only where a deciding fact replaces one made before the activation: an
-// older status of a context that arrives after a newer one made after decides nothing, writes no
-// hold, and the head stays whole; a head whose stored facts were all made before the activation
-// and that no message touches since reads held as a whole.
-// Mutants: a hold written by an older status that decides nothing (the whole head held; fails);
-// the head hold read from the hold rows alone (the untouched head reads whole; fails).
 func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	untouched := headSHA(60)

@@ -26,11 +26,6 @@ func TestStagingUsesAttemptOne(t *testing.T) {
 	}
 }
 
-// goal's evidence is the attempt of the staging push run that the bot judged, attempt 1, with its
-// jobs. A run whose run_attempt is not 1, here attempt 1 failed and attempt 2 passed, is an error
-// naming its latest attempt: GitHub deletes a re-run
-// job's earlier artifacts, so attempt 1's failed-target files may be gone. It leaves the landing's
-// week UNKNOWN, and no attempt is read. A run never re-run gives attempt 1 and its jobs.
 // If this test fails because it is brittle, delete it.
 func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	t.Parallel()
@@ -80,8 +75,6 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	}
 }
 
-// A run whose answer carries no run_attempt has no attempt goal can read: an error naming it, never
-// a read of some attempt.
 func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,10 +102,6 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
-// A landing's failed target that failed to build for a cause of infrastructure, or with no log
-// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
-// reads it as unread, whatever input keys main's record holds. The same target failing on its
-// action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, class, log string

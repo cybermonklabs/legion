@@ -17,8 +17,6 @@ func freezeScenario(t *testing.T, which string) {
 	freezeScenarioWith(t, which, false)
 }
 
-// freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
-// between its tables and its pass (freezetest.Harness.CheckpointBeforePass).
 func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
 	t.Helper()
 	ctx := testwait.Context(t)

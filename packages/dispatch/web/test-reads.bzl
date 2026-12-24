@@ -62,10 +62,6 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/theme/typography.test.ts": [],
 }
 
-# Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
-# get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
-# test). The test-fixture modules below read only the host or temporary paths made for the test,
-# and the typography test reads only the stylesheets of the installed tailwindcss package.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",

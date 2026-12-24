@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// The listener's GitHub route records a commit status only from the webhook of the App
-// ENVOY_MERGE_WINDOW_APP_ID names (webhook.GitHubWebhook.MergeWindowAppID): a `status` delivery of
-// that App's webhook goes onto pull request 7's record of its commit, delivered again until the
-// listener's copy holds that record, and then a newer status of another App's webhook goes onto no
-// record.
 func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)

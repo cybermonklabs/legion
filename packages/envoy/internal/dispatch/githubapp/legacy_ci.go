@@ -8,8 +8,6 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
-// CommitCheckRuns lists every run of the commit, including earlier attempts (filter=all).
-// before runs ahead of each page when supplied.
 func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckRun, error) {
 	var runs []github.CheckRun
 	if err := c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, before, appendLegacyPage(&runs)); err != nil {
@@ -18,8 +16,6 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 	return runs, nil
 }
 
-// ScanCommitCheckRuns calls visit for each linked page of a commit's check runs.
-// A caller that selects only a few runs need not keep the other pages.
 func (c *Client) ScanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, visit func([]github.CheckRun)) error {
 	return c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, nil, visit)
 }
@@ -45,7 +41,6 @@ func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sh
 		})
 }
 
-// CommitCheckSuites lists every check suite of the commit.
 func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckSuite, error) {
 	var suites []github.CheckSuite
 	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-suites", "check_suites", maxPages, before,
@@ -70,8 +65,6 @@ func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha 
 	return suites, nil
 }
 
-// CommitStatuses lists the statuses from the commit's combined status endpoint.
-// It does not use the combined state.
 func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
 	var statuses []github.RepoStatus
 	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/status", "statuses", maxPages, before,

@@ -358,30 +358,20 @@ func byReach(active, marks []Mark, ahead *marksAhead, index int, spelled spelled
 	return codeInnermost(ordered)
 }
 
-// spelledAs is how spelledMarks spells a text's marks: whether a www link is written bare, and
-// whether an email link is.
 type spelledAs struct{ wwwBare, bareEmails bool }
 
-// marksAhead is a run's texts as byReach reads them after a text: for each text and each mark it
-// is written under, how many texts in a row from it are written under that mark. It is counted
-// from the last text back once for each way the texts' marks are spelled, so that ordering a run
-// reads each text's marks at most four times, not once for each earlier text whose marks reach it.
 type marksAhead struct {
 	nodes       []*Node
 	escapePipes bool
 	counted     map[spelledAs]*textsAhead
 }
 
-// textsAhead is, for each text, its marks and how many texts in a row from it are written under
-// each of them, by identity key. Where some mark's key is not exact, keys cannot count its reach,
-// and reach scans the texts' marks with sameMark instead.
 type textsAhead struct {
 	marks [][]Mark
 	runs  []map[string]int
 	exact bool
 }
 
-// reach is how many texts in a row from ahead.nodes[from] are written under mark as spelled.
 func (a *marksAhead) reach(from int, mark *keyedMark, spelled spelledAs) int {
 	if from >= len(a.nodes) {
 		return 0

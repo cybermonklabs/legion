@@ -1,4 +1,3 @@
-// Package clikit locates and replaces a command with its sibling executable.
 package clikit
 
 import (
@@ -8,7 +7,6 @@ import (
 	"syscall"
 )
 
-// Sibling finds an executable beside this binary, without accepting another release on PATH.
 func Sibling(name string) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -33,7 +31,6 @@ func siblingOf(self, name string) (string, error) {
 	return path, nil
 }
 
-// ExecSibling replaces this process, preserving its invocation name, environment and streams.
 func ExecSibling(name string, args ...string) error {
 	path, err := Sibling(name)
 	if err != nil {
@@ -42,7 +39,6 @@ func ExecSibling(name string, args ...string) error {
 	return Exec(path, args...)
 }
 
-// Exec replaces this process with the already resolved executable.
 func Exec(path string, args ...string) error {
 	return syscall.Exec(path, append([]string{os.Args[0]}, args...), os.Environ())
 }

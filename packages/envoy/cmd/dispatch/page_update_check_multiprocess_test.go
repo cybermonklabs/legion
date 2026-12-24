@@ -311,8 +311,6 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 	}
 }
 
-// the room lacks, alone or beside a valid edit in one frame, is answered 0 and refused when the
-// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	t.Run("own-apply", func(t *testing.T) {

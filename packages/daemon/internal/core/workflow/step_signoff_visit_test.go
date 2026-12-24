@@ -71,8 +71,6 @@ func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 	}
 }
 
-// When its input passes at a new head, a non-implementing task returns to its acceptance with
-// the new input pinned. A sign-off from the earlier visit cannot move it on; a fresh one can.
 func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 	t.Parallel()
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}

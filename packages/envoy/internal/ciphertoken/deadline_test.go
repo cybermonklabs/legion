@@ -1,12 +1,3 @@
-// deadline_test.go checks that a live answer admits a request only
-// before its deadline, the moment the verifier sent the introspection that produced it plus the
-// validity the answer names (Introspection.ValidFor), measured on the verifier's own monotonic
-// clock. The deadline is checked for the request that opened the introspection, for each request
-// that waited on it, for each request the cache serves and again once a proof's replay store has
-// answered, where an answer that ran out meanwhile has the broker asked once more; one
-// introspection is in flight for each token; the cache retains 44,000 answers; the
-// verifier counts its peak of live tokens past what the cache retains; and an answer that names no
-// validity, as an older broker's does, admits nobody.
 package ciphertoken_test
 
 import (
@@ -194,67 +185,6 @@ func callersWait(t *testing.T, what string, callers ...uint64) {
 	})
 }
 
-// TestAnAnswerIsKeptUntilItsSendTimePlusValidFor: a live answer admits a request only before
-// the send of its introspection plus its validity, on the verifier's monotonic clock, and admits
-// nobody, not even once, at or after it.
-//
-//   - The initial caller is admitted by an answer that arrived a second into its three, and a
-//     cached caller a nanosecond before the send plus three seconds; at that moment the next request
-//     introspects again, so the answer's arrival restarted nothing.
-//   - A cached answer whose deadline passes while its request's lookup waits on the cache's lock,
-//     after the request's first reading, is a miss: that request introspects once more and is
-//     admitted, and is not refused as an answer that ran out.
-//   - A waiter that joined the flight two seconds after its send is held to the opener's deadline:
-//     an answer that arrives a nanosecond before it admits both, one that arrives after it admits
-//     neither, and neither request introspects again; one introspection served both.
-//   - An answer arriving a nanosecond before its deadline is admitted and kept; one arriving at it
-//     or after it is ErrBrokerUnreachable, is not kept, and asked again only by the next request.
-//   - No validity, as every answer of a broker before the member, a validity below zero, past
-//     eight seconds or not a whole number is ErrBrokerUnreachable, and never kept; eight seconds is
-//     admitted.
-//   - Zero is expired: ErrExpiring before the token's expiry, ErrNotActive for an answer naming no
-//     expiry, and ErrStandingLapsed where the person's not-held deadline bounded it, whether the
-//     gate judged it passed or it falls before the expiry; a held answer of zero is the expiry's.
-//   - An answer expired on arrival admits none of the requests of its flight, Verify's and
-//     LiveUntil's alike, and is not kept.
-//   - At the hold boundary, a not-held answer is kept for its validity after the wall clock has
-//     passed its not_held_until, and the broker's next answer, the deadline passed and no
-//     validity, is ErrStandingLapsed.
-//   - Steps of the wall clock, a day forward and two back, with the monotonic clock standing still,
-//     keep the answer; the monotonic clock reaching the deadline ends it.
-//   - A proof whose replay store answers a nanosecond before the deadline is admitted on its one
-//     introspection. One whose store answers at the deadline has the broker asked once more, and
-//     the request is decided on that answer, its proof not checked again: admitted as the fresh
-//     answer's caller; ErrNotActive where the token was revoked between the two answers;
-//     ErrKeyMismatch where the fresh answer names another key; and ErrBrokerUnreachable where the
-//     fresh answer also runs out on its way, after two introspections and not three.
-//   - A holder's own step between VerifyHeld and Recheck is held to the answer its caller was
-//     decided on, which VerifyHeld hands over, and not to what the cache holds. A step that ends a
-//     nanosecond short of that answer's deadline admits the caller on the one introspection, the
-//     token revoked meanwhile, a cache that retains no answer included, and Recheck answers that
-//     deadline as the instant the caller's answer ends. One that reaches it has the broker asked
-//     once more, the proof not checked again: the fresh answer's caller until the fresh deadline,
-//     ErrNotActive, ErrKeyMismatch and ErrBrokerUnreachable as for the replay store. Where Verify
-//     asked again already, a step that reaches the fresh answer's deadline is ErrBrokerUnreachable
-//     after two introspections, not three.
-//
-// Controls, each failing its row: counting the validity from the answer's arrival keeps the answer
-// past the send plus three seconds (the first row) and admits the late waiter; counting it from a
-// waiter's own arrival admits the late waiter; live checking no deadline admits the answers that
-// arrived at or after theirs, the zeros and the expired flight; Verify checking none after the
-// proof admits the first answer's caller at the deadline on one introspection, and the revoked,
-// the other key's and the slow fresh answer's rows; Verify answering an answer that ran out during
-// the proof check ErrBrokerUnreachable with no second introspection fails every row that asks
-// again; checking the proof again on the fresh answer refuses the fresh caller as a replay; not
-// comparing the fresh answer's key admits the other key; asking a third time costs the slow fresh
-// flight a third introspection; deriving the deadline from Options.Now in place of the elapsed
-// clock ends the answer at the wall clock's step forward; serving a hit with the reading taken
-// after its lookup, whatever its deadline, refuses the request whose lookup waited
-// ErrBrokerUnreachable, its answer ran out, after one introspection; Recheck checking no deadline
-// admits the first answer's caller on one introspection in every row whose step reaches it, the
-// revoked one included; Recheck asking the cache in place of reading the answer it was handed
-// costs the uncached row a second introspection; Recheck asking again where Verify did costs the
-// step after it a third introspection.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
@@ -708,15 +638,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	})
 }
 
-// TestOneIntrospectionIsInFlightForEachToken: requests arriving at once with one cold token
-// share one introspection, Verify's and LiveUntil's alike, and two tokens have one flight each, both
-// on their way at once. Four requests a token, two of each check, all arrive while their tokens'
-// introspections are on their way: two introspections serve the eight, and the requests after
-// them are served from the cache.
-//
-// Control: a flight keyed on anything wider than the token's digest (one flight for every token)
-// leaves one introspection on its way at a time, and one keyed on the request costs one
-// introspection each; either fails the counts.
 func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 	const perToken = 4
 	r := newDeadlineRig(t, func(o *ciphertoken.Options) {
@@ -812,14 +733,6 @@ func (l liveForEveryToken) RoundTrip(request *http.Request) (*http.Response, err
 	}, nil
 }
 
-// TestTheCacheHoldsFortyFourThousandAnswers: the cache retains CacheCapacity answers, which is
-// 44,000, twice the 21,700 distinct live tokens one process meets at ten times the projected
-// load. 44,000 distinct live tokens cost an introspection each, are each served from the cache
-// the next time, and one token more is answered every time and retained never, while still
-// counting among the live tokens.
-//
-// Control: a capacity of 4,096 retains that many, and the second pass costs an introspection for
-// each token past it.
 func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 	if ciphertoken.CacheCapacity != 44_000 {
 		t.Fatalf("CacheCapacity = %d, want 44,000", ciphertoken.CacheCapacity)
@@ -860,14 +773,6 @@ func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 	}
 }
 
-// TestTheVerifierExportsItsPeakOfLiveTokens: the verifier's peak of live tokens counts every
-// distinct token admitted within its answer's validity, whether or not the cache retained the
-// answer, so it is never capped at the cache's occupancy. With a cache of two, five live tokens are
-// a peak of five while the cache retains two; a token presented again is still one; an answer that
-// holds for no time is no live token; once the five answers end, three new tokens leave the peak at
-// five, the most at once, and not eight; and six at once raise it to six.
-//
-// Control: the peak read as the cache's retained occupancy is two, and the test fails naming it.
 func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
 	r := newDeadlineRig(t)
 	ciphertoken.SetCacheCapacity(r.verifier, 2)
@@ -916,19 +821,6 @@ func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
 	peakIs(6, "with six live at once")
 }
 
-// TestOldAndNewIntrospectionAnswersRollOutInEitherOrder: the broker that writes valid_for
-// deploys first, and this strict holder after it. Whichever order a rollout or a
-// rollback takes, the holder admits nobody on an answer without valid_for, an older broker's, and
-// answers it unavailable every time, the first request included: no one-request grace, and no
-// such answer kept. In order, the new broker's answer admits and still carries the absolute exp a
-// reader before valid_for reads (LiveUntil answers it); with the holder first, every request is
-// ErrBrokerUnreachable until the broker that writes valid_for answers; with the broker rolled back
-// under the holder, a kept answer serves until its own deadline and not past it. That a holder
-// built before valid_for reads the new broker's answers as before is the producer's test
-// (cmd/cipherd, released_scalar_client_test.go).
-//
-// Control: a verifier that admits an answer naming no validity once, or keeps it for any time,
-// admits the old broker's first request, and the test fails naming it.
 func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 	old := func(jkt string) ciphertoken.Introspection {
 		answer := liveToken(jkt, time.Hour)

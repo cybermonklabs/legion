@@ -38,7 +38,6 @@ func run(args []string, out io.Writer) int {
 		files = append(files, file)
 		return nil
 	})
-	// Permit --records path path ... as well as repeated --records flags.
 	var rewritten []string
 	for i := 0; i < len(args); i++ {
 		rewritten = append(rewritten, args[i])
@@ -287,7 +286,7 @@ func readBun(r io.Reader, directory string, observe observation) error {
 				return errors.New("Bun case missing its name")
 			}
 			if row.Line == "" && *row.Name == "(unnamed)" && row.Skipped != nil && row.Failure == nil && row.Error == nil {
-				continue // Bun reports independent skipped suite hooks with no source line.
+				continue
 			}
 			seconds, err := strconv.ParseFloat(row.Time, 64)
 			line, lineErr := strconv.Atoi(row.Line)

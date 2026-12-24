@@ -17,7 +17,6 @@ import (
 	"github.com/go-jose/go-jose/v4"
 )
 
-// ParsePrivateKey reads the raw base64url P-256 scalar in the VAPID key setting.
 func ParsePrivateKey(b64 string) (*ecdh.PrivateKey, *ecdsa.PrivateKey, error) {
 	var raw [32]byte
 	encoding := base64.RawURLEncoding.Strict()
@@ -39,12 +38,10 @@ func ParsePrivateKey(b64 string) (*ecdh.PrivateKey, *ecdsa.PrivateKey, error) {
 	return key, signing, nil
 }
 
-// PublicKey returns the unpadded base64url uncompressed point for push subscriptions.
 func PublicKey(key *ecdh.PrivateKey) string {
 	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
 }
 
-// Authorization signs a VAPID token for the push service, not the individual subscription URL.
 func Authorization(endpoint string, key *ecdsa.PrivateKey, subject string, now time.Time) (string, error) {
 	audience, err := endpointOrigin(endpoint)
 	if err != nil {

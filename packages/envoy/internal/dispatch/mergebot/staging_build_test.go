@@ -115,12 +115,6 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 	return out
 }
 
-// Each member lands on the staging as one commit, on the one before it, at the oracle's tree, with
-// the subject `merge bot staging: <head> (#<number>)`. The head is the member's whole 40-hex head,
-// not a prefix: the staging chain has one parent per commit, so its subjects are where a reader of
-// the chain, the workflow main-bypass-check.yaml under legion#12457, finds which head each commit
-// staged, and only the whole id names it exactly. The subject still ends with ` (#<number>)`,
-// which merge-group-entries.sh reads.
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	r := newStagingBuildRig(t)
 	trees := r.oracleTrees(t)
@@ -219,11 +213,6 @@ func TestMergeBotStagingAppliesIndependentMembers(t *testing.T) {
 	}
 }
 
-// TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart: a second group staged on the first
-// group's staged commit, by a worker restarted on the same volume, reads that commit from the ref
-// the first staging pushed: the worker's clone never held it, and the restarted worker keeps none
-// of the first worker's memory. The second group's commit sits on the first group's, and holds
-// both groups' files.
 func TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart(t *testing.T) {
 	r := newStagingBuildRig(t)
 	first := r.push(t, stagingRef+"1")

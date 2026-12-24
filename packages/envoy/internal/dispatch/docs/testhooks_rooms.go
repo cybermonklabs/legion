@@ -237,7 +237,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	return len(entries), nil
 }
 
-// applies each such update meanwhile, and sends it to no socket before its store (send_hold.go).
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {

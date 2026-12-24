@@ -12,15 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// RowQuerier is what a statement_timeout is read on: a pool, a transaction or a connection.
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
 const statementTimeoutRead = `select setting::bigint from pg_settings where name = 'statement_timeout'`
 
-// StatementTimeoutIn reads the statement_timeout in force on q, as pg_settings holds it in
-// milliseconds; where says where for a failure.
 func StatementTimeoutIn(t testing.TB, q RowQuerier, where string) time.Duration {
 	t.Helper()
 	var milliseconds int64
@@ -30,8 +27,6 @@ func StatementTimeoutIn(t testing.TB, q RowQuerier, where string) time.Duration 
 	return time.Duration(milliseconds) * time.Millisecond
 }
 
-// BoundedTransaction begins a transaction on database's pool that sets bound of its own, as a
-// caller's transaction with a bound of its own does; t's cleanup rolls it back.
 func BoundedTransaction(t testing.TB, database *store.Store, bound time.Duration) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -46,11 +41,6 @@ func BoundedTransaction(t testing.TB, database *store.Store, bound time.Duration
 	return tx
 }
 
-// RecordStatementTimeouts puts on table, in database, a statement-level trigger that records the
-// statement_timeout in force inside each statement of events on it (`insert`, `insert or update`,
-// `insert or update or delete`), and answers the function that reads, on q, what it recorded, in
-// order. The table it records into, statement_timeouts_seen, and the trigger's function are the
-// database's own, so a database takes one recording.
 func RecordStatementTimeouts(t testing.TB, database *store.Store, table, events string) func(q RowQuerier) []time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -83,11 +73,6 @@ func RecordStatementTimeouts(t testing.TB, database *store.Store, table, events 
 	}
 }
 
-// ProbeRestores answers batch with a read of the statement_timeout in force queued just before
-// each statement that gives a bounded statement's transaction its earlier bound back
-// (store.RestoreStatementTimeout), each read adding what it reads to seen: the bound the statement
-// before it ran under, read in the same transaction with nothing between them. A test's probe
-// sends the answer where the code under test sent batch.
 func ProbeRestores(batch *pgx.Batch, seen *[]time.Duration) *pgx.Batch {
 	probed := &pgx.Batch{}
 	for _, queued := range batch.QueuedQueries {
@@ -108,10 +93,6 @@ func ProbeRestores(batch *pgx.Batch, seen *[]time.Duration) *pgx.Batch {
 	return probed
 }
 
-// WithoutStatementTimeout runs write in a transaction of its own on db with its statement_timeout
-// off, transaction-local, so no pooled connection carries it on: for a corpus's write of a size no
-// statement of production's writes, which the role's default (store.RoleStatementTimeout) would
-// cut on a busy machine, while the code under test keeps it.
 func WithoutStatementTimeout(ctx context.Context, db interface {
 	Begin(context.Context) (pgx.Tx, error)
 }, write func(pgx.Tx) error) error {

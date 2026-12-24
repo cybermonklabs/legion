@@ -32,8 +32,6 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 	return read.Object.SHA, true, nil
 }
 
-// Holds reports whether tip includes head. One commit per page keeps the answer small;
-// the status still describes the whole comparison.
 func Holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, tip, head string) (bool, error) {
 	var compared struct {
 		Status string `json:"status"`

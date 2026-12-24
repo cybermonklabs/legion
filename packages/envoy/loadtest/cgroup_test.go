@@ -22,9 +22,6 @@ func sameCgroupReasons(got []string, sortedWant ...string) bool {
 	return slices.Equal(sorted, sortedWant)
 }
 
-// TestCgroupMergeInterpolatesTheWindowsEnds: 2 cores constant, sampled 3 s off the window's grid,
-// gives 2.00 cores and 1,200 CPU-s over 600 s. The delta between the two bracketing samples alone
-// would give 2.0167.
 func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	cf, _ := mergeLines(t, defaultSeries("dispatch", 2).lines(nil, nil))
 	d, ok := cf.Roles["dispatch"]
@@ -48,9 +45,6 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart: the container restarts mid
-// window, its usage falling to near 0 (same pod) or a new pod starting with a larger counter; the
-// series is split there, so the cores stay between 0 and the true 2.
 func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.T) {
 	restart := curveCGStart.Add(300 * time.Second)
 	for _, c := range []struct {
@@ -74,9 +68,6 @@ func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.
 	}
 }
 
-// TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons: a 60 s gap in Postgres's samples
-// fails the step; step-failed.json keeps the shell's restart reason, gains one sampler_gap reason,
-// and a re-run does not add it again. The merge still exits 0.
 func TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons(t *testing.T) {
 	gap := func(at time.Time) bool {
 		return at.After(curveCGStart.Add(180*time.Second)) && at.Before(curveCGStart.Add(242*time.Second))
@@ -121,9 +112,6 @@ func TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons(t *testing.T)
 	}
 }
 
-// TestCgroupMergeDoesNotCountAFailedReadAsZero: failed reads in the middle of the window are counted
-// as failed reads and leave the cores, the working set and the series unbroken; a run of them over
-// 30 s is a gap.
 func TestCgroupMergeDoesNotCountAFailedReadAsZero(t *testing.T) {
 	short := func(at time.Time) bool {
 		return !at.Before(curveCGStart.Add(100*time.Second)) && at.Before(curveCGStart.Add(115*time.Second))
@@ -154,8 +142,6 @@ func TestCgroupMergeDoesNotCountAFailedReadAsZero(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeLeavesAnUnbracketedRoleNull: a role whose first sample is after window_start has
-// no cores_mean, cpu_s or throttled_s; cpu.max "max" has no limit.
 func TestCgroupMergeLeavesAnUnbracketedRoleNull(t *testing.T) {
 	late := defaultSeries("runner", 1)
 	late.from, late.cpuMax = curveCGStart.Add(4*time.Second), "max 100000"
@@ -169,9 +155,6 @@ func TestCgroupMergeLeavesAnUnbracketedRoleNull(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput: samples of another step, hours
-// before, change nothing; an unterminated last line (the sampler mid-write) is skipped; a line that
-// is not a sample in the middle of the file is an error naming the file and line.
 func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testing.T) {
 	early := defaultSeries("dispatch", 7)
 	early.from, early.to, early.usage0 = curveCGStart.Add(-3*time.Hour), curveCGStart.Add(-2*time.Hour), 1
@@ -206,10 +189,6 @@ func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testin
 	}
 }
 
-// TestCgroupMergeReadsALineWithAndWithoutMemoryMax: a samples file whose lines hold memory_max
-// (digits, "max", and "" on a failed read) beside lines without it merges to the same cgroup.json,
-// byte for byte, as the same samples in today's shape alone, and the reader keeps each line's
-// memory.max text: digits or "max" as written, "" for a line without the key or a failed read.
 func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
 	failedAt := curveCGStart.Add(101 * time.Second)
 	failed := fmt.Sprintf(`{"at":"%s","role":"dispatch","pod":"dispatch-0","container":"dispatch","error":"exec: container not found"`,
@@ -327,13 +306,6 @@ func mergeReplay(t *testing.T, dir, samples string) (string, replayRecord) {
 	return string(b), *sum.Replay
 }
 
-// TestCgroupMergeFillsTheReplayBlock: Dispatch at 0.5 cores before the window, 4 in it and 1
-// after it, meta.json's end 400 s after the window: dispatch_cpu_s 2,400, cores_full_rate 2400 /
-// 600 / 0.5 = 8, idle_cores_before 0.5, idle-corrected (2400 - 0.5 × 600) / 600 / 0.5 = 7, and
-// drain_cpu_s over 300 s (the cap, not 400) = 300, from the cgroup. loadgen's timeouts and
-// inflight_at_end reasons stay, 4 cores of a 16-core limit adds no dispatch_cpu, every other byte
-// of summary.json is kept, the drain's samples change no figure of cgroup.json, and a re-run
-// writes the same file.
 func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
 	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(400*time.Second), replayCores(4), nil)
 	dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(400*time.Second), saturatedTimeouts, saturatedInflight)
@@ -369,10 +341,6 @@ func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeAddsDispatchCPUSaturation: 15 cores of a 16-core limit in every 5 s interval
-// (at or over 0.9 × 16 = 14.4) adds dispatch_cpu before loadgen's own reasons, once on a re-run;
-// 15 cores in 5 of the window's 120 intervals (4%, under 10%) adds none, and drops a dispatch_cpu
-// reason an earlier merge left, keeping the step's timeouts reason.
 func TestCgroupMergeAddsDispatchCPUSaturation(t *testing.T) {
 	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(15), nil)
 	dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(time.Minute), saturatedInflight)
@@ -401,11 +369,6 @@ func TestCgroupMergeAddsDispatchCPUSaturation(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull: a 60 s gap in the 30 s before the window
-// leaves idle_cores_before and the idle-corrected cores null; samples that end 20 s before the
-// window's end leave dispatch_cpu_s, cores_full_rate and drain_cpu_s null; a meta.json without an
-// end leaves drain_cpu_s null; no Dispatch samples at all leave cpu_source none. Each null is
-// written as null, never as 0.
 func TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull(t *testing.T) {
 	gap := func(at time.Time) bool { return at.After(curveCGStart.Add(-61*time.Second)) && at.Before(curveCGStart) }
 	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(4), gap)
@@ -443,8 +406,6 @@ func TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone: a replay block with cpu_source proc (the
-// local stack's /proc reads) and a summary.json without a replay block keep their bytes.
 func TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone(t *testing.T) {
 	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(4), nil)
 	for name, doc := range map[string]string{

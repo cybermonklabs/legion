@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// AwaitWithin returns an existing matching event, but a context ending during the long poll is
-// a false result rather than a test failure. An ordinary Await still returns the same event.
 func TestAControlWaitCanCollectMissingEvidenceWithoutFailing(t *testing.T) {
 	t.Parallel()
 	polling := make(chan struct{}, 1)

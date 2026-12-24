@@ -31,10 +31,7 @@ const (
 	KeepLinks            Keep = "links"
 	KeepOptionLines      Keep = "option_lines"
 	KeepCommentFirstLine Keep = "comment_first_line"
-	// KeepRecordFacts: no fact that the record does not hold, for every kind. Preserve cannot
-	// weigh it, and the prompt holds the model to it; a reply to the reader's instructions names
-	// it where an instruction asked for such a fact and the rewrite kept to the record (keptRules).
-	KeepRecordFacts Keep = "record_facts"
+	KeepRecordFacts      Keep = "record_facts"
 )
 
 func (k Keep) Sentence() string {

@@ -116,8 +116,6 @@ func MessageID(identity Identity, scope Scope, seq int64) string {
 		strconv.FormatInt(identity.StartedAt.UnixNano(), 10) + "." + string(scope.Kind) + "." + scope.ID + "." + strconv.FormatInt(seq, 10)
 }
 
-// A Pass sends an envelope it answered an error for again, unchanged, at its next pass, so the
-// stream's duplicate window keeps one copy of an envelope it stored before the error.
 type Publish func(ctx context.Context, envelope listenerwire.Envelope) error
 
 func JetStreamPublish(js jetstream.JetStream) Publish {
@@ -154,52 +152,31 @@ func DurableReads(js jetstream.JetStream) Ready {
 }
 
 type Config struct {
-	Identity Identity
-	// Counter holds the installations' live windows; Accumulator the calls and holds since each
-	// scope's last message (githubrate.Counter.SetAccumulator).
+	Identity    Identity
 	Counter     *githubrate.Counter
 	Accumulator *githubrate.Accumulator
-	// Scopes is the process's set at each pass; a scope it no longer holds gets one last message
-	// with leaving true.
-	Scopes  func() []Scope
-	Publish Publish
-	// Ready gates each pass where it is set (DurableReads). While it answers an error, each
-	// minute's messages are buffered separately. A bounded buffer drops its oldest messages when
-	// full, leaving their sequence numbers as gaps.
-	Ready Ready
-	Log   *slog.Logger
-	// Clock is clock.Real() where nil.
-	Clock clock.Clock
-	// StopBy, where set, is read once Run's context ends: the latest the stop's readiness wait and
-	// sends may run until on the wall clock, a program's exit deadline. A zero time, or one later
-	// than ShutdownGrace from then, leaves ShutdownGrace as the bound. The stop's read of the set
-	// (Scopes) takes no context, so its own bound is the caller's.
-	StopBy func() time.Time
+	Scopes      func() []Scope
+	Publish     Publish
+	Ready       Ready
+	Log         *slog.Logger
+	Clock       clock.Clock
+	StopBy      func() time.Time
 }
 
-// The buffer of messages the stream has not acknowledged is bounded by both message count and
-// accounted bytes. An oversized message is dropped, and overflow drops the oldest buffered
-// messages; their sequence numbers remain gaps.
 const pendingMessageLimit = 1024
 const pendingByteLimit = 16 << 20
 
 type Pass struct {
-	cfg   Config
-	state map[string]*scopeState
-	// pending is every message made and not yet acknowledged by the stream, oldest first.
+	cfg                Config
+	state              map[string]*scopeState
 	pending            []pendingMessage
 	pendingBytes       int
 	pendingMaxMessages int
-	// failing is whether the last pass had a failed publish, waiting whether the reader was not
-	// ready, and dropped how many messages a full buffer dropped since the buffer was last empty.
-	// named and noAccount suppress repeated warnings for scopes outside the set and missing accounts.
-	failing, waiting bool
-	dropped          int
-	named, noAccount map[string]bool
+	failing, waiting   bool
+	dropped            int
+	named, noAccount   map[string]bool
 }
 
-// pendingMessage carries its scope's state and its seq, so a full buffer that drops the scope's
-// newest message marks the scope lost (drop).
 type pendingMessage struct {
 	envelope listenerwire.Envelope
 	state    *scopeState
@@ -211,9 +188,7 @@ type scopeState struct {
 	seq   int64
 	last  time.Time
 	left  bool
-	// lost is set when the scope's newest message is dropped or cannot be made, until the scope's
-	// next message, whose seq shows the gap, is made.
-	lost bool
+	lost  bool
 }
 
 func NewPass(cfg Config) *Pass {
@@ -229,19 +204,8 @@ func NewPass(cfg Config) *Pass {
 
 const ShutdownGrace = 5 * time.Second
 
-// shutdownRetry is how often a stop tries again while its reader is not ready or the stream does
-// not take its messages: once a second, so a process whose grant cannot read the durable's info,
-// each refusal of which its NATS connection logs once, logs about five refusals at a stop rather
-// than fifty.
 const shutdownRetry = time.Second
 
-// stop publishes buffered messages and a final leaving message for every live scope. It
-// takes the scopes first, so calls since the last tick get a final leaving message, including a
-// scope first met during that partial minute; earlier leaving messages need no second one unless
-// one was lost. It waits for the reader only within ctx; after that it logs how many buffered and
-// leaving messages it did not send, and sends nothing to a stream that may discard them. Once the
-// reader is ready, it sends the buffer again each shutdownRetry while the stream does not take a
-// message, and logs how many messages the stream had not taken when ctx ended.
 func (p *Pass) stop(ctx context.Context) {
 	for _, scope := range p.cfg.Scopes() {
 		if scope.Kind == githubrate.ScopeInstallation && scope.Account == "" {
@@ -308,7 +272,6 @@ func (p *Pass) Run(ctx context.Context) {
 	p.RunEvery(ctx, Interval)
 }
 
-// RunEvery publishes on each boundary of a positive period, then flushes on shutdown.
 func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	for {
 		next := p.cfg.Clock.Now().Truncate(period).Add(period)
@@ -332,19 +295,6 @@ func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	}
 }
 
-// Once makes, read at at, one message for each scope of the set, quiet or not, and one last
-// message, leaving true, for each scope it made one for before that the set no longer holds. A
-// scope that left gets no message until it is in the set again, and then goes on from its seq. Then
-// it lets go of what the accumulator holds of every scope outside the set, which no message would
-// ever take, and names each such scope once at WARN with what it let go. An installation with no
-// account has no subject: it is skipped, and named once at WARN. Each message stays buffered until
-// the stream acknowledges it: while Ready answers nil, or is not set, the pass sends the buffer
-// (flush) before it makes the minute's messages and again as it makes each, so the buffer's bound
-// drops a message only once the stream has refused one. A message the stream does not take stays
-// buffered with every message after it, to be sent again at the next pass. The pass
-// writes one WARN when its messages start failing and one INFO when they are taken again. While
-// Ready answers an error, it sends nothing. Overflow drops the oldest messages and logs once,
-// leaving their sequence numbers as gaps.
 func (p *Pass) Once(ctx context.Context, at time.Time) {
 	ready := true
 	if p.cfg.Ready != nil {
@@ -409,9 +359,6 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 			state.left = true
 		}
 	}
-	// A dropped leaving message might otherwise be the scope's last message forever. Make a new
-	// leaving message on recovery so its missing sequence is visible, unless a later message for
-	// that scope was made since.
 	if ready {
 		for _, key := range slices.Sorted(maps.Keys(p.state)) {
 			if state := p.state[key]; state.lost && state.left && !held[key] {
@@ -439,8 +386,6 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 	}
 }
 
-// queue makes the next message for state and buffers it until the stream acknowledges it (flush).
-// A message that cannot be made, or that a full buffer drops, leaves its seq as a gap.
 func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
 	state.seq++
 	callers, holds := p.cfg.Accumulator.Take(state.scope.key())
@@ -465,11 +410,6 @@ func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
 	return nil
 }
 
-// flush sends the buffered messages, oldest first, and lets go of each once the stream has
-// acknowledged it. It stops at the first message the stream does not take, which stays buffered
-// with every message after it: the next flush sends it again under its own message id, which the
-// stream keeps once where it stored the first send, and a stream that takes nothing costs one send
-// a flush. Once the buffer is empty, it logs what a full buffer dropped (reportDropped).
 func (p *Pass) flush(ctx context.Context) error {
 	for len(p.pending) > 0 {
 		message := p.pending[0]
@@ -487,8 +427,6 @@ func (p *Pass) flush(ctx context.Context) error {
 	return nil
 }
 
-// flushUntil flushes the buffer, and again each shutdownRetry while the stream does not take a
-// message, until the buffer is empty or ctx ends.
 func (p *Pass) flushUntil(ctx context.Context) error {
 	for {
 		err := p.flush(ctx)
@@ -510,9 +448,6 @@ func pendingSize(e listenerwire.Envelope) int {
 		len(e.DedupeKey) + len(e.PayloadSummary) + len(e.Payload) + len(e.TraceID) + 512
 }
 
-// hold buffers envelope, state's newest message, until the stream acknowledges it. A message the
-// buffer could never hold (over pendingByteLimit on its own, or a buffer of no messages) is dropped
-// alone, and the messages already held stay; otherwise the oldest messages make room for it.
 func (p *Pass) hold(state *scopeState, envelope listenerwire.Envelope) {
 	message := pendingMessage{envelope: envelope, state: state, seq: state.seq}
 	size := pendingSize(envelope)
@@ -531,9 +466,6 @@ func (p *Pass) hold(state *scopeState, envelope listenerwire.Envelope) {
 	p.pendingBytes += size
 }
 
-// drop lets go of message, which a full buffer cannot keep: its seq stays a gap. Where it is its
-// scope's newest message, the scope is lost, so a later message shows the gap. The first drop since
-// the buffer was last empty logs one WARN.
 func (p *Pass) drop(message pendingMessage) {
 	if message.seq == message.state.seq {
 		message.state.lost = true
@@ -544,8 +476,6 @@ func (p *Pass) drop(message pendingMessage) {
 	p.dropped++
 }
 
-// reportDropped logs in one WARN how many messages a full buffer dropped since the buffer was last
-// empty, and starts that count again.
 func (p *Pass) reportDropped() {
 	if p.dropped > 0 {
 		p.cfg.Log.Warn("github rate messages dropped from a full buffer; each is a gap in its seq", "dropped", p.dropped)

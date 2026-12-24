@@ -1,4 +1,3 @@
-// Package app composes the Legion daemon and its operator-facing boot commands.
 package app
 
 import (
@@ -20,7 +19,6 @@ import (
 
 var revision, release, piLegionVersion, piEnvoyVersion string
 
-// Main runs the daemon command with the given arguments and streams.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := api.ContractRegistryError(); err != nil {
 		_, _ = fmt.Fprintf(redact.Writer(stderr), "legiond: %v\n", err)

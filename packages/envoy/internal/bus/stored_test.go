@@ -60,12 +60,6 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
-// StoredMessageExists reads the one sequence it is given: true for a message the stream holds,
-// false for one a DeleteMsg removed from inside the stream, though the stream holds the message
-// after it, and false for a sequence past the stream's last. The stream's state counts that hole
-// (sessionStreamState.numDeleted), and counted none before the delete, and so does the read the
-// presence observer makes of it (SessionConsumers.StreamPresence). A read the stream does not
-// answer with a message or its absence proves nothing, and is an error: here, with no stream.
 func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

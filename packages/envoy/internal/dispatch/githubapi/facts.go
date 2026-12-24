@@ -8,27 +8,11 @@ import (
 	"strings"
 )
 
-// The dashboard polls a pull request, a head's check runs and a head's workflow runs every 30
-// seconds (GitHubLink). Dispatch stores each of them from GitHub's events: a pull request's head,
-// state and title from each pull_request event, and a head's check runs and workflow runs in the CI
-// record, from the CI lane's deliveries. The proxy answers such a read from Facts, with no call to
-// GitHub, and asks Facts on every request, so the first request after an event's write answers
-// what the event wrote. A read Facts cannot answer goes to GitHub, conditional on the ETag the
-// cache keeps (responseCache).
-
-// Facts is what Dispatch stores from GitHub's events, read for the proxy (githubfacts.Store).
-// Each method answers false where the store holds no answer it can stand behind, and the proxy
-// then reads GitHub.
 type Facts interface {
-	// PullRequest is the pull request number of repository (owner/name).
 	PullRequest(ctx context.Context, repository string, number int) (PullRequest, bool, error)
-	// Head is the check runs and workflow runs of repository at the commit sha, as GitHub lists
-	// them at that commit.
 	Head(ctx context.Context, repository, sha string) (Head, bool, error)
 }
 
-// PullRequest is a pull request as the proxy answers it from Facts: the fields the dashboard reads
-// of GitHub's pull request, as GitHub writes them (state open or closed, and merged).
 type PullRequest struct {
 	Head   PullRequestHead `json:"head"`
 	Merged bool            `json:"merged"`
@@ -36,24 +20,17 @@ type PullRequest struct {
 	Title  string          `json:"title"`
 }
 
-// PullRequestHead is the commit a pull request's branch stands at.
 type PullRequestHead struct {
 	SHA string `json:"sha"`
 }
 
-// Head is a commit's check runs and workflow runs as Facts holds them, each in the order the proxy
-// pages them.
 type Head struct {
 	CheckRuns    []CheckRun
 	WorkflowRuns []WorkflowRun
 }
 
-// storedAnswer is how a kind of read asks Facts: the answer's body, or false where Facts holds no
-// answer of it.
 type storedAnswer func(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, error)
 
-// storedTarget is one read the proxy took: the repository, the group its kind fills (the reference
-// kind's "pulls" or "issues", the commit of a check-runs read) and the request's path and query.
 type storedTarget struct {
 	repository, group, path, rawQuery string
 }
@@ -93,11 +70,6 @@ func storedWorkflowRuns(ctx context.Context, facts Facts, target storedTarget) (
 	return answerOf(workflowRuns{TotalCount: len(head.WorkflowRuns), WorkflowRuns: pageOf(head.WorkflowRuns, target.rawQuery)})
 }
 
-// pageOf is the page of items that GitHub's per_page and page parameters in rawQuery select: 30
-// items a page where the query names no per_page (or 0), at most 100, and page 1 where it names no
-// page (or 0). The query holds digits alone (pageQuery, workflowRunsQuery), so a number Atoi
-// refuses is one too large for an int: such a per_page is 100, and such a page lies past the last
-// item. A page past the last item is empty, and is written as an empty list.
 func pageOf[T any](items []T, rawQuery string) []T {
 	query, _ := url.ParseQuery(rawQuery)
 	size := 30

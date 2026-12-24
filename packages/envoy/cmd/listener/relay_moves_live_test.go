@@ -106,10 +106,6 @@ func stopMoveListener(t *testing.T, listener *listenertest.Listener, publisher *
 	})
 }
 
-// A rolling replacement reads the old process holding the machine's binding before it binds.
-// Every relay its first gain starts counts a binding move, including a session registered through
-// the replacement before its bind, which the old holder relays meanwhile. A later registration
-// starts no gain relay and counts no further move.
 func TestARunTheBindingGainStartsCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -137,11 +133,6 @@ func TestARunTheBindingGainStartsCountsABindingMove(t *testing.T) {
 	requireProcessMoves(t, c, 0, 2)
 }
 
-// With no holder seen, a first bind counts the earlier process's sessions by their consumers:
-// an older consumer and one recreated after the new process started but already delivered from.
-// The recreation follows an unanswered frame, its receipt pause, the session's received alone to
-// the pause's probe, which leaves the frame awaiting its acknowledgement, and RestartAtFloor; the
-// copy after the recreation is answered done. No count of copies is asserted.
 func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -193,8 +184,6 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	requireProcessMoves(t, d, 0, 2)
 }
 
-// A reconnect while the new process's first bind is held preserves the older session's consumer.
-// With no holder seen at the bind, its earlier creation still counts one binding move.
 func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -221,10 +210,6 @@ func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T)
 	requireProcessMoves(t, d, 0, 1)
 }
 
-// Two processes start unbound after an earlier holder ended. A new session registered at the
-// second has a consumer newer than the first process's start, with no deliveries; the first
-// process's first bind sees no holder and counts no move for it. The earlier session is a positive
-// control: its older consumer counts one move.
 func TestANewSessionOfASecondUnboundProcessCountsNoMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -246,9 +231,6 @@ func TestANewSessionOfASecondUnboundProcessCountsNoMove(t *testing.T) {
 	requireProcessMoves(t, e, 0, 0)
 }
 
-// A first bind of a replacement counts the older session once. Deleting its durable makes the
-// real health monitor lose and rebuild the binding in the same process. The new gain starts a
-// new relay, proved by its run-identified request; it counts no second binding move.
 func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -276,17 +258,6 @@ func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 	requireProcessMoves(t, d, 0, 1)
 }
 
-// A rebind whose acquisition read another process holding the binding counts a binding move for
-// every relay its gain starts, although the process held the binding before. A relays the
-// session, which answers done to a frame of A's. Deleting the durable makes A's health monitor
-// lose the binding, and listener-before-bind holds A's rebuild while B, whose first bind read A
-// holding it, binds, starts the session's relay, counting one binding move, and frames a message
-// the session answers done. Released, A's acquisition reads B holding the binding, as A's control
-// stream reports before B stops, and listener-before-health-check holds A's next probe until B has
-// let the binding go; then A binds again. A's rebind record names branch holder, with B's durable
-// as the holder evidence of a read between the test's reads of the server's time around it; A's
-// gain start of the session names that bind and move kind binding; and A's binding series rose by
-// one with it.
 func TestARebindThatFindsAnotherHolderCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -336,17 +307,6 @@ func TestARebindThatFindsAnotherHolderCountsABindingMove(t *testing.T) {
 	requireProcessMoves(t, a, 0, 1)
 }
 
-// The docs window holder-never-relayed, a false binding move the estimate counts on purpose. A
-// relays the session, which answers done to a frame of A's. Deleting the durable makes A's health
-// monitor lose the binding, and listener-before-bind holds A's rebuild while B binds with
-// listener-before-ownership-drain holding its relay loop, so its gain starts no relay. Released,
-// A's acquisition reads B holding the binding, and listener-before-health-check holds A's next
-// probe until B has ended. B ends by SIGKILL rather than SIGTERM: a stop releases every hold of the
-// observation build, and the loop could then start the session's relay before B's relays stop. B's
-// control stream holds no gain start or pull request of the session, its relay log no relay_start
-// of it, and its series no move. A binds again: its rebind record names branch holder, and its gain
-// start of the session, whose consumer is still the one A created and delivered from, counts a
-// binding move, although the session's previous relay was A's own.
 func TestARebindToAHolderThatNeverRelayedTheSessionCountsAFalseBindingMove(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

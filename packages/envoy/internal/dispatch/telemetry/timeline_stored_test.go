@@ -328,7 +328,6 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
-	// The cases read live views and the insert-triggered change feed, not refreshed rows.
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
 		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
@@ -366,7 +365,6 @@ func historyControlView(t *testing.T, store *telemetrytest.Store, view string, r
 	}
 }
 
-// Register before the change: a control can fail after dropping a feed but before returning its restore function.
 func restoreHistoryControlOnExit(t *testing.T, store *telemetrytest.Store, original func() []string) func() {
 	t.Helper()
 	restored := false

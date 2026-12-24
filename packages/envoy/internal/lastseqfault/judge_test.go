@@ -15,21 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// The judge passes a declared harm, a varying trial's kinds included, only where the record of its
-// answered ask names its kind; in a row a service writes, a patch's only while the hub's rule holds
-// that service on a listed patched build and a minimum record's only while the rule's own Minimum
-// passes its release, which a row only the listener writes needs only once a minimum is set; and a
-// minimum record's only under its release's page. It fails every trial under a rule no release may
-// carry, a trial whose outcome differs from its declaration, either way, every declared harm once
-// the run's own nats-server is a patched build the rule lists, by version and commit, or is at or
-// above the rule's minimum or, with none set, a shipped fix's release, and a faulted read that met
-// no read of a case whose second writer reads. Each planted row below breaks one of those, beside a
-// control that keeps it; a judge that held a listener row to the rule while no minimum is set fails
-// the listener rows, one that took a hold for every service fails the role service's row, one that
-// took a hold with no patched build fails that row, one that read the record's release in place of
-// the run's nats-server passes the row of a record below the minimum, one that let a varying trial
-// vary there passes the varying row, and one that read the run's version alone fails the row at
-// stock 2.15.4's commit while a cut of 2.15.4 is listed.
 func TestLastSeqFaultTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
@@ -239,14 +224,6 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 	}
 }
 
-// A case's expectations take each harm of Envoy's code that the declared list names for its row, by
-// label and writer both, its owner and its shape, beside its own controls' expectations, and give
-// the faulted read the reason of a case whose second writer makes no read, so the judge passes
-// that trial where no read met it. They refuse a case that names no shape, no outcome of its
-// owner's or no source for it, or no writer of the hub, a case whose own Expect names Envoy's code
-// or no trial of the case, a declared trial the case does not run, a trial declared twice, a
-// declared writer that is none of the four, a harm that is none of the three, and a varying
-// declaration with harms of its own or no file of recorded runs.
 func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	const named, source = "a value lost", "dispatch://EXAMPLE-1/spec#b-a9"
@@ -291,10 +268,6 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 		}
 	}
 
-	// Row A4 of the role service, declared against a patch, reaches the role service's case and
-	// fails there under a rule that holds no service, and never reaches the listener's A4. A judge
-	// keyed on the label alone would give the listener's case that declaration as a listener row,
-	// which needs no rule, and pass it.
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	roleServiceA4 := asks.Declaration{Row: "A4", Owner: "EXAMPLE-1", Writer: asks.WriterRoleService, Shape: "after-landing", Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: ask}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerPatch, Kinds: []string{"lost"}}}
@@ -351,9 +324,6 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	}
 }
 
-// A run's record names the nats-server it linked by its version and the commit read from the
-// version forced-order.sh hands the run, so a run linked at a listed cut is judged as one: a harm
-// it declares fails there, and passes in the same run at the stock release.
 func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
@@ -379,9 +349,6 @@ func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 	}
 }
 
-// The commit a run's nats-server is linked at is read from the version forced-order.sh hands the
-// run (natsVersionEnv): a pseudo-version gives its commit, in the 7 hex digits a server's INFO
-// gives, and a release tag or no version gives none, so that build is listed nowhere.
 func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 	for _, c := range []struct {
 		name, version, want string
@@ -401,7 +368,6 @@ func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 	}
 }
 
-// joined is the words of found, one finding a line.
 func joined(found []finding) string {
 	texts := make([]string, len(found))
 	for i, f := range found {
@@ -410,11 +376,6 @@ func joined(found []finding) string {
 	return strings.Join(texts, "\n")
 }
 
-// Each rule of the judge and of a case's expectations holds a row: an input that breaks that rule
-// and no other, beside inputs that change it so that it breaks no rule. A rule whose condition can
-// no longer hold fails its row's breaking input, and one that holds where it should not fails a
-// keeping input. A rule with no row, or with no name, fails as well, so no rule is added without
-// its row.
 func TestLastSeqFaultEveryRuleHasARow(t *testing.T) {
 	rows := ruleRows()
 	for id := range ruleCount {
@@ -441,18 +402,13 @@ func TestLastSeqFaultEveryRuleHasARow(t *testing.T) {
 	}
 }
 
-// A ruleInput is one input of a rule's row, and answers the rules it breaks.
 type ruleInput func(t *testing.T) []rule
 
-// A ruleRow holds one rule: breaks is an input that breaks that rule and no other, and keeps are
-// inputs beside it that break no rule.
 type ruleRow struct {
 	breaks ruleInput
 	keeps  []ruleInput
 }
 
-// judged is the rules the judge finds out breaks under run, against want, records and the hub's
-// rule hub.
 func judged(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) ruleInput {
 	return func(*testing.T) []rule {
 		var broken []rule
@@ -463,7 +419,6 @@ func judged(run Trial, want Expectation, out Outcome, records map[string]asks.As
 	}
 }
 
-// refused is the rule c's expectations refuse c by against declared, none where they take it.
 func refused(c Case, declared ...asks.Declaration) ruleInput {
 	return func(t *testing.T) []rule {
 		_, err := c.expectations(declared)
@@ -478,7 +433,6 @@ func refused(c Case, declared ...asks.Declaration) ruleInput {
 	}
 }
 
-// ruleRows are the rows of the rules, keyed by rule, so that no rule has two.
 func ruleRows() map[rule]ruleRow {
 	const declined, twoKinds, open, patched, misKeyed = "dispatch://EXAMPLE-1/ask/declined", "dispatch://EXAMPLE-1/ask/two-kinds", "dispatch://EXAMPLE-1/ask/open", "dispatch://EXAMPLE-1/ask/patched", "https://example.invalid/the-fix"
 	const noRead, none = "its write is its first request", "nothing to act on"
@@ -689,9 +643,6 @@ func ruleRows() map[rule]ruleRow {
 	}
 }
 
-// The order a trial ran is read from its hook events: the second writer's first read or publish
-// at or before the first record's acknowledgement is the before-landing order, one after it the
-// after-landing order, and none at all is no order.
 func TestLastSeqFaultTheObservedOrder(t *testing.T) {
 	for _, r := range []struct {
 		name         string
@@ -711,8 +662,6 @@ func TestLastSeqFaultTheObservedOrder(t *testing.T) {
 	}
 }
 
-// An armed failure is the check's only where the check took it on the stream leader's member, and
-// the read's wherever the read took it; one no load took is neither.
 func TestLastSeqFaultWhoTookTheFailure(t *testing.T) {
 	for _, r := range []struct {
 		name                             string
@@ -734,8 +683,6 @@ func TestLastSeqFaultWhoTookTheFailure(t *testing.T) {
 	}
 }
 
-// A contender told its write landed is lost where no copy on any member carries its name, alone or
-// beside the other's; one told its write failed is never lost, and a name is matched whole.
 func TestLastSeqFaultTheLostContenders(t *testing.T) {
 	landedA, landedB, failedB := standing{name: "a", landed: true}, standing{name: "b", landed: true}, standing{name: "b"}
 	for _, r := range []struct {
@@ -760,10 +707,6 @@ func TestLastSeqFaultTheLostContenders(t *testing.T) {
 	}
 }
 
-// A contender acts as the record's holder where it was told its write landed and its Gate lets it
-// act, or, under the PlantedNoGate control alone, whatever its Gate answers; one told its write
-// failed never acts, and its Gate's answer is recorded all the same. A contender with no Gate
-// neither acts nor has an answer recorded.
 func TestLastSeqFaultTheActingContenders(t *testing.T) {
 	lets := func(name string, landed bool) standing {
 		return standing{name: name, landed: landed, gated: true, ok: true, why: name + " may act"}
@@ -796,9 +739,6 @@ func TestLastSeqFaultTheActingContenders(t *testing.T) {
 	}
 }
 
-// Two contenders act as the holder on their answers where both have a Gate and both were told their
-// writes landed, a planted reading of an error as success included; where either was told its
-// write failed, or has no Gate, no answer holds two.
 func TestLastSeqFaultTheHoldersOnTheirAnswers(t *testing.T) {
 	const bound = "until the next renewal"
 	gated := func(name string, landed bool) standing { return standing{name: name, landed: landed, gated: true} }

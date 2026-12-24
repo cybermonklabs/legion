@@ -7,13 +7,6 @@ import (
 	"time"
 )
 
-// A process identity numbers each record of its lifetime once, from 1 with no gap, whichever of
-// many writers asks at once, and stamps each with the lifetime's one id and start. Each writer
-// stands for a record producer: it takes its record's number, and its logger reads the identity
-// as a scrape does before it writes the record, so the number that read serves already covers the
-// record. An identity made again, as a restarted process makes it, is a new lifetime: a new id, a
-// start no earlier, and a sequence that starts again from 0, while the first lifetime keeps its
-// own.
 func TestTheProcessIdentityIssuesEachRecordBeforeItIsWritten(t *testing.T) {
 	t.Parallel()
 	before := time.Now()

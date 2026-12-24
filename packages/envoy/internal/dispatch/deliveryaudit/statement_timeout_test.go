@@ -17,19 +17,6 @@ import (
 
 const auditRunnerPIDQuery = `select pid from pg_stat_activity where datname = current_database() and application_name = $1`
 
-// Each script answers past the role's default statement_timeout, and writes what psql writes for
-// it. The role's sessions start at storetest.LockWaitRoleDefault, and a transaction of the test's
-// own holds the first table the script reads in access exclusive mode until
-// storetest.LockWaitPastTheDefault after the runner's backend queued behind it: the script's first
-// statement lifts that default for the runner's transaction, so the runner answers nil, and what it
-// writes is byte for byte what the real psql (PostgreSQL 18.7) wrote for the same script over an
-// empty migrated store, run from this directory as
-//
-//	psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv -c 'SET TRANSACTION READ ONLY' -v from=2026-10-01T00:00:00Z -v to=2026-11-01T00:00:00Z -f comments.sql > testdata/comments-psql.csv
-//	psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv -c 'SET TRANSACTION READ ONLY' -v comment=00000000-0000-4000-8000-000000000000 -f trace.sql > testdata/trace-psql.csv
-//
-// So the set local writes nothing in either form: each output is the script's headers alone.
-//
 //nolint:paralleltest // each subtest runs every statement around the wait under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T) {
 	ctx := context.Background()

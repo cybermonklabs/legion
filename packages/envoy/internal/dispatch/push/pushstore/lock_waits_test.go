@@ -12,11 +12,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// The push waits' lock and a subscription write's lock on its person's row wait for their holder
-// past the role's default statement_timeout and give their transaction back the bound in force
-// before (store.ExecLockWait): the sender's comparison and a subscription write hold the waits'
-// lock, and the subscription write holds the person's row, through their whole transactions.
-//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestThePushLocksWaitPastTheRolesDefault(t *testing.T) {
 	const login = "push-lock-wait@example.test"

@@ -19,17 +19,6 @@ const workflowJobEffect = "ci_workflow_job"
 
 func init() { Register(WorkflowJobHandler()) }
 
-// WorkflowJobHandler is the handler of workflow_job messages, version 1, effect ci_workflow_job: a
-// GitHub delivery of a job, or a repair answer whose body is the job. It keeps each job's latest
-// state in ci_workflow_jobs, one row a job keyed by its id (the id of its check run), and never
-// deletes one: the repair reads a completed job whose check run the record lacks (plan D7, need 6),
-// and a suite's count places a run in the attempt its job names (D5).
-//
-// A job's state (its run, attempt, status, conclusion and times) moves where the message's attempt
-// is newer than the held one, or its status ranks higher in the same attempt (queued or waiting,
-// then in_progress, then completed); any other message records its facts alone. A marker, whose
-// body the lane left out, is W1-D's to repair and writes nothing here, and so does a read answer
-// with no body.
 func WorkflowJobHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Apply: applyWorkflowJob,
 		Lock: lockWorkflowJobs}

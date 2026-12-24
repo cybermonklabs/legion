@@ -204,16 +204,6 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 	}
 }
 
-// A migration declares the statement bound its statements need on a line of its own before its
-// first statement, as a Go duration (Migration.StatementTimeout), and Load and LoadBuilt read it:
-// after the header's other comments, after a non-transactional drop's marker (a build that
-// declares one is refused: TestABuildThatDeclaresAStatementBoundIsRefused), and on a line that
-// ends in a carriage return. A file that declares none, and one whose declaration stands after its first
-// statement, declare nothing: Postgres has read a statement by then. A value that is not a
-// positive Go duration Postgres takes whole as a statement_timeout, a comment that reads as a
-// declaration but is not written as one, and a second declaration refuse the whole set, naming
-// the file and the line: the runner would otherwise run the migration under a bound its author
-// did not write, or under none (500us would be 0, which turns the bound off).
 func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.T) {
 	t.Parallel()
 	const drop = "drop index concurrently if exists things_kind"

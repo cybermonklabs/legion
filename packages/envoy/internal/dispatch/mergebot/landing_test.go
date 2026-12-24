@@ -449,11 +449,6 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	}
 }
 
-// Each member's squash commit message is the trailer pair main-bypass-check.sh's part 14 reads and
-// the trailers() helper of its test writes: one `Train-Run: <run>` line, the run of ci.yaml that
-// passed the staging, then `Train-Member: #<number> <head>`, the member at the head that run
-// tested, with no newline after. One of each: part 14 takes a squash that carries exactly one
-// Train-Run trailer and exactly one Train-Member trailer.
 func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	r, g := newLandingRig(t)
 	pushes := r.first(t).Pushes
@@ -474,10 +469,6 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	}
 }
 
-// A staging pushed more than once (a retry of flaky targets, a run again after a cancel) names the
-// run of its last push, whose result the staging ended on, and only that one: part 14 of
-// main-bypass-check.sh takes exactly one. Its member is named at the head the staging tested. With
-// no run of its last push found, the message is empty: the repository's squash setting writes it.
 func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	head := strings.Repeat("ab", 20)
 	member := mergebot.Member{Number: 12319, Head: head}
@@ -495,10 +486,6 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	}
 }
 
-// The squash commit's whole message, the title the repository's squash setting writes, an empty line
-// and the bot's message, holds exactly one Train-Run and one Train-Member trailer as
-// main-bypass-check.sh's part 14 reads them: `git interpret-trailers --parse --no-divider`, with no
-// system or user git configuration, as the scripts run git.
 func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
 	head := strings.Repeat("0a", 20)
 	member := mergebot.Member{Number: 7, Head: head}
@@ -527,11 +514,6 @@ func logLines(logs string, parts ...string) []string {
 
 const noTrailers = `msg="dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer"`
 
-// GitHub's auto-merge can merge a pull request on the bot's merge-bot post, before the bot's own
-// squash merge sends its message, so that squash commit holds no trailers. The bot reads the
-// commit's message when it counts the merge as its own and logs, at Info, that the pull request
-// landed with no trailer, naming it, its commit and the run. A merge whose answer the bot lost
-// went out with the bot's message and carries its trailers: the bot logs nothing for it.
 func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	t.Run("auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -560,8 +542,6 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	})
 }
 
-// A staging whose last push has no run found names no run, so the bot's squash merge sends no
-// message and the bot says so at Info, before the call, for each pull request it merges so.
 func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testing.T) {
 	r, g := newLandingRig(t)
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set run=null where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID); err != nil {
@@ -822,14 +802,6 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	}
 }
 
-// A GitHub stack's layers land with no Train-Run or Train-Member trailer: merge-async takes one
-// commit_message for the whole request (GitHub's merge API reference, gh-stack
-// docs/src/content/docs/reference/merge-api.md), and the stack's layers land as one squash commit
-// each, so one message cannot name each layer's member. For an operator, the bot logs at Info,
-// before its merge-async call and whatever GitHub answers, that the layers are sent with no
-// trailer, naming them and the run, and, as it counts each layer's merge as its own, that the layer
-// landed with no trailer. A reply GitHub lost after it merged the stack leaves both lines too. The
-// direct merges around the stack still carry their trailers.
 func TestMergeBotLandsDirectAStackSayingItsLayersCarryNoTrailers(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answered", true: "reply lost"}[lost], func(t *testing.T) {

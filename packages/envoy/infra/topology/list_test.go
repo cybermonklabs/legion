@@ -29,10 +29,6 @@ type listing struct {
 	} `json:"stores"`
 }
 
-// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
-// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

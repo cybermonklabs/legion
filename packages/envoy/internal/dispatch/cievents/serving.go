@@ -14,14 +14,12 @@ import (
 
 const ServingChannel = "dispatch_ci_serving"
 
-// Serving reads the operator's selection for the current activation, not the intake's readiness.
 func Serving(ctx context.Context, q store.Queryer) (bool, error) {
 	var serving bool
 	err := q.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving)
 	return serving, err
 }
 
-// RecordFullBackfill records completion only for the activation the full run began on.
 func RecordFullBackfill(ctx context.Context, q execer, generation int64, durable string) error {
 	tag, err := q.Exec(ctx, `update ci_lane_controls c set backfill_completed_at = clock_timestamp()
 		where generation = $1 and generation = (select max(generation) from ci_lane_controls) and op = 'activate'
@@ -34,8 +32,6 @@ func RecordFullBackfill(ctx context.Context, q execer, generation int64, durable
 
 var ErrServingRefused = errors.New("CI serving mode refused")
 
-// SetServing selects event evidence after a full backfill, or returns to legacy without stopping
-// the CI intake. A concurrent activation cannot inherit a previous generation's selection.
 func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

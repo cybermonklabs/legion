@@ -17,8 +17,6 @@ const MaxChildren = 50
 var ErrNodeTooLarge = errors.New("a tree node cannot fit on a page")
 var ErrDocumentOrderOwed = errors.New("authored document order has not been indexed")
 
-// Position names a parent and the last child already read there. The source
-// owns the order key; the walker never sorts or advances an unseen child.
 type Position struct {
 	Kind  string
 	ID    string
@@ -36,8 +34,6 @@ type Children struct {
 	Rows      []Child
 }
 
-// Source reads one breadth layer at a time. Rows are bounded by limit per
-// parent. ChildCount is the visible count over all pages, before any offset.
 type Source interface {
 	Children(context.Context, []Position, int) ([]Children, error)
 }
@@ -49,8 +45,6 @@ type pending struct {
 	row      int
 }
 
-// Page extends an envelope with one branch of the reader's visible tree. A
-// root row is supplied only for the first, unqualified issue read.
 func Page(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit int) (displaymodel.IssueTreeRead, error) {
 	if limit < 1 || limit > MaxChildren {
 		return displaymodel.IssueTreeRead{}, fmt.Errorf("invalid tree page width %d", limit)
@@ -60,7 +54,6 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	// Reserve the page cursor and the growth of the root row's count and cursor.
 	used := len(frame) + 2*cursorSize(cursor, branch) + 64
 	row := -1
 	if root != nil {
@@ -118,7 +111,6 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 					if err != nil {
 						return displaymodel.IssueTreeRead{}, err
 					}
-					// Reserve the widest continuation this parent would hold after this row.
 					checkpoint := p.position
 					checkpoint.After = item.Order
 					extra := cursorSize(cursor, checkpoint)

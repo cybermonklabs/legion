@@ -42,17 +42,12 @@ func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app 
 	return &mergeWindowLabels{broker: broker, gitHub: gitHub}, nil
 }
 
-// AddHeld is POST /repos/{repo}/issues/{number}/labels with HeldLabel, which answers every label
-// the pull request holds after it.
 func (l *mergeWindowLabels) AddHeld(ctx context.Context, repo string, number int) ([]string, error) {
 	return l.write(ctx, repo, func(ctx context.Context, token, owner, name string) ([]string, error) {
 		return l.gitHub.AddIssueLabel(ctx, token, owner, name, number, mergewindow.HeldLabel)
 	})
 }
 
-// RemoveHeld is DELETE /repos/{repo}/issues/{number}/labels/{HeldLabel}, which answers every
-// label the pull request holds after it, and mergewindow.ErrHeldLabelAbsent where GitHub says it
-// held no such label.
 func (l *mergeWindowLabels) RemoveHeld(ctx context.Context, repo string, number int) ([]string, error) {
 	return l.write(ctx, repo, func(ctx context.Context, token, owner, name string) ([]string, error) {
 		return l.gitHub.RemoveIssueLabel(ctx, token, owner, name, number, mergewindow.HeldLabel)

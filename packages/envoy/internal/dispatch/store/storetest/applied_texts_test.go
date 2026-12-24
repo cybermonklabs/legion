@@ -9,11 +9,6 @@ import (
 
 const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25"
 
-// A database Open hands a test records, of each embedded migration, the text Dispatch's runner
-// records as applied in production (store.EmbeddedMigrations, AppliedChecksum): of a file edited
-// after it shipped, an earlier text of the version with its statements, so a test reads the rows a
-// served database holds. Of 0009_project_artifacts, which #7055 edited in comments alone, that is
-// the released text, not the edited file's own.
 func TestOpenRecordsTheTextTheRunnerRecordsInProduction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

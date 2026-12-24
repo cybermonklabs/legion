@@ -143,11 +143,6 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 	}
 }
 
-// When a takeover copies a paused relay's probe, a role message, to the role's next holder, the
-// relay forgets the probe's reply token as a pause does (reserveProbeTakeover): it writes one
-// forget record of cause pause naming the probe's sequence, and a done the session sends on the
-// copy it holds counts one done in the relay's record and answers the server nothing, so the
-// takeover's acknowledgement is the delivery's one terminal answer.
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"

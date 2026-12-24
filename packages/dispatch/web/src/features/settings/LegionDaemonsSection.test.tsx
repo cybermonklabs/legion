@@ -66,8 +66,6 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
   };
 }
 
-/**
- *  kind but `user`, which the SPA's contract cannot type, hence the cast. */
 async function renderSection(
   server: LegionServer,
   human = true,

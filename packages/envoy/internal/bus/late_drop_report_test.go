@@ -121,17 +121,6 @@ var lateTakes = []lateTake{
 	}},
 }
 
-// A life taken on a connection that has reconnected is not ended when the drain of the
-// connection's lives takes the report of the drop before that reconnect only after the life was
-// taken: what the life was taken for goes out on the connection that came back, which answers it.
-// nats.go reports the drop to the drain's listener under its connection lock, before it
-// reconnects, and counts the reconnect under that lock too, so the report is queued before the
-// reconnect is done; a drain the machine schedules late takes it after the life was taken.
-//
-// The life is taken while the drain holds the drop's report, and the drain goes on only once the
-// taker has either returned, holding the life it took, or waits for the drain to take the reports
-// nats.go sent before it (connLife.settle): the order a late drain makes, with no timing of the
-// row's own.
 func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range lateTakes {
@@ -180,8 +169,6 @@ func waitsForTheDrain(id uint64) bool {
 	return blocked && strings.HasPrefix(frame, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
 }
 
-// Control: a life taken before the drop is ended at the drop's report, however late the drain
-// takes it: the drop cut off what the life was taken for.
 func TestALifeTakenBeforeADropIsEndedByTheDropsLateReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range lateTakes {
@@ -200,20 +187,6 @@ func TestALifeTakenBeforeADropIsEndedByTheDropsLateReport(t *testing.T) {
 	}
 }
 
-// settle must take a drop's report that waits in the drain's listener while the drain is busy, not
-// only one the drain is about to receive. The drain takes a report sent while it waits straight
-// into its select; a report sent while it is busy goes to the listener's buffer, and its next
-// select finds reports and settles both ready and takes one at random. Every take of a life sends
-// the drain a settle, so the busy case is common, and only the drain's take of every queued
-// report before it answers a settle keeps a life settle returns from being ended by a drop already
-// reported.
-//
-// The row builds a connLife by hand (handBuiltLife) and drives its drain through reportTaken, as
-// the check tests do: it holds the drain at a first report, queues a second behind it, waits until
-// a settler is parked in settle, and lets the drain go, so its next select has both ready. It holds
-// the drain again at the second report, so a settle that answered before that report is read as
-// such and not raced by the drain's next take. The random choice means one round can miss the
-// race, so the row runs many; each builds and closes its own connLife.
 func TestSettleTakesADropReportQueuedWhileTheDrainWasBusy(t *testing.T) {
 	t.Parallel()
 	const rounds = 200

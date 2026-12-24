@@ -319,7 +319,6 @@ func textOf(v any) (text string, ok bool) {
 	return "", false
 }
 
-// PrintRefusal prints an error after removing URL credentials.
 func PrintRefusal(stderr io.Writer, prefix string, err error) {
 	fmt.Fprintf(stderr, "%s: %s\n", prefix, URLCredentials(err.Error()))
 }

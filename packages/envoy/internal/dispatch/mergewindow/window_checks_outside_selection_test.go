@@ -19,22 +19,6 @@ var legionVerification = mergewindow.ApprovalCheck{Name: "Legion verification", 
 
 const harnessWindowApp = 1
 
-// The window judges a head's checks from Dispatch's CI record by GitHub's rule alone
-// (cievents.WindowView), never through the selection's filter of the runs Dispatch writes. With the
-// approval check Legion verification of App 5341240 configured and test, the window's own check and
-// the approval check required: the trusted App's passing run of the approval check at the head is
-// in the window's view, and the ask for a read of it that the view's record makes
-// (delivery.CIWindow.RecordHead) brings the read the window takes the approval from; a failing run
-// of the window's own check (merge-window) holds nothing, and the view holds it in no set
-// (mergewindow.IsMergeOutputCheck, which delivery's windowView applies); a failing test holds the
-// pull request. The window reads GitHub here
-// only through the refresh, never a complete pass, whose list of the open pull requests would read
-// the approval whatever the view held, so the approval comes from the view's ask alone. Mutants:
-// the view built from the selection's input with the list of the runs Dispatch writes
-// (cievents.SelectionInput with cievents.DispatchChecks), which leaves the approval run out of the
-// view, so no read is asked and no approval taken (both rows fail); IsMergeOutputCheck not applied to
-// the view (merge-window in its failed set; both rows fail); a failing run not read as failed (test
-// running, not failed; the second row fails).
 func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

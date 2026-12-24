@@ -190,10 +190,6 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 	}
 }
 
-// A stop sent while the CLI is handing off must kill either the CLI or its daemon. The CLI
-// fixture reads its bounds file in an init function, after every package's init and before main
-// forwards, so a FIFO in that file's place holds the CLI on the near side of exec until the test
-// writes the bounds. A FIFO at <binary>.exec holds it in main, right before the exec of legiond.
 func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 	t.Parallel()
 	binary := copyLegionForForwardTest(t)

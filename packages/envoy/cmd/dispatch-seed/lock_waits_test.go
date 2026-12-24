@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The release before's term statistics build waits for a project's totals row past the role's
-// default statement_timeout and gives its transaction back the bound in force before
-// (store.ExecLockWait): a refresh of the same project ahead holds the row through its whole
-// transaction (storetest.RequireLockWaitsPastTheRolesDefault). The row is the one that release's
-// claim makes for a project the test writes first.
-//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheTermStatisticsRowLockWaitsPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()

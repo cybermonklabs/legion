@@ -24,7 +24,7 @@ type ciCopyEpoch struct {
 	epoch  atomic.Int64
 	logger *logging.Logger
 
-	mu   sync.Mutex // Serialize reads, and ignore callbacks from a replaced connection.
+	mu   sync.Mutex
 	conn *nats.Conn
 	js   nats.JetStreamContext
 	subs [2]*nats.Subscription
@@ -63,14 +63,12 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 		}
 		c.conn, c.js, c.subs = conn, js, [2]*nats.Subscription{created, deleted}
 	}
-	// Send both subscriptions before STREAM.INFO so a change after the read
-	// cannot fall between the startup read and the subscriptions.
 	return c.read(ctx)
 }
 
 func (c *ciCopyEpoch) Refresh(ctx context.Context) {
 	if !c.mu.TryLock() {
-		return // A refresh or connection bind is already in progress.
+		return
 	}
 	defer c.mu.Unlock()
 	c.logRefreshError(c.read(context.WithoutCancel(ctx)))

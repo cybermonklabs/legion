@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StoreSource serves one issue for one reader and a single database snapshot.
 type StoreSource struct {
 	q          store.Queryer
 	issue      string
@@ -41,14 +40,11 @@ func visibleDocumentWith(a, actor, viewer string) string {
 
 func (s *StoreSource) Before(at time.Time, id string) { s.beforeTime = &at; s.beforeID = id }
 
-// CommentPosition orders root comments with equal timestamps by their IDs.
 type CommentPosition struct {
 	MadeAt time.Time
 	ID     string
 }
 
-// CommentWindow bounds the root comments of one issue page. A root cursor
-// carries these endpoints so a new comment cannot shift an in-progress page.
 type CommentWindow struct {
 	Oldest   *CommentPosition
 	Newest   *CommentPosition
@@ -171,9 +167,6 @@ func visibleDocument(a string) string {
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
 const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
-// Each arm resolves a single parent's immediate children using that source's
-// parent key. The page query hydrates only its limited key selection; the
-// count query reads the same keys without reading their bodies.
 var candidates = `
 	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `

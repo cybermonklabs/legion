@@ -120,20 +120,6 @@ func parsedFieldsOneTime(t *testing.T) []string {
 	return statements
 }
 
-// The parsed fields of events.github_deliveries, MATERIALIZED columns, equal the live parse of every
-// fixture payload (parsedFieldsDeliveries: pull requests, reviews, other kinds, payloads that are
-// not JSON or not the listener's), each a column of its type, inserted as the reader inserts: in
-// the part written before the migration, which computes them at each read, and in the part written
-// after it, which holds them. Once REFERENCE.md's one-time step has run (by_kind_time's MATERIALIZE
-// PROJECTION, then MATERIALIZE COLUMN, each waiting for its mutation), every active part holds each
-// column, the projection's parts hold none of them, and the columns still equal the live parse.
-// SELECT * of the table and events.github_deliveries_public, as legion_reader reads it, answer the
-// same columns of the same types after the migration as before it, and legion_reader reads none of
-// the parsed fields there. The migration's statements run again over what they made, and change
-// none of this. Controls: a column computed otherwise than its live parse (upper for lower in
-// state) compares unequal; each column holds a value other than its default in some fixture row,
-// so the comparison is not of defaults alone; and a DEFAULT column added to the table changes what
-// SELECT * answers.
 func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()

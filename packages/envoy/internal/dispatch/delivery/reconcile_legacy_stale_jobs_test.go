@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// A legacy replica's delayed jobs write knows nothing of jobs_final_attempt.
-// If it replaces a newer attempt's finished job, a later pass must repair that
-// job rather than skip it using the newer attempt's retained proof.
 func TestALegacyJobsWriteCannotLeaveANewerFinalProofOnStaleJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

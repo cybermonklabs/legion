@@ -15,12 +15,6 @@ import (
 	"testing"
 )
 
-// StallingOrigin serves an Origin's repositories over plain http with git http-backend, as GitHub
-// serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
-// It holds each upload-pack request that wants an object Stall named, and the first that wants an
-// object StallOnce named: it reads the request and answers nothing, not a byte, until Release or
-// until the client hangs up, as GitHub answered the lazy blob fetches of the merge window's four
-// requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request it serves.
 type StallingOrigin struct {
 	URL string
 
@@ -32,10 +26,6 @@ type StallingOrigin struct {
 	held     atomic.Int64
 }
 
-// ServeStalling serves o over http (StallingOrigin) until t ends. Its cleanup lets every held
-// request go (Release) before it closes the server, which waits for each request it still serves,
-// so a test registers after this call the cleanups that stop the clients of the origin, such as a
-// conflict worker's server, and those run first.
 func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 	t.Helper()
 	execPath, err := exec.Command("git", "--exec-path").Output()
@@ -109,7 +99,6 @@ func (s *StallingOrigin) stalls(body []byte) bool {
 	return false
 }
 
-// Stall makes the origin hold each later upload-pack request that wants one of objects.
 func (s *StallingOrigin) Stall(objects ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,8 +107,6 @@ func (s *StallingOrigin) Stall(objects ...string) {
 	}
 }
 
-// StallOnce makes the origin hold the next upload-pack request that wants each of objects, and
-// serve every request after it.
 func (s *StallingOrigin) StallOnce(objects ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,8 +115,6 @@ func (s *StallingOrigin) StallOnce(objects ...string) {
 	}
 }
 
-// Held counts the requests the origin has held.
 func (s *StallingOrigin) Held() int64 { return s.held.Load() }
 
-// Release lets every held request go, answering nothing, and serves every request after it.
 func (s *StallingOrigin) Release() { s.freeOnce.Do(func() { close(s.free) }) }

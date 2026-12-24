@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A store wait part's cell is p50 / p95 / p99 as the upper bound of the bucket each falls in, with
-// the count; a part past the last bound reads "> 10,000", and a part with nothing reads "-".
 func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
 	t.Parallel()
 	got := holdPartText(map[string]uint64{"1": 0, "50": 50, "200": 45, "1000": 4, "inf": 1})
@@ -21,16 +19,6 @@ func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
 	}
 }
 
-// The hold check judges each step with editors on its three judgments: 1, the hold's
-// own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
-// its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
-// least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
-// store wait under 10 s. A step whose editors sent under 90% of their target rate, judgment 2
-// on a step with under 1,000 paired markers, and judgments 2 and 3 on a step with a marker the
-// probe never found, cannot pass: a judgment it passes is UNKNOWN, one it fails on what was
-// measured is FAIL. A judgment with nothing measured is UNKNOWN: no parts served for the first, no
-// paired marker for the second, no delivery for the third; and the third with no store wait
-// measured reads FAIL on failing delivery limits and UNKNOWN otherwise.
 func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 	t.Parallel()
 	parts := func(released map[string]uint64) *roomsSummary {

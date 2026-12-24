@@ -413,7 +413,6 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 
 func drainDesignGateReminderBehindBarrier(t *testing.T, ctx context.Context, runner *outbox, root record.Issue) {
 	t.Helper()
-	// Bypass the pool's fact gate as a second process would, to observe the database barrier itself.
 	holderCtx := pg.Worker(ctx, pg.ClassFacts)
 	barrier, err := runner.pool.BeginTx(holderCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

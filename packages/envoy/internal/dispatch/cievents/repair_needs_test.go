@@ -32,9 +32,6 @@ func (w *world) doneSuite(id int64, sha string, latest int, attempt int16, at ti
 		completedAttempt: new(attempt), firstStored: at, firstDelivery: &at, lastDeliv: &at})
 }
 
-// A run in progress for two hours, its suite and its workflow run not completed, at a head that
-// takes another lane message every 5 minutes, is never read: nothing proves its end owed and the
-// head is never quiet. Mutant: need 9 at a head that is not quiet (a read at 12 minutes; fails).
 func TestALongRunningJobIsNeverRead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -50,9 +47,6 @@ func TestALongRunningJobIsNeverRead(t *testing.T) {
 	}
 }
 
-// A run still open after its suite's completion was delivered is read by need 1 once the grace G
-// has passed, and after an unchanged answer not again until the doubling wait; once the run
-// completes it is owed nothing. Mutant: no grace (read at the proof; fails).
 func TestARunStillOpenAfterItsSuiteCompletedIsReadOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -69,9 +63,6 @@ func TestARunStillOpenAfterItsSuiteCompletedIsReadOnce(t *testing.T) {
 	w.wantDue(mins(200))
 }
 
-// A run still open after its suite's newest workflow-run attempt was delivered completed is read by
-// need 1 at that delivery plus G. Mutant: the workflow run not a proof (no read until need 9's wait;
-// fails).
 func TestARunStillOpenAfterItsWorkflowRunCompletedIsReadOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -85,10 +76,6 @@ func TestARunStillOpenAfterItsWorkflowRunCompletedIsReadOnce(t *testing.T) {
 	w.wantDue(mins(22), "check_run 3 need 1", "check_suite 503 need 2")
 }
 
-// A suite stored completed only by a repair answer proves its 30 open runs owed: each is read by
-// need 1 at the answer's read time plus G, all in one pass. The runs' last deliveries came 5 minutes
-// before, so the head is not quiet. Mutant: only deliveries count as proof (the runs wait for
-// need 9, one a pass; fails).
 func TestARepairAnswerShowingCompletionIsAProof(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -106,9 +93,6 @@ func TestARepairAnswerShowingCompletionIsAProof(t *testing.T) {
 	w.wantDue(mins(31), want...)
 }
 
-// A run first stored by a backfill answer has no delivery time: its first stored time is its first
-// time, so its suite's later completed delivery proves it owed. Mutant: no fall-back to
-// first_stored_at (never read; fails).
 func TestARowFirstStoredByTheBackfillIsProvedByItsFirstStoredTime(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -120,10 +104,6 @@ func TestARowFirstStoredByTheBackfillIsProvedByItsFirstStoredTime(t *testing.T) 
 	w.wantDue(mins(22), "check_run 5 need 1")
 }
 
-// A re-run's open runs are not read on the earlier attempt's completion: the suite's completion
-// (updated at 10 minutes) is older than its newest attempt's start (20), so it proves nothing, even
-// where GitHub delivered it again after the runs' first deliveries (at 30). Mutant: need 1 from a
-// completion that is not current (the runs read at 32 minutes; fails).
 func TestAReRunsOpenRunsAreNotReadOnTheEarlierAttemptsCompletion(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -145,12 +125,6 @@ func TestAReRunsOpenRunsAreNotReadOnTheEarlierAttemptsCompletion(t *testing.T) {
 	}
 }
 
-// At a quiet head, an open run nothing proves owed is read by need 9 at its own last delivery plus
-// G and W, then on a wait that doubles from the time between its origin and its last read; 24 hours
-// after its origin, with a read since, it gives up and is read no more, and the run's name reads the
-// repair_gave_up gap. The wait is at most 6 hours.
-// Mutants: the origin from the
-// head's last delivery; repair answers counted as deliveries (each fails on a time).
 func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -173,7 +147,6 @@ func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T
 	}
 }
 
-// Receipt changes schedule both the current and former pull request heads.
 func TestMarkOwedOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -223,8 +196,6 @@ func (w *world) owed(key string) int {
 	return n
 }
 
-// Fifty queued runs at one quiet head give one need-9 read a pass, those never read first, so each
-// pass reads another. Mutant: every candidate of the head read in one pass (fails).
 func TestFiftyQueuedRunsAtOneQuietHeadGiveOneReadPerPass(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -250,10 +221,6 @@ func TestFiftyQueuedRunsAtOneQuietHeadGiveOneReadPerPass(t *testing.T) {
 	}
 }
 
-// At one quiet head: a gone run, a run whose need gave up, an open run of another App and a GitHub
-// Actions suite the record lacks. The suite, which can hold the listener's settlement, is read
-// first; the other App's run in the pass after; the gone and given-up runs never. Mutant: the
-// oldest first (the other App's run takes the first pass; fails).
 func TestAGoneOrGivenUpObjectNeverHoldsTheQuietHeadsSlotAndHoldersGoFirst(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -272,11 +239,6 @@ func TestAGoneOrGivenUpObjectNeverHoldsTheQuietHeadsSlotAndHoldersGoFirst(t *tes
 	w.wantDue(mins(1501), "check_run 93 need 9")
 }
 
-// Need 9 reaches an open pull request's current head, a merged pull request's final head, a merge-
-// group head and a default-branch push head (one object each), and never a former head of an open
-// pull request (merge-group head or not), a push head of another branch, a merge-group head stored 31
-// days before, or a merge-group head with a delivery inside W. Mutants: either kind dropped; former
-// heads or every push head included (each fails).
 func TestTheQuietHeadFallbackReachesItsHeadKindsAndNoFormerHead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -305,10 +267,6 @@ func TestTheQuietHeadFallbackReachesItsHeadKindsAndNoFormerHead(t *testing.T) {
 	w.wantDue(mins(60), "check_run 1000 need 9", "check_run 1001 need 9", "check_run 1002 need 9", "check_run 1003 need 9")
 }
 
-// Need 10 reads the newest attempt held open while the suite's current completion is that attempt's,
-// at a head no pull request names, once the grace passes; not where the suite is not completed, nor
-// where its completion is the earlier attempt's. Mutants: the proof dropped; the current-completion
-// test dropped; need 10 held to the askable heads (each fails).
 func TestNeedTenReadsTheAttemptHeldOpenAfterItsSuiteCompletedByIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -334,10 +292,6 @@ func TestNeedTenReadsTheAttemptHeldOpenAfterItsSuiteCompletedByIt(t *testing.T) 
 	}
 }
 
-// A completed suite holding fewer runs than its latest_check_runs_count is listed with its newest
-// attempt; one that is not short is never listed; a re-run suite whose runs no job row or listing
-// places is short, and is whole once a listing placed them. Mutants: every held run counted (the
-// re-run never listed); the listing's placement ignored (listed again; each fails).
 func TestAShortSuiteIsListedAndOneThatIsNotShortIsNeverListed(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -363,8 +317,6 @@ func TestAShortSuiteIsListedAndOneThatIsNotShortIsNeverListed(t *testing.T) {
 	w.wantDue(mins(100), "suite_runs 520/1 need 3")
 }
 
-// The head record distinguishes a run whose attempt is unknown from one placed
-// by a workflow job; neither should be silently put in the newest attempt.
 func TestARunNothingPlacesStaysOutOfTheNewestAttempt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -385,9 +337,6 @@ func TestARunNothingPlacesStaysOutOfTheNewestAttempt(t *testing.T) {
 	}
 }
 
-// A GitHub Actions suite the record lacks that a held run names is read by need 2 once its newest
-// attempt's workflow run is stored completed; a suite no held run names is never read, whatever its
-// workflow run says. Mutant: suites read from workflow runs alone (fails).
 func TestAMissingActionsSuiteIsReadOnceItsWorkflowRunCompletedAndASuiteWithNoRunNever(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -402,8 +351,6 @@ func TestAMissingActionsSuiteIsReadOnceItsWorkflowRunCompletedAndASuiteWithNoRun
 	w.wantDue(mins(12), "check_suite 530 need 2")
 }
 
-// A completed GitHub Actions suite with no workflow run owes the run its held runs' html_url names
-// (need 8), and a workflow run with attempts 1 and 3 owes attempt 2 (need 7).
 func TestAMissingWorkflowRunAndAMissingAttemptAreReadByTheirIDs(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -419,9 +366,6 @@ func TestAMissingWorkflowRunAndAMissingAttemptAreReadByTheirIDs(t *testing.T) {
 	w.wantDue(mins(22), "workflow_run 641/2 need 7", "workflow_run 777 need 8")
 }
 
-// A run, a suite and a status context stored from a marker are each read at once (need 5), as is an
-// unresolved run (need 4), at the time that unsettled it; a completed job whose check run the record
-// lacks is read by the job's id after G_job (need 6), and a queued job proves nothing.
 func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -440,13 +384,6 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 		"check_run 503 need 6")
 }
 
-// A failed read never moves a completion's proof time (plan ledger rows 15, 19, 20). Attempt 1's
-// suite completes at T0; a re-run's attempt 2 completes at T1 = T0 + 30 h, its check_suite delivery
-// lost and its workflow_run delivered; need 2 reads the suite, 200, completed by attempt 2, so need
-// 3 owes the listing from T1; then page 1 answers 502, which the suite records as its newest read.
-// Need 3's origin stays T1's read, it has not given up, and it is due at its read plus
-// max(W, read − origin). Mutant: the proof time taken from the newest read whatever its status
-// (origin T0, given up at once; fails).
 func TestAFailedListingPageKeepsTheCompletionsProofTime(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -492,9 +429,6 @@ func TestAFailedListingPageKeepsTheCompletionsProofTime(t *testing.T) {
 	}
 }
 
-// A status context is keyed by its repository, commit and context: every status object's id is 0,
-// so the same context marked at two heads of one repository is two objects, and one pass reads
-// both. Mutant: the commit left out of a status's key (one read; fails).
 func TestOneContextMarkedAtTwoHeadsIsReadAtBoth(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -512,8 +446,6 @@ func (w *world) statusMarker(sha, context string, at time.Time) {
 		testRepo, testRepoID, sha, context, at, testEpoch)
 }
 
-// An object owed under two needs is read once a pass, under its earliest due need. Mutant: one read
-// a need (two reads of the run; fails).
 func TestAnObjectMatchingTwoNeedsIsReadOncePerPass(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -528,8 +460,6 @@ func TestAnObjectMatchingTwoNeedsIsReadOncePerPass(t *testing.T) {
 	}
 }
 
-// Only heads someone can still ask about are repaired by needs 1 to 8: a head no open or recently
-// merged pull request names, or one merged 31 days ago, owes nothing however its runs stand.
 func TestOnlyHeadsSomeoneCanAskAboutAreRepaired(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -542,10 +472,6 @@ func TestOnlyHeadsSomeoneCanAskAboutAreRepaired(t *testing.T) {
 	w.wantDue(mins(100))
 }
 
-// At a quiet head, a GitHub Actions run held open is not need 9's object while its workflow run or
-// its job is held open: the open workflow run is read instead, before the other App's open run. A
-// run whose suite holds no workflow run and whose job is open is left out the same way. Mutant:
-// Actions runs left in (an Actions run read first; fails).
 func TestAnActionsRunWhoseWorkflowRunIsStillOpenIsNotTheQuietHeadsObject(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -567,9 +493,6 @@ func TestAnActionsRunWhoseWorkflowRunIsStillOpenIsNotTheQuietHeadsObject(t *test
 	w.wantDue(mins(60), "workflow_run 691/1 need 9")
 }
 
-// A GitHub Actions suite lost with its workflow run, named by a held run, at a quiet head is need
-// 9's object, read before the open run of another App. Mutant: the lacking suite left out of need 9
-// (the other App's run read; fails).
 func TestASuiteLostWithItsWorkflowRunIsReadAtTheQuietHead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -581,11 +504,6 @@ func TestASuiteLostWithItsWorkflowRunIsReadAtTheQuietHead(t *testing.T) {
 	w.wantDue(mins(12), "check_suite 593 need 9")
 }
 
-// A re-run is not listed against its earlier attempt's completion: attempt 1's completion is held,
-// attempt 2 has started and its runs have completed, placed by their jobs. No listing and no suite
-// read while attempt 2's completion is not stored; once attempt 2's workflow run is stored completed
-// and its suite's completion withheld, one read of the suite (need 2), and no listing. Mutants: need
-// 3 from the old completion (a listing; fails); need 2 left out (no suite read; fails).
 func TestAReRunIsNotListedAgainstTheEarlierAttemptsCompletion(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -610,9 +528,6 @@ func TestAReRunIsNotListedAgainstTheEarlierAttemptsCompletion(t *testing.T) {
 	w.wantDue(mins(32), "check_suite 595 need 2")
 }
 
-// A run that keeps changing is read once for each delivery that unsettles it: its read settles the
-// need, and a later unsettling delivery makes it owed again at once. Mutant: the origin kept at the
-// first unsettling (the second waits the doubling; fails).
 func TestARunThatKeepsChangingIsReadOnceForEachDeliveryThatUnsettlesIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -627,11 +542,6 @@ func TestARunThatKeepsChangingIsReadOnceForEachDeliveryThatUnsettlesIt(t *testin
 	w.wantDue(mins(13), "check_run 931 need 4")
 }
 
-// A pass's budget is 100 requests: one an object and a listing's pages, never-read needs first, in
-// due order, and the first read that does not fit ends the pass. A short suite of 250 runs (a
-// listing of 3 pages), never read and due first, and 99 unresolved runs never read fill it with 97
-// of the runs; 3 unresolved runs read before, due earlier than any of them, wait. Mutants: a
-// listing counted as one request (99 runs read; fails); needs read before put first (fails).
 func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

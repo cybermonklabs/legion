@@ -5,35 +5,16 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
-// (resultLabel). Every series of the fixed lists is written from the probe's start, at 0, so the
-// overdue counter is an increase from its first overdue message on and the rules read a path that
-// never sent as 0 rather than as absent.
 const (
-	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
-	// Unix seconds, 0 before the first.
-	LastSendMetric = "envoy_probe_last_send_timestamp_seconds"
-	// OldestUnreceivedMetric is the send time of the path's oldest accepted message with no
-	// receipt, in Unix seconds, 0 when every accepted message has its receipt.
+	LastSendMetric         = "envoy_probe_last_send_timestamp_seconds"
 	OldestUnreceivedMetric = "envoy_probe_oldest_unreceived_send_timestamp_seconds"
-	// OverdueTotalMetric counts each of the path's accepted messages once, when it has had no
-	// receipt for the receipt bound after its send, on the probe's clock. A late receipt does not
-	// take the count back.
-	OverdueTotalMetric = "envoy_probe_overdue_messages_total"
-	// OverdueMetric is how many of the path's accepted messages are overdue now: a late receipt
-	// lowers it.
-	OverdueMetric = "envoy_probe_overdue_messages"
-	// SendToReceiptMetric is the time from each accepted message's send to its receipt on the
-	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max".
-	SendToReceiptMetric = "envoy_probe_send_to_receipt_seconds"
-	// SendsMetric counts each send by its path and what the listener answered (results).
-	SendsMetric = "envoy_probe_sends_total"
-	// DuplicatesMetric counts each copy of a message the probe had already received.
-	DuplicatesMetric = "envoy_probe_duplicate_receipts_total"
+	OverdueTotalMetric     = "envoy_probe_overdue_messages_total"
+	OverdueMetric          = "envoy_probe_overdue_messages"
+	SendToReceiptMetric    = "envoy_probe_send_to_receipt_seconds"
+	SendsMetric            = "envoy_probe_sends_total"
+	DuplicatesMetric       = "envoy_probe_duplicate_receipts_total"
 )
 
-// The probe's two paths, as its series' path label and its standard output name them: a direct
-// message to its own session, and a role message to its own role.
 const (
 	PathDirect = "direct"
 	PathRole   = "role"
@@ -41,8 +22,6 @@ const (
 
 var paths = [...]string{PathDirect, PathRole}
 
-// The results of a send, SendsMetric's result label: the listener answered it with success
-// (2xx), refused it (4xx), or the send failed (a 5xx, or no answer at all).
 const (
 	ResultAccepted = "accepted"
 	ResultRefused  = "refused"

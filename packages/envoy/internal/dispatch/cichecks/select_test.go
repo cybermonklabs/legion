@@ -226,10 +226,6 @@ func touching(head Head, reason string, names ...string) Head {
 	return head
 }
 
-// A gap of the record touches some check-run names: each of them reads unread with the gap's
-// reason, whatever its runs say, and a name resolved through the map reads unread where a gap
-// touches a mapped name and no mapped name failed; every other name decides from its runs. Mutant:
-// a gap read as one mark of the whole head (every name unread; fails the untouched rows).
 func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}
@@ -947,8 +943,6 @@ func TestTheLatestRunOfASuiteOfAnotherAppDecides(t *testing.T) {
 	})
 }
 
-// Rule 5's two readings are GitHub Actions' alone: suites of another App, which hold no workflow
-// run, are decided by the name's latest counting run across them, whichever suite is the newest.
 func TestSuitesOfAnotherAppAreDecidedByTheirLatestRun(t *testing.T) {
 	t.Parallel()
 	ossMap := "apps:\n  test: 5447700\n"

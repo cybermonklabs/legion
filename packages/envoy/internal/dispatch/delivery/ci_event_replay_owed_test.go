@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
-// A CI message a build parked, because it had no handler of its kind, marks owed the check states
-// of the issue that holds an open pull request at its head once a later build replays it
-// (cievents.Replayer.Batch marks the heads it changed through cievents.MarkOwed, as the intake's
-// commit does): parking marks nothing, and the replay of a check_run at the head marks the issue
-// once, so the settler reads the head again.
-//
-// Mutant: Replayer.Batch does not call cievents.MarkOwed (the replay marks nothing; fails).
 func TestAReplayedCIMessageMarksTheIssueAtItsHeadOwed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

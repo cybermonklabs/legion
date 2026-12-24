@@ -67,19 +67,6 @@ func listenerSets(sum cistore.Summary) (passed, failed, running []string) {
 	return passed, sum.FailedChecks(), running
 }
 
-// For each record of internal/cistore/render_test.go, a head where one suite holds each name, as
-// the listener's record keeps one run of each name, WindowView of the same runs and statuses, as
-// Dispatch's record holds them, reads each name as cistore.SummaryOf's settlement groups it: passed
-// for a pass or no result (the passed and skipped groups) and a success status; failed for a fail or
-// a cancellation (the failed and cancelled groups) and a failed status; running for a run not
-// completed (the running and queued groups); and no name not passed, since the record holds no gap.
-// A pending status is excepted by name, and read running: the listener keeps a status's terminal
-// states alone. render_test.go's statuses name no check run, so a status adds a name of its own; and
-// they hold no pending one, so the last record adds ci/pending. Mutants: a no result read as running
-// (TestRenderSummaryJSON's docs, lint and review running; fails); a cancellation read as running
-// (TestRenderSummaryCancelledAndFailingChecks' cancelled-check running; fails); MergeStatuses passing
-// no success status of a name no run decides (TestFailedChecksMatchesTheSummary's ok in no set;
-// fails); a pending status read as not running (ci/pending in no set; fails).
 func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *testing.T) {
 	t.Parallel()
 	const verdictApp = 777

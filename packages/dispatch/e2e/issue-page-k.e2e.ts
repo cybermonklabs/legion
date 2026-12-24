@@ -85,15 +85,10 @@ async function primarySlug(key: string): Promise<string> {
   return primary?.slug ?? "";
 }
 
-/** `seedPlanOrder` with a size of `PLAN_ORDER_MINUTES` (30) minutes on `T.first`, `T.second`,
- *  `T.third` and `T.loose`, so each of those four has a known end and the chart draws its planned
- *  bar and the curves that join them. */
 function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
   return seedPlanOrder({ sized: true });
 }
 
-/** How long each sized task of `seedSizedPlanOrder` is: its minutes, the seed's own, and the
- *  words the chart writes them in. */
 const SIZED = { minutes: PLAN_ORDER_MINUTES, words: "30m" } as const;
 
 async function planOrderPlaces(seeded: PlanOrderSeed) {
@@ -1033,7 +1028,6 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       "the chart draws a curve at 390 px"
     ).toHaveCount(0);
 
-    // Each card's estimate words, read once the cards' count and order have settled just above.
     const estimates = new Map(
       (await planChartRows(page))
         .filter((row) => row.kind === "bar")

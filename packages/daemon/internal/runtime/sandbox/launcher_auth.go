@@ -176,8 +176,6 @@ func (r *Runtime) launcherCredential(ctx context.Context, s *sandbox, role claim
 	return r.secretCredential(ctx, s, roleSecretName(s.Name, role))
 }
 
-// secretCredential is the credential the launcher Secret name of s holds, as launcherCredential
-// reads a role's: a role Secret, or a warm pod's pool Secret (poolHello).
 func (r *Runtime) secretCredential(ctx context.Context, s *sandbox, name string) (launcherCredential, error) {
 	if credential, held := r.launcherAuth.lookup(name, s.UID); held {
 		return credential, nil

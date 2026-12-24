@@ -19,23 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's update that the room drops gets no SyncStatus of 1, and its socket is closed with
-// 4412. ygo may answer such an update 0 (Server.AnswerOnceStored), but the store hold keeps every
-// SyncStatus of a failed room instance back and the 4412 close drops it unsent (send_hold.go,
-// "The receipt"), so the page learns of the drop from the close and keeps its saved row. Each drop
-// of the rule closes the room: a failed room and a failed append through the failed room's
-// eviction (failRoom, evictFailed), and a closed issue's refusal and cut through the close of the
-// refused room instance (refuseClosedIssueAppend, closeRefusedAppendRoom). Here each row holds the
-// close where it starts (beforeFailedEviction, beforeRefusedAppendClose), and a page's socket reads
-// the SyncStatus (Hocuspocus message type 8) and Pong messages it gets: an update of a room that
-// has failed, a run a closed issue refuses whole, an update past a closed issue's cut, and an
-// update whose append failed. The page sends its token as the dashboard's provider does as its
-// socket opens, since a socket joins its room read-only and the answer to its token makes it
-// writable (Service.authorizeSchemaVersion). The room answers the page's probe 1 first, so the
-// socket is writable and the hold's to keep a 1. Each row then checks that a Ping is answered with
-// no SyncStatus of 1 before it, that no stored update carries the dropped edit, that the drop
-// started the close the row expects, and lets that close go on, which closes the page's socket
-// with 4412 before any SyncStatus of 1.
 func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

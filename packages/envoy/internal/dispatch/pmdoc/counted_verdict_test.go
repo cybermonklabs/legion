@@ -57,9 +57,6 @@ type countedLeaf struct {
 	nLogNGrowth        bool
 }
 
-// nLogNSlack is the headroom over n log n's growth: at growthStep's sizes from 2,048 units it
-// bounds the growth by 20.4, which work that grows with n log n (10.2) or linearly (8) stays under
-// and work that grows with the square of the units (64) passes.
 const nLogNSlack = 2
 
 type countedSample struct {

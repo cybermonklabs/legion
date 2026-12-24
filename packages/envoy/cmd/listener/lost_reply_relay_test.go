@@ -144,13 +144,6 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	}
 }
 
-// A registration whose read of the stream's identity and first sequence the connection's drop cut
-// off reads both again on the new connection (bus.Reconnected), so a resume point below the
-// stream's first sequence is still told: the session's entry records it as its told resume point
-// (ToldResumeGap), which only that comparison writes. The answer's gap alone does not tell the
-// retry's read apart here, since the new session's consumer is created below the first sequence
-// and its create reports that gap itself. A retry that read the identity alone compares the resume
-// point with a first sequence of 0 and records no told point.
 func TestAResumeGapIsToldWhenTheRegistrationsStreamReadIsLostWithItsConnection(t *testing.T) {
 	t.Parallel()
 	rig, hold, _, _ := heldReplyListener(t)

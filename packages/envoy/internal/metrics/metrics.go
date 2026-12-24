@@ -1,16 +1,3 @@
-// Package metrics provides minimal Prometheus-compatible metrics without
-// third-party dependencies. It supports counters (with labels), seconds counters
-// (with series bound once and charged in milliseconds), histograms (with labels
-// and configurable buckets), gauges, gauge functions evaluated at scrape time,
-// and labelled gauge sets whose series a function computes at scrape time.
-//
-// It also supports metrics whose labels take their values from fixed lists
-// that each hold Other (fixed.go): counters, gauges, gauge functions and
-// histograms that write every series of their lists from their registration
-// on. A float gauge holds seconds and timestamps (float.go), and a histogram
-// can carry the gauge of its largest observation over a sliding window
-// (max.go). Registry.Series lists every metric a registry serves, with its
-// labels and their fixed values.
 package metrics
 
 import (
@@ -120,12 +107,6 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 	return e
 }
 
-// SecondsCounter is a counter of seconds whose series a caller binds once (Series) and then adds
-// to in milliseconds (SecondsSeries.AddMilliseconds), the unit its time is charged in. Counter
-// builds a label key and takes its lock on every labelled add; a bound series takes neither, so an
-// add allocates nothing, for a caller that adds on every request. A scrape writes each series in
-// seconds, Prometheus's base unit, with three decimals, from the scrape after it is bound, so a
-// series bound and never added to reads 0.000.
 type SecondsCounter struct {
 	name   string
 	help   string
@@ -134,13 +115,11 @@ type SecondsCounter struct {
 	names  []string
 }
 
-// SecondsSeries is one series of a SecondsCounter, bound to its labels once.
 type SecondsSeries struct {
 	formatted    string
 	milliseconds atomic.Int64
 }
 
-// NewSecondsCounter creates, registers, and returns a new seconds counter with no series.
 func (r *Registry) NewSecondsCounter(name, help string) *SecondsCounter {
 	c := &SecondsCounter{name: name, help: help, series: make(map[string]*SecondsSeries)}
 	r.mu.Lock()
@@ -149,8 +128,6 @@ func (r *Registry) NewSecondsCounter(name, help string) *SecondsCounter {
 	return c
 }
 
-// Series is the counter's series for labels, bound on its first call and the same series on every
-// later call with the same labels.
 func (c *SecondsCounter) Series(labels ...[2]string) *SecondsSeries {
 	key := labelKey(labels)
 	c.mu.Lock()
@@ -164,9 +141,6 @@ func (c *SecondsCounter) Series(labels ...[2]string) *SecondsSeries {
 	return s
 }
 
-// AddMilliseconds advances the series by milliseconds. A counter only ever rises, so a value of
-// zero or less adds nothing, as Counter.Add drops a negative delta. A nil series counts nothing,
-// as a nil Counter does.
 func (s *SecondsSeries) AddMilliseconds(milliseconds int64) {
 	if s == nil || milliseconds <= 0 {
 		return
@@ -216,7 +190,6 @@ func sortedBounds(buckets []float64) []float64 {
 	return b
 }
 
-// NewHistogram creates, registers, and returns a new histogram.
 func (r *Registry) NewHistogram(name, help string, buckets []float64) *Histogram {
 	h := &Histogram{name: name, help: help, bounds: sortedBounds(buckets), series: make(map[string]*histEntry)}
 	r.mu.Lock()
@@ -488,7 +461,6 @@ func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	}
 }
 
-// Series is one metric a registry serves, as Registry.Series lists it.
 type Series struct {
 	Name   string
 	Type   string
@@ -496,10 +468,6 @@ type Series struct {
 	Fixed  bool
 }
 
-// Series lists every metric the registry serves, in the order its scrape writes them, for a
-// reader such as a label inventory that walks every series a program registers. The list is a
-// copy, which shares nothing with the registry. It asks each gauge set's and gauge group's
-// function for its samples, as a scrape does, to name the labels they carry.
 func (r *Registry) Series() []Series {
 	r.mu.RLock()
 	counters, secondsCounters := slices.Clone(r.counters), slices.Clone(r.secondsCounters)

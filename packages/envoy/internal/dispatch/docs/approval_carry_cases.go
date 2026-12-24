@@ -180,7 +180,6 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	})
 }
 
-// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
 	return approved.Equal(shown)

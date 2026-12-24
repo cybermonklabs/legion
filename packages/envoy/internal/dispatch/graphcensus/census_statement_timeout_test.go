@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The store census answers past the role's default statement_timeout: it lifts that default for
-// its own transaction (storeCensus), so a read that waits or runs past it still answers. The
-// role's sessions start at storetest.LockWaitRoleDefault, and a transaction of the test's own holds
-// graph_tuples, which the census reads its read sequence from before any kind, in access exclusive
-// mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The
-// census must then return a report and no error.
-//
 //nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()

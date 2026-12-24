@@ -35,9 +35,6 @@ func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	})
 }
 
-// failInContainer ends the test with the container's state and output beside its message: an exec
-// into a container that stopped answers only that it stopped, and those say why. It reads them past
-// ctx's end, since the test's deadline can be what ended the exec.
 func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Container, format string, args ...any) {
 	t.Helper()
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

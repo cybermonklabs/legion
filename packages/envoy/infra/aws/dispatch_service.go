@@ -426,7 +426,6 @@ type logAlarm struct {
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
-	// The alarms follow the order of rendering.DispatchMetricFilters.
 	alarms := []logAlarm{
 		{
 			alarm:       "stream-subject-dropped",

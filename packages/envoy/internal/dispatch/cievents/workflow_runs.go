@@ -25,24 +25,6 @@ const maxPathBytes = 1000
 
 func init() { Register(WorkflowRunHandler()) }
 
-// WorkflowRunHandler is the handler of workflow_run messages, version 1, effect ci_workflow_run: a
-// GitHub delivery of a workflow run, or a repair or backfill answer of one attempt
-// (GET /repos/{o}/{r}/actions/runs/{id}, or …/attempts/{n}). It keeps one ci_workflow_runs row an
-// attempt, keyed by (run id, run_attempt) (plan D3, D4):
-//
-//   - An attempt's state (its suite, check_suite_id; its workflow file, path, cut to 1,000 bytes on
-//     a UTF-8 boundary; its event, head branch, status, conclusion and updated_at) moves only where
-//     the incoming state is newer by updated_at, then status rank (compareUpdates). An attempt is
-//     its own row, so a delivery of an older attempt changes no newer one.
-//   - An attempt keeps the first run_started_at any message gave it.
-//   - on_default_branch is whether workflow_run.head_branch equals the payload's
-//     repository.default_branch; a message that lacks either member keeps the stored value.
-//   - A run keeps its newest 100 attempts: storing a newer one deletes the oldest past 100, and an
-//     attempt older than the 100 the record holds is not stored.
-//   - A marker is acknowledged and stores nothing: a workflow_run marker is W1-D's alone, whose
-//     repair reads the run (plan D7, need 5).
-//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
-//     kind's handler does.
 func WorkflowRunHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }

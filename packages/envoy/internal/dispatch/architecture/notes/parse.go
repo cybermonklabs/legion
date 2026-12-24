@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// DependencyKind is a depends_on edge's kind: Build where the component's code imports or may import
-// the target's, Runtime where it reaches the target only as it runs (an event subject, an HTTP route,
-// a wire contract, a deploy). An edge of both is Build.
 type DependencyKind string
 
 const (
@@ -23,14 +20,11 @@ const (
 	Runtime DependencyKind = "runtime"
 )
 
-// Dependency is one depends_on edge of a component: the target's id and the kind of the edge.
 type Dependency struct {
 	ID   string
 	Kind DependencyKind
 }
 
-// Component is one note of the set. DependsOn is sorted by ID, so projection order is
-// deterministic.
 type Component struct {
 	ID        string
 	Title     string
@@ -58,9 +52,6 @@ type dependsOn struct {
 	problems []string
 }
 
-// UnmarshalYAML reads depends_on from its node, and answers one problem for each bad edge rather
-// than an error, so the decode goes on and Parse names every one. yaml.v3 refuses a key written
-// twice only in the mappings it decodes itself, so this refuses one here.
 func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	switch {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:

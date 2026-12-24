@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// A status answer's body round-trips: StatusListAnswerBody of GitHub's REST statuses decodes, by
-// DecodeStatusListAnswer, to each status's id, state (lower-cased), context, times and texts, and to
-// no creator, whatever the list names as one (INFRA-7179 v29 dropped the creator). A body with no
-// statuses member, or a status with no context, is an error. Mutant: the list's creator kept (the
-// first status names account-b; fails).
 func TestAStatusListAnswerCarriesEachStatusWithNoCreator(t *testing.T) {
 	t.Parallel()
 	body := StatusListAnswerBody([]map[string]any{

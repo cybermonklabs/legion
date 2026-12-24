@@ -19,13 +19,9 @@ const (
 	headerSize    = saltSize + 4 + 1 + publicKeySize
 	tagSize       = 16
 
-	// MaxPlaintextSize leaves room for the RFC 8188 header, final delimiter, and AEAD tag.
 	MaxPlaintextSize = recordSize - headerSize - 1 - tagSize
 )
 
-// Encrypt produces one RFC 8291 aes128gcm record for the subscription.
-// random must supply cryptographically secure bytes; it supplies the salt first
-// and then the ephemeral scalar so the published fixed vectors are usable.
 func Encrypt(plaintext, p256dh, auth []byte, random io.Reader) ([]byte, error) {
 	if len(plaintext) > MaxPlaintextSize {
 		return nil, fmt.Errorf("web push plaintext exceeds %d bytes", MaxPlaintextSize)

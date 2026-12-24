@@ -1261,8 +1261,6 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	requireProcessMoves(t, p.e, 0, 0)
 }
 
-// The named step is the D12 case of a frame gap with a framed copy, driven through the processes'
-// own routes and barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfAFrameGap(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)

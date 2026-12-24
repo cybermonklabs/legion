@@ -1,5 +1,3 @@
-// One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
-// from the repository's pinned Bazel target, not a globally installed parser.
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -298,8 +296,6 @@ function scan(file, text) {
     }
     if (api.split(".").includes("unknown"))
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
-    // The ordinal is the site's position within this describe path and hook phase.
-    // Changing the callback must not create a new allowance or lose the old one.
     const identity =
       kind === "hook" || kind === "default"
         ? [...scopes, root]

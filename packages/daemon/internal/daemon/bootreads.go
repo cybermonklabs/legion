@@ -320,7 +320,6 @@ type CheckedNATS struct {
 	PaneUser, DaemonUser, DaemonServiceAccount string
 }
 
-// Where a separate tmux pane user is configured, paneLegion is the legion its sudo rule permits.
 func CheckStart(cfg config.Config, environ []string, paneLegion string) (CheckedNATS, []string, error) {
 	return checkStartWith(cfg, environ, os.Getenv, thisHost(), paneLegion)
 }

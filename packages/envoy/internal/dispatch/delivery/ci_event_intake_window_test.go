@@ -114,13 +114,6 @@ func windowViewRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	return view, true
 }
 
-// The CI intake records the window's view of each open window head a committed batch changed, from
-// the committed record, under the window's own spelling of the repository: a failed run of a
-// required check reads failed, the view's source is the lane and its generation the record's, and
-// the journal holds the run at its completed_at. A head of a repository outside the window, and a
-// head no open pull request has, write nothing. Mutants: apply that never calls recordWindow (no
-// row; fails); recordWindow matching the repository with case (no row; fails); RecordHead writing
-// for a head no open pull request has (the closed head's row; fails).
 func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -193,11 +186,6 @@ func windowAskOf(t *testing.T, ctx context.Context, pool *store.Pool) windowAsk 
 	return ask
 }
 
-// A batch that changes the newest run of the approval check at an open pull request's head asks one
-// direct read of the pull request; a batch that changes the head and holds the same run again asks
-// nothing; a newer run asks again; and an intake whose window has no approval check asks nothing.
-// Mutants: the ask dropped from recordPull (no ask of run 701; fails); the ask made with no window
-// approval check configured (the second subtest's ask; fails).
 func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 	t.Parallel()
 	check := mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}

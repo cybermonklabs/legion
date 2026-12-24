@@ -207,7 +207,6 @@ func (w *Watcher) Handle() (bus.KeyValue, uint64) {
 	return w.kv, w.epoch
 }
 
-// StreamHandle returns the handle and the creation time of the stream it was opened on.
 func (w *Watcher) StreamHandle() (bus.KeyValue, time.Time) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
