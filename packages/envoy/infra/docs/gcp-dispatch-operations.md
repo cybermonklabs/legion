@@ -36,7 +36,10 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). The component
+gives `envoy-dispatch`, and the migrate Job with `migrateStep`, the same `hostname` as
+`ENVOY_MACHINE_ID`: the outbox's own NATS connection takes its inbox under that grant's machine id,
+and a Dispatch image that reads the setting refuses to start without it. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,

@@ -688,7 +688,7 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `ENVOY_MACHINE_ID` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
@@ -704,6 +704,7 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
+| `ENVOY_MACHINE_ID` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. It is the machine id of Dispatch's NATS grant, which keys the inbox the outbox's NATS connection takes its replies under; `compose/listener.compose.yml` reads the same line of `compose/.env`, so Dispatch runs as its listener's machine. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |

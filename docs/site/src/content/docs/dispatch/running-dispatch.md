@@ -46,6 +46,8 @@ the new value alone.
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
+With NATS on, Dispatch also needs `ENVOY_MACHINE_ID`, the machine id its NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` renders it from `hostname`.
+Against a NATS server that grants nothing, any id without a wildcard, a space or a control character serves.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -750,7 +752,7 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 `1` sends one publish at a time and hands nothing to a batch; a value outside the permitted range refuses startup.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
-After a take of the publisher hold from an earlier build, or the first take after a deploy, the revert records today's form on every unsent event, so that backlog goes one publish at a time and events committed after the take go in runs again.
+After a take of the publisher hold that names no build of this server's, a take-over from an earlier build or the first take on a database with no hold row, the revert records today's form on every unsent event, so that backlog goes one publish at a time and events committed after the take go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 

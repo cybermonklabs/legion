@@ -277,7 +277,8 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_FILE_STORE_BUCKET", str("filesBucket")),
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
-			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+			environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
+			environment("ENVOY_MACHINE_ID", s.name))
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
 			if err := refuseEventStoreValues(storeURL, storeUser); err != nil {

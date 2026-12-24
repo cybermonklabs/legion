@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchType = "envoy-infra:aws:Dispatch"
@@ -233,6 +234,10 @@ var (
 )
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
+	if !natsgrant.MachineIDToken(name) {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q holds a wildcard, a space or a control character, or is empty: "+
+			"Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
+	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
 	}

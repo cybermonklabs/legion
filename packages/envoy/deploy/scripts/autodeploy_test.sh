@@ -50,7 +50,7 @@ fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
 unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_SERVER_URL DATABASE_URL \
-  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
+  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_MACHINE_ID ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
 psql_run="^psql .*$url_without_password\$"
@@ -65,6 +65,7 @@ DISPATCH_SERVER_URL=http://browser.test:8766
 ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener
 DISPATCH_AGENT_TOKEN=agent-token
 NATS_URLS=nats://nats.test:4222
+ENVOY_MACHINE_ID=example-host
 EOF
   seq 1 112 >"$schema"
   rm -f "$schema.up" "$schema.running" "$schema.candidate" "$schema.held" "$schema.key"

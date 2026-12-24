@@ -155,6 +155,7 @@ start_server() {
     --setting DISPATCH_WEB_DIST="$web/web" \
     --setting ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     --setting ENVOY_URL="http://127.0.0.1:$envoy_port" --setting NATS_URLS="$nats_url" \
+    --setting ENVOY_MACHINE_ID=dispatch-local \
     -- "$build/envoy-dispatch"
   pid_var=server_${name}_pid
   dispatch_pids[$name]=${!pid_var}

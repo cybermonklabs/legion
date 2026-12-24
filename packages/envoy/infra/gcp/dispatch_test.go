@@ -1857,6 +1857,27 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	}
 }
 
+func TestDispatchAppRunsAsItsListenersMachine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		args func() *gcp.DispatchArgs
+	}{
+		{"by its seed", dispatchArgs},
+		{"through the auth service", dispatchServiceIdentityArgs},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := runDispatch(t, row.args(), true)
+			require.NoError(t, err)
+			machine := listenerEnv(t, m)["ENVOY_MACHINE_ID"]
+			require.NotEmpty(t, machine, "control: the listener runs as a machine")
+			require.Equal(t, machine, appEnv(t, m)["ENVOY_MACHINE_ID"],
+				"the app and its listener share one NATS grant, keyed by one machine id, under which the outbox takes its inbox")
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestDispatchListenerKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
 	t.Parallel()

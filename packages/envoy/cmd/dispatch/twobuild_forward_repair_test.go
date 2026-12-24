@@ -32,7 +32,10 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+const (
+	forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+	forwardRepairMachine = "dispatch"
+)
 
 var (
 	forwardRepairCommitPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
@@ -364,7 +367,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	if !brokerSet {
 		broker.executable.path = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/dispatch/*="+forwardRepairAccount)
+	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/"+forwardRepairMachine+"/*="+forwardRepairAccount)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
@@ -374,7 +377,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		t.Helper()
 		process := build.executable.start(t, databaseURL, dispatchOptions{
 			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.web,
-			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
+			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile, machineIDSetting: forwardRepairMachine},
 		})
 		waitTwoBuildHealthy(t, process)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
