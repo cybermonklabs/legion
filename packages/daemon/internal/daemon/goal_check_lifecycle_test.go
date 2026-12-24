@@ -74,6 +74,27 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("design gate off: a registered spec opens no goal", func(t *testing.T) {
+		r := newGoalTimerRigWith(t, "gates:\n  design: off\n", false)
+		r.seed(goalRootA, phase.Admitted, "todo")
+		r.apply(intake.GateRegistered{Issue: goalRootA, Step: record.DesignStepSpec, ArtifactID: specOf(goalRootA), Version: 1, DispatchVersion: 1})
+		var row record.DesignGate
+		r.tx(func(ctx context.Context, tx pgx.Tx) error {
+			gates, err := r.records.GatesOf(ctx, tx, goalRootA)
+			row = gates[record.DesignStepSpec]
+			return err
+		})
+		if !row.EverOpened || row.ApprovedVersion == nil {
+			t.Fatalf("control: the ungated registration left the spec row %+v; want it opened by the registration", row)
+		}
+		r.advance(goalHour)
+		r.drain()
+		r.wantPublications("a full interval after a registration no person approved", goalRootA)
+		if g := r.goal(goalRootA); g != nil {
+			t.Fatalf("a spec no person approved opened a goal: %+v", g)
+		}
+	})
+
 	t.Run("negative controls", func(t *testing.T) {
 		t.Run("opens at the design opening", func(t *testing.T) {
 			r := newGoalTimerRig(t, "", false)
@@ -119,7 +140,10 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 			due := r.clock.Now().Add(goalHour)
 			r.startNextChange()
 			reset := r.clock.Now().Add(goalHour)
-			r.tx(func(ctx context.Context, tx pgx.Tx) error { return r.records.EndGoalCheck(ctx, tx, goalRootA) })
+			r.tx(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.EndGoalCheck(ctx, tx, goalRootA)
+				return err
+			})
 			r.apply(intake.ProjectResumed{})
 			r.advance(goalHour / 2)
 			r.drain()
@@ -507,10 +531,16 @@ type goalTimerRig struct {
 
 func newGoalTimerRig(t *testing.T, minutes string, realClock bool) *goalTimerRig {
 	t.Helper()
-	body := strings.Replace(stateGoldenSettingsFile, "  LEGION: {}", "  LEGION: {production_check: off}", 1)
+	extra := ""
 	if minutes != "" {
-		body += "goal_check_interval_minutes: " + minutes + "\n"
+		extra = "goal_check_interval_minutes: " + minutes + "\n"
 	}
+	return newGoalTimerRigWith(t, extra, realClock)
+}
+
+func newGoalTimerRigWith(t *testing.T, extra string, realClock bool) *goalTimerRig {
+	t.Helper()
+	body := strings.Replace(stateGoldenSettingsFile, "  LEGION: {}", "  LEGION: {production_check: off}", 1) + extra
 	path := filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

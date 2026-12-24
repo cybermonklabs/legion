@@ -232,11 +232,12 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	}
 	at := s.now()
 	var held []record.PauseHeldRow
+	var dropped []record.DroppedGoalNotice
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
-		if err := s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
+		var err error
+		if dropped, err = s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
 			return err
 		}
-		var err error
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
 	}}
@@ -249,9 +250,12 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
-		ended, rows := resumed.Pause, held
+		ended, rows, goals := resumed.Pause, held, dropped
 		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
+			for _, notice := range goals {
+				s.log.Info(record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
+			}
 			s.owed.resumeCommitted(ended)
 		})
 		return nil

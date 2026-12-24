@@ -29,8 +29,8 @@ type Store interface {
 	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
 	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)
 	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
-	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) error
-	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) error
+	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error)
+	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error)
 	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)

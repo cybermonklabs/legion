@@ -150,8 +150,17 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 		pending(a.Key, opening, true)
 		pending(other.Key, opening, false)
 
-		must(t, records.EndGoalCheck(ctx, tx, a.Key))
-		must(t, records.EndGoalCheck(ctx, tx, a.Key))
+		ended := func(want []DroppedGoalNotice, dropped []DroppedGoalNotice, err error) {
+			t.Helper()
+			must(t, err)
+			if !slices.Equal(dropped, want) {
+				t.Fatalf("dropped goal-check notices = %+v, want %+v", dropped, want)
+			}
+		}
+		dropped, err := records.EndGoalCheck(ctx, tx, a.Key)
+		ended([]DroppedGoalNotice{{Row: lapsed, Issue: a.Key, Opening: opening}}, dropped, err)
+		dropped, err = records.EndGoalCheck(ctx, tx, a.Key)
+		ended(nil, dropped, err)
 		enumerate(leasedTimer, otherOpeningTimer, otherOpeningNotice, unrelated, secondDue, secondNotice, leasedNotice, otherProject)
 		pending(a.Key, opening, false)
 		pending(a.Key, stale, true)
@@ -161,7 +170,8 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 			t.Fatalf("goals after ending %s = %+v, want %s alone", a.Key, goals, b.Key)
 		}
 
-		must(t, records.EndGoalChecksOfProject(ctx, tx, a.Project))
+		dropped, err = records.EndGoalChecksOfProject(ctx, tx, a.Project)
+		ended([]DroppedGoalNotice{{Row: secondNotice, Issue: b.Key, Opening: opening}}, dropped, err)
 		enumerate(leasedTimer, otherOpeningTimer, otherOpeningNotice, unrelated, leasedNotice, otherProject)
 		pending(b.Key, opening, true)
 		goals, err = records.GoalChecks(ctx, tx, a.Project)

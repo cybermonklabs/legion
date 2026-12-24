@@ -16,7 +16,7 @@ func goalOpen(issue record.Issue, designOpened bool) bool {
 }
 
 func (e *Engine) designOpened(gates map[record.DesignStep]record.DesignGate) bool {
-	return record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
+	return e.gatesStep(record.DesignStepSpec) && record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
 }
 
 func openingID(issue record.Issue, openedAt time.Time) string {
@@ -79,11 +79,19 @@ func (r GoalReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	for issue := range goals {
-		if err := e.store.EndGoalCheck(ctx, tx, issue); err != nil {
+		if err := e.endGoalCheck(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (e *Engine) endGoalCheck(ctx context.Context, tx pgx.Tx, issue string) error {
+	dropped, err := e.store.EndGoalCheck(ctx, tx, issue)
+	for _, notice := range dropped {
+		e.logOnCommit(ctx, record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
+	}
+	return err
 }
 
 func (e *Engine) armGoalCheck(ctx context.Context, tx pgx.Tx, goal record.GoalCheck) error {
@@ -114,7 +122,7 @@ func (e *Engine) goalCheckDue(ctx context.Context, tx pgx.Tx, fact intake.GoalCh
 		return intake.Result{}, err
 	}
 	if !goalOpen(*issue, e.designOpened(gates)) {
-		return intake.Result{}, e.store.EndGoalCheck(ctx, tx, fact.Issue)
+		return intake.Result{}, e.endGoalCheck(ctx, tx, fact.Issue)
 	}
 	pending, err := e.store.GoalCheckNoticePending(ctx, tx, issue.Key, goal.Opening)
 	if err != nil {

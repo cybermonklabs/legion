@@ -1269,7 +1269,8 @@ runs its tree again as a new generation, from its architect.
 ## The goal
 
 A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
-The goal opens when the root's [design gate](#the-design-gate) first opens, the moment its architect is told it now owns the work.
+The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
 Approving a new version changes the goal's spec; writing a draft does not close the goal.
 
 The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.

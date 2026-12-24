@@ -46,6 +46,7 @@ func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
 func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 	t.Parallel()
 	approved := 2
+	registered := 1
 	opened := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}
 	draft := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true}
 	waiting := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 1}
@@ -64,6 +65,9 @@ func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 		{name: "no spec registered", steps: specOnly},
 		{name: "verification still pending", steps: both,
 			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}},
+		{name: "design gate off: a registration opens the row with no person's approval",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Step: record.DesignStepSpec, LatestVersion: 1,
+				ApprovedVersion: &registered, EverOpened: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

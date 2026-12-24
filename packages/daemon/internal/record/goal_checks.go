@@ -68,29 +68,48 @@ func (s *Postgres) PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) 
 	return nil
 }
 
-func (s *Postgres) EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) error {
+const GoalNoticeDroppedMessage = "goal check: a waiting goal-check notice was dropped because its goal ended"
+
+type DroppedGoalNotice struct {
+	Row            int64
+	Issue, Opening string
+}
+
+func (s *Postgres) EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error) {
 	return endGoalChecks(ctx, tx, `issue = $1`, issue)
 }
 
-func (s *Postgres) EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) error {
+func (s *Postgres) EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	return endGoalChecks(ctx, tx, `project = $1`, project)
 }
 
-func endGoalChecks(ctx context.Context, tx pgx.Tx, scope, key string) error {
-	_, err := tx.Exec(ctx, `with ended as (
+func endGoalChecks(ctx context.Context, tx pgx.Tx, scope, key string) ([]DroppedGoalNotice, error) {
+	rows, err := tx.Query(ctx, `with ended as (
 		delete from goal_checks where `+scope+` returning issue, opening
 	)
 	delete from outbox using ended where outbox.issue = ended.issue
 		and (outbox.lease_until is null or outbox.lease_until <= now())
 		and ((outbox.kind = 'goal_check_due' and outbox.payload->>'opening' = ended.opening)
-			or (`+goalCheckNoticeRow+` and outbox.payload->'goalCheck'->>'opening' = ended.opening))`, key)
+			or (`+goalCheckNoticeRow+` and outbox.payload->'goalCheck'->>'opening' = ended.opening))
+	returning outbox.id, outbox.issue, ended.opening, outbox.kind = 'notice'`, key)
 	if err != nil {
-		return fmt.Errorf("end the goals of %s: %w", key, err)
+		return nil, fmt.Errorf("end the goals of %s: %w", key, err)
 	}
-	return nil
+	var dropped []DroppedGoalNotice
+	var row DroppedGoalNotice
+	var notice bool
+	if _, err := pgx.ForEachRow(rows, []any{&row.Row, &row.Issue, &row.Opening, &notice}, func() error {
+		if notice {
+			dropped = append(dropped, row)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("end the goals of %s: %w", key, err)
+	}
+	return dropped, nil
 }
 
 const goalCheckNoticeRow = `outbox.kind = 'notice' and outbox.payload->>'kind' = 'goal-check'`
