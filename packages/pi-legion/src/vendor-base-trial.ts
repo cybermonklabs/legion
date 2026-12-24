@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
-/** The file that declares the vendor base prompt trial; unset, every prompt stays as Oh My Pi built it. */
 export const vendorBaseTrialVariable = "LEGION_VENDOR_BASE_TRIAL";
 
 export interface TrialModel {
@@ -14,7 +13,6 @@ interface Options {
   readonly subagent?: boolean;
 }
 
-/** The module the operator mounts beside the trial file; its text never enters this repository. */
 export interface VendorBaseModule {
   readonly VERSION?: string;
   vendorBase(
@@ -68,7 +66,6 @@ function fnv1a32(text: string): number {
   return hash >>> 0;
 }
 
-/** The arm of `key`: GrowthBook v2 bucketing of the experiment name and the key, scaled by the arms' weights. */
 export function assignArm(
   config: Pick<TrialConfig, "experiment" | "arms" | "total">,
   key: string
@@ -84,7 +81,6 @@ function fail(reason: string): never {
   throw new Error(`${vendorBaseTrialVariable}: ${reason}`);
 }
 
-/** The trial a file declares; throws naming what is wrong. */
 export function parseTrialConfig(text: string, configPath: string): TrialConfig {
   const raw: unknown = JSON.parse(text);
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
@@ -146,10 +142,6 @@ export interface TrialDependencies {
   readonly now: () => number;
   readonly assigneeOf: (issueKey: string) => Promise<string | undefined>;
   readonly importModule: (path: string) => Promise<VendorBaseModule>;
-  /**
-   * The assignee cache; when omitted, one cache shared by every instance in the thread, so a subagent finds its
-   * root's assignee. A failed refresh keeps the last value read and waits the full interval before the next read.
-   */
   readonly assignees?: AssigneeCache;
 }
 
@@ -159,10 +151,6 @@ interface TrialInput {
   readonly issueKey?: string;
 }
 
-/**
- * The vendor base prompt trial: an issue's every role shares the arm its issue key draws, only issues of
- * the named assignee take part, and in the vendor arm the mounted module replaces Oh My Pi's base prompt.
- */
 export function createVendorBaseTrial(deps: TrialDependencies) {
   let cached: { stamp: string; config?: TrialConfig; error?: string } | undefined;
   let loaded: { stamp: string; module: Promise<VendorBaseModule> } | undefined;
@@ -275,12 +263,6 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       }
     },
 
-    /**
-     * The replaced request body, or none, with the vendor exposure this request had: a run that started in
-     * the control arm before the holdback end has its later requests replaced. A request in any other state
-     * reports nothing, because Oh My Pi keeps the blocks its run started with; a module that throws leaves the
-     * body and reports a failed exposure.
-     */
     async payload<T>(
       input: TrialInput & { readonly payload: T }
     ): Promise<{ payload?: T; exposure?: TrialExposure }> {
