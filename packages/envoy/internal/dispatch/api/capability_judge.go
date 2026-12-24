@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type plannedStep struct {
@@ -227,10 +228,15 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	if sightLeavesToTheHandler(route, caller.human) || route.PrivacyStoresReach && s.privacyStoreOfActor(caller.actor) != "" ||
-		sightServesUnread(route, caller.viewer,
-			route.AdminsReach && adminReachesCaller(caller.viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins),
-			route.AccessAccountsReach && s.accessAccountActor(caller.actor)) {
+	passes, err := s.sightPassesUnread(route, caller.human, step.path.PathValue("key"), func() (model.Viewer, bool, error) {
+		return caller.viewer, true, nil
+	}, func() (model.Actor, bool, error) {
+		return caller.actor, caller.human, nil
+	})
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	if passes {
 		return layerJudgement{marked: ctx}, nil
 	}
 	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.viewer)

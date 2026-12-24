@@ -3384,6 +3384,7 @@ walk api.server.optionalActor	caller the function literal #1 in api.server.resol
 walk api.server.optionalActor	caller the function literal #1 in api.server.withinGoingRun	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.withinSeenTarget	1
 walk api.server.optionalActor	caller the function literal #2 in api.server.keyedWrites	1
+walk api.server.optionalActor	caller the function literal #4 in api.server.holdToSightClass	1
 walk api.server.optionalActor	identity.CookieIdentity.Login 401 NO_IDENTITY	2
 walk api.server.optionalActor	identity.CookieIdentity.fromEntry 401 NO_IDENTITY	1
 walk api.server.optionalActor	identity.CookieIdentity.readSession 401 NO_IDENTITY	1
