@@ -113,11 +113,6 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
-# The broker under the tag set of //packages/envoy/cmd/dispatch's dispatch_twobuild_testhooks_inner
-# (its _TWOBUILD_GOTAGS: testhooks, then twobuild): the forward-repair broker of that package's
-# cacheable two-build scenarios, built in the configuration their inner test compiles in, so the
-# packages it shares with the server compile once there. No file of its packages carries a build
-# constraint that names twobuild.
 # keep
 go_binary(
     name = "cipherd_twobuild",
