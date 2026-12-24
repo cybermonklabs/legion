@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -44,9 +46,9 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
-func planHarness(t *testing.T) (*harness, *factRecorder, *statusRecorder) {
+func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
 	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
@@ -553,7 +555,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	t.Parallel()
-	h, facts, statuses := planHarness(t)
+	var logs testlog.Buffer
+	h, facts, statuses := planHarness(t, func(opts *Options) {
+		opts.Log = slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil)))
+	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 1, taskBlock("a", "Implementer!"))
 	statuses.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "No task here."})
@@ -570,16 +575,18 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
 	assertReadFailure := func(cause string) {
 		t.Helper()
-		before := h.serverLog.Len()
+		before := logs.Len()
 		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
 		for _, part := range []string{planDoc + " at version 1", cause, "retry register_plan"} {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("the refusal %q does not name %q", refusal, part)
 			}
 		}
-		logged := h.serverLog.String()[before:]
-		if !strings.Contains(logged, cause) {
-			t.Errorf("the log %q does not name %q", logged, cause)
+		logged := logs.String()[before:]
+		for _, part := range []string{cause, `"artifact":"` + planDoc + `"`, `"version":1`} {
+			if !strings.Contains(logged, part) {
+				t.Errorf("the log %q does not name %q", logged, part)
+			}
 		}
 		if strings.Contains(refusal, "fixture-password") || strings.Contains(logged, "fixture-password") {
 			t.Error("the Dispatch read failure exposed URL credentials")
