@@ -254,6 +254,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
 	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	server.Listener = tester117Listener{Listener: server.Listener}
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}
