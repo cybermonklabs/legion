@@ -2728,8 +2728,10 @@ curlrc at a line it refuses, such as an option it does not know, and that stops 
 too, so the first lines hold the proxy's trust then; the last lines win over a `proxy-cacert` or
 `proxy-capath` of the command's own. The one exception is a command curlrc that names its own
 `proxy-cacert` or `proxy-capath` and then holds a line curl refuses: curl then stops before the
-last lines and verifies the port by the command's setting, so it reaches the airlock only if that
-setting holds the airlock's root. A release that would fill either variable is refused, as one
+last lines. A command `proxy-cacert` replaces the run's roots file, so curl reaches the airlock
+only if that file holds the airlock's root; a command `proxy-capath` replaces only the empty
+directory, so curl keeps the run's roots file and also trusts that directory's roots for the port.
+A release that would fill either variable is refused, as one
 that would fill a bundle variable is. On the TLS port the run writes these files even where the
 command's own trust settings already hold every root, since the port's trust needs a file of the
 release's roots alone. `curl -q` reads no `.curlrc`, so it does not trust the port.
