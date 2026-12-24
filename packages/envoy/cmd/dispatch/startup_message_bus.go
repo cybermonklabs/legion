@@ -137,9 +137,6 @@ func busCredential(c natscred.Credential) (bus.DialOption, error) {
 }
 
 func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
-	if err := refuseBlankFileSettings(env); err != nil {
-		return nil, err
-	}
 	credential, err := resolveNATSCredential(env)
 	if err != nil {
 		return nil, err

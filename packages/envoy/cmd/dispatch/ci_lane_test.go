@@ -336,22 +336,28 @@ func TestCILaneReadBackReportsTheIntakesParkedControl(t *testing.T) {
 	rig.wantPublished("after the competing control and the command's own", 3)
 }
 
-// ci-lane reads NATS_NKEY_SEED_FILE through Dispatch's settings table: an empty seed file gets the
-// table's refusal, which names no path, and nothing is published.
-// Mutant: the connection reads the environment's credential (the refusal names the file's path;
-// fails).
-func TestCILaneReadsTheSeedThroughTheSettingsTable(t *testing.T) {
-	rig := newLaneRig(t)
+// ci-lane reads its NATS credential through Dispatch's settings table: an empty seed file gets the
+// table's refusal, which names no path, a token file setting of white space alone is set but
+// empty, and nothing is published.
+// Mutants: the connection reads the environment's credential (the refusal names the file's path;
+// fails); a blank token file setting read as unset (the activation connects and applies; fails).
+func TestCILaneReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 	empty := writeFile(t, "empty.seed", "")
-	rig.env["NATS_NKEY_SEED_FILE"] = empty
-
-	code, out, errOut := rig.lane("", "activate", "--generation", "1", "--id", "act-1", "--evidence", rig.evidenceFile(laneEvidence()))
-	const want = "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"
-	if code == 0 || !strings.Contains(errOut, want) {
-		t.Fatalf("activate with an empty seed file exited %d, want non-zero and %q:\n%s%s", code, want, out, errOut)
+	for name, row := range map[string]struct{ variable, value, want string }{
+		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newLaneRig(t)
+			rig.env[row.variable] = row.value
+			code, out, errOut := rig.lane("", "activate", "--generation", "1", "--id", "act-1", "--evidence", rig.evidenceFile(laneEvidence()))
+			if code == 0 || !strings.Contains(errOut, row.want) {
+				t.Fatalf("activate with %s exited %d, want non-zero and %q:\n%s%s", name, code, row.want, out, errOut)
+			}
+			if strings.Contains(out+errOut, empty) {
+				t.Errorf("ci-lane wrote the seed file's path %q:\n%s%s", empty, out, errOut)
+			}
+			rig.wantPublished("after the refused activation", 0)
+		})
 	}
-	if strings.Contains(out+errOut, empty) {
-		t.Errorf("ci-lane wrote the seed file's path %q:\n%s%s", empty, out, errOut)
-	}
-	rig.wantPublished("after the refused activation", 0)
 }
