@@ -310,7 +310,8 @@ Older consumers ignore the field; older listeners send none and drop the extra A
 
 The payload's `repository_id` and `repository_node_id` name the repository by GitHub's ids, beside `repo`, its owner/name: the numeric id in decimal digits, as the lane writes ids, and the GraphQL node id.
 A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells apart two repositories that held one name by the ids, where `repo` is the same.
-The listener's record of the head keeps the ids of the newest check run, check suite, workflow run or commit status delivery that changed it; a write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
+The listener's record of the head keeps the ids of the newest webhook delivery that changed it: a check run, a check suite, a workflow run, a commit status, a verdict run the listener left out, or a delivery that only gave the record its webhook mark.
+A write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
 Each field is left out where no such delivery named it: a record such a delivery has not changed since the listener's release with the fields, or one only Dispatch's reads wrote.
 The ids are no part of the snapshot, so a settlement with them and one without them, of the same runs, have one `snapshot`.
 `fixtures/checks-settlement/repository-ids.json` holds a settlement with both.

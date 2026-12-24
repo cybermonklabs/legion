@@ -796,11 +796,6 @@ const (
 	byHeld
 )
 
-// identified is mutate that also gives the record the ids of the repository a delivery names
-// (contracts.RepositoryIDs) where mutate changed it, each id the delivery names in the place of the
-// record's; a write that names none, a read of GitHub's, keeps the record's. The ids are no fact of
-// the record's CI, so they move neither the snapshot nor the quiet period, and a write that
-// changes nothing else writes none of them; the settlement names them (Summary).
 func identified(repository contracts.RepositoryIDs, mutate func(*State) bool) func(*State) bool {
 	return func(st *State) bool {
 		if !mutate(st) {
@@ -1452,7 +1447,7 @@ func (s *Store) CacheServable() bool {
 // with the head and the run's id, so an operator can see which runs no settlement waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	var markedBot bool
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, identified(observation.Repository, func(st *State) bool {
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		if !s.mergeBotRun(observation) {
 			return s.applyCheckRun(st, observation)
 		}
@@ -1879,7 +1874,7 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, identified(observation.Repository, func(st *State) bool {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(source, func(st *State) bool {
 		return s.applySuite(st, observation)
 	})))
 }
@@ -1927,7 +1922,7 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 // record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
 // record's webhook mark (marked). It answers the error alone, as Record does.
 func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, identified(observation.Repository, func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		return applySuiteEvent(st, observation)
 	})))
 	return err
