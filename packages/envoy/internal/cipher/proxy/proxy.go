@@ -346,6 +346,9 @@ type Server struct {
 	// ConnContext reads into the context of every request on it.
 	conns sync.Map // net.Conn -> connInfo
 
+	// boundOnly is each connection accepted on a port ServeBoundOnly serves.
+	boundOnly sync.Map // net.Conn -> struct{}
+
 	// open is every hijacked connection: each tunnel (as its two ends) and each bound
 	// connection. The drain closes them, since http.Server.Shutdown does not.
 	openMu sync.Mutex
@@ -490,6 +493,17 @@ func New(o Options) *Server {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       o.Idle,
 		ErrorLog:          s.errorLog,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if _, ok := s.boundOnly.Load(c); ok {
+				return context.WithValue(ctx, boundOnlyKey{}, true)
+			}
+			return ctx
+		},
+		ConnState: func(c net.Conn, state http.ConnState) {
+			if state == http.StateClosed || state == http.StateHijacked {
+				s.boundOnly.Delete(c)
+			}
+		},
 	}
 	s.inner = &http.Server{
 		Handler:           s.record(http.StatusSwitchingProtocols, s.serveBound),
@@ -534,6 +548,34 @@ func (s *Server) Serve(ln net.Listener) error {
 		}()
 	})
 	return s.outer.Serve(ln)
+}
+
+// ServeBoundOnly serves a second proxy port that carries only hosts a grant binds. An actor
+// reaches this port through its egress gateway, whose policy must stay the actor's only
+// allowlist, so a tunnel or a plain forward to a host no grant binds is refused here rather than
+// carried as the ordinary port carries it.
+func (s *Server) ServeBoundOnly(ln net.Listener) error {
+	return s.Serve(boundOnlyListener{Listener: ln, s: s})
+}
+
+type boundOnlyListener struct {
+	net.Listener
+	s *Server
+}
+
+func (l boundOnlyListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.s.boundOnly.Store(c, struct{}{})
+	}
+	return c, err
+}
+
+type boundOnlyKey struct{}
+
+func onBoundOnlyPort(ctx context.Context) bool {
+	only, _ := ctx.Value(boundOnlyKey{}).(bool)
+	return only
 }
 
 // Shutdown drains the proxy inside ctx: both servers, and then every hijacked connection, which
@@ -843,6 +885,11 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	port = strconv.FormatUint(uint64(number), 10)
 	if s.mintedHostOnly(w, r, user, grant, host, number) {
+		return
+	}
+	if onBoundOnlyPort(r.Context()) {
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeHostNotBound,
+			"this airlock port carries only TLS to hosts a grant binds: refusing plain http to "+host)
 		return
 	}
 	forwarded := *r.URL

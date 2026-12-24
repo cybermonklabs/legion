@@ -274,7 +274,13 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
-	// The optional TLS proxy port serves the same airlock without changing the existing URL.
+	// BROKER_AIRLOCK_TLS_LISTEN_ADDR, BROKER_AIRLOCK_TLS_CERT_FILE, BROKER_AIRLOCK_TLS_KEY_FILE: a
+	// second airlock port that takes proxy requests inside TLS, with the PEM certificate and key it
+	// presents. An Agent Substrate actor's egress gateway passes our services only as TLS with a
+	// matching server name, so an actor reaches the airlock only here. This port carries only hosts
+	// a grant binds: the actor's egress policy stays its only allowlist. All three are set
+	// together, and only where BROKER_PROFILES_FILE gives the airlock a proxy port; unset, no
+	// second port is bound.
 	AirlockTLSListenAddr string
 	AirlockTLSCertFile   string
 	AirlockTLSKeyFile    string

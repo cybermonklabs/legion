@@ -658,12 +658,13 @@ func main() {
 	go replica.HandOver(ctx, listener.Addr().String())
 	context.AfterFunc(ctx, func() { replica.Draining(serving) })
 	if proxyServer != nil {
-		for _, listener := range []net.Listener{started.AirlockListener, started.AirlockTLSListener} {
-			if listener == nil {
-				continue
-			}
+		serves := []func() error{func() error { return proxyServer.Serve(started.AirlockListener) }}
+		if started.AirlockTLSListener != nil {
+			serves = append(serves, func() error { return proxyServer.ServeBoundOnly(started.AirlockTLSListener) })
+		}
+		for _, serve := range serves {
 			go func() {
-				if err := proxyServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 					slog.Error("broker: airlock proxy serve", "error", err)
 					stopNotify()
 				}

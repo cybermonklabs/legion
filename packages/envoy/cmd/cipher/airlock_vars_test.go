@@ -928,6 +928,12 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, runSetsLine("UONE", "HTTPS_PROXY"), "UONE=HTTPS_PROXY")
 	})
+	t.Run("UONE=HTTP_PROXY on an airlock grant through the loopback relay", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"CIPHER_AIRLOCK_RELAY_URL=http://127.0.0.1:19083"},
+			runSetsLine("UONE", "HTTP_PROXY"), "UONE=HTTP_PROXY")
+	})
 
 	inherited := pairEntries("1", inheritedPairs(1))
 	t.Run("UONE=OTHER whose release names GIT_CONFIG_VALUE_0, an inherited pair's value", func(t *testing.T) {

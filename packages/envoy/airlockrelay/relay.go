@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -50,11 +51,25 @@ func Start(ctx context.Context, upstream string, roots *x509.CertPool) (*url.URL
 	go func() {
 		defer stop()
 		defer ln.Close()
+		var backoff time.Duration
 		for {
 			local, err := ln.Accept()
 			if err != nil {
-				return
+				if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+					return
+				}
+				// Every released command in the actor goes through this one listener, so a
+				// transient failure such as running out of file descriptors must not end it.
+				backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+				slog.Warn("airlock relay: accept failed; retrying", "error", err, "after", backoff)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				continue
 			}
+			backoff = 0
 			go relay(ctx, local.(*net.TCPConn), dialer, addr)
 		}
 	}()
@@ -65,6 +80,9 @@ func relay(ctx context.Context, local *net.TCPConn, dialer *tls.Dialer, addr str
 	defer local.Close()
 	upstream, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("airlock relay: could not reach the airlock", "addr", addr, "error", err)
+		}
 		return
 	}
 	remote := upstream.(*tls.Conn)

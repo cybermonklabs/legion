@@ -468,11 +468,17 @@ const (
 	holdsNodeSwitch
 )
 
-func isAirlockProxyVar(variable string) bool {
-	return slices.ContainsFunc(airlockProxyVars, func(v airlockProxyVar) bool { return v.name == variable })
+// isAirlockProxyVar reports whether the run sets variable itself for the airlock: under the
+// loopback relay that also takes HTTP_PROXY, since a client such as urllib sends plain-http
+// requests through it.
+func isAirlockProxyVar(environ []string, variable string) bool {
+	return slices.ContainsFunc(airlockProxyVars, func(v airlockProxyVar) bool { return v.name == variable }) ||
+		envValue(environ, airlockRelayURLVar) != "" && slices.Contains(airlockRelayProxyVars, variable)
 }
 
 const airlockRelayURLVar = "CIPHER_AIRLOCK_RELAY_URL"
+
+var airlockRelayProxyVars = []string{"HTTP_PROXY", "http_proxy"}
 
 func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
 	proxy, err := airlockProxyURL(release)
@@ -493,7 +499,9 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 		vars[v.name] = holds[v.holds]
 	}
 	if relay != "" {
-		vars["HTTP_PROXY"], vars["http_proxy"] = proxy, proxy
+		for _, name := range airlockRelayProxyVars {
+			vars[name] = proxy
+		}
 	}
 	if files.bundle != "" {
 		for _, key := range airlockBundleVars {
@@ -1180,7 +1188,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 		for _, n := range names {
 			for _, f := range n.fills {
 				switch {
-				case isAirlockProxyVar(f.variable):
+				case isAirlockProxyVar(environ, f.variable):
 					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", n.Name, variableWords(f.variable))
 				case f.variable == gitConfigParametersVar || git.keeps(environ, f.variable):
 					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))

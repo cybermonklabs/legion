@@ -36,6 +36,9 @@ const (
 	// servePlain: plain HTTP to a host a name of the password's grant, or of another live grant
 	// of its enrollment, is bound to (sessionBinds).
 	codePlainHTTP = "PLAIN_HTTP_TO_BOUND_HOST"
+	// serveConnect and servePlain on a port ServeBoundOnly serves: a tunnel to a host no grant
+	// of the enrollment binds, or any plain forward.
+	codeHostNotBound = "HOST_NOT_BOUND"
 	// serveConnect's 500: a connection the outer server cannot hand over.
 	codeNotHijackable = "CONNECTION_NOT_HIJACKABLE"
 	// connectTunnel's and badGateway's 502: a service the proxy could not reach.

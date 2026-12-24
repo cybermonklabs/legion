@@ -308,6 +308,46 @@ func TestATunnelledHostKeepsItsOwnCertificateAndItsBytes(t *testing.T) {
 	}
 }
 
+// TestTheBoundOnlyPortCarriesOnlyBoundHosts: on the port an actor reaches through its egress
+// gateway, a tunnel to a host no grant binds and a plain forward are refused before anything is
+// dialled, and the bound host is still read and answered. The ordinary port still tunnels the
+// same host, so the refusal comes from the port.
+func TestTheBoundOnlyPortCarriesOnlyBoundHosts(t *testing.T) {
+	r := newRig(t, Options{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind the bound-only port: %v", err)
+	}
+	go func() {
+		if err := r.proxy.ServeBoundOnly(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the bound-only port stopped serving: %v", err)
+		}
+	}()
+	ordinary := r.addr
+	r.addr = ln.Addr().String()
+
+	if code, body := connectRefused(t, r, net.JoinHostPort(tunnelHost, "443"), workerPlaceholder); code != codeHostNotBound {
+		t.Fatalf("CONNECT to an unbound host on the bound-only port was refused %s (%q); want %s", code, body, codeHostNotBound)
+	}
+	before := r.dials.Load()
+	answer, body := r.get(r.client(workerPlaceholder), "http://"+echoHost+"/")
+	if answer.StatusCode != http.StatusForbidden || answer.Header.Get("Cipher-Proxy-Code") != codeHostNotBound || r.dials.Load() != before {
+		t.Fatalf("plain http on the bound-only port = %d %s (%q) after %d dial(s); want 403 %s and none",
+			answer.StatusCode, answer.Header.Get("Cipher-Proxy-Code"), body, r.dials.Load()-before, codeHostNotBound)
+	}
+	if answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
+		"Authorization", "Bearer "+workerPlaceholder); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the bound host on the bound-only port answered %d %q; want 200", answer.StatusCode, body)
+	}
+
+	r.addr = ordinary
+	answer, conn, _ := r.connectRaw(net.JoinHostPort(tunnelHost, "443"), basic(workerPlaceholder))
+	defer conn.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT to the same unbound host on the ordinary port answered %d; want 200", answer.StatusCode)
+	}
+}
+
 // TestTheProxyRefusesTheAddressesItMustNeverDial: without this the proxy is a way into the
 // cluster the broker runs in. Each row names the rule and the address family in its refusal, and
 // nothing is dialled.

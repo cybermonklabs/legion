@@ -2687,6 +2687,18 @@ Azure exchange's refusal — writes each run the transport quotes as
 a fixed phrase in place of the names, so a service that sent the value back there does not hand it
 on.
 
+An Agent Substrate actor reaches the proxy on a second port that takes proxy requests inside TLS
+(`BROKER_AIRLOCK_TLS_LISTEN_ADDR`), because its egress gateway passes our services only as TLS with
+a matching server name. That port serves the same grants, with one difference: it carries only
+bound hosts. A `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request,
+is refused `403 HOST_NOT_BOUND` before anything is dialled, so the actor's egress policy stays its
+only allowlist. A client that cannot use a TLS proxy, such as Python's `urllib`, uses a loopback
+relay (`packages/envoy/airlockrelay`) that the actor's first process starts: a plain HTTP proxy on
+`127.0.0.1` that opens every connection to the airlock's TLS port alone, verifying its
+certificate, whatever host the request names. With `CIPHER_AIRLOCK_RELAY_URL` set to the relay's
+origin, the client points `HTTP_PROXY` and `HTTPS_PROXY` of a released command at the relay
+instead of the proxy URL the release carries.
+
 The proxy reads the grant behind the password on every connection, and the name's kind and
 profile decide each request (`packages/envoy/internal/cipher/proxy`). A command can hold
 placeholders of several grants of its session at once: one `agent-secrets` run nested in another,
