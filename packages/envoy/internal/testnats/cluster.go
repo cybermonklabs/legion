@@ -51,7 +51,9 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 func (c *Cluster) awaitInitial(t testing.TB) {
 	t.Helper()
 	began := observeBegin()
+	measured := time.Now()
 	c.AwaitReady(t)
+	t.Logf("testnats-measure await-ready %.3fs", time.Since(measured).Seconds())
 	if began.IsZero() {
 		return
 	}

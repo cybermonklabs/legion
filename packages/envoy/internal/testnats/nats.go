@@ -462,6 +462,7 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	select {
 	case <-down:
+		t.Logf("testnats-measure stop %s %.3fs", s.name, time.Since(began).Seconds())
 		return
 	case <-expired:
 	}
