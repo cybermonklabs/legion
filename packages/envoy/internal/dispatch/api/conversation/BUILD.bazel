@@ -1,0 +1,69 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "conversation",
+    srcs = [
+        "inbox_counts.go",
+        "route_api_v2_me_asks_by-session+get.go",
+        "route_api_v2_me_asks_waiting-count+get.go",
+        "route_api_v2_projects_{key}_asks_waiting-count+get.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/conversation",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
+go_test(
+    name = "conversation_test",
+    size = "medium",  # keep
+    srcs = ["inbox_counts_table_test.go"],
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],  # keep
+    check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
+    data = ["//packages/envoy/internal/dispatch/api:inbox_counts_testdata"],
+    deadline = 300,  # keep
+    embed = [":conversation"],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GO_TEST_WRAP_TESTV": "1",
+    },  # keep
+    race = "on",  # keep
+    services = [],  # keep
+    tags = ["resources:memory:4000"],  # keep
+)
+
+go_test(
+    name = "conversation_postgres_test",
+    size = "medium",  # keep
+    srcs = [
+        "ask_rows_test.go",
+        "postgres_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":conversation"],
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *server) {
@@ -347,12 +348,12 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	}
 	const seen = 9
 	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
-		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+		picked.TSQuery, "CAST", searchMaxLimit, "", searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer), false, nil)
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}
-	response, err := scanSearchRows(rows, "", searchMaxLimit, 0, false)
+	response, err := searchroutes.ScanRows(rows, "", searchMaxLimit, 0, false)
 	rows.Close()
 	if err != nil {
 		t.Fatalf("scan the keyword results: %v", err)

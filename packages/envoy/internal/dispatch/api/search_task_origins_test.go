@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
@@ -291,7 +292,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			source = ""
 		}
 		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
-		record.StatementSnippet = markSnippet(record.MarkedMarkdown, record.StartSel, record.StopSel)
+		record.StatementSnippet = searchroutes.MarkSnippet(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}

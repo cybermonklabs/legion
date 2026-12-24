@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "reviewresults",
+    srcs = [
+        "ci_verification.go",
+        "route_api_v2_ci-verification+get.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/reviewresults",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)

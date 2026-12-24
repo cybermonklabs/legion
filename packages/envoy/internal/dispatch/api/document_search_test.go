@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const documentSearchIndex = "document_search_vector"
@@ -134,7 +135,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	t.Helper()
 	word := documentSearchWord
 	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
-	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), headlineOptions,
+	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), searchroutes.HeadlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	ctx := context.Background()
@@ -200,7 +201,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 
 func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
-	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
+	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, searchroutes.HeadlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),

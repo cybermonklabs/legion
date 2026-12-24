@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "execution",
+    srcs = [
+        "route_api_v2_settings_delivery+get.go",
+        "route_api_v2_settings_delivery+put.go",
+        "settings_delivery.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/execution",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

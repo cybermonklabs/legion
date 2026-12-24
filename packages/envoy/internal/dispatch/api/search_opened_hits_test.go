@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -103,7 +104,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("alice's own second hit at rank 2 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
-	answer := decodeBody[searchOpenedHit](t, opened)
+	answer := decodeBody[searchroutes.SearchOpenedHit](t, opened)
 	if answer.SearchID != search || answer.Rank != 2 || answer.Kind != hits[1].Kind || answer.ID != hits[1].ID || answer.OpenedAt.IsZero() {
 		t.Errorf("the stored hit is answered %+v, want search %s, rank 2, %s %s and the time it was opened", answer, search, hits[1].Kind, hits[1].ID)
 	}

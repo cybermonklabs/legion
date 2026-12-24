@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const (
@@ -592,7 +593,7 @@ func (s *server) relatedSearch(
 	for index, term := range picked.Terms {
 		lexemes[index], weights[index] = term.Lexeme, term.IDF
 	}
-	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions,
+	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, searchroutes.HeadlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	args = append(append(args, meaning...), lexemes, weights)
 	query := statement.plain
@@ -606,7 +607,7 @@ func (s *server) relatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	return searchroutes.ScanRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {

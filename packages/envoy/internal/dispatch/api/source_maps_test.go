@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 type fakeDashboardAssets struct {
@@ -224,7 +225,7 @@ func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 
 func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	t.Parallel()
-	entered := make(chan string, maxSourceMapReads+1)
+	entered := make(chan string, documents.MaxSourceMapReads+1)
 	release := make(chan struct{})
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
@@ -239,8 +240,8 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	rig := newSourceMapRig(t, assets, fake)
 	caller := rig.callers[0]
 
-	answers := make(chan *httptest.ResponseRecorder, maxSourceMapReads)
-	for range maxSourceMapReads {
+	answers := make(chan *httptest.ResponseRecorder, documents.MaxSourceMapReads)
+	for range documents.MaxSourceMapReads {
 		request := rig.request(t, storedSourceMapName, caller, "")
 		go func() {
 			response := httptest.NewRecorder()
@@ -248,11 +249,11 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 			answers <- response
 		}()
 	}
-	for range maxSourceMapReads {
+	for range documents.MaxSourceMapReads {
 		testwait.Receive(t, "a held read to reach the store", entered)
 	}
 
-	due := fake.Now().Add(sourceMapReadWait)
+	due := fake.Now().Add(documents.SourceMapReadWait)
 	armedAtDue := 0
 	for _, at := range fake.Armed() {
 		if at.Equal(due) {
@@ -267,18 +268,18 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 		refused <- response
 	}()
 	fake.AwaitArmedCountAt(t, "the fifth read's wait for a slot", due, armedAtDue+1)
-	fake.Advance(sourceMapReadWait)
+	fake.Advance(documents.SourceMapReadWait)
 	busy := testwait.Receive(t, "the fifth read's answer", refused)
 	requireSourceMapRefusal(t, "a fifth read while four are held", busy, http.StatusServiceUnavailable, apicode.SourceMapsBusy)
 	if got := busy.Header().Get("Retry-After"); got != "1" {
 		t.Errorf("the 503 carries Retry-After %q, want 1", got)
 	}
-	if read := len(assets.keysRead()); read != maxSourceMapReads {
-		t.Fatalf("the store was asked %d times, want %d: the refused read asks it nothing", read, maxSourceMapReads)
+	if read := len(assets.keysRead()); read != documents.MaxSourceMapReads {
+		t.Fatalf("the store was asked %d times, want %d: the refused read asks it nothing", read, documents.MaxSourceMapReads)
 	}
 
 	releaseAll()
-	for range maxSourceMapReads {
+	for range documents.MaxSourceMapReads {
 		if held := testwait.Receive(t, "a held read's answer", answers); held.Code != http.StatusOK || held.Body.String() != storedSourceMap {
 			t.Fatalf("a held read answered %d %s once released, want 200 and the map", held.Code, held.Body.String())
 		}
@@ -290,7 +291,7 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 
 func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 	t.Parallel()
-	entered := make(chan string, maxSourceMapReads)
+	entered := make(chan string, documents.MaxSourceMapReads)
 	release := make(chan struct{})
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
@@ -325,15 +326,15 @@ func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 		stalled <- response
 	}()
 	testwait.Receive(t, "the stalled read to reach the store", entered)
-	fake.Advance(sourceMapStoreReadTimeout)
+	fake.Advance(documents.SourceMapStoreReadTimeout)
 	busy := testwait.Receive(t, "the stalled read's answer", stalled)
 	requireSourceMapRefusal(t, "a read whose store call passed its bound", busy, http.StatusServiceUnavailable, apicode.SourceMapsBusy)
 	if got := busy.Header().Get("Retry-After"); got != "1" {
 		t.Errorf("the 503 carries Retry-After %q, want 1", got)
 	}
 
-	answers := make(chan *httptest.ResponseRecorder, maxSourceMapReads)
-	for range maxSourceMapReads {
+	answers := make(chan *httptest.ResponseRecorder, documents.MaxSourceMapReads)
+	for range documents.MaxSourceMapReads {
 		request := rig.request(t, storedSourceMapName, caller, "")
 		go func() {
 			response := httptest.NewRecorder()
@@ -341,16 +342,16 @@ func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 			answers <- response
 		}()
 	}
-	for range maxSourceMapReads {
+	for range documents.MaxSourceMapReads {
 		testwait.Receive(t, "a later read to reach the store, in a slot of its own", entered)
 	}
 	releaseAll()
-	for range maxSourceMapReads {
+	for range documents.MaxSourceMapReads {
 		if held := testwait.Receive(t, "a later read's answer", answers); held.Code != http.StatusOK || held.Body.String() != storedSourceMap {
 			t.Fatalf("a later read answered %d %s once released, want 200 and the map", held.Code, held.Body.String())
 		}
 	}
-	if read := len(assets.keysRead()); read != 1+maxSourceMapReads {
-		t.Fatalf("the store was asked %d times, want %d: the stalled read and each later one", read, 1+maxSourceMapReads)
+	if read := len(assets.keysRead()); read != 1+documents.MaxSourceMapReads {
+		t.Fatalf("the store was asked %d times, want %d: the stalled read and each later one", read, 1+documents.MaxSourceMapReads)
 	}
 }

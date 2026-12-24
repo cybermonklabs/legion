@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
@@ -117,7 +118,7 @@ func (s *server) relatedOtherProjects(
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: deref(name)}
 		}
-		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
+		result.Href = searchroutes.Href(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
 		results = append(results, result)
 	}
 	if err := rows.Err(); err != nil {

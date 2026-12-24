@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-const searchSnippetOriginMissEvent = "dispatch: a search snippet's source could not be traced"
-
 func searchOriginLateral(seen int) string {
 	sources, cut := searchParam(seen+2)+"::boolean", searchParam(seen+3)+"::timestamptz"
 	return `  left join lateral (select r.id as id) origin_hit on true

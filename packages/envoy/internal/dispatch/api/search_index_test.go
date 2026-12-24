@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 // A meaning transaction must override an inherited generic-plan policy even after a
@@ -863,7 +864,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	ctx := context.Background()
 
 	relatedArguments := append([]any{
-		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
 		[]string{"astrolabe"}, []float64{2.5},
 	}, documentSearchSeen()...)
 	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)

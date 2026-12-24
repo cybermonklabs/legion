@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 var planCorpusGrowingTables = []string{
@@ -156,7 +157,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
-		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
+		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 		if meaning {
 			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
 		}

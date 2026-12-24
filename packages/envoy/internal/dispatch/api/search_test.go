@@ -757,16 +757,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 	}
 }
 
-func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
-	t.Parallel()
-	snippet := markSnippet("<script>alert(1)</script> "+markStart+"astrolabe"+markEnd+" <mark>x</mark>", markStart, markEnd)
-	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
-		t.Fatalf("snippet %q did not escape user markup", snippet)
-	}
-	if strings.Count(snippet, "<mark>") != 1 || !strings.Contains(snippet, "<mark>astrolabe</mark>") {
-		t.Fatalf("snippet %q did not retain exactly one search mark", snippet)
-	}
-}
+
 
 func TestSearchRejectsInvalidQueries(t *testing.T) {
 	t.Parallel()

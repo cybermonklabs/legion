@@ -40,7 +40,13 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/api/conversation",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/execution",
+        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issuemap",
+        "//packages/envoy/internal/dispatch/api/reviewresults",
+        "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -295,8 +301,12 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/conversation",
+        "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/issuemaplayout",
         "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/search/searchtest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -675,6 +685,13 @@ filegroup(
     name = "reads_contracts",
     srcs = ["issue_tree_history_fields_generated_test.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "inbox_counts_testdata",
+    srcs = ["testdata/inbox-counts.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api/conversation:__pkg__"],
 )
 
 # keep

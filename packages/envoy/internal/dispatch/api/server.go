@@ -31,6 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversation"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/reviewresults"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -929,6 +935,11 @@ func (d *Deps) resultsGitHub() *githubapp.Client {
 // independent work does not converge on this declaration.
 type server struct {
 	deps           Deps
+	searchRoutes   searchroutes.Service
+	inboxCounts    conversation.InboxCounts
+	ciVerification reviewresults.CIVerification
+	attestations   issues.Attestations
+	deliverySettings execution.DeliverySettings
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
 	goingReaders   goingRunReaders
@@ -978,7 +989,7 @@ type server struct {
 	commentLists *commentListCache
 	serverRouteState
 	serverSearchState
-	serverSourceMapsState
+	sourceMaps documents.SourceMaps
 	serverDeliveryState
 	serverCommentsState
 	serverEventState
@@ -1385,6 +1396,11 @@ func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps,
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	s.bindSearchRoutes()
+	s.bindInboxCounts()
+	s.bindReviewResults()
+	s.bindIssueAttestations()
+	s.bindExecution()
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()
@@ -1395,14 +1411,14 @@ func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps,
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
-	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
+	s.bindDocuments()
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
-	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	s.searchPipeline = searchroutes.PipelineVersion(searchroutes.PipelineInputsOf(deps.BuildCommit, deps.Embedder))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},

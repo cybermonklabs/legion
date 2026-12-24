@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -540,7 +541,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}
-		found, err := scanSearchRows(rows, parameters.text, parameters.limit, 0, false)
+		found, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, 0, false)
 		rows.Close()
 		if err != nil {
 			t.Fatalf("%s: read the rows: %v", name, err)

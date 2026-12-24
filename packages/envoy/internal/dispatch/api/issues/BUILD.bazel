@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "issues",
+    srcs = [
+        "attestations.go",
+        "route_api_v2_issues_{key}_attestations+get.go",
+        "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -41,7 +41,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block an issue on the counted one: status=%d body=%s", patched.Code, patched.Body.String())
 	}
-	issues := linkSeedIssues{
+	issues := refstest.LinkSeedIssues{
 		Project: "SEED", Issue: issue,
 		Host:      create(map[string]any{"title": "Holds what cites the counted issue"}),
 		CitedAsk:  createIssueAsk(t, handler, issue, "Is this ask cited?"),
@@ -52,7 +52,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 		t.Fatalf("begin the seed's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	seed := writeLinkSeed(t, tx, issues)
+	seed := refstest.WriteLinkSeed(t, tx, issues)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	for _, name := range []string{"first", "second"} {
 		key := create("Count parity for " + name + " issue")
 		host := create("Sources for " + name + " issue")
-		seedIssues := linkSeedIssues{
+		seedIssues := refstest.LinkSeedIssues{
 			Project: "PARITY", Issue: key, Host: host,
 			CitedAsk:  createIssueAsk(t, handler, key, "Cited ask for "+name+" issue?"),
 			CitingAsk: createIssueAsk(t, handler, key, "Citing ask for "+name+" issue?"),
@@ -177,7 +177,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if err != nil {
 			t.Fatalf("begin %s seed: %v", name, err)
 		}
-		writeLinkSeed(t, tx, seedIssues)
+		refstest.WriteLinkSeed(t, tx, seedIssues)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit %s seed: %v", name, err)
 		}
@@ -194,7 +194,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if err := database.Pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body)
 			values ($1, $2::jsonb, 'visibility count fixture') returning id::text
-		`, host, linkSeedAuthor).Scan(&comment); err != nil {
+		`, host, refstest.LinkSeedAuthor).Scan(&comment); err != nil {
 			t.Fatalf("create %s visibility comment: %v", name, err)
 		}
 		for position, block := range []struct{ id, visibility string }{
@@ -217,7 +217,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				if _, err := database.Pool.Exec(ctx, `
 					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 					values ('comment_block', $1, 'paragraph', $2, 'live', now(), $3::jsonb, 0)
-				`, node, block.visibility, linkSeedAuthor); err != nil {
+				`, node, block.visibility, refstest.LinkSeedAuthor); err != nil {
 					t.Fatalf("create %s block's node: %v", block.id, err)
 				}
 			}

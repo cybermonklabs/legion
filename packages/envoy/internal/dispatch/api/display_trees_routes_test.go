@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 )
 
 type treeForm int
@@ -824,7 +825,7 @@ func isPiece(path storedTextPath, holder map[string]any) bool {
 	return held && rule.field == path.entry.field && rule.of(holder)
 }
 
-var snippetSentinels = strings.NewReplacer("<mark>", markStart, "</mark>", markEnd)
+var snippetSentinels = strings.NewReplacer("<mark>", searchtest.MarkStart, "</mark>", searchtest.MarkEnd)
 
 func snippetMarkdown(snippet string) string {
 	return html.UnescapeString(snippetSentinels.Replace(snippet))
@@ -846,7 +847,7 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 	}
 	want := sameShape(t, pmdoc.DisplayJSON(markdown, place.mode))
 	if snippetFields[reflect.TypeOf(path.entry.row)] == path.entry.field {
-		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd, place.mode))
+		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), searchtest.MarkStart, searchtest.MarkEnd, place.mode))
 	}
 	if place.tree == nil {
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.where, path.treeMember())

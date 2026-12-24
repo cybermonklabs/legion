@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type searchParameters struct {
@@ -200,7 +201,7 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 
 func searchQueryBase(parameters searchParameters) []any {
 	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
-		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,
+		parameters.queryReading().firstTerm(), searchroutes.HeadlineOptions, parameters.offset,
 		contracts.SearchKindDepth, searchFusionK}
 }
 

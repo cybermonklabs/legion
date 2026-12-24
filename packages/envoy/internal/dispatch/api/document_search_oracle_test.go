@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
@@ -358,7 +359,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) []any {
 		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{"'" + word + "'", project, suggestionSearchDepth, word, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
 			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()},
 			[]any{[]string{word}, []float64{2.5}})
 		if excluding {

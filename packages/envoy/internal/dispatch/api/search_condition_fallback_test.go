@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const (
@@ -310,7 +311,7 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 				t.Fatalf("run the page statement after the read: %v", err)
 			}
 			defer rows.Close()
-			body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+			body, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, parameters.offset, false)
 			if err != nil {
 				t.Fatalf("read the page: %v", err)
 			}

@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "documents",
+    srcs = [
+        "route_api_v2_source-maps_{file}+get.go",
+        "server_source_maps_state.go",
+        "source_maps.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/documents",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+go_test(
+    name = "documents_test",
+    size = "medium",  # keep
+    srcs = [
+        "backlink_count_statement_test.go",
+        "postgres_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":documents"],
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

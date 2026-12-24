@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
@@ -1307,7 +1308,7 @@ func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.
 		trailing.Rows = rows
 		scanned = trailing
 	}
-	response, err := scanSearchRows(scanned, searchAtCutQuery, searchDefaultLimit, offset, false)
+	response, err := searchroutes.ScanRows(scanned, searchAtCutQuery, searchDefaultLimit, offset, false)
 	if err != nil {
 		t.Fatalf("scan the meaning statement's rows: %v", err)
 	}

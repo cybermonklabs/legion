@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const InboxViewer = "(select arg from ask_visibility)"
+
 // AskRowColumns are docs.AskColumns plus the documents a block ask, a quoted anchor or an
 // approval request names; every ask read carries whichever document applies. Queries selecting
 // them read from AskRowFrom.

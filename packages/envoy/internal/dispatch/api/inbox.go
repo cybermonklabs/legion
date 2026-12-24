@@ -73,8 +73,6 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
-const inboxViewer = "(select arg from ask_visibility)"
-
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -142,7 +140,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
-	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	listed := inboxsql.InboxListedAsks("$1", inboxsql.InboxViewer)
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err

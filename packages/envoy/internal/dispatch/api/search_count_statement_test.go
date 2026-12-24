@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
@@ -311,7 +312,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
-			response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+			response, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, parameters.offset, false)
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}

@@ -38,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 )
 
 func directSearchOrigin() searchorigin.Origin {
@@ -615,10 +617,10 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatal("the named task source has no marker line")
 	}
 	denseSource := strings.Repeat(taskLine+"\n", 200) + strings.Replace(taskTail, "zqorigin", "quokkaledger", 1)
-	denseHeadline := strings.ReplaceAll(strings.Replace(denseSource, "quokkaledger", markStart+"quokkaledger"+markEnd, 1),
+	denseHeadline := strings.ReplaceAll(strings.Replace(denseSource, "quokkaledger", searchtest.MarkStart+"quokkaledger"+searchtest.MarkEnd, 1),
 		pmdoc.TaskFormComment, " ")
-	denseCut := pmdoc.SearchSnippet(denseHeadline, denseSource, markStart, markEnd, pmdoc.DisplayLatest)
-	denseTree, denseOrdinals, err := pmdoc.DisplaySearchSnippetJSON(denseCut, denseSource, markStart, markEnd,
+	denseCut := pmdoc.SearchSnippet(denseHeadline, denseSource, searchtest.MarkStart, searchtest.MarkEnd, pmdoc.DisplayLatest)
+	denseTree, denseOrdinals, err := pmdoc.DisplaySearchSnippetJSON(denseCut, denseSource, searchtest.MarkStart, searchtest.MarkEnd,
 		pmdoc.DisplayLatest, pmdoc.SearchSource{Text: denseSource, WindowStart: 1})
 	if err != nil || len(denseOrdinals) != 200 {
 		t.Fatalf("dense snippet has %d eligible comments, want 200: %v", len(denseOrdinals), err)
@@ -627,7 +629,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		answered.Results[index] = displaymodel.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
-			Snippet:     markSnippet(denseCut.Markdown, markStart, markEnd),
+			Snippet:     searchroutes.MarkSnippet(denseCut.Markdown, searchtest.MarkStart, searchtest.MarkEnd),
 			SnippetTree: displaymodel.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
 	}
 	trace := newSearchTrace()

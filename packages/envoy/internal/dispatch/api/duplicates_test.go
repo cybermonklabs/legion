@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 )
 
 func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
@@ -223,7 +224,7 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 	long := `<img alt="` + strings.Repeat("語", 690) + `">`
 	escaped := html.EscapeString(long)
 	underscored := "a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_"
-	m := func(word string) string { return markStart + word + markEnd }
+	m := func(word string) string { return searchtest.MarkStart + word + searchtest.MarkEnd }
 	for _, row := range []struct{ name, title, headline, want string }{
 		{"a word marked", "Gyroscope drift", m("Gyroscope") + " drift", "<mark>Gyroscope</mark> drift"},
 		{"a token left out between two marked words", "drifts " + long + " reseat", m("drifts") + "  " + m("reseat"),
@@ -234,8 +235,8 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 			"drifts " + escaped + "<mark>reseat</mark>"},
 		{"a token left out at the end", "drift " + long, m("drift") + " ", "<mark>drift</mark> " + escaped},
 		{"search_text's space", underscored + "q drift", underscored + " q " + m("drift"), underscored + "q <mark>drift</mark>"},
-		{"a stored U+E000", "Gyroscope " + markStart + " drift", m("Gyroscope") + " " + markStart + " drift",
-			"<mark>Gyroscope</mark> " + markStart + " drift"},
+		{"a stored U+E000", "Gyroscope " + searchtest.MarkStart + " drift", m("Gyroscope") + " " + searchtest.MarkStart + " drift",
+			"<mark>Gyroscope</mark> " + searchtest.MarkStart + " drift"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := snippetOfHeadline(t, database, row.title, row.headline); got != row.want {
@@ -249,7 +250,7 @@ func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.
 	t.Parallel()
 	database := storetest.Open(t)
 	word := strings.Repeat("語", 700)
-	m := func(text string) string { return markStart + text + markEnd }
+	m := func(text string) string { return searchtest.MarkStart + text + searchtest.MarkEnd }
 	for _, row := range []struct{ name, title, headline, want string }{
 		{"the marked word starts as the left-out word does", "Notes " + word + " 語学 drift",
 			"Notes  " + m("語学") + " drift", "Notes " + word + " <mark>語学</mark> drift"},
@@ -271,7 +272,7 @@ func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *te
 	t.Parallel()
 	database := storetest.Open(t)
 	long := `<img alt="` + strings.Repeat("語", 690) + `">`
-	m := func(text string) string { return markStart + text + markEnd }
+	m := func(text string) string { return searchtest.MarkStart + text + searchtest.MarkEnd }
 	head := m("Astrolabe") + " " + m("drifts") + "  "
 	want := "<mark>Astrolabe</mark> <mark>drifts</mark> " + html.EscapeString(long) + " "
 	for _, row := range []struct{ name, after, headline, want string }{

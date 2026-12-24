@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,77 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversation"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type inboxCountsCase struct {
-	Name         string                `json:"name"`
-	Viewer       string                `json:"viewer"`
-	Now          time.Time             `json:"now"`
-	Project      string                `json:"project"`
-	Asks         []inboxCountsTableAsk `json:"asks"`
-	WaitingCount int                   `json:"waiting_count"`
-	Sessions     []sessionAskCount     `json:"sessions"`
-}
-
-type inboxCountsTableAsk struct {
-	inboxCountRow
-	Document *inboxDocument `json:"document"`
-}
-
-func (ask inboxCountsTableAsk) project() string {
-	if ask.IssueKey != nil {
-		project, _, _ := strings.Cut(*ask.IssueKey, "-")
-		return project
-	}
-	if ask.Document != nil {
-		return ask.Document.Project
-	}
-	return ""
-}
-
-// TestTheInboxCountRulesMatchTheSharedTable checks both count rules against the cases the browser
-// also reads, including project filtering and the order of each session's issue keys.
-func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/inbox-counts.json")
-	if err != nil {
-		t.Fatalf("read the table: %v", err)
-	}
-	var cases []inboxCountsCase
-	if err := json.Unmarshal(raw, &cases); err != nil {
-		t.Fatalf("parse the table: %v", err)
-	}
-	if len(cases) == 0 {
-		t.Fatal("UNKNOWN: the shared table of inbox counts holds no case")
-	}
-	for _, row := range cases {
-		var asks []inboxCountRow
-		for _, ask := range row.Asks {
-			if row.Project == "" || ask.project() == row.Project {
-				asks = append(asks, ask.inboxCountRow)
-			}
-		}
-		if got := asksWaitingOn(asks, row.Viewer, row.Now); got != row.WaitingCount {
-			t.Errorf("%s: asksWaitingOn = %d, want %d", row.Name, got, row.WaitingCount)
-		}
-		got, err := json.Marshal(sessionAskCounts(asks, row.Viewer, row.Now))
-		if err != nil {
-			t.Fatalf("%s: encode the sessions: %v", row.Name, err)
-		}
-		want, err := json.Marshal(row.Sessions)
-		if err != nil {
-			t.Fatalf("%s: encode the table's sessions: %v", row.Name, err)
-		}
-		if string(got) != string(want) {
-			t.Errorf("%s: sessionAskCounts = %s, want %s", row.Name, got, want)
-		}
-	}
-}
 
 const (
 	countsPublicProject  = "TALLY"
@@ -240,10 +175,10 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				}
 			}
 
-			inboxOf := func(target string) []inboxCountRow {
+			inboxOf := func(target string) []conversation.InboxCountRow {
 				t.Helper()
 				type inboxRow struct {
-					inboxCountRow
+					conversation.InboxCountRow
 					ID string `json:"id"`
 				}
 				var decoded []inboxRow
@@ -258,18 +193,18 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 						}
 					}
 				}
-				rows := make([]inboxCountRow, len(decoded))
+				rows := make([]conversation.InboxCountRow, len(decoded))
 				for index, row := range decoded {
 					if what, out := leftOut[row.ID]; out {
 						t.Errorf("GET %s as %s lists %s %s", target, login, what, row.ID)
 					}
-					rows[index] = row.inboxCountRow
+					rows[index] = row.InboxCountRow
 				}
 				return rows
 			}
-			holdCount := func(target string, body []byte, rows []inboxCountRow, scope string, now time.Time) {
+			holdCount := func(target string, body []byte, rows []conversation.InboxCountRow, scope string, now time.Time) {
 				t.Helper()
-				want := asksWaitingOn(rows, login, now)
+				want := conversation.AsksWaitingOn(rows, login, now)
 				if got, answer := strings.TrimSpace(string(body)), fmt.Sprintf(`{"count":%d}`, want); got != answer {
 					t.Errorf("GET %s as %s answered %s, want %s: asksWaitingOn over the rows the Inbox lists %s", target, login, got, answer, login)
 				}
@@ -280,7 +215,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 
 			inbox := inboxOf("/api/v1/inbox")
 			waitingCount := read("/api/v1/me/asks/waiting-count")
-			var bySession sessionAskCountsRead
+			var bySession conversation.SessionAskCountsRead
 			if err := json.Unmarshal(read("/api/v1/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
 			}
@@ -298,7 +233,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the per-session read: %v", err)
 			}
-			want, err := json.Marshal(sessionAskCounts(inbox, login, now))
+			want, err := json.Marshal(conversation.SessionAskCounts(inbox, login, now))
 			if err != nil {
 				t.Fatalf("encode sessionAskCounts: %v", err)
 			}
@@ -306,7 +241,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				t.Errorf("GET /api/v1/me/asks/by-session as %s answered %s, want %s: sessionAskCounts over the rows the Inbox lists %s",
 					login, got, want, login)
 			}
-			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry sessionAskCount) bool {
+			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry conversation.SessionAskCount) bool {
 				return entry.SessionID == privateAsker
 			})
 			if hasPrivateSession != (login == "alice") {
@@ -350,7 +285,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				holdCount(target, count.Body.Bytes(), rows, project, now)
 				if project == countsPrivateProject {
 					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-						login, len(rows), project, asksWaitingOn(rows, login, now), login)
+						login, len(rows), project, conversation.AsksWaitingOn(rows, login, now), login)
 				}
 			}
 		})
@@ -431,10 +366,10 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			checkIDs("Inbox", ids)
-			if got := decodeBody[asksWaitingCount](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
+			if got := decodeBody[conversation.AsksWaitingCount](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
 				t.Errorf("waiting count: %d, want %d", got, tc.waiting)
 			}
-			perSession := decodeBody[sessionAskCountsRead](t, read("/api/v1/me/asks/by-session")).Sessions
+			perSession := decodeBody[conversation.SessionAskCountsRead](t, read("/api/v1/me/asks/by-session")).Sessions
 			if len(perSession) != 1 || perSession[0].SessionID != session ||
 				perSession[0].WaitingOnYou != tc.waiting || !slices.Equal(perSession[0].IssueKeys, tc.issueKeys) {
 				t.Errorf("per-session counts: %+v, want %s with %d waiting on you and keys %v",

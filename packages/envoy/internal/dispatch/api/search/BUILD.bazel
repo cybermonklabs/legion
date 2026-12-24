@@ -1,0 +1,93 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "search",
+    srcs = [
+        "route_api_v2_search-coverage+get.go",
+        "route_api_v2_search-records_{id}_opened-hits+post.go",
+        "scan.go",
+        "search_coverage.go",
+        "search_opened_hits.go",
+        "search_pipeline.go",
+        "service.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search",
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api/search/searchtest:__pkg__",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
+go_test(
+    name = "search_test",
+    size = "medium",  # keep
+    srcs = [
+        "search_pipeline_test.go",
+        "snippet_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],  # keep
+    check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":search"],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GO_TEST_WRAP_TESTV": "1",
+    },  # keep
+    race = "on",  # keep
+    services = [],  # keep
+    tags = ["resources:memory:4000"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/refs",
+    ],
+)
+
+go_test(
+    name = "search_postgres_test",
+    size = "medium",  # keep
+    srcs = [
+        "postgres_test.go",
+        "search_headline_test.go",
+        "snippet_tags_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":search"],
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

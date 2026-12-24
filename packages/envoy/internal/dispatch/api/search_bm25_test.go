@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
@@ -602,7 +603,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 			t.Fatalf("run the page statement: %v", err)
 		}
 		defer rows.Close()
-		body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+		body, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, parameters.offset, false)
 		if err != nil {
 			t.Fatalf("read the page: %v", err)
 		}
