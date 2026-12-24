@@ -581,6 +581,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
+        "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
