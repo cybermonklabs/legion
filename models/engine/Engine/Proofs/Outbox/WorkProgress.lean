@@ -101,4 +101,19 @@ theorem workRepliesProgress (r : Runner Original) (boot : Boots r) (service : Di
 
 #print axioms workRepliesProgress
 
+/-- The unchanged reply progress proof also identifies the actual matching
+handler edge, which is needed to read its atomic refusal duty. -/
+theorem workReplyAnswerEdge (r : Runner Original) (boot : Boots r) (service : DispatchService r)
+    (limits : Limits) (configured : ∀ n, (r.state n).native.limits = some limits)
+    (n id : Nat) (duty : DispatchDuty) (sent : (fleet (r.state n)).workRequests id = some duty)
+    (pending : (fleet (r.state n)).workReplies id = none) :
+    ∃ m ≥ n, Seen r m (.base (.work (.answer id))) ∧ (fleet (r.state m)).workRequests id = some duty ∧
+      (fleet (r.state m)).workReplies id = none ∧ ∃ reply,
+      (fleet (r.state (m+1))).workReplies id = some reply ∧
+      WorkReplyValid (world (r.state m)) (world (r.state (m+1))) duty reply :=
+  R9.fairPendingWorkReply r service n id duty sent pending
+    (recurringWorkReply r boot service limits configured n id duty sent)
+
+#print axioms workReplyAnswerEdge
+
 end Engine.V7.Contracts.Proofs.Outbox
