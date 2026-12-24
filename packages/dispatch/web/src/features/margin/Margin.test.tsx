@@ -616,7 +616,7 @@ test("Margin shows a visible High urgency cue only on the high-urgency ask under
   const queryClient = marginQueryClient();
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(highAsk, mediumAsk);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
     askRow(highAsk),
