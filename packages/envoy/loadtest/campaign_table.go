@@ -13,9 +13,6 @@ import (
 	"strings"
 )
 
-// shapeTable is the campaign's shape table: each candidate shape, each case's ladder of larger tiers
-// of production's series the decision adds one at a time when every shape of the case has failed,
-// with each tier's disk limits, and the Dispatch fleet each run serves with.
 type shapeTable struct {
 	Shapes           []tableShape               `json:"shapes"`
 	Ladders          map[shapeCase][]string     `json:"ladders"`
@@ -23,10 +20,6 @@ type shapeTable struct {
 	Fleet            tableFleet                 `json:"fleet"`
 }
 
-// tableShape is one candidate shape: its case, its meaning layout and the copy its clones come
-// from (the prepared copy, the A′ copy, or a copy derive moves onto another disk), the instance
-// settings each clone is set to, its disk's limits, the prewarm scope and the Dispatch settings
-// its server runs with, and the restarts of a first run's prewarm steps.
 type tableShape struct {
 	Name            string            `json:"name"`
 	Case            shapeCase         `json:"case"`
@@ -46,9 +39,6 @@ type tableShape struct {
 	tableDiskLimits
 }
 
-// tableDiskLimits are a shape's disk limits as Cloud SQL's storage-options page gives them for its
-// disk type, size and machine: the read IOPS and MiB/s the disk allows, and the regional write
-// IOPS and MiB/s, which the judge holds each run to; and the page they come from.
 type tableDiskLimits struct {
 	ReadLimitIOPS    float64 `json:"read_limit_iops"`
 	ReadLimitMiBps   float64 `json:"read_limit_mibps"`
@@ -57,7 +47,6 @@ type tableDiskLimits struct {
 	DiskLimitsSource string  `json:"disk_limits_source"`
 }
 
-// tableDiskLimitFields are the fields of a set of disk limits, each required.
 var tableDiskLimitFields = []string{"read_limit_iops", "read_limit_mibps", "write_limit_iops", "write_limit_mibps", "disk_limits_source"}
 
 func (l tableDiskLimits) check(who string) error {
@@ -75,8 +64,6 @@ func (l tableDiskLimits) check(who string) error {
 	return nil
 }
 
-// tableDerive is the move derive makes of the prepared copy for a derived shape: the tier and the
-// disk it sets the clone to.
 type tableDerive struct {
 	Tier            string `json:"tier"`
 	DiskType        string `json:"disk_type"`
@@ -84,9 +71,6 @@ type tableDerive struct {
 	ThroughputMiBps int64  `json:"throughput_mibps,omitempty"`
 }
 
-// tableFleet is the Dispatch fleet a run serves with: up's flags of its Deployments, and how many
-// runs fit at once in the namespace's quota beside it. Larger is the fleet a run void for a
-// Dispatch server's CPU runs again on, once.
 type tableFleet struct {
 	Name   string      `json:"name"`
 	Args   []string    `json:"args"`
@@ -115,11 +99,8 @@ var (
 	tableDisks    = []string{tableDiskPDSSD, tableDiskHyperdisk}
 	tableScopes   = []string{"graphs", tableScopeRerank}
 
-	// tableShapeRequired are the fields every shape names; iops and throughput_mibps are required on
-	// Hyperdisk alone, and derive on a derived shape alone.
 	tableShapeRequired = []string{"name", "case", "layout", "copy", "tier", "edition", "disk_type", "storage_gb", "scope", "dispatch_env", "restarts"}
 
-	// tableFleetFlags are up's flags that size the Dispatch fleet, each taking a value.
 	tableFleetFlags = []string{"--layout", "--dispatch-memory", "--api-replicas", "--api-cpu", "--api-memory", "--api-pools",
 		"--worker-replicas", "--worker-cpu", "--worker-memory", "--worker-pools"}
 
@@ -129,16 +110,10 @@ var (
 	tableTierPerf  = regexp.MustCompile(`^db-perf-optimized-N-([1-9][0-9]*)$`)
 )
 
-// tablePrewarmScopeEnv is the Dispatch setting a shape's scope sets; the table gives it as scope, so
-// a shape's dispatch_env may not.
 const tablePrewarmScopeEnv = "DISPATCH_MEANING_PREWARM_SCOPE"
 
-// tablePrewarmSessionsEnv is the Dispatch setting a first run's restart carries, which the
-// campaign computes from the shape's disk; a shape's restarts may not set it.
 const tablePrewarmSessionsEnv = "DISPATCH_MEANING_PREWARM_SESSIONS"
 
-// tierVCPUs is the vCPU count a Cloud SQL tier names: db-custom-<N>-<MiB>, its N4 form, or
-// db-perf-optimized-N-<N>.
 func tierVCPUs(tier string) (int, bool) {
 	m := tableTierN.FindStringSubmatch(tier)
 	if m == nil {
@@ -151,8 +126,6 @@ func tierVCPUs(tier string) (int, bool) {
 	return n, err == nil
 }
 
-// readShapeTable reads and checks the table at path, refusing a missing field, an unknown field
-// and an unknown value by name.
 func readShapeTable(path string) (shapeTable, error) {
 	var t shapeTable
 	b, err := os.ReadFile(path)
@@ -236,7 +209,6 @@ func readShapeTable(path string) (shapeTable, error) {
 	return t, t.checkCopies()
 }
 
-// readTableDiskLimits reads one set of disk limits, refusing a missing or unknown field by name.
 func readTableDiskLimits(raw json.RawMessage, who string) (tableDiskLimits, error) {
 	var l tableDiskLimits
 	var fields map[string]json.RawMessage
@@ -254,7 +226,6 @@ func readTableDiskLimits(raw json.RawMessage, who string) (tableDiskLimits, erro
 	return l, l.check(who)
 }
 
-// strictJSON decodes b into v, refusing a field v does not name.
 func strictJSON(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -384,8 +355,6 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 	return s, nil
 }
 
-// checkTableDisk holds a disk's IOPS and throughput to its type: Hyperdisk Balanced is provisioned
-// with both, and PD-SSD with neither.
 func checkTableDisk(who, disk string, iops, throughput int64, fields map[string]json.RawMessage) error {
 	for _, f := range []string{"iops", "throughput_mibps"} {
 		_, given := fields[f]
@@ -445,8 +414,6 @@ func readTableFleet(raw json.RawMessage, who string, outer bool) (tableFleet, er
 	return f, nil
 }
 
-// checkCopies holds the shapes to the copies they clone: one disk size on every shape, and one disk
-// of each copy for the shapes that clone it, since a fast clone keeps its copy's disk.
 func (t shapeTable) checkCopies() error {
 	size := t.Shapes[0].StorageGB
 	disks := map[string]tableShape{}
@@ -469,7 +436,6 @@ func (t shapeTable) checkCopies() error {
 	return nil
 }
 
-// shape is the table's shape named name.
 func (t shapeTable) shape(name string) (tableShape, bool) {
 	i := slices.IndexFunc(t.Shapes, func(s tableShape) bool { return s.Name == name })
 	if i < 0 {
@@ -478,14 +444,10 @@ func (t shapeTable) shape(name string) (tableShape, bool) {
 	return t.Shapes[i], true
 }
 
-// ladderName is the name a case's ladder tier of vcpus runs as: one tier is a shape of each case.
 func ladderName(c shapeCase, vcpus int) string {
 	return fmt.Sprintf("%s-%d", c, vcpus)
 }
 
-// ladderShape is a case's ladder tier as a shape: production's series on PD-SSD, so the case's first
-// Enterprise shape that clones the prepared copy on PD-SSD, with its tier set to tier and the tier's
-// disk limits, named <case>-<vCPUs>.
 func (t shapeTable) ladderShape(c shapeCase, tier string) (tableShape, error) {
 	i := slices.IndexFunc(t.Shapes, func(s tableShape) bool {
 		return s.Case == c && s.Copy == tableCopyPrepared && s.DiskType == tableDiskPDSSD && s.Edition == tableEditionEnterprise
@@ -508,7 +470,6 @@ func (t shapeTable) ladderShape(c shapeCase, tier string) (tableShape, error) {
 	return s, nil
 }
 
-// ladderRun is the ladder shape a run of name runs, where name is one of a case's ladder tiers.
 func (t shapeTable) ladderRun(name string) (tableShape, bool) {
 	for _, c := range slices.Sorted(maps.Keys(t.Ladders)) {
 		for _, tier := range t.Ladders[c] {
@@ -520,7 +481,6 @@ func (t shapeTable) ladderRun(name string) (tableShape, bool) {
 	return tableShape{}, false
 }
 
-// ladderNames are the names of every case's ladder tiers.
 func (t shapeTable) ladderNames() []string {
 	var names []string
 	for _, c := range slices.Sorted(maps.Keys(t.Ladders)) {

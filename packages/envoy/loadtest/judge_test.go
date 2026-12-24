@@ -457,10 +457,6 @@ func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
 	}
 }
 
-// readingsInput is a window whose readings each line of the database's reads is made from:
-// pg_stat_io's reads with track_io_timing on, two statements, one of which read no block, a hot
-// set one listed relation of which is gone, and the Cloud SQL instance's reads, memory and data
-// cache.
 func readingsInput() judgeInput {
 	return judgeInput{
 		Window: windowSeries{Delta: map[string]float64{}},
@@ -600,8 +596,6 @@ func TestJudgeGivesEachReadingItHasNotUnmeasured(t *testing.T) {
 	}
 }
 
-// voidInput is a run whose stub embedder drew drawn µs at each quantile, against production's
-// 10,000 µs, and whose one Dispatch pod's p95 minute is share of its 2-core limit.
 func voidInput(drawn int64, share float64) *voidReadings {
 	return &voidReadings{
 		EmbedQuery: embedQueryReading{
@@ -677,9 +671,6 @@ func TestJudgeWritesTheVoidLines(t *testing.T) {
 	}
 }
 
-// searchLinesRun is what the judge reads of judgeInputFixture's step, whose measured window is 30
-// minutes from winStart, with a second Dispatch pod log holding each group of lines (none for
-// no group): judge-input assembles it as the run's Job does, and the judge reads judge-input.json.
 func searchLinesRun(t *testing.T, groups ...[]string) judgeInput {
 	t.Helper()
 	dir := judgeInputFixture(t)
@@ -696,14 +687,11 @@ func searchLinesRun(t *testing.T, groups ...[]string) judgeInput {
 	return in
 }
 
-// searchShareWant is a share line the judge should give over 20 search answers.
 type searchShareWant struct {
 	id    string
 	count int64
 }
 
-// checkSearchShares fails t for each of wants that ms does not hold as an ungated share of its count
-// over 20 answers, and for each search.degraded.* line of ms that wants does not name.
 func checkSearchShares(t *testing.T, what string, ms []measure, wants []searchShareWant) {
 	t.Helper()
 	var ids []string
@@ -791,9 +779,6 @@ func TestJudgeGivesTheShareOfSearchAnswersMarkedDegradedByClass(t *testing.T) {
 	}
 }
 
-// searchHistogramRun is a judge input whose window holds 100 search answers of 40 ms on each of
-// GET /api/v1/search and GET /api/v2/search-results, the first a route judged alone, with degraded
-// as its reading of the window's search answers (none for nil).
 func searchHistogramRun(degraded *searchDegradedReading) judgeInput {
 	delta := map[string]float64{}
 	httpObs(delta, "GET", "/api/v1/search", "2xx", slices.Repeat([]float64{0.04}, 100)...)
@@ -870,13 +855,9 @@ func TestJudgeCountsDegradedSearchAnswersAboveEveryLimit(t *testing.T) {
 	}
 }
 
-// judgedSearchLines are the search lines the judge command writes into report.json for
-// judgeInputFixture's step with 100 search answers of 40 ms in its window, degraded of them fast
-// answers marked degraded on their request lines: the family's p95 and p99 and the search route's.
 func judgedSearchLines(t *testing.T, degraded int) []measure {
 	t.Helper()
 	dir := judgeInputFixture(t)
-	// scrape is a process's series after n issue reads of 100 ms and n searches of 40 ms.
 	scrape := func(n int) map[string]float64 {
 		s := map[string]float64{}
 		httpObs(s, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
@@ -1011,11 +992,8 @@ func TestJudgeHoldsAWindowWithNoDegradedMarkUnmeasured(t *testing.T) {
 	}
 }
 
-// judgeTestBounds are a build's exact-read bounds: issue large above 10000 copies, comment_block at
-// 5100 or more.
 var judgeTestBounds = map[string]meaningBound{"issue": {Bound: 10000, LargeWhen: ">"}, "comment_block": {Bound: 5100, LargeWhen: ">="}}
 
-// graphsAt is one edge's meaning graphs reading at judgeTestBounds.
 func graphsAt(graphs ...judgeMeaningGraph) *judgeMeaningGraphsReading {
 	return &judgeMeaningGraphsReading{Bounds: judgeTestBounds, Graphs: graphs}
 }
@@ -1994,8 +1972,6 @@ func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
 	}
 }
 
-// ungatedValue is the ungated measure id of ms, failing the test where it is gated, not a pass, or
-// holds no value within 1e-9 of want.
 func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
 	t.Helper()
 	m := measureByID(t, ms, id)
@@ -2004,8 +1980,6 @@ func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
 	}
 }
 
-// ungatedUnmeasured is the ungated measure id of ms, failing the test where it is not unmeasured
-// with a reason naming why.
 func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
 	t.Helper()
 	m := measureByID(t, ms, id)

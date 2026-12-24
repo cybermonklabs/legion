@@ -18,25 +18,13 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// The Cloud Billing Catalog API's public list of Cloud SQL's SKUs
-// (https://cloud.google.com/billing/docs/reference/rest/v1/services.skus/list), which loadgen
-// catalog-fetch reads into one file as its Google identity, and the one SKU of that file that
-// prices each part of a shape for shape-price. The fetch runs as a Job whose identity is a Google
-// service account, since the Catalog refuses the issue pod's federated workload identity token.
-
 const (
-	catalogBase = "https://cloudbilling.googleapis.com/v1"
-	// catalogCloudSQLService is Cloud SQL's service in the Catalog.
+	catalogBase            = "https://cloudbilling.googleapis.com/v1"
 	catalogCloudSQLService = "9662-B51E-5089"
-	// catalogPageSize is the most SKUs the list gives in one page.
-	catalogPageSize = 5000
-	// catalogPageMax bounds the pages one read follows: Cloud SQL's list is a few pages, so a longer
-	// walk is a paging loop, not a list.
-	catalogPageMax = 50
+	catalogPageSize        = 5000
+	catalogPageMax         = 50
 )
 
-// The two availabilities a SKU's description names, which a price takes as its regional and zonal
-// figures.
 const (
 	catalogRegional = "regional"
 	catalogZonal    = "zonal"
@@ -44,7 +32,6 @@ const (
 
 var catalogClient = &http.Client{Timeout: 2 * time.Minute}
 
-// catalogSKU is the part of a Catalog SKU a price reads.
 type catalogSKU struct {
 	SKUID       string `json:"skuId"`
 	Description string `json:"description"`
@@ -55,7 +42,6 @@ type catalogSKU struct {
 	PricingInfo    []catalogPricing `json:"pricingInfo"`
 }
 
-// catalogPricing is one version of a SKU's price.
 type catalogPricing struct {
 	EffectiveTime     time.Time `json:"effectiveTime"`
 	PricingExpression struct {
@@ -68,7 +54,6 @@ type catalogPricing struct {
 	} `json:"pricingExpression"`
 }
 
-// catalogMoney is google.type.Money: whole units, written as a string, and nanos of a unit.
 type catalogMoney struct {
 	CurrencyCode string `json:"currencyCode"`
 	Units        string `json:"units"`
@@ -86,13 +71,10 @@ func (m catalogMoney) amount() (float64, error) {
 	return float64(units) + float64(m.Nanos)/1e9, nil
 }
 
-// catalogSKUsURL is the list of Cloud SQL's SKUs under base, the API's versioned base URL.
 func catalogSKUsURL(base string) string {
 	return strings.TrimSuffix(base, "/") + "/services/" + catalogCloudSQLService + "/skus"
 }
 
-// catalogFile is what catalog-fetch writes and shape-price prices from: the SKUs of Cloud SQL's
-// list that serve its regions, each as the Catalog answered it, the list it read and when.
 type catalogFile struct {
 	Service   string            `json:"service"`
 	API       string            `json:"api"`
@@ -101,12 +83,8 @@ type catalogFile struct {
 	SKUs      []json.RawMessage `json:"skus"`
 }
 
-// catalogDefaultRegions are the regions shape-price prices in: production's and the one its
-// database moves to.
 const catalogDefaultRegions = shapePriceRegion + "," + shapePriceBesideRegion
 
-// catalogSKUsIn is the SKUs of skus that serve one of regions, or that name no region or the
-// global one, which serve every region.
 func catalogSKUsIn(skus []json.RawMessage, regions []string) ([]json.RawMessage, error) {
 	var kept []json.RawMessage
 	for i, raw := range skus {
@@ -125,9 +103,6 @@ func catalogSKUsIn(skus []json.RawMessage, regions []string) ([]json.RawMessage,
 	return kept, nil
 }
 
-// readCatalogSKUs is every SKU of Cloud SQL's list under base, as the Catalog writes each, in US
-// dollars, following its pages, each page with the access token tokens gives then. Any answer but
-// 200 is refused naming the call and the answer, which is what a missing grant is reported with.
 func readCatalogSKUs(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource) ([]json.RawMessage, error) {
 	endpoint := catalogSKUsURL(base)
 	call := "GET " + endpoint
@@ -184,8 +159,6 @@ func readCatalogSKUs(ctx context.Context, client *http.Client, base string, toke
 
 func runCatalogFetch(args []string) error { return catalogFetchCommand(args, googleTokenSource) }
 
-// catalogFetchCommand is loadgen catalog-fetch with where its access tokens come from: the command
-// takes them from googleTokenSource, a test from a static source.
 func catalogFetchCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
 	fs := newCommandFlagSet("catalog-fetch", "-out <file> [-regions <region,...>] [-api <url>]",
 		`Reads every page of the Cloud Billing Catalog API's list of Cloud SQL's SKUs (service `+catalogCloudSQLService+`,
@@ -248,9 +221,6 @@ JSON fields: service, api (the list read), fetched_at (when the read began, UTC)
 	return nil
 }
 
-// readCatalogFile is catalog-fetch's file at path and its SKUs as a price reads them, refusing a
-// file of another service, with no time it was fetched at, with no SKU, or whose regions lack one
-// of need, the regions the price is made in.
 func readCatalogFile(path string, need ...string) (catalogFile, []catalogSKU, error) {
 	var f catalogFile
 	b, err := os.ReadFile(path)
@@ -282,15 +252,10 @@ func readCatalogFile(path string, need ...string) (catalogFile, []catalogSKU, er
 	return f, skus, nil
 }
 
-// catalogPostgresSKU is a description of one of Cloud SQL for PostgreSQL's SKUs: the engine's name
-// in either of the forms the Catalog writes, the availability, the part it prices and its place.
 var catalogPostgresSKU = regexp.MustCompile(`^Cloud SQL for Postgre(?:s|SQL): (Regional|Zonal)\s*-\s*(.+?) in \S.*$`)
 
-// catalogKey finds a part's SKUs: a region the SKU serves, its availability and its part as the
-// description names it, lower-cased.
 type catalogKey struct{ region, availability, part string }
 
-// catalogIndex is the OnDemand SKUs of PostgreSQL by key, so each part of a shape is one lookup.
 type catalogIndex map[catalogKey][]*catalogSKU
 
 func indexCatalog(skus []catalogSKU) catalogIndex {
@@ -312,7 +277,6 @@ func indexCatalog(skus []catalogSKU) catalogIndex {
 	return ix
 }
 
-// catalogRate is what a price posts of the SKU that prices one part.
 type catalogRate struct {
 	SKUID           string    `json:"sku_id"`
 	Description     string    `json:"description"`
@@ -322,9 +286,6 @@ type catalogRate struct {
 	EffectiveTime   time.Time `json:"effective_time"`
 }
 
-// rate is the one SKU of region whose description names part at availability, its price in unit,
-// the unit the caller's arithmetic assumes. what names the part in a refusal: none or two such
-// SKUs, a price in another unit or currency, or a price in tiers, which no part of a shape has.
 func (ix catalogIndex) rate(region, availability, part, unit, what string) (catalogRate, error) {
 	wanted := fmt.Sprintf("Cloud SQL for PostgreSQL: %s - %s in <place>", strings.ToUpper(availability[:1])+availability[1:], part)
 	found := ix[catalogKey{region, availability, strings.ToLower(part)}]

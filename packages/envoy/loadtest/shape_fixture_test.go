@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// shapeTestAdmin is the test Postgres server's admin URL with a connect deadline, skipping the
-// test where DISPATCH_TEST_DATABASE_URL names none.
 func shapeTestAdmin(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -32,21 +30,15 @@ func at(t *testing.T, s string) time.Time {
 	return v
 }
 
-// counted is a meaning graph of a count, an index on a partition of meaning_vectors, with its bytes
-// and distinct values.
 func counted(name string, bytes, distinct int64) hnswIndexCount {
 	return hnswIndexCount{Name: name, Meaning: true, Bytes: bytes, Distinct: distinct}
 }
 
-// requestLineAt is one Dispatch request line as its slog text handler writes it.
 func requestLineAt(at time.Time, method, route string, status int, elapsedMS int64) string {
 	return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s path=/x caller_kind=user caller=person-1 status=%d elapsed_ms=%d bytes=10 db_ms=1`,
 		at.Format(time.RFC3339Nano), method, route, status, elapsedMS)
 }
 
-// The marks a search's request line carries when its answer was degraded, by reason and cause,
-// with the statement shape that tells a busy search from an embedder's failure; the today* marks
-// are a build's whose lines carry no search_degraded, only the shape and the fallback.
 const (
 	markMeaningTimeout   = " search_degraded=meaning_timeout"
 	markGraphCold        = " search_degraded=meaning_partial search_meaning_partial=graph_cold"
@@ -60,8 +52,6 @@ const (
 	todayTimeout         = " search_shape=meaning-every search_fallback=keyword"
 )
 
-// searchAnswers are n request lines of the search family a second apart from at, each carrying
-// marks ("" for none), every other one the related-issues search.
 func searchAnswers(at time.Time, n int, marks string) []string {
 	var out []string
 	for i := range n {
@@ -74,14 +64,10 @@ func searchAnswers(at time.Time, n int, marks string) []string {
 	return out
 }
 
-// restoreTestSeedIssue is the issue whose file artifacts a test seed's parts are.
 const restoreTestSeedIssue = "EXAMPLE-639"
 
-// restoreTestSeedWindowTo is the end of a test manifest's replay window, the seed's snapshot.
 var restoreTestSeedWindowTo = time.Date(2026, 10, 26, 23, 34, 0, 0, time.UTC)
 
-// restoreTestSeed is a seed the seed restore reads: the replay manifest at manifest naming the
-// dump's parts in order, and the source database the dump was taken from.
 type restoreTestSeed struct {
 	manifest string
 	names    []string
@@ -90,9 +76,6 @@ type restoreTestSeed struct {
 	srcDSN   string
 }
 
-// writeRestoreTestSeedParts cuts dump's bytes into three parts of unequal size and writes a schema 1
-// replay manifest whose seed names them in order, each a file artifact of restoreTestSeedIssue,
-// with the dump's SHA-256.
 func writeRestoreTestSeedParts(t *testing.T, dump []byte) restoreTestSeed {
 	t.Helper()
 	cuts := []int{len(dump) / 5, len(dump) / 2}
@@ -121,8 +104,6 @@ func writeRestoreTestSeedParts(t *testing.T, dump []byte) restoreTestSeed {
 	return seed
 }
 
-// testRestoredSeedSource is the source the seed restore records for a test manifest's seed, its
-// build started now: a seed whose snapshot, its replay window's end, is weeks before that start.
 func testRestoredSeedSource(t *testing.T) copySource {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))

@@ -15,13 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// neighbourPoolRows is how many rows of a table a statement's parameters are drawn from.
 const neighbourPoolRows = 2000
 
-// neighbourArrayValues is how many values a parameter compared with = any() takes.
 const neighbourArrayValues = 3
 
-// The ways a statement's parameter is drawn.
 const (
 	paramColumn = "column"
 	paramType   = "type"
@@ -29,8 +26,6 @@ const (
 	paramOffset = "offset"
 )
 
-// neighbourParam is how one parameter of a statement is drawn: from a column of the synthetic
-// data, as an array of such values, by its type alone, or as a limit or offset.
 type neighbourParam struct {
 	N      int    `json:"n"`
 	Kind   string `json:"kind"`
@@ -41,7 +36,6 @@ type neighbourParam struct {
 	oid    uint32
 }
 
-// neighbourSQLKeywords are words the statement reader never takes for an alias or a column.
 var neighbourSQLKeywords = map[string]bool{}
 
 func init() {
@@ -67,10 +61,8 @@ var (
 	paramNumber       = regexp.MustCompile(`\$(\d+)`)
 )
 
-// neighbourColumns is each table's columns in the database, by table name (and schema.name).
 type neighbourColumns map[string]map[string]bool
 
-// readNeighbourColumns reads every table's columns of conn's database.
 func readNeighbourColumns(ctx context.Context, conn *pgx.Conn) (neighbourColumns, error) {
 	rows, err := conn.Query(ctx, `select n.nspname, c.relname, a.attname from pg_attribute a join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'v', 'm') and a.attnum > 0 and not a.attisdropped
@@ -92,10 +84,6 @@ func readNeighbourColumns(ctx context.Context, conn *pgx.Conn) (neighbourColumns
 	return out, err
 }
 
-// inferNeighbourParams reads, from a statement's text, the column each of its parameters is
-// compared with, inserted into or set to, where the text shows one that the database holds, and
-// which are a limit or an offset; every other parameter is drawn by the type Postgres's
-// description of the prepared statement gives it.
 func inferNeighbourParams(text string, oids []uint32, cols neighbourColumns) []neighbourParam {
 	lower := strings.ToLower(text)
 	aliases := map[string]string{}
@@ -183,7 +171,6 @@ func inferNeighbourParams(text string, oids []uint32, cols neighbourColumns) []n
 	return params
 }
 
-// neighbourTypeName is the name of a parameter's type, for the record.
 func neighbourTypeName(oid uint32) string {
 	if t, ok := pgtype.NewMap().TypeForOID(oid); ok {
 		return t.Name
@@ -191,15 +178,12 @@ func neighbourTypeName(oid uint32) string {
 	return strconv.FormatUint(uint64(oid), 10)
 }
 
-// neighbourPool is a sample of one table's rows, the columns its statements draw.
 type neighbourPool struct {
 	columns []string
 	rows    [][]any
-	// cum is the cumulative Zipf weight of each row's rank, where the draws are skewed.
-	cum []float64
+	cum     []float64
 }
 
-// skewed gives the pool the cumulative weights of a Zipf law of exponent 1+skew over its rows.
 func (p *neighbourPool) skewed(skew float64) {
 	if skew <= 0 {
 		return
@@ -212,7 +196,6 @@ func (p *neighbourPool) skewed(skew float64) {
 	}
 }
 
-// readNeighbourPool samples up to neighbourPoolRows rows of table's columns.
 func readNeighbourPool(ctx context.Context, conn interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, table string, columns []string) (neighbourPool, error) {
@@ -258,9 +241,6 @@ func readNeighbourPool(ctx context.Context, conn interface {
 	return pool, rows.Err()
 }
 
-// neighbourDraw draws one call's parameters: each column parameter from one row of its table's
-// pool, the row drawn uniformly or, with a skew, by Zipf's law over the pool, so that a call's
-// parameters on one table come from one row as production's do; the rest by type.
 type neighbourDraw struct {
 	params []neighbourParam
 	pools  map[string]neighbourPool
@@ -311,8 +291,6 @@ func (d neighbourDraw) args(r *mrand.Rand) []any {
 	return out
 }
 
-// neighbourArrayOf is vals as a slice of their one Go type, which pgx encodes as an array of the
-// parameter's type.
 func neighbourArrayOf(vals []any) any {
 	switch vals[0].(type) {
 	case string:
@@ -343,9 +321,6 @@ func castAll[T any](vals []any) []T {
 	return out
 }
 
-// neighbourValueOfType is a value of the type oid names: a small number, a short text, a time of
-// the last day, a fresh UUID, an empty object; an array of three where array is set or oid names
-// an array type.
 func neighbourValueOfType(r *mrand.Rand, oid uint32, array bool) any {
 	elem := map[uint32]uint32{pgtype.TextArrayOID: pgtype.TextOID, pgtype.VarcharArrayOID: pgtype.VarcharOID, pgtype.Int8ArrayOID: pgtype.Int8OID,
 		pgtype.Int4ArrayOID: pgtype.Int4OID, pgtype.Int2ArrayOID: pgtype.Int2OID, pgtype.UUIDArrayOID: pgtype.UUIDOID,

@@ -23,12 +23,6 @@ var (
 	prewarmReadyAt     = time.Date(2026, 12, 22, 10, 5, 0, 0, time.UTC)
 )
 
-// prewarmStep writes a step directory whose meta.json window starts before the restart and ends
-// whole windows of 60 s after prewarmReadyAt (plus tailS seconds), and whose two Dispatch pod logs
-// hold, in window k after the ready time, 20 search requests each taking perWindowMS[k] ms (none
-// where it is -1) split across the pods and the family's routes, and one comments read of 9 s,
-// which is of another family. Before the ready time, while the instance restarts, five searches
-// answer 503 at once; in the tail, every search takes tailMS.
 func prewarmStep(t *testing.T, perWindowMS []int64, tailS int, tailMS int64) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -99,8 +93,8 @@ func TestPrewarmReportTimesTheSearchP95BackWithinItsLimit(t *testing.T) {
 		windows  []int64
 		hold     string
 		tailS    int
-		backAtS  float64 // seconds after the ready time; 0 is never
-		wantP95s []any   // each window's p95 in seconds, nil for a window with no search
+		backAtS  float64
+		wantP95s []any
 	}{
 		{name: "back at the limit and holding ten windows", windows: slices.Concat([]int64{5000, 3000, 1000}, slices.Repeat([]int64{700}, 9)),
 			backAtS: 120, wantP95s: slices.Concat([]any{5.0, 3.0, 1.0}, slices.Repeat([]any{0.7}, 9))},
@@ -192,8 +186,6 @@ func TestPrewarmReportRecordsTheRestartAndItsRule(t *testing.T) {
 	if r.WindowS != 120 || r.LimitS != 0.75 || r.HoldWindows != 2 || len(r.Windows) != 2 || r.Rule == "" {
 		t.Errorf("rule window %v s, limit %v s, hold %d, %d windows, rule %q; want 120, 0.75, 2, 2 and the rule stated", r.WindowS, r.LimitS, r.HoldWindows, len(r.Windows), r.Rule)
 	}
-	// Two-minute windows: [5000, 800] then [700, 600], so p95s 5 s and 0.7 s; the second is the
-	// last whole window, so nothing follows it to hold.
 	if r.ReadyToBackWithinLimitS != nil {
 		t.Errorf("back after %v s; the window under 0.75 s has no window after it to hold", *r.ReadyToBackWithinLimitS)
 	}
@@ -239,8 +231,6 @@ func TestPrewarmReportHoldsNoAnswerWithoutAWarmMeaningGraph(t *testing.T) {
 	if want := []int{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}; !slices.Equal(cold, want) {
 		t.Errorf("each window's cold-graph answers %v, want %v", cold, want)
 	}
-	// Windows 0 and 5 each answered without a warm meaning graph, so the first ten clear windows
-	// run from window 6 to window 15.
 	if r.ReadyToBackWithinLimitS == nil || *r.ReadyToBackWithinLimitS != 360 {
 		t.Errorf("back after %v s (reason %v), want 360 s, the start of window 6", orNull(r.ReadyToBackWithinLimitS), orNull(r.NotBackReason))
 	}
@@ -276,19 +266,13 @@ func orNull[T any](p *T) any {
 	return *p
 }
 
-// prewarmServerStarted is when the restarted server started, by graph-walkable's server_started:
-// after the restart was requested and before the instance accepted connections.
 var prewarmServerStarted = prewarmRestartAt.Add(30 * time.Second)
 
-// walkableFile writes loadgen graph-walkable -wait's output for a server started at started whose
-// meaning graphs all became walkable at walkableAt, or never where it is nil (its -timeout).
 func walkableFile(t *testing.T, started time.Time, walkableAt *time.Time) string {
 	t.Helper()
 	return writeWalkable(t, walkableBody(started, walkableAt))
 }
 
-// walkableBody is graph-walkable -wait's output walkableFile writes: its last reading, of one large
-// graph, and a series of one reading, a minute after the server's start.
 func walkableBody(started time.Time, walkableAt *time.Time) map[string]any {
 	var fromStart *float64
 	resident, residentBytes := 0, 0
@@ -310,7 +294,6 @@ func walkableBody(started time.Time, walkableAt *time.Time) map[string]any {
 	}
 }
 
-// writeWalkable writes body as a graph-walkable output file and is its path.
 func writeWalkable(t *testing.T, body map[string]any) string {
 	t.Helper()
 	b, err := json.Marshal(body)
@@ -336,7 +319,6 @@ func TestPrewarmReportPostsTheGraphsWarmByMinute(t *testing.T) {
 	reading := func(after time.Duration, resident, bytes int) map[string]any {
 		return map[string]any{"read_at": prewarmRestartAt.Add(after), "large": 3, "large_resident": resident, "large_resident_bytes": bytes}
 	}
-	// The step ends 6 min 30 s after the restart's request, so minutes 0 to 5 are whole.
 	body["series"] = []map[string]any{
 		reading(time.Minute+40*time.Second, 0, 0), reading(time.Minute+50*time.Second, 1, 100),
 		reading(3*time.Minute+10*time.Second, 2, 300), reading(3*time.Minute+30*time.Second, 3, 600),
@@ -439,11 +421,6 @@ func TestPrewarmReportPostsTheSearchUntilTheGraphsAreWalkable(t *testing.T) {
 	}
 	unmeasured := stat{0, nil, nil}
 
-	// From the accepting moment, 10:05, until 10:07: windows 0 and 1 (20 answers each at 5 s and 3 s,
-	// half on each route) and three of the added searches, 43 answers, all three marked degraded, the
-	// five 503s of the restart before it left out: by nearest rank the 41st and the 43rd are degraded
-	// answers, above every limit, so both are null. The search route's 23 hold the three, its 22nd
-	// and 23rd null too, and the related one's 20 give 5 s.
 	walkable := at("10:07:00")
 	r := run("-walkable", walkableFile(t, prewarmServerStarted, &walkable))
 	u := r.UntilWalkable
@@ -471,13 +448,11 @@ func TestPrewarmReportPostsTheSearchUntilTheGraphsAreWalkable(t *testing.T) {
 		t.Errorf("the cold-graph share %+v (share %v), want 2 of 43", c, orNull(c.Share))
 	}
 
-	// Never walkable: the window runs to the step's end, 10:10, and holds 105 answers, 3 of them cold.
 	u = run("-walkable", walkableFile(t, prewarmServerStarted, nil)).UntilWalkable
 	if u == nil || !u.End.Equal(at("10:10:00")) || u.EndSource != "step_end" || u.Family.Count != 105 || u.ColdGraph.Count != 3 || u.ColdGraph.Answers != 105 {
 		t.Errorf("graphs never walkable: until_walkable %+v, want the window to the step's end with 105 answers, 3 cold", u)
 	}
 
-	// Walkable 5 s after the restart's request, before any search answered.
 	early := prewarmRestartAt.Add(5 * time.Second)
 	u = run("-walkable", walkableFile(t, prewarmRestartAt.Add(time.Second), &early)).UntilWalkable
 	if u == nil || statOf(u.Family) != unmeasured || u.ColdGraph.Share != nil || u.ColdGraph.Unmeasured == "" || u.ColdGraph.Answers != 0 {
@@ -661,8 +636,6 @@ func TestPrewarmReportReturnsOnceTheMeaningGraphsAreWalkable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prewarm-report: %v", err)
 	}
-	// Every window holds; window 2 is the one the graphs became walkable in, so window 3, the first
-	// to start after, starts the ten, which end with window 12.
 	if r.ReadyToBackWithinLimitS == nil || *r.ReadyToBackWithinLimitS != 180 {
 		t.Errorf("back after %v s (reason %v), want 180 s, the start of window 3", orNull(r.ReadyToBackWithinLimitS), orNull(r.NotBackReason))
 	}
@@ -679,7 +652,6 @@ func TestPrewarmReportReturnsOnceTheMeaningGraphsAreWalkable(t *testing.T) {
 			orNull(r.ReadyToBackWithinLimitS), orNull(r.BackWithinLimitAt), orNull(r.NotBackReason), orNull(r.WalkableAt), len(r.Windows))
 	}
 
-	// A wait whose last reading failed holds no server_started: the graphs did not return.
 	failed := walkableBody(prewarmServerStarted, nil)
 	failed["server_started"], failed["unmeasured"] = nil, `relation "public.projects" does not exist`
 	r, err = run("-walkable", writeWalkable(t, failed))
@@ -812,10 +784,6 @@ func TestPrewarmReportGivesThePrewarmSixtyMinutesToRecover(t *testing.T) {
 	}
 }
 
-// fakeCloudSQLLog is Cloud Logging's entries:list over a Cloud SQL instance's Postgres log: it
-// answers the entries of the instance's postgres.log whose text holds the filter's phrase, within
-// the filter's timestamp bounds, oldest first, and nothing to a filter that names another
-// instance or log.
 type fakeCloudSQLLog struct {
 	project, instance string
 	entries           []loggingEntry

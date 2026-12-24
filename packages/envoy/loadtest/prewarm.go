@@ -18,14 +18,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// loadgen prewarm-report: how long a restarted Cloud SQL instance keeps the search family over its
-// limit or answering without a warm meaning graph. The server's own load of its meaning graphs is
-// the prewarm; loadgen graph-walkable -wait says when it had made every graph walkable.
-
-// readyLogText is the line Postgres logs once a restarted server accepts connections.
 const readyLogText = "database system is ready to accept connections"
 
-// prewarmReport is prewarm-<name>.json.
 type prewarmReport struct {
 	Name                    string             `json:"name"`
 	Family                  routeFamily        `json:"family"`
@@ -57,18 +51,12 @@ type prewarmReport struct {
 	BaseBuild               bool               `json:"base_build"`
 }
 
-// prewarmMinute is one whole minute from the restart's request: the last reading of
-// graph-walkable's series in it, or, carried, the minute before's where it holds none.
 type prewarmMinute struct {
 	Minute int `json:"minute"`
 	walkableReading
 	Carried bool `json:"carried"`
 }
 
-// untilWalkable is the search from the instance's accepting connections, Start, until End, the
-// meaning graphs' walkable_at or, where they never were walkable, the step's end (EndSource): the
-// family's and each search route's latency and 5xx count, and its answers without a warm meaning
-// graph.
 type untilWalkable struct {
 	Start     time.Time             `json:"start"`
 	End       time.Time             `json:"end"`
@@ -78,9 +66,6 @@ type untilWalkable struct {
 	ColdGraph prewarmColdShare      `json:"cold_graph"`
 }
 
-// prewarmLatency is answers' count, those of them that answered 5xx, their nearest-rank p95 and p99
-// with each 2xx answer marked degraded counted above every limit, null where a percentile falls on
-// one, and those answers by class and, for meaning_partial, by cause; unmeasured with none.
 type prewarmLatency struct {
 	Count           int            `json:"count"`
 	Count5xx        int            `json:"count_5xx"`
@@ -97,8 +82,6 @@ type prewarmRouteLatency struct {
 	prewarmLatency
 }
 
-// prewarmColdShare is the search answers answered without a warm meaning graph, of Answers, and
-// their share, unmeasured with no answer.
 type prewarmColdShare struct {
 	Count      int      `json:"count"`
 	Answers    int      `json:"answers"`
@@ -106,11 +89,6 @@ type prewarmColdShare struct {
 	Unmeasured string   `json:"unmeasured,omitempty"`
 }
 
-// graphWalkable is the part of loadgen graph-walkable -wait's output prewarm-report reads: when
-// the restarted server started (pg_postmaster_start_time(), null where the last reading failed),
-// when it had made every meaning graph walkable and how long after its start, both null where it
-// never did, each reading's count and size of the graphs above their kinds' bounds recorded warm,
-// and the last reading's graphs.
 type graphWalkable struct {
 	ServerStarted    *time.Time        `json:"server_started"`
 	WalkableAt       *time.Time        `json:"walkable_at"`
@@ -119,8 +97,6 @@ type graphWalkable struct {
 	Graphs           []walkableGraph   `json:"graphs"`
 }
 
-// walkableReading is one reading of graph-walkable's series: the graphs above their kinds' bounds,
-// those of them recorded warm, and their bytes.
 type walkableReading struct {
 	ReadAt             time.Time `json:"read_at"`
 	Large              int       `json:"large"`
@@ -128,7 +104,6 @@ type walkableReading struct {
 	LargeResidentBytes int64     `json:"large_resident_bytes"`
 }
 
-// walkableGraph is one graph of graph-walkable's last reading, with why it is not walkable.
 type walkableGraph struct {
 	Graph    string `json:"graph"`
 	Large    bool   `json:"large"`
@@ -137,7 +112,6 @@ type walkableGraph struct {
 	Bytes    int64  `json:"bytes"`
 }
 
-// prewarmReadyLog is the Cloud SQL log line the ready time was read from.
 type prewarmReadyLog struct {
 	Project  string `json:"project"`
 	Instance string `json:"instance"`
@@ -156,15 +130,12 @@ type prewarmWindow struct {
 	DegradedByCause map[string]int `json:"degraded_by_cause,omitempty"`
 }
 
-// prewarmName is a restart's name, which goes into a file name.
 var prewarmName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func runPrewarmReport(args []string) error {
 	return prewarmReportCommand(context.Background(), args, googleTokenSource, loggingQuota)
 }
 
-// prewarmReportCommand is loadgen prewarm-report with where its access tokens come from and how
-// far apart its Logging reads go, as jobFilesFetchCommand takes them.
 func prewarmReportCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	searchP95, _ := percentileLimitsFor(familySearch, kindRead)
 	fs := newCommandFlagSet("prewarm-report", "", "")
@@ -408,9 +379,6 @@ JSON fields:
 	return nil
 }
 
-// prewarmEndFile is the step's record of how its replay ended, prewarm-end-<name>.json
-// (prewarmEndRecord): at the prewarm's end, or cut sooner by one of prewarmEndedSooner's causes,
-// with the bytes the prewarm had read and had left and its projected end.
 const prewarmEndFile = "prewarm-end-<name>.json"
 
 type prewarmEndRecord struct {
@@ -421,17 +389,10 @@ type prewarmEndRecord struct {
 	ProjectedEnd *time.Time `json:"projected_end"`
 }
 
-// prewarmEndedPrewarm is prewarmEndRecord.Ended for a step that ran to the prewarm's end, and
-// prewarmEndedSooner the causes that cut a step before it: a run waited for this run's place
-// (yield), the instance's life ran short (instance_life), the hub's store watch reached 80%
-// (hub_store), or a named fix of the recall check would no longer fit after step 5 (fix_room).
 const prewarmEndedPrewarm = "prewarm_end"
 
 var prewarmEndedSooner = []string{"yield", "instance_life", "hub_store", "fix_room"}
 
-// prewarmToEnd is the search from the instance's accepting connections until the prewarm ended, or
-// until a cause in CutBy cut the step sooner (LowerBound, the length so far), with what the record
-// of a cut step says of the prewarm; Unmeasured says why the prewarm's end is not known.
 type prewarmToEnd struct {
 	Search       *untilWalkable `json:"search,omitempty"`
 	LengthS      *float64       `json:"length_s"`
@@ -443,8 +404,6 @@ type prewarmToEnd struct {
 	Unmeasured   string         `json:"unmeasured,omitempty"`
 }
 
-// prewarmToEndOf is the search from acceptingAt until the prewarm's end, the last pass line of the
-// prewarm-rate file rateFile, or until the step's record in step says it ended sooner.
 func prewarmToEndOf(lines []requestLine, step, name, rateFile string, acceptingAt time.Time) (*prewarmToEnd, error) {
 	file := strings.Replace(prewarmEndFile, "<name>", name, 1)
 	record, found, err := readStepFile[prewarmEndRecord](filepath.Join(step, file), "prewarm end", "a prewarm-end record", true)
@@ -482,13 +441,8 @@ func prewarmToEndOf(lines []requestLine, step, name, rateFile string, acceptingA
 	return t, nil
 }
 
-// prewarmSearchMaxS is the longest the prewarm may take from the instance's accepting connections
-// to its end, the meaning graphs walkable, in the search's own check.
 const prewarmSearchMaxS = 3600
 
-// prewarmSearchCheck is the search's own check of a restart: no search answer 5xx from the moment
-// the instance accepted connections to the step's end, and the prewarm's end, walkable_at, at most
-// LimitS after that moment (none for a base build, which has no prewarm).
 type prewarmSearchCheck struct {
 	Count5xx int     `json:"count_5xx"`
 	LimitS   float64 `json:"limit_s"`
@@ -496,8 +450,6 @@ type prewarmSearchCheck struct {
 	Why      string  `json:"why"`
 }
 
-// prewarmSearchCheckOf is the search's check of lines from acceptingAt to end, the prewarm ending
-// acceptingToWalkableS after acceptingAt (nil where it never ended).
 func prewarmSearchCheckOf(lines []requestLine, acceptingAt, end time.Time, acceptingToWalkableS *float64, baseBuild bool) prewarmSearchCheck {
 	c := prewarmSearchCheck{LimitS: prewarmSearchMaxS}
 	for _, line := range lines {
@@ -527,8 +479,6 @@ func prewarmSearchCheckOf(lines []requestLine, acceptingAt, end time.Time, accep
 	return c
 }
 
-// readCloudSQLReady is the first entry of the instance's Postgres log in [from, to) whose text is
-// the ready line, read through mix_logging.go's loggingReader.
 func readCloudSQLReady(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, project, instance string, from, to time.Time) (loggingEntry, error) {
 	lr := &loggingReader{client: &http.Client{Timeout: 2 * time.Minute}, base: loggingAPI, tokens: tokens, views: []string{"projects/" + project}, pacing: pacing}
 	var found *loggingEntry
@@ -549,14 +499,11 @@ func readCloudSQLReady(ctx context.Context, loggingAPI string, tokens oauth2.Tok
 	return *found, nil
 }
 
-// cloudSQLReadyFilter selects the instance's Postgres log lines that say it accepts connections.
 func cloudSQLReadyFilter(project, instance string) string {
 	return fmt.Sprintf(`resource.type="cloudsql_database" resource.labels.database_id=%s logName=%s textPayload:%s`,
 		strconv.Quote(project+":"+instance), strconv.Quote("projects/"+project+"/logs/cloudsql.googleapis.com%2Fpostgres.log"), strconv.Quote(readyLogText))
 }
 
-// readStepFamilyLines is the family's request lines in the step's Dispatch pod logs, each parsed
-// and classified as requestLines.read reads it for the judge.
 func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
@@ -588,9 +535,6 @@ func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error)
 	return out, nil
 }
 
-// prewarmRule is the rule prewarm-report holds a restart's windows to, with its settings: from the
-// first window at or after the meaning graphs became walkable, or, for a base build, from the
-// moment the instance accepted connections, and starting at most recoverWithin after that moment.
 func prewarmRule(window time.Duration, limitS float64, hold int, recoverWithin time.Duration, baseBuild bool) string {
 	start := "that starts at or after the meaning graphs became walkable (graph-walkable's walkable_at; never where it is null)"
 	if baseBuild {
@@ -602,8 +546,6 @@ func prewarmRule(window time.Duration, limitS float64, hold int, recoverWithin t
 		window.Seconds(), start, recoverWithin, hold, limitS, searchDegradedField, searchDegradedMeaningPartial, searchMeaningPartialField, strings.Join(searchColdGraphCauses, " or "))
 }
 
-// untilWalkableOf is the search family's lines from start until end, each search route's among
-// them, of every route lines hold, and those answered without a warm meaning graph.
 func untilWalkableOf(lines []requestLine, start, end time.Time, endSource string) *untilWalkable {
 	var all []requestLine
 	byRoute := map[string][]requestLine{}
@@ -636,11 +578,8 @@ func untilWalkableOf(lines []requestLine, start, end time.Time, endSource string
 	return u
 }
 
-// noSearchAnswer is why a reading over a window of no search answer is unmeasured.
 const noSearchAnswer = "no search answer in the window"
 
-// latencyOf is the count, the 5xx count and the nearest-rank p95 and p99 of lines' elapsed times,
-// each 2xx answer marked degraded counted above every limit, and those answers by class and cause.
 func latencyOf(lines []requestLine) prewarmLatency {
 	l := prewarmLatency{Count: len(lines), Degraded: newDegradedByClass()}
 	elapsed := make([]int64, 0, len(lines))
@@ -658,7 +597,6 @@ func latencyOf(lines []requestLine) prewarmLatency {
 	return l
 }
 
-// degradedAboveEveryLimitMS is the time a percentile takes a degraded answer at.
 const degradedAboveEveryLimitMS = math.MaxInt64
 
 func newDegradedByClass() map[string]int {
@@ -669,8 +607,6 @@ func newDegradedByClass() map[string]int {
 	return m
 }
 
-// noteDegraded counts line in byClass and, for meaning_partial, in byCause where it is a 2xx answer
-// marked degraded, and is the time a percentile takes it at: its own, or above every limit.
 func noteDegraded(line requestLine, byClass map[string]int, byCause *map[string]int) int64 {
 	class := line.degradedClass()
 	if class == "" {
@@ -686,8 +622,6 @@ func noteDegraded(line requestLine, byClass map[string]int, byCause *map[string]
 	return degradedAboveEveryLimitMS
 }
 
-// percentileBelowEveryLimit is elapsed's nearest-rank quantile in seconds, nil where it falls on a
-// degraded answer, above every limit; elapsed is not empty.
 func percentileBelowEveryLimit(elapsed []int64, quantile float64) *float64 {
 	if s, _ := requestLineP95Seconds(elapsed, quantile); s < float64(degradedAboveEveryLimitMS)/1000 {
 		return &s
@@ -695,9 +629,6 @@ func percentileBelowEveryLimit(elapsed []int64, quantile float64) *float64 {
 	return nil
 }
 
-// graphsByMinute is, for each whole minute from restart to end, the newest reading of series in
-// it, or, carried, the minute before's where it holds none; the minutes before the first reading
-// are left out, having nothing to carry.
 func graphsByMinute(series []walkableReading, restart, end time.Time) []prewarmMinute {
 	newest := make([]*walkableReading, max(0, int(end.Sub(restart)/time.Minute)))
 	for i := range series {
@@ -723,11 +654,6 @@ func graphsByMinute(series []walkableReading, restart, end time.Time) []prewarmM
 	return out
 }
 
-// prewarmWindows are the whole windows from ready to end, each with its lines' count, 5xx count
-// and p95, whether that p95 is within limitS, its answers without a warm meaning graph, and its 2xx
-// answers marked degraded by class and cause. A degraded answer counts above every limit in the
-// p95, whatever its own time, so a p95 that falls on one is null and not within the limit, as is a
-// window with no line.
 func prewarmWindows(lines []requestLine, ready, end time.Time, window time.Duration, limitS float64) []prewarmWindow {
 	n := max(0, int(end.Sub(ready)/window))
 	windows := make([]prewarmWindow, n)
@@ -767,10 +693,6 @@ func prewarmWindows(lines []requestLine, ready, end time.Time, window time.Durat
 	return windows
 }
 
-// backWithinLimit is the index of the first window that starts at or after walkableAt, the ready
-// time for a base build, and from which hold windows in all each hold, the p95 within the limit and
-// no answer without a warm meaning graph, or -1 with the reason none is: always where walkableAt is
-// nil, the meaning graphs never having become walkable.
 func backWithinLimit(windows []prewarmWindow, hold int, limitS float64, walkableAt *time.Time) (int, string) {
 	if walkableAt == nil {
 		return -1, "the meaning graphs never became walkable: graph-walkable's walkable_at is null"

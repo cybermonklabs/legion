@@ -33,7 +33,6 @@ func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.
 		j := &campaignJob{Name: fmt.Sprintf("r%d", i), Role: campaignRoleShape, Shape: "prod-32", Kind: run.kind, Fetched: run.fetched,
 			Dir: filepath.Join(root, fmt.Sprintf("r%d", i))}
 		c.st.Jobs = append(c.st.Jobs, j)
-		// The rerun's wait was cut at the dump's 24 hours; its prewarm still read at its rate.
 		if err := os.MkdirAll(j.Dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +48,6 @@ func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.
 // The prepared copy's runs clone once it is ready: the A' copy and the move to Hyperdisk ending
 // later hold none of them, and their own runs clone once their copy is ready.
 func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
-	// A derive's copy is keyed derive-N, the first derive-1.
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "derive-1": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -85,12 +83,10 @@ func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
 // cheaper first, whatever the planned prewarms, and -first-wave-waits's first run last.
 func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *testing.T) {
 	tc := newTestCampaign(t, nil)
-	// With no derived shape every copy is ready at wave 1's start; four places for six runs.
 	table := testShapeTable()
 	table["shapes"] = slices.Delete(table["shapes"].([]any), 3, 4)
 	table["fleet"].(map[string]any)["places"] = 4
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
-	// shared-64, the dearest, is planned to wait longest for its meaning graphs.
 	tc.start = append(tc.start, "-scope-bytes", "shared-64=7.2e12")
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -100,8 +96,6 @@ func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *te
 	if len(wave1) != 6 || !slices.Equal(wave1[4:], []string{"shared-64", "prod-32"}) || tc.cluster.atOnce["1"] != 4 {
 		t.Errorf("wave 1 made %v, %d at once, want four at once and then shared-64, the dearest, and prod-32 last", wave1, tc.cluster.atOnce["1"])
 	}
-	// Two runs of wave 1 wait for their places, then the second runs, while the earlier runs go on:
-	// at least two prewarm steps end, and no more than four runs go at once.
 	if len(tc.cluster.yields) < 2 || tc.cluster.peak > 4 {
 		t.Errorf("the runs told to end a step are %v, and %d went at once, want two at least, one for each run waiting for its place, and four at most", tc.cluster.yields, tc.cluster.peak)
 	}
@@ -115,8 +109,6 @@ func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *te
 // its prepare wrote it, ready at its freeze.
 func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T) {
 	late := newTestCampaign(t, nil)
-	// The restores end two polls later, 5 minutes before the snapshot plus 24 hours, the prepared copy
-	// frozen a minute before that.
 	late.clock.at = testCampaignSnapshot.Add(24*time.Hour - 25*time.Minute)
 	late.cluster.frozenBefore = map[string]time.Duration{tableCopyPrepared: time.Minute}
 	err := late.run(late.start...)
@@ -304,7 +296,6 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
 	var exit exitStatusError
-	// The pod is replaced once the dump's prepared copy is made, and comes back past the copy's life.
 	dies := func(n int, args ...string) error {
 		tc.cluster.crashWhen = func(st *campaignState) bool {
 			return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare && j.Dump == n })
@@ -664,8 +655,6 @@ func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 // runs (-previous). campaign-plan plans a copy still under way as ready at its Job's create plus
 // -copy-time, not now.
 func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
-	// Each poll is 40 minutes, so the move, twenty times a Job's polls, ends some 26 hours after it
-	// starts at the prepared copy's freeze.
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"slow"}})
 	tc.start[slices.Index(tc.start, "-copy-time")+1] = "30m"
 	tc.start[slices.Index(tc.start, "-poll")+1] = "40m"

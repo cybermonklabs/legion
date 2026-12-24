@@ -1,10 +1,5 @@
 package main
 
-// loadgen prewarm-rate: the rate at which Dispatch's meaning-vector prewarm read its partitions and
-// graphs into shared buffers, as the prewarm itself measured it, from its own lines in the Dispatch
-// pods' log (cluster.sh's prewarm-log.txt): the bytes every pod read over the time from the
-// earliest read's start to the latest read's end.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -18,42 +13,23 @@ import (
 	"time"
 )
 
-// prewarmDoneMessage and prewarmStartMessage are the msg of the lines Dispatch's meaning-vector
-// prewarm writes at the end and at the start of each pass (internal/dispatch/api/
-// meaning_vectors_residency.go at d1c6e72b, meaningVectorPrewarmDoneLine and
-// meaningVectorPrewarmStartLine). The end line's attributes are warmed and cold (project keys),
-// blocks, windows, took (time.Duration.String()) and bound_passed; of the start line only its
-// time is read. prewarmSessionMessage is the msg of the line the prewarm after d1c6e72b writes in
-// their place, one a session a pass, also when the session read nothing, with pass, session, scope,
-// sequential_bytes, sequential_seconds, probe_bytes, probe_seconds, read_bytes, read_ms,
-// graphs_recorded and graphs_left.
 const (
 	prewarmDoneMessage    = "dispatch: prewarmed meaning vector partitions; a search walks their graphs"
 	prewarmStartMessage   = "dispatch: prewarming meaning vector partitions"
 	prewarmSessionMessage = "dispatch: meaning vector prewarm session read"
 )
 
-// The two forms of a prewarm log, by the lines that hold its reads.
 const (
 	prewarmFormPassEnd = "pass-end"
 	prewarmFormSession = "session"
 )
 
-// prewarmBlockBytes is PostgreSQL's default block size (BLCKSZ).
 const prewarmBlockBytes = 8192
 
-// errPrewarmBothForms refuses a log holding both forms of the prewarm's reads. One build writes one
-// form, so such a log is a fault of the run, and its refusal exits prewarmBothFormsStatus, apart
-// from 1, a log holding no read.
 var errPrewarmBothForms = errors.New("the log holds both forms of the prewarm's reads")
 
 const prewarmBothFormsStatus = 4
 
-// prewarmRateOut is prewarm-rate's file: the log's form and its reads, a pass-end form's passes and
-// their totals or a session form's lines, their totals, each scope's and the sessions seen; when
-// the earliest read started and the latest ended, and the read bytes of every read over that
-// elapsed time, nil where it is not above 0. The reads of several pods and sessions overlap, so
-// their own times summed are no elapsed time.
 type prewarmRateOut struct {
 	Log            string                  `json:"log"`
 	Form           string                  `json:"form"`
@@ -71,9 +47,6 @@ type prewarmRateOut struct {
 	RateBytesPerS  *float64                `json:"rate_bytes_per_s"`
 }
 
-// prewarmPass is one pass-end line: its line in the log, the pod named before it ("" for none),
-// when the pass started, its attributes, took both as written and in seconds, and ReadBytes,
-// blocks times the block size.
 type prewarmPass struct {
 	Line        int       `json:"line"`
 	Pod         string    `json:"pod,omitempty"`
@@ -89,8 +62,6 @@ type prewarmPass struct {
 	ReadBytes   int64     `json:"read_bytes"`
 }
 
-// prewarmTotals sums the passes; Warmed and Cold count the partitions of each pass, so a partition
-// two passes left cold counts twice, and BoundPassed counts the passes whose bound passed.
 type prewarmTotals struct {
 	Passes      int     `json:"passes"`
 	Warmed      int     `json:"warmed"`
@@ -102,8 +73,6 @@ type prewarmTotals struct {
 	ReadBytes   int64   `json:"read_bytes"`
 }
 
-// prewarmSessionRead is one session line: its line in the log, the pod named before it, when the
-// session's reads began (its time less its sequential and probe seconds), and its attributes.
 type prewarmSessionRead struct {
 	Line              int       `json:"line"`
 	Pod               string    `json:"pod,omitempty"`
@@ -122,9 +91,6 @@ type prewarmSessionRead struct {
 	GraphsLeft        int64     `json:"graphs_left"`
 }
 
-// prewarmScope sums session lines, all of them or one scope's: how many, from how many sessions
-// (a pod's session number), their bytes and seconds, and their read bytes over the time from the
-// earliest line's start to the latest line, nil where it is not above 0.
 type prewarmScope struct {
 	Lines             int       `json:"lines"`
 	Sessions          int       `json:"sessions"`
@@ -141,8 +107,6 @@ type prewarmScope struct {
 	RateBytesPerS     *float64  `json:"rate_bytes_per_s"`
 }
 
-// prewarmFields are one log line's attributes, read in slog's text form (prewarmTextFields) or
-// its JSON form (prewarmJSONFields); each reader refuses a missing attribute or one of another kind.
 type prewarmFields interface {
 	msg() string
 	time(key string) (time.Time, error)
@@ -154,18 +118,11 @@ type prewarmFields interface {
 	number(key string) (float64, error)
 }
 
-// prewarmLog is a prewarm log's reads: d1c6e72b's passes or the session lines, never both.
 type prewarmLog struct {
 	passes   []prewarmPass
 	sessions []prewarmSessionRead
 }
 
-// readPrewarmLog reads every pass-end and session line of r, each line as slog writes it, or after
-// a pod's name and ": " as cluster.sh's replay_prewarm_log writes it. A pass starts at the time of
-// the latest start line of its pod before it and after its pod's last pass, or, where the log
-// holds none, at its end less took. A start, pass-end or session line it cannot read is refused by
-// its line number, and so is a log that holds both pass-end and session lines: the two count their
-// reads apart, and a sum of the two would count neither.
 func readPrewarmLog(r io.Reader, blockBytes int64) (prewarmLog, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
@@ -222,8 +179,6 @@ func readPrewarmLog(r io.Reader, blockBytes int64) (prewarmLog, error) {
 	return l, sc.Err()
 }
 
-// splitPrewarmLinePod splits off the "<pod>: " cluster.sh writes before each line; a line slog
-// wrote itself has a space, an = or a { before its first ": ", so it has no pod.
 func splitPrewarmLinePod(line string) (pod, rest string) {
 	if i := strings.Index(line, ": "); i > 0 && !strings.ContainsAny(line[:i], " =\"{") {
 		return line[:i], line[i+2:]
@@ -290,8 +245,6 @@ func prewarmSessionReadOf(f prewarmFields) (prewarmSessionRead, error) {
 	return s, nil
 }
 
-// prewarmTookSeconds reads took as a Go duration, or as a number of seconds; a negative or
-// non-finite time is refused.
 func prewarmTookSeconds(s string) (float64, error) {
 	seconds := math.NaN()
 	if d, err := time.ParseDuration(s); err == nil {
@@ -305,8 +258,6 @@ func prewarmTookSeconds(s string) (float64, error) {
 	return seconds, nil
 }
 
-// prewarmTextFields are a line's attributes in slog's text form: a list is fmt's [a b] of a
-// []string.
 type prewarmTextFields map[string]string
 
 func (f prewarmTextFields) msg() string { return f["msg"] }
@@ -395,8 +346,6 @@ func (f prewarmTextFields) number(key string) (float64, error) {
 	return n, nil
 }
 
-// prewarmJSONFields are a line's attributes in slog's JSON form: a list is an array of strings
-// or null, and took a string or a number of seconds.
 type prewarmJSONFields map[string]json.RawMessage
 
 func (f prewarmJSONFields) msg() string {
@@ -405,7 +354,6 @@ func (f prewarmJSONFields) msg() string {
 	return m
 }
 
-// decode reads key into v, refusing a missing key or a value of another kind.
 func (f prewarmJSONFields) decode(key, kind string, v any) error {
 	raw, ok := f[key]
 	if !ok {
@@ -481,8 +429,6 @@ func (f prewarmJSONFields) number(key string) (float64, error) {
 	return n, nil
 }
 
-// summarizePasses sums f's passes, reads the time from the earliest pass's start to the latest
-// pass's end, and the read bytes of every pass over it, nil where it is not above 0.
 func (f *prewarmRateOut) summarizePasses() {
 	t := &prewarmTotals{}
 	f.Totals = t
@@ -510,8 +456,6 @@ func (f *prewarmRateOut) summarizePasses() {
 	}
 }
 
-// summarizeSessions sums f's session lines, all of them and each scope's, and reads the elapsed
-// time and the rate of all of them.
 func (f *prewarmRateOut) summarizeSessions() {
 	all := summarizePrewarmScope(f.SessionReads)
 	byScope := map[string][]prewarmSessionRead{}
@@ -526,8 +470,6 @@ func (f *prewarmRateOut) summarizeSessions() {
 	f.FirstPassStart, f.LastPassEnd, f.ElapsedS, f.RateBytesPerS = all.FirstStart, all.LastEnd, all.ElapsedS, all.RateBytesPerS
 }
 
-// summarizePrewarmScope sums reads, counts the sessions they came from (a pod's session number),
-// and reads their read bytes over the time from the earliest start to the latest line.
 func summarizePrewarmScope(reads []prewarmSessionRead) prewarmScope {
 	var s prewarmScope
 	type sessionKey struct {

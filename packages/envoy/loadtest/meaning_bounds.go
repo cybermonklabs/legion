@@ -1,12 +1,5 @@
 package main
 
-// loadgen meaning-bounds: each kind's exact-read bound in a Dispatch build, read from the store's
-// source at the build's commit and printed as the -bound that graph-walkable and pg-statements
-// -meaning-graphs take. The harness holds no bound of its own, so a run judges each partition by
-// the bound of the build it measures, a build whose bound was changed for a dry run among them.
-// Each -constant adds to the record another integer the build's source declares, such as a
-// search's walk depth, so a run records the depths of the build it measures too.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -24,17 +17,12 @@ import (
 	"strings"
 )
 
-// meaningBoundsStoreFile is the store's file that declares the bound, from the repository's root,
-// and meaningBoundsOneConstant the constant of its one-constant form: one bound for every kind, a
-// partition large above it. meaningBoundsDispatchDir holds the Dispatch server's packages, one of
-// which each -constant names.
 const (
 	meaningBoundsStoreFile   = "packages/envoy/internal/dispatch/store/meaning_vectors_residency.go"
 	meaningBoundsOneConstant = "MeaningVectorExactWindows"
 	meaningBoundsDispatchDir = "packages/envoy/internal/dispatch"
 )
 
-// meaningBoundSource is one kind's bound and where the build declares it.
 type meaningBoundSource struct {
 	Bound     int64  `json:"bound"`
 	LargeWhen string `json:"large_when"`
@@ -42,8 +30,6 @@ type meaningBoundSource struct {
 	Symbol    string `json:"symbol"`
 }
 
-// meaningConstant is an integer a -constant reads and where the build declares it: Decl is
-// "const", or "var" for a variable that only the package's tests assign.
 type meaningConstant struct {
 	Value  int64  `json:"value"`
 	Decl   string `json:"decl"`
@@ -51,8 +37,6 @@ type meaningConstant struct {
 	Symbol string `json:"symbol"`
 }
 
-// meaningBoundsRecord is meaning-bounds' record: the commit as git resolves it, the form of the
-// bound the store's source holds there, each kind's bound, and each -constant by its PKG.NAME.
 type meaningBoundsRecord struct {
 	Commit    string                        `json:"commit"`
 	Form      string                        `json:"form"`
@@ -60,11 +44,6 @@ type meaningBoundsRecord struct {
 	Constants map[string]meaningConstant    `json:"constants,omitempty"`
 }
 
-// readMeaningBounds reads each kind's bound from meaningBoundsStoreFile at commit in repo. It reads
-// the source's declarations, never its text, so a comment that names the constant is not read as
-// its value. A store that declares an exported function of one argument returning an integer, the
-// form in which each kind has a bound of its own, is refused: read as the one constant, every kind
-// would be judged by the bound of the kinds that keep it.
 func readMeaningBounds(repo, commit string) (meaningBoundsRecord, error) {
 	sha, err := gitOutput(repo, "rev-parse", "--verify", "--end-of-options", commit+"^{commit}")
 	if err != nil {
@@ -116,7 +95,6 @@ func readMeaningBounds(repo, commit string) (meaningBoundsRecord, error) {
 	return r, nil
 }
 
-// integerLiteral is the value of the i-th name of v where it is an integer literal of 0 or more.
 func integerLiteral(v *ast.ValueSpec, i int) (int64, bool) {
 	if i >= len(v.Values) {
 		return 0, false
@@ -141,7 +119,6 @@ func isIntegerType(t ast.Expr) bool {
 	return false
 }
 
-// gitOutput is git's standard output for args, run in repo, or an error holding git's words.
 func gitOutput(repo string, args ...string) (string, error) {
 	var stderr strings.Builder
 	cmd := exec.Command("git", args...)
@@ -153,8 +130,6 @@ func gitOutput(repo string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// gitBlobs is the content of each object of oids, in their order, as one git cat-file in repo reads
-// them.
 func gitBlobs(repo string, oids []string) ([][]byte, error) {
 	var stderr strings.Builder
 	cmd := exec.Command("git", "cat-file", "--batch")
@@ -179,8 +154,6 @@ func gitBlobs(repo string, oids []string) ([][]byte, error) {
 	return blobs, nil
 }
 
-// splitMeaningConstant is a -constant's package, a directory under meaningBoundsDispatchDir, and
-// its name.
 func splitMeaningConstant(v string) (pkg, name string, err error) {
 	i := strings.LastIndexByte(v, '.')
 	if i < 0 || !filepath.IsLocal(v[:i]) || filepath.Clean(v[:i]) != v[:i] || !token.IsIdentifier(v[i+1:]) {
@@ -189,8 +162,6 @@ func splitMeaningConstant(v string) (pkg, name string, err error) {
 	return v[:i], v[i+1:], nil
 }
 
-// readMeaningConstants reads each -constant of names at sha in repo
-// (meaningConstantPackage.read), reading each package once.
 func readMeaningConstants(repo, sha string, names []string) (map[string]meaningConstant, error) {
 	pkgs := map[string]*meaningConstantPackage{}
 	constants := make(map[string]meaningConstant, len(names))
@@ -213,25 +184,18 @@ func readMeaningConstants(repo, sha string, names []string) (map[string]meaningC
 	return constants, nil
 }
 
-// meaningConstantPackage is what -constant reads of a Dispatch package at a commit, from its Go
-// files outside its tests: each package-level constant and variable they declare, by name, and
-// for each name a statement of theirs may assign, the first file that does.
 type meaningConstantPackage struct {
 	dir      string
 	decls    map[string][]meaningConstantDecl
 	assigned map[string]string
 }
 
-// meaningConstantDecl is one declaration of a name: its file, const or var, and its expression,
-// nil where it has none of its own.
 type meaningConstantDecl struct {
 	file  string
 	tok   token.Token
 	value ast.Expr
 }
 
-// readMeaningConstantPackage reads the Go files of dir at sha in repo, outside its tests and the
-// directories below it, which hold other packages.
 func readMeaningConstantPackage(repo, sha, dir string) (*meaningConstantPackage, error) {
 	tree, err := gitOutput(repo, "ls-tree", "-z", "--full-tree", sha, "--", dir+"/")
 	if err != nil {
@@ -263,10 +227,6 @@ func readMeaningConstantPackage(repo, sha, dir string) (*meaningConstantPackage,
 	return p, nil
 }
 
-// add records file's package-level constants and variables, and each name a statement of file
-// assigns, increments or takes the address of. A := declares a local, so it assigns no
-// package-level name; a local declared with var and assigned under such a name is taken for it,
-// which refuses that name rather than misreading it.
 func (p *meaningConstantPackage) add(path string, file *ast.File) {
 	for _, decl := range file.Decls {
 		g, ok := decl.(*ast.GenDecl)
@@ -318,9 +278,6 @@ func (p *meaningConstantPackage) add(path string, file *ast.File) {
 	})
 }
 
-// read is name's value as the package declares it: a constant, or a variable whose declaration is
-// the value the build runs with, since no statement of the package assigns it and, unexported, no
-// other package can.
 func (p *meaningConstantPackage) read(name string) (meaningConstant, error) {
 	d, err := p.decl(name)
 	if err != nil {
@@ -348,9 +305,6 @@ func (p *meaningConstantPackage) read(name string) (meaningConstant, error) {
 	return meaningConstant{Value: n, Decl: d.tok.String(), File: d.file, Symbol: name}, nil
 }
 
-// decl is name's one declaration in the package. Two files can declare it for two builds, and
-// which of them a build holds its constraints decide, so a name declared more than once is
-// refused.
 func (p *meaningConstantPackage) decl(name string) (meaningConstantDecl, error) {
 	decls := p.decls[name]
 	switch len(decls) {
@@ -366,8 +320,6 @@ func (p *meaningConstantPackage) decl(name string) (meaningConstantDecl, error) 
 	return meaningConstantDecl{}, fmt.Errorf("%s is declared %d times, in %s", name, len(decls), strings.Join(files, ", "))
 }
 
-// value is the value of d, name's declaration, where seen holds the names whose values are being
-// read, none of which name's expression may refer to.
 func (p *meaningConstantPackage) value(name string, d meaningConstantDecl, seen map[string]bool) (constant.Value, error) {
 	if d.value == nil {
 		return nil, fmt.Errorf("%s declares %s with no expression of its own", d.file, name)
@@ -380,8 +332,6 @@ func (p *meaningConstantPackage) value(name string, d meaningConstantDecl, seen 
 	return p.eval(d.value, seen)
 }
 
-// eval is e's value where e is an expression of integer, floating-point and rune literals and the
-// package's constants, as Go evaluates it untyped; anything else is refused, naming it.
 func (p *meaningConstantPackage) eval(e ast.Expr, seen map[string]bool) (constant.Value, error) {
 	switch e := e.(type) {
 	case *ast.BasicLit:
@@ -429,7 +379,6 @@ func (p *meaningConstantPackage) eval(e ast.Expr, seen map[string]bool) (constan
 			if constant.Sign(y) != 0 {
 				op := token.QUO
 				if ints {
-					// go/constant divides two integers exactly; QUO_ASSIGN is Go's integer division.
 					op = token.QUO_ASSIGN
 				}
 				return constant.BinaryOp(x, op, y), nil

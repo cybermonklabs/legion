@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// writeRestoreTestSeed seeds a migrated source database, dumps it whole with pg_dump -Fc, as
-// replay-seed's dump is taken, and cuts the dump into parts (writeRestoreTestSeedParts).
 func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -46,8 +44,6 @@ func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
 	return seed
 }
 
-// carryRestoreTestSeed writes parts into dir under the seed's part names, as the carrier leaves
-// them, then the marker the carrier writes last.
 func carryRestoreTestSeed(t *testing.T, seed restoreTestSeed, dir string, parts [][]byte) {
 	t.Helper()
 	for i, p := range parts {
@@ -60,8 +56,6 @@ func carryRestoreTestSeed(t *testing.T, seed restoreTestSeed, dir string, parts 
 	}
 }
 
-// restoreTestSeedOptions are the seed restore's options for seed, its parts carried into dir, waiting
-// at most wait and looking every 20 ms.
 func restoreTestSeedOptions(seed restoreTestSeed, dir string, wait time.Duration, start time.Time) restoreSeedOptions {
 	return restoreSeedOptions{Manifest: seed.manifest, Issue: restoreTestSeedIssue, Dir: dir, Wait: wait, Poll: 20 * time.Millisecond, Start: start, Jobs: 2}
 }
@@ -152,9 +146,6 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 	}
 }
 
-// restoreSeedRefusal restores seed, its parts carried into its directory before the restore starts,
-// into an empty database, and wants a refusal holding each of want, with the target left empty:
-// nothing reached pg_restore.
 func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, parts [][]byte, want ...string) {
 	t.Helper()
 	target := restoreTestTarget(t)

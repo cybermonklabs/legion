@@ -299,7 +299,6 @@ func TestShapesReportTakesAnOperatorsStop(t *testing.T) {
 }
 
 func TestShapesReportPassesTheSecondRunOverAStoppedOrHeldShape(t *testing.T) {
-	// a, the shared case's cheapest first-run pass, is held: its second run was late on dumps 1 and 2.
 	sum, _ := runShapesReportOn(t,
 		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
 		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1),
@@ -318,8 +317,6 @@ func TestShapesReportPassesTheSecondRunOverAStoppedOrHeldShape(t *testing.T) {
 }
 
 func TestShapesReportTakesTheDatabaseOwnersRulingOnAHeldShape(t *testing.T) {
-	// a's second run was late on dumps 1 and 2, so a is held; steady passed twice at a higher
-	// price, its second run in a later wave.
 	runs := []testRun{
 		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
 		on(shared("steady", 3500, passingLines()), testDump1, testCopy, "first", 1),
@@ -345,7 +342,6 @@ func TestShapesReportTakesTheDatabaseOwnersRulingOnAHeldShape(t *testing.T) {
 	if md, readErr := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile)); readErr != nil || !strings.Contains(string(md), "ruling-first") {
 		t.Fatalf("SHAPES.md (%v) does not post the ruling's reference:\n%s", readErr, md)
 	}
-	// The owner's spec text (-stop-resolution) does not answer a window sent to the window's ruling.
 	for _, flags := range [][]string{{"-held-ruling", "a=window:ruling-window"}, {"-held-ruling", "a=window:ruling-window", "-stop-resolution", "a=answer-a"}} {
 		sum, err = runShapesReportIn(t, t.TempDir(), flags, runs...)
 		if a := shapeNamed(t, sum, "a"); !a.Out || !strings.Contains(a.Stopped, "ruling-window") || a.StopResolution != "" || a.WindowRuling != nil ||
@@ -392,8 +388,6 @@ func TestShapesReportTakesTheDatabaseOwnersRulingOnAHeldShape(t *testing.T) {
 }
 
 func TestShapesReportHoldsAShapeRuledFirstAgainAndTakesANewRuling(t *testing.T) {
-	// a's second run was late on dumps 1 and 2, held, ruled first by the database owner or by the
-	// window's ruling the owner sent its window to, and late again on dumps 3 and 4.
 	lateA := func(dump string, wave int) testRun {
 		return late(on(shared("a", 3000, nil), dump, testCopy, "second", wave))
 	}
@@ -424,9 +418,6 @@ func TestShapesReportHoldsAShapeRuledFirstAgainAndTakesANewRuling(t *testing.T) 
 }
 
 func TestShapesReportKeepsTheVerdictOfARunWhoseJobEndedAfterIt(t *testing.T) {
-	// prod-32's first run and alone-32's second run passed, then their Jobs ended: prod-32's after
-	// its stop step, alone-32's before its related checks shipped. prod-32, the cheaper, is named
-	// and so taken.
 	prod, alone := specRun(t, "prod-32", 7176.50, passingLines()), specRun(t, "alone-32", 7176.50, passingLines())
 	runs := []testRun{shipping(prod, "prewarm-stop.json"), on(prod, testDump1, testCopy, "second", 2), alone, on(alone, testDump1, testCopy, "second", 2)}
 	root := t.TempDir()
@@ -455,8 +446,6 @@ func TestShapesReportKeepsTheVerdictOfARunWhoseJobEndedAfterIt(t *testing.T) {
 }
 
 func TestShapesReportTakesTheVerdictOfARunWhoseJobEndedBeforeItsCopysCheckOnceTheCheckIsIn(t *testing.T) {
-	// prod-32's Job failed after its step 2, before its copy's recall check, which large-48's run
-	// on that copy hosted.
 	runs := []testRun{withRecall(specRun(t, "prod-32", 7176.50, passingLines()), recallNone), specRun(t, "large-48", 9204.14, passingLines())}
 	report := func(recall bool) shapeResult {
 		root := t.TempDir()
@@ -482,8 +471,6 @@ func TestShapesReportTakesTheVerdictOfARunWhoseJobEndedBeforeItsCopysCheckOnceTh
 func TestShapesReportOwesTheTakenShapesLostReadingsOneRunOfTheLostRunsKind(t *testing.T) {
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUMax, measureFail))
 	prod, alone := specRun(t, "prod-32", 7176.50, passingLines()), specRun(t, "alone-32", 7176.50, passingLines())
-	// prod-32's first run lost its two restarts' and its related checks' readings when its Job ended
-	// after its stop step; alone-32's, of a shape not taken, lost its restart's and related checks'.
 	base := []testRun{shipping(prod, "prewarm-stop.json"), on(prod, testDump1, testCopy, "second", 2), alone, on(alone, testDump1, testCopy, "second", 2)}
 	report := func(ended []int, extra []string, runs ...testRun) (shapesSummary, string, error) {
 		root := t.TempDir()
@@ -518,7 +505,6 @@ func TestShapesReportOwesTheTakenShapesLostReadingsOneRunOfTheLostRunsKind(t *te
 	if len(sum.NextDump) != 1 || sum.NextDump[0].Kind != shapeKindFirst || !slices.Equal(sum.NextDump[0].Steps, []string{"1", "2", "restart", "restart-2"}) {
 		t.Fatalf("next_dump = %+v, want the late owed run owed again on its steps, a late run like any of the shape's", sum.NextDump)
 	}
-	// The owed run's Job ended too, before restart-2 shipped: a second loss of those readings.
 	again := append(slices.Clone(base), shipping(on(prod, testDump2, testCopy, "first", 1), "prewarm-restart.json", "related-checks.json"))
 	sum, _, err = report([]int{0, 2, 4}, nil, again...)
 	if p := shapeNamed(t, sum, "prod-32"); !p.Held || !p.Out || !slices.Equal(p.Runs[2].Lost, []string{"prewarm-restart-2.json"}) || len(sum.NextDump) != 0 || err == nil || sum.Named != nil {
@@ -532,8 +518,6 @@ func TestShapesReportOwesTheTakenShapesLostReadingsOneRunOfTheLostRunsKind(t *te
 }
 
 func TestShapesReportMovesTheRunsOfACopyWhoseRecallCheckHadNoResultAndStopsTheCopyOnTwoDumpsInARow(t *testing.T) {
-	// a's runs on the A' copy have no recall check result, with no run of the copy left to host it;
-	// b's copy's check passed.
 	aOn := func(dump, copyID string) testRun {
 		return withRecall(on(shared("a", 3000, passingLines()), dump, copyID, "first", 1), recallNone)
 	}
@@ -543,7 +527,6 @@ func TestShapesReportMovesTheRunsOfACopyWhoseRecallCheckHadNoResultAndStopsTheCo
 	if a := shapeNamed(t, sum, "a"); !a.Runs[0].NextDump || a.Runs[0].Pending != "" || a.CountedPasses != 0 || slices.Contains(sum.Pending, "a") || !slices.Equal(owedNextDump(sum), []string{"a:first"}) {
 		t.Fatalf("a's run next_dump=%v pending=%q, pending %v, next_dump %v, want a's run late to the next dump, pending on nothing", a.Runs[0].NextDump, a.Runs[0].Pending, sum.Pending, owedNextDump(sum))
 	}
-	// On dump 1 the check exited 1 with no readings, no result; on dump 2 it left no record.
 	root := t.TempDir()
 	record := filepath.Join(root, "recall-no-result.json")
 	if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-0", "server_commit": "`+testCommit+`", "command_sha256": "5eed", "exit_status": 1, "outcome": "no_result"}`), 0o644); err != nil {
@@ -562,8 +545,6 @@ func TestShapesReportMovesTheRunsOfACopyWhoseRecallCheckHadNoResultAndStopsTheCo
 	if i := slices.IndexFunc(sum.Recalls, func(r shapeRecall) bool { return r.Copy == "copy-aprime" }); i < 0 || sum.Recalls[i].Outcome != shapeRecallNoResult || a.Runs[0].VoidClass != "" {
 		t.Fatalf("recalls = %+v, want copy-aprime's check posted with no result", sum.Recalls)
 	}
-	// s's second run and its controls ran on dump 2's copy, whose check lost its host: the base's
-	// control, which waits on no check, goes with them.
 	s := func(kind string) testRun { return on(shared("s", 4000, passingLines()), testDump2, "copy-2", kind, 1) }
 	sum, _ = runShapesReportIn(t, t.TempDir(), lost("copy-2", testDump2), on(shared("s", 4000, passingLines()), testDump1, testCopy, "first", 1),
 		withRecall(s("second"), recallNone), s("control"), s("control-delay"))
@@ -586,7 +567,6 @@ func TestShapesReportMovesTheRunsOfACopyWhoseRecallCheckHadNoResultAndStopsTheCo
 }
 
 func TestShapesReportHoldsTheRunsOfACopyWhoseRecallControlNeverFell(t *testing.T) {
-	// The A' copy's check on dump 1, which a's run hosted: its control never fell below the floor.
 	root := t.TempDir()
 	record := filepath.Join(root, "recall-control.json")
 	if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-0", "server_commit": "`+testCommit+`", "command_sha256": "5eed", "exit_status": 1,
@@ -623,7 +603,6 @@ func TestShapesReportHoldsACopysRunsOnAnInvalidRecallCheckUntilALaterRecordRepla
 		return withRecall(on(shared("a", 3000, passingLines()), dump, copyID, "first", 1), recallNone)
 	}
 	b := on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1)
-	// a's copy's check on dump 1 was invalid and on dump 2 it missed: two dumps with no pass.
 	root := t.TempDir()
 	invalid := record(root, "invalid.json", "scratch-a-0", shapeRecallInvalid, "2026-12-01T20:30:00Z", 2)
 	sum, _ := runShapesReportIn(t, root, []string{"-recall", "copy-aprime=" + invalid, "-recall", "copy-aprime-2=" + record(root, "miss.json", "scratch-a-2", shapeRecallMiss, "2026-12-08T20:30:00Z", 1)},
@@ -637,8 +616,6 @@ func TestShapesReportHoldsACopysRunsOnAnInvalidRecallCheckUntilALaterRecordRepla
 	if len(sum.CopiesStopped) != 1 || sum.CopiesStopped[0].Copy != "copy-aprime-2" || !slices.Equal(sum.CopiesStopped[0].Shapes, []string{"a"}) {
 		t.Fatalf("copies_stopped = %+v, want copy-aprime-2's runs, a's, stopped: the invalid check and the miss are two dumps in a row with no pass", sum.CopiesStopped)
 	}
-	// invalid on dump 1 with no later record for it, and on dump 2 a control that never fell: whatever
-	// its end, no pass on two dumps in a row stops the copy's runs, each dump's runs still held.
 	root = t.TempDir()
 	invalid = record(root, "invalid.json", "scratch-a-0", shapeRecallInvalid, "2026-12-01T20:30:00Z", 2)
 	sum, _ = runShapesReportIn(t, root, []string{"-recall", "copy-aprime=" + invalid, "-recall", "copy-aprime-2=" + record(root, "noproof.json", "scratch-a-2", shapeRecallControlNeverFalls, "2026-12-08T20:30:00Z", 0)},
@@ -646,7 +623,6 @@ func TestShapesReportHoldsACopysRunsOnAnInvalidRecallCheckUntilALaterRecordRepla
 	if len(sum.CopiesStopped) != 1 || sum.CopiesStopped[0].Copy != "copy-aprime-2" || len(sum.CopiesHeldCheck) != 2 {
 		t.Fatalf("copies_stopped %+v, copies_held_check %+v, want copy-aprime-2's runs stopped and both dumps' runs held", sum.CopiesStopped, sum.CopiesHeldCheck)
 	}
-	// The check run again on dump 1 passed; its later record, given first, replaces the invalid one.
 	root = t.TempDir()
 	invalid = record(root, "invalid.json", "scratch-a-0", shapeRecallInvalid, "2026-12-01T20:30:00Z", 2)
 	pass := record(root, "pass.json", "scratch-a-0", shapeRecallPass, "2026-12-01T23:00:00Z", 0)
@@ -665,7 +641,6 @@ func TestShapesReportHoldsACopysRunsOnAnInvalidRecallCheckUntilALaterRecordRepla
 }
 
 func TestShapesReportLetsNoRecallCheckGateAVerdictUnderRecallNotGating(t *testing.T) {
-	// The dry run's checks on the seed: a's copy left none, b's was invalid.
 	root := t.TempDir()
 	invalid := filepath.Join(root, "invalid.json")
 	if err := os.WriteFile(invalid, []byte(`{"instance": "scratch-b-2", "server_commit": "`+testCommit+`", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "invalid"}`), 0o644); err != nil {
@@ -723,7 +698,6 @@ func TestShapesReportHoldsACopyOnACampaignInputFaultAndCountsANoProofRuledAPass(
 	b := on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1)
 	runs := []testRun{aOn(testDump1, "copy-aprime"), b, aOn(testDump2, "copy-aprime-2")}
 	missOn2 := `"instance": "scratch-a-2", "ended_at": "2026-12-08T20:30:00Z", "exit_status": 1, "outcome": "miss"`
-	// On dump 1 the check exited 3 naming one of the campaign's inputs; on dump 2 it missed.
 	root := t.TempDir()
 	fault := write(root, "fault.json", `"instance": "scratch-a-0", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 3, "outcome": "no_result", "fault": "campaign_input"`)
 	sum, _ := runShapesReportIn(t, root, []string{"-recall", "copy-aprime=" + fault, "-recall", "copy-aprime-2=" + write(root, "miss.json", missOn2)}, runs...)
@@ -732,7 +706,6 @@ func TestShapesReportHoldsACopyOnACampaignInputFaultAndCountsANoProofRuledAPass(
 		t.Fatalf("copies_held_check %+v, a's dump-1 run next_dump=%v pending=%q, copies_stopped %+v, want copy-aprime's runs held for the architect, nothing moved, and no stop: the fault is the campaign's",
 			sum.CopiesHeldCheck, a.Runs[0].NextDump, a.Runs[0].Pending, sum.CopiesStopped)
 	}
-	// On dump 1 the check's no_proof was ruled a pass by its owner; on dump 2 it missed.
 	root = t.TempDir()
 	ruled := write(root, "ruled.json", `"instance": "scratch-a-0", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "pass", "verdict": "no_proof", "decided_by": "ruling-a"`)
 	sum, _ = runShapesReportIn(t, root, []string{"-recall", "copy-aprime=" + ruled, "-recall", "copy-aprime-2=" + write(root, "miss.json", missOn2)}, runs...)
@@ -758,7 +731,6 @@ func TestShapesReportPassesOverADumpWhoseRecallCheckCountsTowardNoStop(t *testin
 	for _, c := range []struct{ fault, outcome, pending string }{
 		{"campaign_input", "no_result", "held:"}, {"awaiting_dry_run", "no_result", "pending:"}, {"awaiting_dry_run", "invalid", "pending:"},
 	} {
-		// A miss on dump 1, a check on dump 2 whose fault counts toward no stop, a miss on dump 3.
 		root := t.TempDir()
 		record := filepath.Join(root, "dump-2.json")
 		if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-2", "server_commit": "`+testCommit+`", "command_sha256": "5eed", "ended_at": "2026-12-08T20:30:00Z", "exit_status": 3, "outcome": "`+c.outcome+`", "fault": "`+c.fault+`"}`), 0o644); err != nil {
@@ -779,7 +751,6 @@ func TestShapesReportPassesOverADumpWhoseRecallCheckCountsTowardNoStop(t *testin
 }
 
 func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPassItsOwn(t *testing.T) {
-	// b passed its first run; a, the cheaper, waits on its A' copy's recall check.
 	pendingA := withRecall(on(shared("a", 3000, passingLines()), testDump1, "copy-aprime", "first", 1), recallNone)
 	b := on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1)
 	if sum, _ := runShapesReportOn(t, pendingA, b); !slices.Equal(sum.SecondRuns, []string{"b"}) || !slices.Contains(sum.Pending, "a") {
@@ -792,7 +763,6 @@ func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPass
 		}
 		return r
 	}
-	// n4-48 passed its first run on dump 1, and n4-48-inrow, at its price, was late there.
 	n448 := alone("n4-48", 7600, passingLines(), testDump1, testCopy, "first", 1)
 	n448Second := alone("n4-48", 7600, passingLines(), testDump1, testCopy, "second", 2)
 	inrowLate := late(alone("n4-48-inrow", 7600, nil, testDump1, "copy-aprime", "first", 1))
@@ -800,7 +770,6 @@ func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPass
 	if !slices.Equal(sum.SecondRuns, []string{"n4-48"}) || !slices.Equal(owedNextDump(sum), []string{"n4-48-inrow:first"}) {
 		t.Fatalf("second_runs=%v next_dump=%v, want n4-48's second run and n4-48-inrow's first owed to the next dump", sum.SecondRuns, owedNextDump(sum))
 	}
-	// n4-48-inrow passes on dump 2, after n4-48's second run was given: it gets its own.
 	inrow := alone("n4-48-inrow", 7600, passingLines(), testDump2, "copy-aprime-2", "first", 1)
 	for name, c := range map[string]struct {
 		runs []testRun
@@ -828,14 +797,10 @@ func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPass
 			t.Fatalf("%s: second_runs = %v, want %v: dear, though its pass came later, costs more than n4-48, the shape given the case's second run, and gets one only as the next cheapest", name, sum.SecondRuns, c.want)
 		}
 	}
-	// e passed twice below n4-48's price: neither n4-48 nor n4-48-inrow, whose pass came later,
-	// gets a second run, both dearer than e.
 	cheap := []testRun{alone("e", 7000, passingLines(), testDump1, testCopy, "first", 1), alone("e", 7000, passingLines(), testDump1, testCopy, "second", 2)}
 	if sum, _ := runShapesReportOn(t, append(cheap, n448, inrowLate, inrow)...); len(sum.SecondRuns) != 0 {
 		t.Fatalf("second_runs = %v, want none: e, with two passing runs, costs less than n4-48 and n4-48-inrow", sum.SecondRuns)
 	}
-	// c, of the A' copy at b's price, waited on its check, which a later wave's run of that copy
-	// hosted, so its verdict came after b's second run was given.
 	root := t.TempDir()
 	runs := []testRun{on(shared("b", 3000, passingLines()), testDump1, testCopy, "first", 1),
 		withRecall(on(shared("c", 3000, passingLines()), testDump1, "copy-aprime", "first", 1), recallNone),
@@ -852,7 +817,6 @@ func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPass
 
 func TestShapesReportNamesPastAStoppedShapeOnlyOnceItsResolutionIsPosted(t *testing.T) {
 	embedder := withLine(passingLines(), voidLine("void.embed.query.p95", measureFail))
-	// a, the cheaper, passed its first run, then two runs in a row were void: it is stopped.
 	runs := []testRun{shared("a", 3000, passingLines()), shared("a", 3000, embedder), shared("a", 3000, embedder),
 		shared("b", 3500, passingLines()), shared("b", 3500, passingLines())}
 	sum, err := runShapesReportOn(t, runs...)
@@ -878,7 +842,6 @@ func TestShapesReportMovesASecondRunAndItsControlsTogetherWhereAnyIsLate(t *test
 	alone := func(name string, regional float64, lines []measure, kind string, wave int) testRun {
 		return on(testRun{shape: name, c: shapeAlone, regional: regional, measures: lines}, testDump1, testCopy, kind, wave)
 	}
-	// Wave 2 runs each case's second run beside its two controls; the alone case's are all in time.
 	inTime := []testRun{
 		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
 		alone("c", 2000, passingLines(), "first", 1),
@@ -907,7 +870,6 @@ func TestShapesReportMovesASecondRunAndItsControlsTogetherWhereAnyIsLate(t *test
 
 func TestShapesReportSaysTheOwnerTakesAShapeAgainWhereTheTakenShapeFailsItsSecondRunOrIsStopped(t *testing.T) {
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUMax, measureFail))
-	// b's runs are given first, before those of a, the cheaper.
 	runs := []testRun{
 		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1),
 		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
@@ -1045,8 +1007,6 @@ func TestShapesReportRefusesTwoPreparedCopiesOfOneDump(t *testing.T) {
 }
 
 func TestShapesReportHoldsAShapeLateFromItsCopyOnTwoDumpsInARow(t *testing.T) {
-	// The A' copy was not ready in time for n4-48-inrow's second run on dumps 2 and 3: on dump 2 a
-	// place was free when the copy came, on dump 3 every place was taken till later.
 	inrow := testRun{shape: "n4-48-inrow", c: shapeAlone, regional: 3000, measures: passingLines(), layout: layoutAPrime}
 	plan := func(clone string) campaignRun {
 		return campaignRun{Name: "n4-48-inrow", CloneStart: at(t, clone)}
@@ -1065,8 +1025,6 @@ func TestShapesReportHoldsAShapeLateFromItsCopyOnTwoDumpsInARow(t *testing.T) {
 }
 
 func TestShapesReportHoldsAShapeAgainWhenItsCopyIsLateOnTwoMoreDumps(t *testing.T) {
-	// The A' copy was not ready in time for n4-48-inrow's planned run on dumps 2 and 3, so it was
-	// held, and ruled first; on dumps 4 and 5 its copy was late again.
 	inrow := testRun{shape: "n4-48-inrow", c: shapeAlone, regional: 3000, measures: passingLines(), layout: layoutAPrime}
 	root := t.TempDir()
 	var plans []string
@@ -1085,8 +1043,6 @@ func TestShapesReportHoldsAShapeAgainWhenItsCopyIsLateOnTwoMoreDumps(t *testing.
 }
 
 func TestShapesReportBlocksTheAloneCaseOnAGrowthFloorsStopOfAShapeWithNoRun(t *testing.T) {
-	// n4-48-inrow's A' copy fell below its graphs' growth floor, so it made no clone and the shape
-	// never ran; every other alone shape failed.
 	cpuFails := readingLines(0.70, 0.95, 0.5, 1.2)
 	root := t.TempDir()
 	table := writeTable(t, root, specLadders, specTableShapes())
@@ -1199,8 +1155,6 @@ func TestShapesReportGivesNoRouteForAnInTimeMove(t *testing.T) {
 }
 
 func TestShapesReportJudgesAMoveAgainstThePreparedCopysReadyTime(t *testing.T) {
-	// The prepared copy was ready 10 h after the snapshot, so n4-48's runs start by 34 h after it;
-	// the plan gives each clone and patch 30 minutes and n4-48's prewarm an hour after the move.
 	routes := func(moveAfter time.Duration) []shapeNextDumpRoute {
 		t.Helper()
 		root := t.TempDir()
@@ -1262,7 +1216,6 @@ func TestShapesReportPostsTheColdGraphsAndPrewarmLogOfTheStepThatWasVoidOrLate(t
 	stepWarm := func(graph string) map[string]any {
 		return map[string]any{"walkable_at": nil, "gave_up": "stalled", "graphs": []any{map[string]any{"graph": graph, "large": true, "walkable": false, "why": "stalled"}}}
 	}
-	// The measured step's plain files sit beside each later step's own.
 	void := shared("a", 3000, nil)
 	void.coldGraphs = []string{"meaning_vectors_p_big_hnsw"}
 	void.files = map[string]any{shapeRecordFile: map[string]any{"void_step": "headroom-1.5"}, "graphs-warm-headroom-1.5.json": stepWarm("headroom_graph")}
@@ -1300,9 +1253,6 @@ func TestShapesReportCountsNoWantOfAPlaceAgainstAShape(t *testing.T) {
 }
 
 func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNothing(t *testing.T) {
-	// a's and b's second runs were not made on dumps 2 and 3, late from their own steps: a's only
-	// because its case's verdicts waited on a recall check that counts toward no hold (recall_wait),
-	// b's not.
 	second := func(name string, recallWait bool) campaignRun {
 		return campaignRun{Name: name, Kind: shapeKindSecond, RecallWait: recallWait}
 	}
@@ -1322,8 +1272,6 @@ func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNot
 }
 
 func TestShapesReportHoldsAShapeWhoseMoveDiedOnTwoDumpsInARow(t *testing.T) {
-	// n4-48's Hyperdisk copy died before n4-48's planned clone on dumps 2 and 3: the move is part of
-	// its runs' start, so each is late from its own steps, and n4-48 is held.
 	root := t.TempDir()
 	var flags []string
 	for _, dump := range []string{testDump2, testDump3} {
@@ -1468,8 +1416,6 @@ func TestShapesReportAddsTheSharedCasesNinetySixOnceSixtyFourFailsItsSecondRun(t
 	if s := caseOf(t, sum, shapeShared); !s.LadderNext || s.LadderTier == nil || *s.LadderTier != "db-custom-96-638976" || s.LadderName == nil || *s.LadderName != "shared-96" {
 		t.Fatalf("shared case = %+v, want shared-96 added: shared-64's second run failed and every cheaper shared shape failed", s)
 	}
-	// shared-96 joins and passes its first run: the cheapest shape not failed whose first run passed,
-	// it holds the case's second run.
 	root = t.TempDir()
 	table = []string{"-table", writeTable(t, root, specLadders, specTableShapes())}
 	sum, _ = runShapesReportIn(t, root, table, append(runs, ladderRun(t, shapeShared, "db-custom-96-638976", 15000, passingLines()))...)
@@ -1507,8 +1453,6 @@ func TestShapesReportNamesTheLayoutTheNamedShapesRunsRan(t *testing.T) {
 }
 
 func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *testing.T) {
-	// late-start's copy was ready 25 h before its replay's warm-up began, in-time's 23 h, and the
-	// judge's run.ready_to_start_hours says the same.
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
 	startedAfter := func(name string, ready time.Duration) testRun {
 		r := shared(name, 3000, cpuFails)
@@ -1527,7 +1471,6 @@ func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *tes
 }
 
 func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *testing.T) {
-	// Each run's copy was ready 2 h after the snapshot; shape.json and the judge give its start.
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
 	run := func(name string, start time.Duration, judge ...measure) testRun {
 		r := shared(name, 3000, cpuFails)
@@ -1544,9 +1487,7 @@ func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *test
 	}
 	unmeasured := []measure{gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured)}
 	sum, _ := runShapesReportOn(t,
-		// shape.json's start is 30 s past 24 h, the judge's 18 s short of it: 48 s apart, they agree.
 		run("judge-in-time", 24*time.Hour+30*time.Second, lineAt(measureRunReadyToStart, (24*time.Hour-18*time.Second).Hours(), tenfoldBoundHours)),
-		// shape.json records no start; the judge's is 25 h after the copy was ready.
 		run("judge-late", 0, lineAt(measureRunReadyToStart, 25, tenfoldBoundHours)),
 		run("apart", 10*time.Hour, lineAt(measureRunReadyToStart, 12, tenfoldBoundHours)),
 		run("seed", 25*time.Hour, unmeasured...),
@@ -1572,8 +1513,6 @@ func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *test
 }
 
 func TestShapesReportHoldsASeedRunToItsOwnWindowAlone(t *testing.T) {
-	// A seed's run.json names the manifest's window end as its dump's snapshot, and the judge leaves
-	// both lines unmeasured on a seed.
 	const manifestEnd = "2026-10-01T00:00:00Z"
 	seed := func(name string, start time.Duration) testRun {
 		r := on(shared(name, 3000, passingLines()), manifestEnd, testCopy, "first", 1)
@@ -1651,8 +1590,6 @@ func TestShapesReportVoidsARunWhoseInstanceDiffersFromItsShape(t *testing.T) {
 }
 
 func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShortInAMinute(t *testing.T) {
-	// fell-short's load sent 0.99 of its hour's schedule but 0.94 of its lowest minute's; held's
-	// lowest minute sent 0.96.
 	fell := shared("fell-short", 3000, passingLines())
 	fell.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 0.94, ScheduleSentShare: 0.99}
 	held := shared("held", 3500, passingLines())
@@ -1667,8 +1604,6 @@ func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShortInAMinute(t *test
 }
 
 func TestShapesReportVoidsARunWhoseReplaySentUnderItsScheduleInAMinute(t *testing.T) {
-	// fell-short's and fell-alone's replays sent 1880 of the 2000 requests source minute 37
-	// offered, 0.94 of them; held's sent 1920, 0.96; unscheduled's mix wrote no schedule.
 	fell := func(r testRun) testRun {
 		return withSchedule(r, "5ca1ab1e", scheduleMinute(36, 2000, 2000), scheduleMinute(37, 2000, 1880), scheduleMinute(38, 2000, 2000))
 	}
@@ -1861,19 +1796,16 @@ func TestShapesReportStopsACopysRunsOnNoRecallPassOnTwoDumpsInARow(t *testing.T)
 	stopped := func(sum shapesSummary, copyID string) bool {
 		return len(sum.CopiesStopped) == 1 && sum.CopiesStopped[0].Copy == copyID && slices.Equal(sum.CopiesStopped[0].Shapes, []string{"a"})
 	}
-	// a's copy missed on dumps 1 and 2: its runs stop, and the campaign goes on.
 	sum, _ := runShapesReportOn(t, missOn(testDump1, "copy-1"), b, missOn(testDump2, "copy-2"))
 	if a := shapeNamed(t, sum, "a"); !stopped(sum, "copy-2") || sum.CampaignStopped != nil || a.Held || a.Stopped != "" || len(sum.NextDump) != 0 {
 		t.Fatalf("copies_stopped %+v, campaign_stopped %v, a held %v stopped %q, next_dump %v, want copy-2's runs, a's, stopped, no shape stop and nothing owed",
 			sum.CopiesStopped, sum.CampaignStopped, a.Held, a.Stopped, owedNextDump(sum))
 	}
-	// The prepared copy so stops the campaign.
 	root := t.TempDir()
 	prepared := []string{"-prepared", writePrepared(t, root, testDump1, "copy-1", 6*time.Hour), "-prepared", writePrepared(t, root, testDump2, "copy-2", 6*time.Hour)}
 	if sum, _ := runShapesReportIn(t, root, prepared, missOn(testDump1, "copy-1"), b, missOn(testDump2, "copy-2")); sum.CampaignStopped == nil || !strings.Contains(*sum.CampaignStopped, "copy-2") {
 		t.Fatalf("campaign_stopped = %v, want the prepared copy copy-2's stop to stop the campaign", sum.CampaignStopped)
 	}
-	// A miss on dump 1 and no result on dump 2 are two dumps in a row with no pass.
 	noResult := withRecall(on(shared("a", 3000, passingLines()), testDump2, "copy-2", "first", 1), recallNone)
 	if sum, _ := runShapesReportIn(t, t.TempDir(), []string{"-host-lost", "copy-2@" + testDump2}, missOn(testDump1, "copy-1"), b, noResult); !stopped(sum, "copy-2") {
 		t.Fatalf("copies_stopped = %+v, want copy-2's runs stopped: a miss and no result count together", sum.CopiesStopped)
@@ -1885,7 +1817,6 @@ func TestShapesReportStopsACopysRunsOnNoRecallPassOnTwoDumpsInARow(t *testing.T)
 }
 
 func TestShapesReportBreaksATieAtOnePriceOnTheHighestCPUP95OfTheCountedRuns(t *testing.T) {
-	// x's first run and its mean read the lower CPU p95, y's runs the lower highest.
 	sum, err := runShapesReportOn(t,
 		shared("x", 5000, readingLines(0.50, 0.70, 0.5, 1.2)), shared("x", 5000, readingLines(0.62, 0.70, 0.5, 1.2)),
 		shared("y", 5000, readingLines(0.58, 0.70, 0.5, 1.2)), shared("y", 5000, readingLines(0.59, 0.70, 0.5, 1.2)))
@@ -1975,7 +1906,6 @@ func TestShapesReportCarriesTheFleetEachRunUsed(t *testing.T) {
 }
 
 func TestShapesReportCarriesEachRunsScheduleAndMixHashAsWritten(t *testing.T) {
-	// a's replay ran two minutes of the peak hour's schedule; b's directory holds no summary.json.
 	root := t.TempDir()
 	_, _ = runShapesReportIn(t, root, nil, withSchedule(shared("a", 3000, passingLines()), "5ca1ab1e", scheduleMinute(36, 2000, 1990), scheduleMinute(37, 2400, 2400)),
 		shared("b", 3500, passingLines()))
@@ -2051,10 +1981,9 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 			CPUP95Minute: 17, CPUP95MinuteAt: p95At, CPUP95ReplayedAt: p95At.Add(-7 * 24 * time.Hour), CPUP95OfTarget: 0.97,
 			CPUPeakMinute: 42, CPUPeakMinuteAt: peakAt, CPUPeakReplayedAt: peakAt.Add(-7 * 24 * time.Hour), CPUPeakOfTarget: 1.08, CPUPeakWithin: true,
 			BlocksHourOfTarget: 1.02, BlocksHourWithin: true}}},
-		"prewarm-restart.json": map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
-		"prewarm-stop-2.json":  map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{}},
-		"prewarm-rate.json":    map[string]any{"took_s": 900},
-		// Each step's arm record and rate file sit beside its report, and are no step of their own.
+		"prewarm-restart.json":      map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
+		"prewarm-stop-2.json":       map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{}},
+		"prewarm-rate.json":         map[string]any{"took_s": 900},
 		"prewarm-arm-restart.json":  map[string]any{"kind": "restart", "graphs_walkable_wait_s": 30, "graphs_walkable_exit": 0},
 		"prewarm-rate-restart.json": map[string]any{"took_s": 600},
 	}
@@ -2209,9 +2138,6 @@ func TestShapesReportMarksARehearsalInShapesJSONAndTheOpeningLineOfSHAPESMD(t *t
 }
 
 func TestShapesReportMovesTheRunsOfAVoidCopyAndOfACopyThatDiedWithNoStopOrHold(t *testing.T) {
-	// a's copy began its build 25 h after the snapshot on dumps 1 and 2; the prepared copy of dump
-	// 2 died before b's planned clone; c could not start on dumps 1 and 2 for want of a place; dump
-	// 1's prepared copy was frozen 25 h after its snapshot, which stops no campaign.
 	builtLate := func(dump string) testRun {
 		r := on(shared("a", 3000, passingLines()), dump, testCopy, "first", 1)
 		build := at(t, dump).Add(25 * time.Hour)

@@ -55,88 +55,57 @@ type pgLockWaitGroup struct {
 }
 
 type pgStatementsOut struct {
-	Database           string            `json:"database"`
-	ServerVersion      string            `json:"server_version"`
-	Extension          string            `json:"extension"`
-	ExtensionVersion   string            `json:"extension_version"`
-	StartedAt          time.Time         `json:"started_at"`
-	EndedAt            time.Time         `json:"ended_at"`
-	WindowS            float64           `json:"window_s"`
-	Statements         []rankedStatement `json:"statements"`
-	StatementsPartial  bool              `json:"statements_partial"`
-	LockSamples        int               `json:"lock_samples"`
-	LockSampleFailures int               `json:"lock_sample_failures"`
-	LockIntervalS      float64           `json:"lock_interval_s"`
-	LockWaitSource     string            `json:"lock_wait_source"`
-	LockWaits          []pgLockWaitGroup `json:"lock_waits"`
-	// IO is pg_stat_io over the window, null in a file written before the watcher read it.
-	IO *pgIOWindow `json:"io"`
-	// HotSet is the sizes of the -hot-set-relations list at the window's start, absent for a
-	// watcher given no list.
-	HotSet *pgHotSet `json:"hot_set,omitempty"`
-	// MeaningGraphs is whether each meaning graph was walkable at the window's two edges, absent
-	// for a watcher not given -meaning-graphs.
-	MeaningGraphs *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
-	// DatabaseBytes is the database's size and SharedBuffersBytes the server's shared_buffers at
-	// the window's start, each null in a file written before the watcher read it; Extensions are
-	// the database's extensions and their versions then.
-	DatabaseBytes      *int64        `json:"database_bytes"`
-	SharedBuffersBytes *int64        `json:"shared_buffers_bytes"`
-	Extensions         []pgExtension `json:"extensions"`
-	// Activity is pg_stat_activity's active backends by wait-event type, read once every
-	// -activity-interval through the window.
-	Activity *pgActivityWindow `json:"activity"`
-	// SearchStatements are the window's statements of the search route, by -search-statements,
-	// absent for a watcher given no such list.
-	SearchStatements *pgSearchStatements `json:"search_statements,omitempty"`
+	Database           string                 `json:"database"`
+	ServerVersion      string                 `json:"server_version"`
+	Extension          string                 `json:"extension"`
+	ExtensionVersion   string                 `json:"extension_version"`
+	StartedAt          time.Time              `json:"started_at"`
+	EndedAt            time.Time              `json:"ended_at"`
+	WindowS            float64                `json:"window_s"`
+	Statements         []rankedStatement      `json:"statements"`
+	StatementsPartial  bool                   `json:"statements_partial"`
+	LockSamples        int                    `json:"lock_samples"`
+	LockSampleFailures int                    `json:"lock_sample_failures"`
+	LockIntervalS      float64                `json:"lock_interval_s"`
+	LockWaitSource     string                 `json:"lock_wait_source"`
+	LockWaits          []pgLockWaitGroup      `json:"lock_waits"`
+	IO                 *pgIOWindow            `json:"io"`
+	HotSet             *pgHotSet              `json:"hot_set,omitempty"`
+	MeaningGraphs      *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
+	DatabaseBytes      *int64                 `json:"database_bytes"`
+	SharedBuffersBytes *int64                 `json:"shared_buffers_bytes"`
+	Extensions         []pgExtension          `json:"extensions"`
+	Activity           *pgActivityWindow      `json:"activity"`
+	SearchStatements   *pgSearchStatements    `json:"search_statements,omitempty"`
 }
 
-// pgExtension is one extension of the database and its installed version.
 type pgExtension struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 }
 
-// pgActivityWindow is the window's samples of pg_stat_activity, one every IntervalS seconds, and
-// how many reads of it failed.
 type pgActivityWindow struct {
 	IntervalS float64            `json:"interval_s"`
 	Samples   []pgActivitySample `json:"samples"`
 	Failures  int                `json:"failures"`
 }
 
-// pgActivitySample is one read of pg_stat_activity: the backends of every database in state active,
-// and those of them waiting, by wait_event_type; an active backend with none is not waiting. A
-// login without pg_read_all_stats reads no state of another login's backends, which then count for
-// none.
 type pgActivitySample struct {
 	At      time.Time      `json:"at"`
 	Active  int            `json:"active"`
 	Waiting map[string]int `json:"waiting"`
 }
 
-// pgSearchStatements are the window's statements whose text one of Patterns matches, every one of
-// them, ranked as the statements are, so none is lost below -top.
 type pgSearchStatements struct {
 	Patterns   []string          `json:"patterns"`
 	Statements []rankedStatement `json:"statements"`
 }
 
-// pgMeaningGraphsWindow is loadgen graph-walkable's reading (graph_walkable.go) at the window's
-// start and at its end.
 type pgMeaningGraphsWindow struct {
 	Start meaningGraphsReading `json:"start"`
 	End   meaningGraphsReading `json:"end"`
 }
 
-// pgIOWindow is pg_stat_io over the window: the end read minus the start read by (backend_type,
-// object, context), what a reset at the window's start would read, without the reset, which a
-// login needs a superuser's grant for and which would empty every other reader's counts. Rows
-// holds each of them that read in the window, most reads first, Totals every row summed,
-// ClientBackend the client backends' rows summed and Relation the rows of object relation, the
-// relations' reads. A read's time is counted only with track_io_timing on, so TrackIOTiming, on at
-// both edges, says whether the times are readings; ReadBytesSource names the column the bytes came
-// from, empty where the server gives none, whose bytes are null.
 type pgIOWindow struct {
 	TrackIOTiming   bool        `json:"track_io_timing"`
 	ReadBytesSource string      `json:"read_bytes_source"`
@@ -146,7 +115,6 @@ type pgIOWindow struct {
 	Relation        pgIOTotals  `json:"relation"`
 }
 
-// pgIODelta is one pg_stat_io row's reads over the window.
 type pgIODelta struct {
 	BackendType string  `json:"backend_type"`
 	Object      string  `json:"object"`
@@ -156,16 +124,12 @@ type pgIODelta struct {
 	ReadBytes   *int64  `json:"read_bytes"`
 }
 
-// pgIOTotals are the reads of several pg_stat_io rows over the window.
 type pgIOTotals struct {
 	Reads      int64   `json:"reads"`
 	ReadTimeMs float64 `json:"read_time_ms"`
 	ReadBytes  *int64  `json:"read_bytes"`
 }
 
-// pgHotSet is the size of each relation of the hot-set list at the window's start, from
-// pg_relation_size and pg_total_relation_size; TotalBytes sums the relations' total_bytes, and
-// Missing names each listed relation the database does not hold.
 type pgHotSet struct {
 	At         time.Time        `json:"at"`
 	Relations  []pgRelationSize `json:"relations"`
@@ -173,7 +137,6 @@ type pgHotSet struct {
 	Missing    []string         `json:"missing"`
 }
 
-// pgRelationSize is one relation of the hot set.
 type pgRelationSize struct {
 	Name       string `json:"name"`
 	Bytes      int64  `json:"bytes"`
@@ -223,18 +186,12 @@ type pgStatsDB interface {
 	statementsDealloc(ctx context.Context) (int64, error)
 	lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error)
 	databaseSize(ctx context.Context) (int64, error)
-	// statIO reads pg_stat_io, its bytes from bytesSource (pgIOBytesSource).
 	statIO(ctx context.Context, bytesSource string) ([]pgIOReading, error)
 	ioTiming(ctx context.Context) (bool, error)
 	relationSizes(ctx context.Context, names []string) ([]pgRelationSizeReading, error)
-	// meaningGraphs reads whether each meaning graph is walkable, its partition's copies of each
-	// kind judged by that kind's bound in bounds (readMeaningGraphs).
 	meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error)
-	// extensions are the database's extensions and their versions, by name.
 	extensions(ctx context.Context) ([]pgExtension, error)
-	// sharedBuffers is the server's shared_buffers in bytes.
 	sharedBuffers(ctx context.Context) (int64, error)
-	// activity reads pg_stat_activity's active backends by wait-event type now.
 	activity(ctx context.Context) (pgActivitySample, error)
 	close()
 }
@@ -1140,8 +1097,6 @@ type rankedStatement struct {
 	SharedBlkReadTimeIncrease float64 `json:"shared_blk_read_time_increase"`
 }
 
-// matchingStatements are the window's statements whose text one of patterns matches, every one of
-// them, ranked as topStatementsByIncrease ranks them.
 func matchingStatements(start, end []pgStatementReading, patterns []*regexp.Regexp) []rankedStatement {
 	all, _ := topStatementsByIncrease(start, end, false, 0)
 	out := []rankedStatement{}

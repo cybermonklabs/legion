@@ -660,8 +660,6 @@ func TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt(t *testing.T) {
 	}
 }
 
-// windowEndRun is a synthetic step of a 200 ms warm-up and a window under -window-end-file: the
-// step, when its generators ended, when the file appeared, its meta.json window and summary.json.
 type windowEndRun struct {
 	st             *step
 	done, appeared time.Time
@@ -669,8 +667,6 @@ type windowEndRun struct {
 	sum            summary
 }
 
-// runWindowEndStep runs a windowEndRun with a window of duration whose end file appears appearAt
-// after the window opens, or never for a negative appearAt.
 func runWindowEndStep(t *testing.T, duration, appearAt time.Duration) windowEndRun {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

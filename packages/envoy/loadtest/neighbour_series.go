@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// The stored series' files: one per metric, each line a raw projects.timeSeries.list page as
-// Cloud Monitoring answered it, read with no aggregation, so each series keeps its own kind
-// (CUMULATIVE, DELTA or GAUGE) and its own labels.
 const (
 	neighbourSeriesFetch = "fetch.json"
 
@@ -38,13 +35,11 @@ const (
 	neighbourSeriesTuplesProcessed = "database-tuples_processed_count"
 )
 
-// storedFetch is fetch.json: the window the stored pages were read for.
 type storedFetch struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
 }
 
-// storedPage is the part of one stored timeSeries.list page the profile reads.
 type storedPage struct {
 	TimeSeries []struct {
 		Metric struct {
@@ -65,7 +60,6 @@ type storedPage struct {
 	} `json:"timeSeries"`
 }
 
-// storedValue is a point's value: a number, or a distribution of which the count is read.
 type storedValue struct {
 	cloudsqlValue
 	DistributionValue *struct {
@@ -73,7 +67,6 @@ type storedValue struct {
 	} `json:"distributionValue"`
 }
 
-// number is the value, a distribution's count.
 func (v storedValue) number() (float64, bool) {
 	if v.DistributionValue != nil {
 		var n float64
@@ -83,21 +76,17 @@ func (v storedValue) number() (float64, bool) {
 	return v.cloudsqlValue.number()
 }
 
-// storedSeries is one stored series: its kind, its labels (the metric's over the resource's) and
-// its points, oldest first.
 type storedSeries struct {
 	kind   string
 	labels map[string]string
 	points []storedPoint
 }
 
-// storedPoint is one point: its interval and its value.
 type storedPoint struct {
 	start, end time.Time
 	value      float64
 }
 
-// readStoredFetch reads fetch.json from dir.
 func readStoredFetch(dir string) (storedFetch, error) {
 	var f storedFetch
 	b, err := os.ReadFile(filepath.Join(dir, neighbourSeriesFetch))
@@ -113,8 +102,6 @@ func readStoredFetch(dir string) (storedFetch, error) {
 	return f, nil
 }
 
-// readStoredSeries reads every page of dir's file of name, refusing a missing file, a line that
-// does not decode and a point with no value, each by name.
 func readStoredSeries(dir, name string) ([]storedSeries, error) {
 	path := filepath.Join(dir, name+".jsonl")
 	f, err := os.Open(path)
@@ -155,9 +142,6 @@ func readStoredSeries(dir, name string) ([]storedSeries, error) {
 	return out, nil
 }
 
-// minuteOf is the minute of the hour from hourStart an observation over (from, to] falls in, by
-// its midpoint, and false outside the hour: the minute of a live read's points, which Cloud
-// Monitoring aligns to the minute.
 func minuteOf(hourStart, from, to time.Time) (int, bool) {
 	mid := from.Add(to.Sub(from) / 2)
 	if mid.Before(hourStart) {
@@ -167,11 +151,6 @@ func minuteOf(hourStart, from, to time.Time) (int, bool) {
 	return m, m < 60
 }
 
-// minutes is the series' value in each minute of the hour from hourStart, and which minutes it
-// holds a value for, each value in the minute that holds its interval's midpoint (minuteOf): a
-// GAUGE's value, at its end where it has no start; a DELTA's count; and a CUMULATIVE's increase
-// over the interval from the sample before it, which after a reset (a new start, or a fall) is the
-// count since the new start, over the new start's interval where it has one.
 func (s storedSeries) minutes(hourStart time.Time) (neighbourMinutes, [60]bool) {
 	var out neighbourMinutes
 	var have [60]bool
@@ -208,8 +187,6 @@ func (s storedSeries) minutes(hourStart time.Time) (neighbourMinutes, [60]bool) 
 	return out, have
 }
 
-// storedByDatabase sums each database's series of a file in each minute, keyed by the database
-// label and, where key is not empty, that label too ("" where the series has none).
 func storedByDatabase(series []storedSeries, hourStart time.Time, key string) (map[string]map[string]neighbourMinutes, [60]bool) {
 	out := map[string]map[string]neighbourMinutes{}
 	var seen [60]bool
@@ -243,7 +220,6 @@ func totalOf(byKey map[string]neighbourMinutes) neighbourMinutes {
 	return out
 }
 
-// missingMinutes is the minutes of the hour have holds no value for, as offsets from its start.
 func missingMinutes(have [60]bool) []int {
 	var out []int
 	for m, ok := range have {

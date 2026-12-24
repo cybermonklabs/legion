@@ -17,34 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
-// neighbourSchemaSource is one migration set: where its migrations sit in the repository and the
-// table its runner records each applied version in.
 type neighbourSchemaSource struct {
 	dir          string
 	versionTable string
 }
 
-// neighbourSchemaSources are the repository's migration sets a neighbour database takes. The
-// daemon's first migration makes its schema_version table, and the daemon records only the
-// version there; the broker's and Dispatch's runners make theirs first and record each file's
-// identity beside it.
 var neighbourSchemaSources = map[string]neighbourSchemaSource{
 	neighbourSchemaBroker:   {dir: "packages/envoy/internal/cipher/store/migrations", versionTable: "broker_schema_migrations"},
 	neighbourSchemaDaemon:   {dir: "packages/daemon/internal/store/migrations", versionTable: "schema_version"},
 	neighbourSchemaDispatch: {dir: "packages/envoy/internal/dispatch/store/migrations", versionTable: "schema_migrations"},
 }
 
-// neighbourSchemaFile is what loadgen neighbour-schema writes, gzipped JSON: each schema a
-// neighbour database takes, with its migrations at the commit named for it, and which schema each
-// database takes; a database whose schema the command could not read is named with why.
 type neighbourSchemaFile struct {
 	Sets      []neighbourSchemaSet `json:"sets"`
 	Databases map[string]string    `json:"databases"`
 	Gaps      map[string]string    `json:"gaps,omitempty"`
 }
 
-// neighbourSchemaSet is one schema: its migrations in the order they apply, from Dir at Commit or
-// from a catalog file.
 type neighbourSchemaSet struct {
 	Name         string               `json:"name"`
 	Dir          string               `json:"dir,omitempty"`
@@ -54,8 +43,6 @@ type neighbourSchemaSet struct {
 	Migrations   []neighbourMigration `json:"migrations"`
 }
 
-// neighbourMigration is one migration: its version, its file's name and SHA-256, whether it runs
-// outside a transaction, and its statements with every comment blanked, which no statement reads.
 type neighbourMigration struct {
 	Version          int    `json:"version"`
 	Name             string `json:"name"`
@@ -73,7 +60,6 @@ func (f neighbourSchemaFile) set(name string) (neighbourSchemaSet, bool) {
 	return neighbourSchemaSet{}, false
 }
 
-// repeatedPairs is a repeated NAME=VALUE flag.
 type repeatedPairs map[string]string
 
 func (p repeatedPairs) String() string { return "" }
@@ -148,7 +134,6 @@ for it.`)
 	return nil
 }
 
-// readNeighbourSchemas reads each schema the profile's databases take.
 func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalogs map[string]string) (neighbourSchemaFile, error) {
 	f := neighbourSchemaFile{Databases: map[string]string{}, Gaps: map[string]string{}}
 	for db := range catalogs {
@@ -182,7 +167,6 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 					Version: 1, Name: path.Base(file), Checksum: pgmigrate.Checksum(text), SQL: pgmigrate.WithoutComments(string(text))}}})
 			}
 		} else {
-			// A database named as a set (the broker's is "broker") takes that set's release.
 			commit, key := "", name
 			if _, isSet := neighbourSchemaSources[d.Name]; !isSet {
 				commit = releases[d.Name]
@@ -210,15 +194,12 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 	return f, nil
 }
 
-// readNeighbourMigrationSet reads one set's migrations at commit with git, as its runner loads them.
 func readNeighbourMigrationSet(repo, name, commit string) (neighbourSchemaSet, error) {
 	src := neighbourSchemaSources[name]
 	files, err := gitfs.Read(repo, commit, src.dir)
 	if err != nil {
 		return neighbourSchemaSet{}, fmt.Errorf("read the %s migrations: %w", name, err)
 	}
-	// A set holds files no runner applies beside its migrations: the daemon's Go package and, at
-	// older commits, Dispatch's pre-deploy census scripts.
 	sql := fstest.MapFS{}
 	for file, data := range files {
 		if strings.HasSuffix(file, ".up.sql") || strings.HasSuffix(file, ".down.sql") {
@@ -237,8 +218,6 @@ func readNeighbourMigrationSet(repo, name, commit string) (neighbourSchemaSet, e
 	return set, nil
 }
 
-// compactSQL is text with its trailing spaces and its blank lines left out, which the blanked
-// comments leave behind; inside a literal, only space at a line's end or a blank line changes.
 func compactSQL(text string) string {
 	var b strings.Builder
 	for line := range strings.SplitSeq(text, "\n") {
@@ -262,7 +241,6 @@ func writeNeighbourSchemaFile(path string, f neighbourSchemaFile) error {
 	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
-// readNeighbourSchemaFile reads what loadgen neighbour-schema wrote.
 func readNeighbourSchemaFile(path string) (neighbourSchemaFile, error) {
 	var f neighbourSchemaFile
 	if path == "" {

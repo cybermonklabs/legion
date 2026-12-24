@@ -13,14 +13,6 @@ import (
 	"time"
 )
 
-// prewarmLogText is a prewarm-log.txt of two Dispatch pods, each line after its pod's name as
-// cluster.sh's replay_prewarm_log writes it, and each line Dispatch's as d1c6e72b's prewarm writes
-// it through slog's text handler: a start line before each pass's end line. dispatch-5d9c's first
-// pass warmed INFRA and LEGION in 2m3.5s and left DOCS cold, dispatch-7f2a's warmed nothing in its
-// bound, and dispatch-5d9c's second pass warmed DOCS in 30 s. dispatch-7f2a's start line is 10 s
-// before its end less took, so its start comes from the line: 09:59:52, the earliest, while the
-// latest end is dispatch-7f2a's at 10:10:02.012, 610.012 s later. The passes overlap, so their
-// took sums to more, 753.512 s.
 const prewarmLogText = `dispatch-5d9c: time=2026-12-22T10:00:01.000Z level=INFO msg="dispatch: prewarming meaning vector partitions" partitions=3 cold=3 bytes=1073741824 bound=10m0s
 dispatch-5d9c: time=2026-12-22T10:02:04.500Z level=INFO msg="dispatch: prewarmed meaning vector partitions; a search walks their graphs" warmed="[INFRA LEGION]" cold=[DOCS] blocks=98304 windows=1200 took=2m3.5s bound_passed=false
 dispatch-7f2a: time=2026-12-22T09:59:52.000Z level=INFO msg="dispatch: prewarming meaning vector partitions" partitions=1 cold=1 bytes=268435456 bound=10m0s
@@ -29,8 +21,6 @@ dispatch-5d9c: time=2026-12-22T10:03:05.000Z level=INFO msg="dispatch: prewarmin
 dispatch-5d9c: time=2026-12-22T10:03:35.000Z level=INFO msg="dispatch: prewarmed meaning vector partitions; a search walks their graphs" warmed=[DOCS] cold=[] blocks=32768 windows=400 took=30s bound_passed=false
 `
 
-// runPrewarmRateOn writes log to a file, runs the command on it and reads back what it wrote; raw
-// is nil where it wrote nothing.
 func runPrewarmRateOn(t *testing.T, log string, extra ...string) (prewarmRateOut, []byte, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -198,13 +188,6 @@ func TestPrewarmRateRefusesALogWithNoPassEnd(t *testing.T) {
 	}
 }
 
-// prewarmSessionLog is a prewarm-log.txt of the prewarm's session lines, one a session a pass, as
-// the prewarm after d1c6e72b writes them (slog's text form, and one in its JSON form), after each
-// pod's name.
-// dispatch-a's sessions 0 and 1 each read for 10 s and 12 s up to 10:00:10 and 10:00:12, so both
-// began at 10:00:00, and session 0 wrote a line of nothing read at 10:11:00; dispatch-b's session 0
-// read graphs' rows for 15 s and probes for 5 s up to 10:00:20 in the rerank scope. 1400 MiB in all
-// over 10:00:00 to 10:11:00, 660 s.
 const prewarmSessionLog = `dispatch-a: time=2026-12-22T10:00:00.000Z level=INFO msg="dispatch: prewarming meaning vector partitions" partitions=3 cold=3 bytes=1073741824 bound=10m0s
 dispatch-a: time=2026-12-22T10:00:10.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=1 session=0 scope=graphs sequential_bytes=838860800 sequential_seconds=10 probe_bytes=0 probe_seconds=0 read_bytes=734003200 read_ms=9000 graphs_recorded=1 graphs_left=3
 dispatch-a: time=2026-12-22T10:00:12.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=1 session=1 scope=graphs sequential_bytes=419430400 sequential_seconds=12 probe_bytes=0 probe_seconds=0 read_bytes=419430400 read_ms=11500 graphs_recorded=1 graphs_left=2

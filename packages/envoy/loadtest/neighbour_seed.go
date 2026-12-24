@@ -16,21 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// neighbourSeedFileName is the record loadgen neighbour-seed writes.
 const neighbourSeedFileName = "neighbour-seed.json"
 
-// neighbourSeedRecord is what the seed made: each database, its schema and its relations' sizes
-// beside the measured ones.
 type neighbourSeedRecord struct {
 	At            time.Time               `json:"at"`
 	ProfileSHA256 string                  `json:"profile_sha256"`
 	Databases     []neighbourSeedDatabase `json:"databases"`
 }
 
-// neighbourSeedDatabase is one test-owned database as the seed left it. Bytes is the database's
-// size, its catalog included; MeasuredBytes the sum of the sizes its production database's
-// relations were measured at. NoLoad are relations the sizes hold that its schema lacks, which
-// take no load. Gaps are the profile's and the seed's named gaps.
 type neighbourSeedDatabase struct {
 	Name          string                 `json:"name"`
 	TestDatabase  string                 `json:"test_database,omitempty"`
@@ -53,10 +46,8 @@ type neighbourSeedOptions struct {
 	only          []string
 	replace       bool
 	batchRows     int64
-	// guard refuses the server before anything is written; the command's is the Cloud SQL
-	// guard's name and address checks (neighbourSeedGuard).
-	guard  func(ctx context.Context, conn *pgx.Conn) error
-	logger *log.Logger
+	guard         func(ctx context.Context, conn *pgx.Conn) error
+	logger        *log.Logger
 }
 
 func runNeighbourSeed(args []string) error {
@@ -128,10 +119,6 @@ before its freeze, and alone on the calibration's instance.`)
 	return writeIndentedJSON(*out, record)
 }
 
-// neighbourSeedGuard refuses a server whose address is not host, the DSN's, which the Cloud SQL
-// guard's name and address checks passed, and a server that holds any production database the
-// profile names: a scratch instance whose copy cleaned it holds none of them, and production holds
-// every one.
 func neighbourSeedGuard(host netip.Addr, profile neighbourProfile) func(ctx context.Context, conn *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		var addr *string
@@ -161,13 +148,10 @@ func neighbourSeedGuard(host netip.Addr, profile neighbourProfile) func(ctx cont
 	}
 }
 
-// neighbourCreateDatabase is the statement that makes a test-owned database, a copy of
-// template1's files rather than a write of every page to the log.
 func neighbourCreateDatabase(name string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " strategy file_copy"
 }
 
-// seedNeighbours makes, migrates and fills each chosen database of the profile.
 func seedNeighbours(ctx context.Context, opt neighbourSeedOptions) (neighbourSeedRecord, error) {
 	record := neighbourSeedRecord{At: time.Now().UTC(), ProfileSHA256: opt.profileSHA256}
 	dbs, err := neighbourChosenDatabases(opt.profile, opt.only)
@@ -192,7 +176,6 @@ func seedNeighbours(ctx context.Context, opt neighbourSeedOptions) (neighbourSee
 	return record, nil
 }
 
-// seedNeighbourDatabase makes one database, applies its schema and fills it.
 func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin *pgx.Conn, d neighbourDatabase) (neighbourSeedDatabase, error) {
 	out := neighbourSeedDatabase{Name: d.Name, Schema: d.Schema, Gaps: slices.Clone(d.Gaps)}
 	for _, r := range d.Relations {
@@ -229,7 +212,6 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	if _, err := admin.Exec(ctx, neighbourCreateDatabase(name)); err != nil {
 		return out, err
 	}
-	// Cloud SQL runs no JIT, so a test server's database runs without it too.
 	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
 		return out, err
 	}
@@ -269,9 +251,6 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	return out, nil
 }
 
-// applyNeighbourSchema applies set's migrations in order: each in a transaction of its own with
-// its version recorded in the same transaction, as the daemon's and Dispatch's runners do, but one
-// marked non-transactional, which runs alone and is recorded after it.
 func applyNeighbourSchema(ctx context.Context, conn *pgx.Conn, set neighbourSchemaSet) error {
 	if set.VersionTable != "" && set.VersionTable != neighbourSchemaSources[neighbourSchemaDaemon].versionTable {
 		if _, err := conn.Exec(ctx, "create table "+pgx.Identifier{set.VersionTable}.Sanitize()+

@@ -17,39 +17,24 @@ import (
 	"time"
 )
 
-// loadgen shape-price: a Cloud SQL shape's monthly list price from the Cloud Billing Catalog API's
-// SKUs as catalog-fetch read them on the day of the run, regional as production runs, with the
-// zonal and committed-use prices and another region's beside it. A run's scratch instance is zonal
-// while production's is regional, so every shape is priced both ways.
-
 const (
-	// shapePriceRegion is production's region, where each shape is priced and ranked.
-	shapePriceRegion = "us-west1"
-	// shapePriceBesideRegion is the region Dispatch's database moves to while that move is open.
-	shapePriceBesideRegion = "us-central1"
-	// shapePriceHoursPerMonth is the month an hourly price is billed over.
+	shapePriceRegion        = "us-west1"
+	shapePriceBesideRegion  = "us-central1"
 	shapePriceHoursPerMonth = 730
 )
 
-// Committed use takes these shares off vCPU and memory alone
-// (https://docs.cloud.google.com/sql/docs/postgres/cud).
 const (
 	committedDiscount1Y = 0.25
 	committedDiscount3Y = 0.52
 )
 
-// Hyperdisk Balanced bills its provisioned IOPS and throughput above these
-// (https://cloud.google.com/sql/pricing, "Storage and networking"); the Catalog holds the prices,
-// not the baseline.
 const (
 	hyperdiskBaselineIOPS  = 3000
 	hyperdiskBaselineMiBps = 140
 )
 
-// hyperdiskBalanced is the one disk type whose provisioned IOPS and throughput Cloud SQL bills.
 const hyperdiskBalanced = "HYPERDISK_BALANCED"
 
-// shapePriceSources are the pages of the figures a price takes beside the Catalog's.
 var shapePriceSources = []string{
 	"https://cloud.google.com/sql/pricing",
 	"https://docs.cloud.google.com/sql/docs/postgres/cud",
@@ -57,7 +42,6 @@ var shapePriceSources = []string{
 	"https://docs.cloud.google.com/sql/docs/postgres/region-availability-overview",
 }
 
-// cloudSQLSettings is what a price reads of an instance's settings.
 type cloudSQLSettings struct {
 	Tier                          string    `json:"tier"`
 	Edition                       string    `json:"edition"`
@@ -71,16 +55,12 @@ type cloudSQLSettings struct {
 	} `json:"dataCacheConfig"`
 }
 
-// cloudSQLDescribe is an instance as `gcloud sql instances describe --format=json` writes it.
 type cloudSQLDescribe struct {
 	Name     string           `json:"name"`
 	Region   string           `json:"region"`
 	Settings cloudSQLSettings `json:"settings"`
 }
 
-// cloudSQLInstanceLine is the scratch tool's `instance {json}` line, which a run keeps as
-// instance.json because its Job deletes the clone, so describe cannot be read afterwards: the
-// settings at its top level, the data cache as one flag, and a zone in place of a region.
 type cloudSQLInstanceLine struct {
 	Name string `json:"name"`
 	Zone string `json:"zone"`
@@ -88,8 +68,6 @@ type cloudSQLInstanceLine struct {
 	DataCacheEnabled bool `json:"dataCacheEnabled"`
 }
 
-// jsonInt64 is a whole number Cloud SQL's API writes as a string and the scratch tool, which is
-// Python and may copy the API's, writes as a number or a string.
 type jsonInt64 int64
 
 func (n *jsonInt64) UnmarshalJSON(b []byte) error {
@@ -110,8 +88,6 @@ func (n *jsonInt64) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// readCloudSQLInstance reads either form of an instance, told apart by a top-level tier, which
-// only the scratch tool's line has.
 func readCloudSQLInstance(path string) (cloudSQLDescribe, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -143,8 +119,6 @@ func readCloudSQLInstance(path string) (cloudSQLDescribe, error) {
 	return d, nil
 }
 
-// cloudSQLSeries is a machine series a price knows: its edition and the parts of its SKUs'
-// descriptions that name its vCPU, its memory and, where it has one, its data cache.
 type cloudSQLSeries struct {
 	edition, vcpu, memory, dataCache string
 }
@@ -156,8 +130,6 @@ var cloudSQLSeriesParts = map[string]cloudSQLSeries{
 		dataCache: "Enterprise Plus Data Cache Storage"},
 }
 
-// cloudSQLDiskParts is the parts of the SKUs' descriptions that name a disk type's capacity and,
-// on Hyperdisk Balanced, its provisioned IOPS and throughput, by edition and disk type.
 type cloudSQLDiskParts struct{ capacity, iops, throughput string }
 
 var cloudSQLDisks = map[string]map[string]cloudSQLDiskParts{
@@ -173,9 +145,6 @@ var cloudSQLDisks = map[string]map[string]cloudSQLDiskParts{
 	},
 }
 
-// perfOptimizedNTier is a db-perf-optimized-N tier's size, which its name does not carry: its
-// vCPUs, its memory and its data cache, each GB read as GiB, the unit its SKUs bill
-// (https://cloud.google.com/sql/docs/postgres/machine-series-overview, "N2 machine types").
 type perfOptimizedNTier struct {
 	vcpus                   int
 	memoryGiB, dataCacheGiB float64
@@ -194,14 +163,8 @@ var perfOptimizedNTiers = map[string]perfOptimizedNTier{
 	"db-perf-optimized-N-128": {128, 864, 9000},
 }
 
-// customTier is a db-custom tier: Enterprise's general-purpose series, or with N4- its N4 series,
-// with its vCPUs and its memory in MiB.
 var customTier = regexp.MustCompile(`^db-custom-(N4-)?(\d+)-(\d+)$`)
 
-// What a db-custom tier may be (machine-series-overview, "General purpose dedicated core"): 1 vCPU
-// or an even count up to 96, which us-west1 and us-central1 both take, no footnote limiting either
-// to 80 (region-availability-overview); 0.9 to 6.5 GB of memory a vCPU, a multiple of 256 MB and at
-// least 3.75 GB, a GB being 1024 MB.
 const (
 	customTierMaxVCPUs           = 96
 	customTierMemoryGBPerVCPUMin = 0.9
@@ -210,7 +173,6 @@ const (
 	customTierMemoryMinMB        = 3840
 )
 
-// shapePriceOut is the shape and its price in -region, with what stands beside it.
 type shapePriceOut struct {
 	Instance                   string              `json:"instance"`
 	Region                     string              `json:"region"`
@@ -236,7 +198,6 @@ type shapePriceOut struct {
 	NeighbourTier              *shapeNeighbourTier `json:"neighbour_tier,omitempty"`
 }
 
-// shapeRegionPrice is a shape's monthly price in one region and each SKU it sums.
 type shapeRegionPrice struct {
 	Region     string          `json:"region"`
 	MonthlyUSD shapeMonthlyUSD `json:"monthly_usd"`
@@ -259,8 +220,6 @@ type shapePriceBreakdown struct {
 	Total          float64 `json:"total"`
 }
 
-// shapeSKUUse is one SKU a price sums: the part it bills, at which availability, the SKU, the
-// quantity of the shape in the SKU's unit and what that comes to in a month.
 type shapeSKUUse struct {
 	Component    string `json:"component"`
 	Availability string `json:"availability"`
@@ -269,7 +228,6 @@ type shapeSKUUse struct {
 	MonthlyUSD float64 `json:"monthly_usd"`
 }
 
-// shapePeakPrice is the shape's price at the Hyperdisk provisioning its measured peak needs.
 type shapePeakPrice struct {
 	PeakIOPS                   float64         `json:"peak_iops"`
 	PeakThroughputMiBps        float64         `json:"peak_throughput_mibps"`
@@ -294,7 +252,6 @@ type shapePriceBasis struct {
 	Sources                          []string  `json:"sources"`
 }
 
-// shapeSizing is why a sized tier is the tier it is.
 type shapeSizing struct {
 	CPUTarget   float64 `json:"cpu_target"`
 	Utilization float64 `json:"utilization"`
@@ -303,8 +260,6 @@ type shapeSizing struct {
 	Rule        string  `json:"rule"`
 }
 
-// shapeNeighbourTier is where the neighbours' own instance comes from: the tier the calibration's
-// neighbour-cpu.json posts, and the disk their databases' sizes in the profile it names give.
 type shapeNeighbourTier struct {
 	File           string   `json:"file"`
 	SHA256         string   `json:"sha256"`
@@ -320,7 +275,6 @@ type shapeNeighbourTier struct {
 	StorageRule    string   `json:"storage_rule"`
 }
 
-// neighbourCPUTier is the part of neighbour-cpu.json the neighbours' instance is priced from.
 type neighbourCPUTier struct {
 	ProfileSHA256 string `json:"profile_sha256"`
 	Tier          *struct {
@@ -331,7 +285,6 @@ type neighbourCPUTier struct {
 	} `json:"tier"`
 }
 
-// neighbourProfileSizes is the part of neighbour-profile's file the neighbours' disk is sized from.
 type neighbourProfileSizes struct {
 	Databases []struct {
 		Name      string `json:"name"`
@@ -341,18 +294,12 @@ type neighbourProfileSizes struct {
 	} `json:"databases"`
 }
 
-// neighbourDiskHeadroom is the share the neighbours' disk adds to their databases' total size.
 const neighbourDiskHeadroom = 0.30
 
-// sizingUtilization is the share of its CPU a sized tier serves its target at: the judge's limit
-// on the database's CPU p95, db.cpu.p95_1m.
 const sizingUtilization = 0.65
 
-// sizingMiBPerVCPU is the memory a vCPU of production's tier, db-custom-32-212992, which a sized
-// tier keeps.
 const sizingMiBPerVCPU = 212992 / 32
 
-// cloudSQLMinDiskGB is the least data disk Cloud SQL takes (the Admin API's dataDiskSizeGb).
 const cloudSQLMinDiskGB = 10
 
 func runShapePrice(args []string) error { return shapePriceCommand(args, os.Stdout, os.Stderr) }
@@ -581,12 +528,8 @@ JSON fields:
 	return nil
 }
 
-// sizeShape is the db-custom instance of the fewest vCPUs Cloud SQL takes whose sizingUtilization
-// share covers target, with production's memory a vCPU kept within Cloud SQL's custom-tier bounds,
-// on PD-SSD of storageGB.
 func sizeShape(target float64, storageGB int64, name string) (cloudSQLDescribe, *shapeSizing, error) {
 	vcpus := 0
-	// A db-custom tier takes 1 vCPU or an even count.
 	for v := 1; v <= customTierMaxVCPUs; v = v/2*2 + 2 {
 		if float64(v)*sizingUtilization >= target {
 			vcpus = v
@@ -614,10 +557,6 @@ func sizeShape(target float64, storageGB int64, name string) (cloudSQLDescribe, 
 	}, nil
 }
 
-// pricedNeighbourInstance is the neighbours' own instance, labelled name: the Enterprise db-custom
-// tier the calibration's neighbour-cpu.json at tierPath posts, on PD-SSD of the total size of the
-// databases of the profile at profilePath, which must be the one that file names, plus
-// neighbourDiskHeadroom.
 func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescribe, *shapeNeighbourTier, error) {
 	tb, err := os.ReadFile(tierPath)
 	if err != nil {
@@ -676,9 +615,6 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 	return inst, n, nil
 }
 
-// shapeOf is inst's shape as a price bills it: its series, its size, its data cache and its disk,
-// the disk at diskGB of its type where diskGB is above 0, each checked against what this price
-// knows before the Catalog is read, so a refusal names the first thing it cannot bill.
 func shapeOf(inst cloudSQLDescribe, diskGB int64) (shapePriceOut, error) {
 	s := inst.Settings
 	out := shapePriceOut{
@@ -719,9 +655,6 @@ func shapeOf(inst cloudSQLDescribe, diskGB int64) (shapePriceOut, error) {
 	return out, nil
 }
 
-// priceIn prices the shape in region from ix, its Hyperdisk provisioning at iops and mibps: each
-// part the shape is billed for, regional and zonal, is the SKU ix.rate finds, and the committed
-// prices take their shares off the regional vCPU and memory.
 func (s shapePriceOut) priceIn(ix catalogIndex, region string, iops, mibps int64) (shapeRegionPrice, error) {
 	series := cloudSQLSeriesParts[s.Series]
 	disk := cloudSQLDisks[s.Edition][s.DiskType]
@@ -776,7 +709,6 @@ func (s shapePriceOut) priceIn(ix catalogIndex, region string, iops, mibps int64
 	return out, nil
 }
 
-// add puts usd of component on the figure of b that sums it.
 func (b *shapePriceBreakdown) add(component string, usd float64) {
 	switch component {
 	case "vcpu":
@@ -792,7 +724,6 @@ func (b *shapePriceBreakdown) add(component string, usd float64) {
 	}
 }
 
-// inCents totals b and rounds each figure to the cent, the total from the unrounded parts.
 func inCents(b shapePriceBreakdown) shapePriceBreakdown {
 	total := b.Compute + b.Memory + b.Storage + b.IOPSThroughput + b.DataCache
 	return shapePriceBreakdown{

@@ -227,9 +227,6 @@ func newFakePGStats() *fakePGStats {
 				WaiterQuery: "insert into events ($1)", BlockerQuery: "select pg_advisory_xact_lock($1, $2)", WaitMs: new(300.0)},
 		}},
 		sizes: []int64{4 << 30},
-		// Over the window the client backends read 3,000 blocks in 1,500 ms in the normal context
-		// and 200 in 100 ms in bulkread, autovacuum read none, and a background worker that started
-		// in the window read 10 in 5 ms.
 		startIO: []pgIOReading{
 			{BackendType: "client backend", Object: "relation", Context: "normal", Reads: 1000, ReadTimeMs: 500, ReadBytes: new(int64(1000 * 8192))},
 			{BackendType: "autovacuum worker", Object: "relation", Context: "vacuum", Reads: 200, ReadTimeMs: 100, ReadBytes: new(int64(200 * 8192))},
@@ -246,17 +243,13 @@ func newFakePGStats() *fakePGStats {
 			"public.embeddings":       {Bytes: new(int64(100 << 20)), TotalBytes: new(int64(1000 << 20))},
 			"embeddings_cosine_issue": {Bytes: new(int64(400 << 20)), TotalBytes: new(int64(400 << 20))},
 		},
-		graphReadings: []meaningGraphsReading{fakeMeaningGraphs(true), fakeMeaningGraphs(false)},
-		extensionList: []pgExtension{{Name: "pg_stat_statements", Version: "1.12"}, {Name: "vector", Version: "0.8.1"}},
-		buffers:       64 << 30,
-		// Twelve active backends: five wait on IO, two on a lock, one on an LWLock, four on nothing.
+		graphReadings:   []meaningGraphsReading{fakeMeaningGraphs(true), fakeMeaningGraphs(false)},
+		extensionList:   []pgExtension{{Name: "pg_stat_statements", Version: "1.12"}, {Name: "vector", Version: "0.8.1"}},
+		buffers:         64 << 30,
 		activitySamples: []pgActivitySample{{Active: 12, Waiting: map[string]int{"IO": 5, "Lock": 2, "LWLock": 1}}},
 	}
 }
 
-// fakeMeaningGraphs is a reading of one partition above the bound in issue and comment_block copies
-// whose graph is walkable, resident since 09:30, or, where walkable is false, cold after a restart
-// at 10:00.
 func fakeMeaningGraphs(walkable bool) meaningGraphsReading {
 	readAt, started := time.Date(2026, 12, 22, 9, 59, 0, 0, time.UTC), time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 	g := meaningGraph{
@@ -275,7 +268,6 @@ func fakeMeaningGraphs(walkable bool) meaningGraphsReading {
 	}
 }
 
-// fakeMeaningBounds are the bounds the watcher is given, as -bound fakeMeaningBoundsFlag gives them.
 var fakeMeaningBounds = map[string]meaningBound{"comment_block": {Bound: 10000, LargeWhen: ">"}, "issue": {Bound: 5100, LargeWhen: ">="}}
 
 const fakeMeaningBoundsFlag = "comment_block>10000,issue>=5100"
@@ -441,7 +433,6 @@ func TestPGStatementsCarriesEachStatementsReadTime(t *testing.T) {
 	if len(f.Statements) != 2 {
 		t.Fatalf("the file holds %+v, want the fake's two statements", f.Statements)
 	}
-	// events read 60 - 10 = 50 blocks in 34 - 4 = 30 ms; documents read none.
 	if got := f.Statements[0]; got.SharedBlksReadIncrease != 50 || got.SharedBlkReadTimeIncrease != 30 {
 		t.Errorf("events' increase is %d blocks in %g ms, want 50 blocks in 30 ms", got.SharedBlksReadIncrease, got.SharedBlkReadTimeIncrease)
 	}

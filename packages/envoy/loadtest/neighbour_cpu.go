@@ -18,12 +18,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// neighbourCPUFileName is the file loadgen neighbour-cpu writes beside neighbour.json.
 const neighbourCPUFileName = "neighbour-cpu.json"
 
-// The series neighbour-cpu reads of the run's instance: its CPU seconds (a DELTA), its vCPUs (a
-// GAUGE), each database's blocks read by source (a DELTA), and Query Insights' aggregate times per
-// database.
 const (
 	neighbourCPUUsageMetric   = "cloudsql.googleapis.com/database/cpu/usage_time"
 	neighbourVCPUsMetric      = "cloudsql.googleapis.com/database/cpu/reserved_cores"
@@ -31,7 +27,6 @@ const (
 	insightsMetricPrefix      = "cloudsql.googleapis.com/database/postgresql/insights/"
 )
 
-// The sources of a run's shares of the instance's statement time.
 const (
 	neighbourShareInsights   = "query insights: execution − I/O − lock time of every database"
 	neighbourShareStatements = "pg_stat_statements of the neighbour databases alone, from neighbour.json (Query Insights held no series of the run's instance), so the share holds no other database's time"
@@ -228,7 +223,6 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// minuteIndex is the minute of the hour from start an aligned point ending at end belongs to.
 func minuteIndex(start, end time.Time) (int, bool) {
 	return minuteOf(start, end.Add(-cloudsqlAlignment), end)
 }
@@ -457,14 +451,11 @@ func neighbourServerExec(run neighbourFile) (map[string]*neighbourMinutes, neigh
 	return out, total
 }
 
-// groupedSeriesRead is one series of a grouped read: the labels it was grouped by, resource and
-// metric labels in one map, and its aligned points.
 type groupedSeriesRead struct {
 	labels map[string]string
 	points []cloudsqlPoint
 }
 
-// groupedAnswerJSON is the part of projects.timeSeries.list's answer a grouped read needs.
 type groupedAnswerJSON struct {
 	TimeSeries []struct {
 		Metric struct {
@@ -483,17 +474,11 @@ type groupedAnswerJSON struct {
 	NextPageToken string `json:"nextPageToken"`
 }
 
-// insightsFilter selects one Query Insights metric of the instance's databases.
 func insightsFilter(metric, project, instance string) string {
 	return fmt.Sprintf(`metric.type=%q AND resource.type="cloudsql_instance_database" AND resource.labels.resource_id=%q`,
 		metric, cloudsqlDatabaseID(project, instance))
 }
 
-// readGroupedSeries reads the series filter selects from ws to we, each aligned over period by
-// aligner and summed over every label but groupBy (REDUCE_SUM). readCloudSQLSeries reads one
-// instance-level series and refuses a second; these metrics are one series per database, source or
-// data type, which only a grouped read can sum. Every failure is refused by name, as that read's
-// are, never written as a zero.
 func readGroupedSeries(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, filter, aligner string, groupBy []string, period time.Duration, ws, we time.Time) ([]groupedSeriesRead, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
 	var out []groupedSeriesRead

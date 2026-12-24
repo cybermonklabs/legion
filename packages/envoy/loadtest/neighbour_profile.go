@@ -15,22 +15,14 @@ import (
 	"time"
 )
 
-// neighbourSizesMaxAge is how old the sizes read may be: the profile is made just before the
-// campaign, and an older read may miss what the databases have grown or shrunk by since.
 const neighbourSizesMaxAge = 7 * 24 * time.Hour
 
-// neighbourSizesHeader is the header of -sizes, the controller's catalog read of every relation's
-// size: a table's pg_table_size (its heap, TOAST and maps, without its indexes, which
-// pg_total_relation_size would count a second time beside their own rows) and an index's
-// pg_relation_size.
 var neighbourSizesHeader = []string{"database", "relation", "kind", "bytes"}
 
-// neighbourSizesRule says how the sizes are measured and how a database the file lacks is sized.
 const neighbourSizesRule = "each table's pg_table_size and each index's pg_relation_size from -sizes, the controller's catalog read; " +
 	"a database of Dispatch's schema the file lacks is an estimate: the instance's data bytes (disk/bytes_used_by_data_type, data, " +
 	"the replayed hour's mean) less every size the file holds, spread over Dispatch's relations in proportion to the replay's database's own"
 
-// neighbourSizes is -sizes: each database's relations, and when the controller read them.
 type neighbourSizes struct {
 	file   string
 	readAt time.Time
@@ -47,9 +39,6 @@ func (s neighbourSizes) total() int64 {
 	return t
 }
 
-// readNeighbourSizes reads -sizes, refusing, naming why, another header, a malformed row, a kind
-// that is neither table nor index, a relation twice and a read more than neighbourSizesMaxAge
-// before now.
 func readNeighbourSizes(path string, readAt, now time.Time) (neighbourSizes, error) {
 	out := neighbourSizes{file: path, readAt: readAt, byDB: map[string][]neighbourRelation{}}
 	f, err := os.Open(path)
@@ -103,8 +92,6 @@ func readNeighbourSizes(path string, readAt, now time.Time) (neighbourSizes, err
 	return out, nil
 }
 
-// readNeighbourSources reads -sources, a CSV of database,source naming each database's source where
-// the stand-in rule's is not to stand: own, borrowed:<database>, fitted or idle.
 func readNeighbourSources(path string) (map[string]string, error) {
 	out := map[string]string{}
 	if path == "" {
@@ -135,7 +122,6 @@ func readNeighbourSources(path string) (map[string]string, error) {
 	return out, nil
 }
 
-// neighbourDistributions is -distribution, repeated: DATABASE=RATIO:SKEW, * for every database.
 type neighbourDistributions map[string]neighbourDistribution
 
 func (d neighbourDistributions) String() string { return "" }
@@ -365,8 +351,6 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	return nil
 }
 
-// neighbourWritesNote is a log's note of a database's writes: each operation's statements,
-// synthetic statements and tuples over the hour at the multiple, and the tables they divide across.
 func neighbourWritesNote(w *neighbourWrites) string {
 	if w == nil {
 		return ""
@@ -379,7 +363,6 @@ func neighbourWritesNote(w *neighbourWrites) string {
 	return "; writes " + strings.Join(parts, ", ")
 }
 
-// gapsNote is a log's note of a database's named gaps.
 func gapsNote(gaps []string) string {
 	if len(gaps) == 0 {
 		return ""
@@ -387,9 +370,6 @@ func gapsNote(gaps []string) string {
 	return "; " + strings.Join(gaps, "; ")
 }
 
-// neighbourProfileInputs are one profile's inputs. sizes is nil for a -check, which compares
-// nothing the sizes give. writesWork is each database's writes' work at production's rate, nil
-// where no run of the writes alone gave it.
 type neighbourProfileInputs struct {
 	dir              string
 	hour             time.Time
@@ -405,7 +385,6 @@ type neighbourProfileInputs struct {
 	writesWorkSource neighbourWritesWork
 }
 
-// neighbourStored is every stored series a profile reads.
 type neighbourStored struct {
 	fetch                                       storedFetch
 	cpu, blocks, dataBytes                      []storedSeries
@@ -415,7 +394,6 @@ type neighbourStored struct {
 	tuplesProcessed                             []storedSeries
 }
 
-// readNeighbourStored reads every file a profile needs from dir.
 func readNeighbourStored(dir string) (neighbourStored, error) {
 	var s neighbourStored
 	var err error
@@ -441,23 +419,19 @@ func readNeighbourStored(dir string) (neighbourStored, error) {
 	return s, nil
 }
 
-// neighbourHourFigures is every database's figures in each minute of one hour.
 type neighbourHourFigures struct {
-	cpu                      neighbourMinutes
-	exec, io, lock           map[string]neighbourMinutes
-	calls, sharedBlocks      map[string]neighbourMinutes
-	disk, bufferCache        map[string]neighbourMinutes
-	transactions, statements map[string]neighbourMinutes
-	fetched                  map[string]neighbourMinutes
-	// byOperation and tuplesByOperation are each database's statements and tuples processed by
-	// operation type, upper case, which tuples_processed_count's label is not.
+	cpu                            neighbourMinutes
+	exec, io, lock                 map[string]neighbourMinutes
+	calls, sharedBlocks            map[string]neighbourMinutes
+	disk, bufferCache              map[string]neighbourMinutes
+	transactions, statements       map[string]neighbourMinutes
+	fetched                        map[string]neighbourMinutes
 	byOperation, tuplesByOperation map[string]map[string]neighbourMinutes
 	qCalls, qExec, qIO, qLock      map[string]map[string]neighbourMinutes
 	qBlocks                        map[string]map[string]neighbourMinutes
 	cpuSeen, execSeen, blkSeen     [60]bool
 }
 
-// figuresAt reads every series in each minute of the hour from hourStart.
 func (s neighbourStored) figuresAt(hourStart time.Time) neighbourHourFigures {
 	f := neighbourHourFigures{}
 	for _, c := range s.cpu {
@@ -499,7 +473,6 @@ func (s neighbourStored) figuresAt(hourStart time.Time) neighbourHourFigures {
 	return f
 }
 
-// byOperationOf is each database's minutes by operation type in upper case.
 func byOperationOf(byDB map[string]map[string]neighbourMinutes, _ [60]bool) map[string]map[string]neighbourMinutes {
 	out := map[string]map[string]neighbourMinutes{}
 	for db, byOp := range byDB {
@@ -515,7 +488,6 @@ func byOperationOf(byDB map[string]map[string]neighbourMinutes, _ [60]bool) map[
 	return out
 }
 
-// workUs is a database's work in each minute: its execution less I/O and lock time, µs, at least 0.
 func (f neighbourHourFigures) workUs(db string) neighbourMinutes {
 	var out neighbourMinutes
 	for m := range out {
@@ -524,7 +496,6 @@ func (f neighbourHourFigures) workUs(db string) neighbourMinutes {
 	return out
 }
 
-// statementWorkUs is one statement's work in each minute, as workUs is its database's.
 func (f neighbourHourFigures) statementWorkUs(db, hash string) neighbourMinutes {
 	var out neighbourMinutes
 	for m := range out {
@@ -533,12 +504,10 @@ func (f neighbourHourFigures) statementWorkUs(db, hash string) neighbourMinutes 
 	return out
 }
 
-// statementS is a database's work in each minute, in seconds a second.
 func (f neighbourHourFigures) statementS(db string) neighbourMinutes {
 	return f.workUs(db).scaled(1 / 1e6 / 60)
 }
 
-// instanceStatementS is every database's statement time in each minute, in seconds a second.
 func (f neighbourHourFigures) instanceStatementS() neighbourMinutes {
 	var out neighbourMinutes
 	for db := range f.exec {
@@ -550,8 +519,6 @@ func (f neighbourHourFigures) instanceStatementS() neighbourMinutes {
 	return out
 }
 
-// groupCPU is the CPU estimate of databases in each minute: their share of the instance's
-// statement time times its CPU.
 func (f neighbourHourFigures) groupCPU(dbs []string) neighbourMinutes {
 	inst := f.instanceStatementS()
 	var out neighbourMinutes
@@ -566,8 +533,6 @@ func (f neighbourHourFigures) groupCPU(dbs []string) neighbourMinutes {
 	return out
 }
 
-// roundMinutes keeps a schedule's minutes to a thousandth of a call, which is all a minute's
-// arrivals can tell apart and keeps the profile small.
 func roundMinutes(m neighbourMinutes) neighbourMinutes {
 	for i := range m {
 		m[i] = math.Round(m[i]*1000) / 1000
@@ -575,7 +540,6 @@ func roundMinutes(m neighbourMinutes) neighbourMinutes {
 	return m
 }
 
-// computeNeighbourProfile reads the stored series and computes the profile of in.hour.
 func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error) {
 	stored, err := readNeighbourStored(in.dir)
 	if err != nil {
@@ -660,7 +624,6 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			return neighbourProfile{}, fmt.Errorf("-table-writes names %s, which the profile does not carry", db)
 		}
 	}
-	// A lender of Dispatch's schema is the replay's database, whose statements the series hold.
 	lenders := append(slices.Clone(facts), neighbourFacts{name: in.dispatchDB, statements: len(ownStatements(in.dispatchDB)),
 		ownShare: ownShare(in.dispatchDB), load: true, schema: neighbourSchemaDispatch})
 
@@ -757,27 +720,14 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 	return p, nil
 }
 
-// neighbourTargetOf is a database's own series in each minute at the multiple.
 func neighbourTargetOf(f neighbourHourFigures, db string, multiple float64) neighbourDatabaseTarget {
 	return neighbourDatabaseTarget{Calls: f.calls[db].scaled(multiple), ExecMs: f.exec[db].scaled(multiple / 1e3),
 		IOMs: f.io[db].scaled(multiple / 1e3), LockMs: f.lock[db].scaled(multiple / 1e3),
 		Disk: f.disk[db].scaled(multiple), BufferCache: f.bufferCache[db].scaled(multiple), Transactions: f.transactions[db].scaled(multiple)}
 }
 
-// neighbourSparseMixShare is the share of the mix's mean work a minute under which a minute's
-// measured calls are too few to stand for the mix: scaling a handful of cheap calls to the
-// database's work runs them thousands of times at a cost a call they did not have.
 const neighbourSparseMixShare = 0.1
 
-// neighbourMixSchedule is the one scaling rule of a database's mix, on work: in each minute m,
-// each statement s of the mix (the database's own statements, or a lender's) runs at
-// multiple x base_s(m) x factor(m). base_s(m) is its measured calls in m, or, in a sparse minute,
-// one in which the mix's statements together measured under neighbourSparseMixShare of their mean
-// work a minute over the hour (or none), its mean calls a minute over the hour. factor(m) =
-// max(0, work(m) - w10(m) / multiple) / the base calls' work in m (the mix's measured work, or in a
-// sparse minute its mean work a minute), w10 being its writes' work in the run of the writes alone
-// at the multiple, so that the mix and the writes at the multiple make the multiple of the
-// database's work. Calls scale, and each statement keeps its measured cost a call.
 func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []string, texts map[[2]string]string, w10 neighbourMinutes, multiple float64) (*neighbourMixScale, []neighbourStatement) {
 	scale := &neighbourMixScale{WorkUs: f.workUs(db), WritesWorkAtMultipleUs: w10}
 	work := map[string]neighbourMinutes{}
@@ -826,9 +776,6 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 	return scale, out
 }
 
-// fittedSchedule is a fitted database's reads in each minute at the multiple, its own
-// statements_executed_count of SELECT, the tuples a read fetches, and each operation type it
-// neither reads nor writes with.
 func fittedSchedule(f neighbourHourFigures, db string, multiple float64) *neighbourFitted {
 	ops := f.byOperation[db]
 	out := &neighbourFitted{Selects: roundMinutes(ops["SELECT"].scaled(multiple)), TuplesPerRead: max(1, ratio(f.fetched[db].sum(), ops["SELECT"].sum()))}
@@ -844,7 +791,6 @@ func fittedSchedule(f neighbourHourFigures, db string, multiple float64) *neighb
 	return out
 }
 
-// The sources of a database's relation sizes.
 const (
 	neighbourSizeMeasured = "measured"
 	neighbourSizeEstimate = "estimate"
@@ -852,9 +798,6 @@ const (
 	neighbourSizeNone     = "none"
 )
 
-// neighbourRelationsOf is a database's relation sizes and where they come from: the sizes file's;
-// for a database of Dispatch's schema the file lacks, the estimate neighbourSizesRule gives; a dry
-// run's -seed-sizes; or none, each named in gaps.
 func neighbourRelationsOf(db, schema string, in neighbourProfileInputs, stored neighbourStored, gaps []string) (string, []neighbourRelation, []string) {
 	if rels, ok := in.sizes.byDB[db]; ok {
 		return neighbourSizeMeasured, rels, gaps
@@ -878,7 +821,6 @@ func neighbourRelationsOf(db, schema string, in neighbourProfileInputs, stored n
 	return neighbourSizeNone, nil, append(gaps, "no sizes: the sizes file holds none of its relations, so each table takes the least size its statements need")
 }
 
-// neighbourEstimate is the size estimate of neighbourSizesRule, or why none can be made.
 func neighbourEstimate(in neighbourProfileInputs, stored neighbourStored) ([]neighbourRelation, string) {
 	model := in.sizes.byDB[in.dispatchDB]
 	var modelTotal int64
@@ -915,11 +857,6 @@ func neighbourEstimate(in neighbourProfileInputs, stored neighbourStored) ([]nei
 	return out, ""
 }
 
-// checkNeighbourProfile names each way stored differs from recomputed: its hour, its multiple,
-// a group's targets in any minute, a database's share of its work its own statements hold, its
-// source, its own target (calls, execution time, blocks, transactions), its base calls' work, its
-// sparse minutes and its factor in any minute, its writes (each operation's statements and tuples
-// in any minute, each table's share), and a statement's base calls and calls in any minute.
 func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 	var diffs []string
 	if !stored.Hour.Equal(recomputed.Hour) {

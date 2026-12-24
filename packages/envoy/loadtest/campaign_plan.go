@@ -15,18 +15,8 @@ import (
 	"time"
 )
 
-// loadgen campaign-plan plans one dump's waves of shape runs on its copy before any runs: the
-// dump's restores, when each run's clone, measured replay and headroom steps start, and whether
-// each replay starts within its window, 24 hours from its copy's ready time (start_by), after which
-// the run is void.
-
-// dumpReplayWithin is how long after its window opens a copy's build or a run's start may come.
 const dumpReplayWithin = 24 * time.Hour
 
-// copyWindow is the window in which a copy of the dump snapshotted at snapshot must start its build
-// (its restore), and runWindow the window in which a run on a copy ready at copyReady must start
-// (its replay's warm-up). Every rule of the window and of lateness in campaign-plan, shapes-report
-// and the campaign reads them here, so that a change of the window is made in one place.
 func copyWindow(snapshot time.Time) (start, end time.Time) {
 	return snapshot, snapshot.Add(dumpReplayWithin)
 }
@@ -35,22 +25,11 @@ func runWindow(copyReady time.Time) (start, end time.Time) {
 	return copyReady, copyReady.Add(dumpReplayWithin)
 }
 
-// Why a run is late. It is late for want of a place (runLateForPlace) only where every place it
-// could take, with room for its store, was held by runs ahead of it in the order until too late for
-// its clone and patch, while its own steps would have fitted with a place free; otherwise it is late
-// from its own steps (runLateOwnSteps, cluster.sh's late.cause): its verdict wait, n4-48's move,
-// its clone, its patch or its prewarm, whether or not a place was free.
 const (
 	runLateForPlace = "for_place"
 	runLateOwnSteps = "own_steps"
 )
 
-// runLate is whether a run is late, and why ("" where it is in time): late where its clone, made at
-// cloneAt, is not made and patched (clone) by end, its window's end. placeAt is when a place with
-// room for its store was first offered to it; places are offered to the runs in order, so a placeAt
-// too late means runs ahead of it held every place. ownReadyAt is when its own steps let it clone:
-// its copy, or n4-48's move, ready, and a run that waits for verdicts their coming. It is the one
-// place that decides a run's lateness.
 func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) string {
 	switch {
 	case !cloneAt.Add(clone).After(end):
@@ -61,15 +40,6 @@ func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) s
 	return runLateOwnSteps
 }
 
-// campaignPlan is campaign-plan's JSON. CopyReady is when the prepared copy is ready to clone, and
-// Copies are the dump's other copies, each with its runs and when it is ready. Restores are the
-// dump's first restore and one restore onto each disk type the previous shapes-report routes a
-// shape to; Owed are the runs it owes, longest waiting first, which take wave 1's first places.
-// Places is the most runs that go at once. Recalls are the copies' recall checks, each RecallS long
-// on the instance of its host run after that run. Headroom says whether the plan keeps the headroom
-// steps in wave 1's runs; where it does not, HeadroomMissed are the runs whose replay started past
-// its start_by in the plan that kept them. InstanceHours are the runs' instances' hours together, at
-// InstanceUSD where -price names every run.
 type campaignPlan struct {
 	DumpSnapshot   time.Time          `json:"dump_snapshot"`
 	ReplayDeadline time.Time          `json:"replay_deadline"`
@@ -92,8 +62,6 @@ type campaignPlan struct {
 	InstanceUSD    *float64           `json:"instance_usd"`
 }
 
-// campaignRecall is one copy's recall check in the plan: its host run, the copy's run whose
-// restart steps start first, in its wave, and when the check starts, at the host's end, and ends.
 type campaignRecall struct {
 	Copy  string    `json:"copy"`
 	Run   string    `json:"run"`
@@ -102,9 +70,6 @@ type campaignRecall struct {
 	End   time.Time `json:"end"`
 }
 
-// campaignOwed is one run the previous shapes-report's next_dump owes: its shape, kind, the dump it
-// has waited since, HeldRuling "first" for a held shape the database owner's or the window's ruling
-// made pending again, and Steps, on a run owed for lost readings, the only steps it runs.
 type campaignOwed struct {
 	Shape        string       `json:"shape"`
 	Kind         shapeRunKind `json:"kind"`
@@ -113,9 +78,6 @@ type campaignOwed struct {
 	Steps        []string     `json:"steps,omitempty"`
 }
 
-// campaignRestore is one restore of the dump: the first (Kind campaignRestoreFirst), the prepared
-// copy's, or one straight onto a route's disk type (campaignRestoreRoute) for the shapes it serves,
-// with each route's reason.
 type campaignRestore struct {
 	Kind     string   `json:"kind"`
 	DiskType string   `json:"disk_type,omitempty"`
@@ -128,7 +90,6 @@ const (
 	campaignRestoreRoute = "route"
 )
 
-// campaignPlanMiss is a run whose replay the headroom steps in wave 1 pushed past its start_by.
 type campaignPlanMiss struct {
 	Wave        int       `json:"wave"`
 	Name        string    `json:"name"`
@@ -142,20 +103,6 @@ type campaignWave struct {
 	Runs  []campaignRun `json:"runs"`
 }
 
-// campaignRun is one run of a wave: its clone starts once a place is free and its copy is ready,
-// its replay once the clone and its graph wait are done, its headroom steps (where it has them)
-// after the replay's warm-up and measured hour, and its restart steps after those. StartBy is its
-// window's end (runWindow), 24 hours after its copy was ready, the prepared copy's for a run of
-// n4-48's move. CloneFits is whether its clone is made and patched by StartBy; where it is not, the
-// run is late (runLate), from its own steps where CopyFits is false, else for want of a place.
-// RecallWait, which the campaign marks, is a run late from its own steps only because its case's
-// verdicts waited on a recall check that counts toward no hold, so it counts toward no hold.
-// ReplayFits is whether its replay starts by StartBy. An owed run carries its kind and the dump it
-// has waited since, and an owed run for lost readings the steps it runs, no headroom step and a
-// restart step only where they name one; a wait taken from a rate carries the bytes and the rate it
-// came from. A run that hosts its copy's recall check keeps its instance until RecallEnd. Its
-// instance lives from its clone's start to its end, or RecallEnd, InstanceHours, at InstanceUSD
-// where -price names it.
 type campaignRun struct {
 	Name              string       `json:"name"`
 	Kind              shapeRunKind `json:"kind,omitempty"`
@@ -178,13 +125,10 @@ type campaignRun struct {
 	InstanceUSD       *float64     `json:"instance_usd"`
 }
 
-// campaignSteps are the step times every run shares, and a recall check's: measured is the measured
-// replay's length after its warm-up, its measured hour.
 type campaignSteps struct {
 	clone, warmup, measured, headroom, restarts, recall time.Duration
 }
 
-// campaignRecallCopy is one -recall-copy: a copy and the -wave names of its runs.
 type campaignRecallCopy struct {
 	copy string
 	runs []string
@@ -218,10 +162,6 @@ func (c *campaignRecallCopies) Set(v string) error {
 	return nil
 }
 
-// campaignPlanCopy is one -copy or -move: a copy of the dump other than the prepared one, the -wave
-// names of the runs that clone it, when it is ready to clone, and whether it is n4-48's Hyperdisk
-// copy, the prepared copy moved onto Hyperdisk (-move), ready when its move ends, whose runs' 24
-// hours run from the prepared copy's ready time.
 type campaignPlanCopy struct {
 	Copy  string    `json:"copy"`
 	Runs  []string  `json:"runs"`
@@ -229,7 +169,6 @@ type campaignPlanCopy struct {
 	Moved bool      `json:"moved,omitempty"`
 }
 
-// flag is the flag that gave the copy.
 func (c campaignPlanCopy) flag() string {
 	if c.Moved {
 		return "-move"
@@ -249,7 +188,6 @@ func (c *campaignPlanCopies) String() string {
 
 func (c *campaignPlanCopies) Set(v string) error { return c.add(campaignPlanCopy{}, v) }
 
-// add appends the copy v gives, as COPY=NAME[,NAME...]@TIME, to c, moved as pc is.
 func (c *campaignPlanCopies) add(pc campaignPlanCopy, v string) error {
 	copyName, rest, ok := strings.Cut(v, "=")
 	names, at, ok2 := strings.Cut(rest, "@")
@@ -271,7 +209,6 @@ func (c *campaignPlanCopies) add(pc campaignPlanCopy, v string) error {
 	return nil
 }
 
-// campaignPlanMove is -move, n4-48's Hyperdisk copy, kept among the dump's copies.
 type campaignPlanMove struct{ copies *campaignPlanCopies }
 
 func (m campaignPlanMove) String() string {
@@ -289,9 +226,6 @@ func (m campaignPlanMove) String() string {
 
 func (m campaignPlanMove) Set(v string) error { return m.copies.add(campaignPlanCopy{Moved: true}, v) }
 
-// campaignWaveRun is one run of a -wave, with its kind where given, or an owed run placed before
-// them with its kind, the dump it has waited since and the steps it runs. A run named with no WAIT
-// takes its wait from -scope-bytes and -rate, which bytes and rate keep.
 type campaignWaveRun struct {
 	name         string
 	wait         time.Duration
@@ -302,11 +236,8 @@ type campaignWaveRun struct {
 	steps        []string
 }
 
-// first is whether the run is one of the first runs, which take a free place ahead of every run but
-// the owed ones; a run given no kind is taken as one.
 func (r campaignWaveRun) first() bool { return r.kind == "" || r.kind == shapeKindFirst }
 
-// campaignWaves are the -wave flags in wave order.
 type campaignWaves [][]campaignWaveRun
 
 func (w *campaignWaves) String() string {
@@ -350,7 +281,6 @@ func (w *campaignWaves) Set(v string) error {
 	return nil
 }
 
-// campaignNamedNumbers is a flag of NAME=NUMBER, each number above 0, given once for each name.
 type campaignNamedNumbers struct {
 	flag   string
 	values map[string]float64
@@ -380,8 +310,6 @@ func (n *campaignNamedNumbers) Set(v string) error {
 	return nil
 }
 
-// resolveWaits gives each run named with no WAIT its graph wait: its scope's bytes over its cold
-// read rate, as the dry run measured them. A run with neither is refused, naming it.
 func resolveWaits(waves campaignWaves, bytes, rates map[string]float64) error {
 	for _, wave := range waves {
 		for i := range wave {
@@ -400,14 +328,10 @@ func resolveWaits(waves campaignWaves, bytes, rates map[string]float64) error {
 	return nil
 }
 
-// campaignMonthHours is the hours of the month a monthly list price is given for.
 const campaignMonthHours = 730
 
-// campaignMaxPlaces is the most runs that go at once in dispatch-scratch.
 const campaignMaxPlaces = 6
 
-// campaignRestores is the dump's first restore and, beside it, one restore onto each disk type the
-// routes name, with the shapes it serves, in the order the routes first name each disk type.
 func campaignRestores(routes []shapeNextDumpRoute) []campaignRestore {
 	out := []campaignRestore{{Kind: campaignRestoreFirst}}
 	for _, r := range routes {
@@ -422,11 +346,6 @@ func campaignRestores(routes []shapeNextDumpRoute) []campaignRestore {
 	return out
 }
 
-// placeOwed puts the owed runs, longest waiting first, in wave 1's first places. Each takes the
-// graph wait, and the place, of the first run of its shape the waves name that no owed run took
-// before it, or, where every one is taken, the graph wait of the first, as one more run. The runs
-// then fill the waves in order, each wave keeping its size, and any left over make more waves of
-// the last wave's size. An owed run whose shape no wave names is refused: its graph wait is unknown.
 func placeOwed(waves campaignWaves, owed []campaignOwed) (campaignWaves, error) {
 	if len(owed) == 0 {
 		return waves, nil
@@ -471,11 +390,6 @@ func placeOwed(waves campaignWaves, owed []campaignOwed) (campaignWaves, error) 
 	return placed, nil
 }
 
-// planCampaign plans the dump's restores and its waves on places places: the waves once with the
-// headroom steps in each of wave 1's runs, kept when every replay starts by its start_by, and
-// otherwise with no headroom step; each copy's recall check holds its host's place, so it counts in
-// both. ready is when the prepared copy is ready to clone, others the dump's other copies, and
-// seventh wave 1's run that takes the first place to free.
 func planCampaign(snapshot, ready time.Time, others campaignPlanCopies, steps campaignSteps, places int, waves campaignWaves, copies campaignRecallCopies, routes []shapeNextDumpRoute, owed []campaignOwed, seventh string, prices map[string]float64) campaignPlan {
 	_, end := runWindow(ready)
 	plan := campaignPlan{DumpSnapshot: snapshot, ReplayDeadline: end, CopyReady: ready, Copies: append(campaignPlanCopies{}, others...),
@@ -497,9 +411,6 @@ func planCampaign(snapshot, ready time.Time, others campaignPlanCopies, steps ca
 	return plan
 }
 
-// priceInstances sets each run's instance hours, from its clone's start to its end or its recall
-// check's, and the plan's together; with prices (USD a month by run name, every run named), their
-// list price at campaignMonthHours hours a month.
 func priceInstances(plan *campaignPlan, prices map[string]float64) {
 	total := 0.0
 	for i := range plan.Waves {
@@ -523,23 +434,6 @@ func priceInstances(plan *campaignPlan, prices map[string]float64) {
 	}
 }
 
-// scheduleCampaign times each wave on places places, the next wave starting when the wave's last
-// run, or recall check, ends; with headroom, each of wave 1's runs takes the headroom steps, but a
-// run owed for lost readings, which runs its steps alone: no headroom step, and the restart steps
-// only where its steps name one. A run clones once a place is free and its own copy is ready: the
-// prepared copy at ready, another at its -copy's time and n4-48's at its -move's end (others).
-// Each place, as it frees, goes to the first run in order whose copy is ready by then, or, where
-// none is, to the run whose copy is ready first, once it is, so no place waits on a copy, or a
-// planned prewarm, while another run could take it. The order is owed runs first, longest waiting
-// first, then the first runs, then the others (a second run and its controls), each by the cheaper
-// (prices, by run name), then the longer graph wait, but in wave 1 seventh last of the first runs,
-// so where wave 1 has more first runs than places, seventh starts on the first place to free, and a
-// second run takes a place ahead of a first run only where that run's copy is not ready. A place
-// that frees is offered to the runs in order up to the one that takes it, so a run's first offer
-// is its placeAt for runLate. A copy's recall check runs on the instance of its first run at the
-// head's build (any but the base's control) to reach its restart steps, which every run takes
-// last, so the copy's run that ends first in its first wave, and holds that run's place until it
-// ends; the checks are in the order they start.
 func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaignSteps, places int, waves campaignWaves, copies campaignRecallCopies, seventh string, prices map[string]float64, headroom bool) ([]campaignWave, []campaignRecall) {
 	copyOf := map[string]string{}
 	for _, c := range copies {
@@ -573,7 +467,6 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 	hosted := map[string]bool{}
 	start := ready
 	for k, wave := range waves {
-		// readyAt is when run r may clone: once its copy is ready, and, past wave 1, the wave starts.
 		readyAt := func(r campaignWaveRun) time.Time {
 			at := copyAt(r.name)
 			if k > 0 && at.Before(start) {
@@ -585,13 +478,10 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 			start = readyAt(slices.MinFunc(wave, func(a, b campaignWaveRun) int { return readyAt(a).Compare(readyAt(b)) }))
 		}
 		w := campaignWave{Wave: k + 1, Start: start}
-		// free is when each place frees, and last the run on it whose end is not yet ruled on, or -1.
 		free, last := make([]time.Time, places), make([]int, places)
 		for p := range free {
 			free[p], last[p] = start, -1
 		}
-		// endRun rules on the run on place p, which ended first of the wave's running runs: it hosts
-		// its copy's recall check where no run of the copy did before it, holding the place.
 		endRun := func(p int) {
 			r := &w.Runs[last[p]]
 			last[p] = -1
@@ -604,7 +494,6 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 			r.RecallEnd, free[p] = &end, end
 			recalls = append(recalls, campaignRecall{Copy: c, Run: r.Name, Wave: w.Wave, Start: r.End, End: end})
 		}
-		// first is the place that frees first, of those with a run not yet ruled on where running.
 		first := func(running bool) int {
 			at := -1
 			for p := range free {
@@ -616,7 +505,6 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 		}
 		byWait := slices.Clone(wave)
 		slices.SortStableFunc(byWait, func(a, b campaignWaveRun) int {
-			// The owed runs keep wave 1's first places, longest waiting first.
 			switch owedA, owedB := a.waitingSince != nil, b.waitingSince != nil; {
 			case owedA && owedB:
 				return 0
@@ -639,7 +527,6 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 			}
 			return cmp.Or(cmp.Compare(prices[a.name], prices[b.name]), cmp.Compare(b.wait, a.wait))
 		})
-		// offered[i] is when a place was first offered to byWait[i], zero while none was.
 		offered := make([]time.Time, len(byWait))
 		for len(byWait) > 0 {
 			p := first(false)

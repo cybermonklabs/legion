@@ -21,13 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// neighbourWriteOperations are the operations a database's synthetic writes run, in the order every
-// file lists them, with the pg_stat_user_tables column that counts each one's tuples.
 var neighbourWriteOperations = []struct{ op, column string }{
 	{"INSERT", "n_tup_ins"}, {"UPDATE", "n_tup_upd"}, {"DELETE", "n_tup_del"},
 }
 
-// neighbourWritesRule says where each database's writes come from.
 const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statements and tuples in each minute are its own " +
 	"statements_executed_count and tuples_processed_count of that operation in the replayed hour, at the multiple; " +
 	"-table-writes, two reads of pg_stat_user_tables, sets only how each operation divides across its tables " +
@@ -37,35 +34,19 @@ const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statement
 
 const neighbourTupleOnlyReason = "tuples with no statement of that operation; cause not measured"
 
-// neighbourTableWritesHeader is the header of a -table-writes file, the controller's two reads of
-// each database's pg_stat_user_tables an hour apart: one row a table, the two reads' times, its
-// counters' increases between them (d_*) and its counters at each read.
 var neighbourTableWritesHeader = []string{"datname", "schemaname", "relname", "read1_at", "read2_at", "d_ins", "d_upd", "d_del", "d_hot_upd", "d_writes",
 	"read1_ins", "read1_upd", "read1_del", "read2_ins", "read2_upd", "read2_del"}
 
-// neighbourTableWritesMinGap is the least time between a database's two reads: they stand for an
-// hour of writes, as the series do, and a shorter one is dominated by whichever tables a few
-// minutes happened to write.
 const neighbourTableWritesMinGap = 55 * time.Minute
 
-// neighbourReadAtLayouts are the forms a read's time takes: Postgres's text of a timestamptz,
-// and RFC 3339.
 var neighbourReadAtLayouts = []string{"2006-01-02 15:04:05.999999999-07", "2006-01-02 15:04:05.999999999-07:00", time.RFC3339Nano}
 
-// neighbourTableWrites is one database's two reads: when they were made, and each operation's
-// tuples by table between them.
 type neighbourTableWrites struct {
 	file          string
 	first, second time.Time
 	byOp          map[string]map[string]int64
 }
 
-// readNeighbourTableWrites reads a -table-writes file into each database's reads, by datname. It
-// refuses, naming the line, another header, a table named twice, a table in one read alone (its
-// other read's fields empty), a read time that does not parse, a database whose tables were read
-// at different times or under neighbourTableWritesMinGap apart, a counter that fell between the
-// reads (its statistics were reset), and an increase that is not its second read less its first.
-// A table outside public is named schema.table, as -sizes names it.
 func readNeighbourTableWrites(path string) (map[string]*neighbourTableWrites, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -162,10 +143,6 @@ func readNeighbourTableWrites(path string) (map[string]*neighbourTableWrites, er
 	return out, nil
 }
 
-// neighbourWritesOf is a database's writes: for each operation its series show, its statements
-// and tuples in each minute at the multiple, divided across its tables by their shares in tw, the
-// synthetic statements its tuple-only minutes take, and each gap named: an operation no table of
-// tw counts, and no tw at all. It is nil for a database whose series show no write.
 func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites) (*neighbourWrites, []string) {
 	var gaps []string
 	out := &neighbourWrites{}
@@ -211,10 +188,6 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 	return out, gaps
 }
 
-// neighbourTupleOnlyTuples is each table's tuples in each minute in which op's tuples have no
-// measured statement: the minute's rounded tuples divided by the tables' shares, the rest going to
-// the largest remainders so the minute's total holds. It is nil where no minute needs it or no
-// table holds a share.
 func neighbourTupleOnlyTuples(op neighbourWriteOp) []neighbourMinutes {
 	needed := false
 	for m, tuples := range op.Tuples {
@@ -266,10 +239,6 @@ func neighbourTupleOnlyTuples(op neighbourWriteOp) []neighbourMinutes {
 	return out
 }
 
-// readNeighbourWritesWork reads -writes-work, the neighbour-cpu.json of a run of the writes alone
-// (neighbour-drive -writes-only) of the same hour at the same multiple, into each database's W10:
-// its writes' work in each minute of that run, at the multiple (µs), refusing any other file by
-// name. With no path, no work is left out and the record says so.
 func readNeighbourWritesWork(path string, hour time.Time, multiple float64) (map[string]neighbourMinutes, neighbourWritesWork, error) {
 	if path == "" {
 		return nil, neighbourWritesWork{Note: "none: each factor leaves out no writes' work; run the writes alone (neighbour-drive -writes-only), " +
@@ -304,9 +273,6 @@ func readNeighbourWritesWork(path string, hour time.Time, multiple float64) (map
 	return out, neighbourWritesWork{File: path, SHA256: hex.EncodeToString(sum[:]), ProfileSHA256: f.ProfileSHA256}, nil
 }
 
-// checkNeighbourWrites names, through add, each way a database's stored writes differ from the
-// recomputed: an operation either lacks, its statements, tuples or synthetic statements in any
-// minute (through minutes), and a table's share of it or its synthetic statements.
 func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(what string, got, want neighbourMinutes), add func(string)) {
 	ops := func(w *neighbourWrites) map[string]neighbourWriteOp {
 		out := map[string]neighbourWriteOp{}
@@ -349,24 +315,10 @@ func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(wh
 	}
 }
 
-// neighbourOriginWrites is the origin of a database's synthetic writes in neighbour.json.
 const neighbourOriginWrites = "writes"
 
-// neighbourWriteBase is the first row number a drive's inserts take: past every row number the
-// seed's fill used (it counts from 1, far under 1e9), and low enough that the fill's value
-// expressions keep it in their types (a column that is no key takes g times a prime up to 2^31,
-// which int8 holds while g stays under 4.29e9; an int4 key takes g modulo 2^31-1, which does not
-// wrap while g stays under 2^31). Each second of the drive's start moves it 1,000 rows on, more
-// than a table's inserts take a second, so a later drive on the same database numbers past an
-// earlier one's rows.
 func neighbourWriteBase(start time.Time) int64 { return 1_000_000_000 + start.Unix()%1_000_000*1000 }
 
-// neighbourWrite makes a write's arguments. perCall is its operation's tuples a statement in each
-// minute and hourPerCall the hour's, for a call outside the measured hour; carry is the part of a
-// tuple one call leaves the next, except in a tupleOnly minute, whose one call asks for its table's
-// whole allocation. An insert numbers its rows from next and takes each foreign key's row from
-// parents; an update or a delete reads its rows from a key drawn from key, the leading column of
-// its table's primary key.
 type neighbourWrite struct {
 	op          string
 	perCall     neighbourMinutes
@@ -378,15 +330,11 @@ type neighbourWrite struct {
 	key         neighbourPool
 }
 
-// neighbourWriteParent is the rows one foreign key of an insert draws from: its table's referred
-// columns.
 type neighbourWriteParent struct {
 	pool neighbourPool
 	cols []string
 }
 
-// args is one call's arguments and the tuples it asks for: in measured minute m, or outside the
-// measured hour.
 func (w *neighbourWrite) args(r *mrand.Rand, measured bool, m int) ([]any, int64) {
 	per := w.hourPerCall
 	if measured {
@@ -411,11 +359,6 @@ func (w *neighbourWrite) args(r *mrand.Rand, measured bool, m int) ([]any, int64
 	return args, n
 }
 
-// neighbourWriteStatements makes db's writes on conn, one statement for each operation and table
-// of its share, at that share of the operation's statements in each minute, and names each it
-// cannot make with its share: a table the schema lacks, an insert of a column the fill makes no
-// value of or of a key to a table that holds no row, an update or delete of a table with no
-// primary key or no row, and a statement that does not prepare.
 func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourDatabase, base int64) ([]*neighbourDrivenStatement, []neighbourNotRun, error) {
 	if db.Writes == nil {
 		return nil, nil, nil
@@ -525,8 +468,6 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 	return out, notRun, nil
 }
 
-// neighbourWriteInsert is an insert of rows $1 to $2 of t as the fill makes them, each foreign key
-// taking the first row of its table from a row drawn from it ($3 on), and why where it cannot be made.
 func neighbourWriteInsert(fill *neighbourFill, t *fillTable, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
 	var parents []fillFK
 	param := 3
@@ -557,19 +498,10 @@ func neighbourWriteInsert(fill *neighbourFill, t *fillTable, w *neighbourWrite, 
 	return text, "", nil
 }
 
-// neighbourKeyHalf is the SQL of the half of a table's rows a key's referred columns cols put a row
-// in: an insert refers only to rows of half 0 and a delete takes only rows of half 1, so no delete
-// takes the row a concurrent insert refers to, which would fail one of the two on the key.
 func neighbourKeyHalf(cols []string) string {
 	return fmt.Sprintf("(hashtext(row(%s)::text) & 1)", strings.Join(cols, ", "))
 }
 
-// neighbourWriteByKey is an update or a delete of $2 rows of t read along its primary key's
-// leading column from $1, drawn from t: an update sets t's first column that is no key, is not
-// generated and takes no identity to itself (its key where it has none); a delete takes no row
-// that a foreign key refusing the delete refers to, and, of a table another's key refers to, only
-// rows of half 1 of that key (neighbourKeyHalf). It answers why where t has no primary key or no
-// row.
 func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, key string, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
 	if key == "" {
 		return "", "it has no primary key to read its rows by", nil

@@ -1033,7 +1033,6 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Printf("window: %s at the longest, ending at the first look for %s, every %s from its opening on, that finds it",
 			cfg.duration, cfg.windowEndFile, cfg.endFilePoll)
 	}
-	// winCtx ends where the window end file ends the window, for the parts that run to its end.
 	winCtx, endWindow := context.WithCancel(ctx)
 	defer endWindow()
 	go func() {
@@ -1071,7 +1070,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	pr := st.startProbes(ctx, winCtx, ns.pulls)
 
-	// A window known at the start is set already, and read by goroutines running since.
 	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
 		st.setWindow(winStart)
 	}
@@ -1355,9 +1353,6 @@ func (st *step) openWindow(start time.Time) {
 	}
 }
 
-// setWindow sets the window from its start, the warm-up's end, to -duration after it. The restart
-// of -restart-at is due that long after its start. A saved mix's replay keeps the window's end, at
-// or after which a write's answer is owed no frame (liveOwed).
 func (st *step) setWindow(winStart time.Time) {
 	st.winStart, st.winEnd = winStart, winStart.Add(st.cfg.duration)
 	if st.restart != nil {
@@ -1368,8 +1363,6 @@ func (st *step) setWindow(winStart time.Time) {
 	}
 }
 
-// windowEnded sets the window's end, and meta's and the replay's, to the one windowEnd set, once
-// every part of the window has stopped.
 func (st *step) windowEnded(meta *metaFile) {
 	if end, ok := st.windowEnd.ended(); ok {
 		st.winEnd = end
@@ -1398,12 +1391,8 @@ func (st *step) schedulePlan(base float64, start, winStart, _ time.Time) []rateS
 	return ratePlan(base, start, winStart, st.cfg.schedule)
 }
 
-// knownWindow answers the measured window as it is known at t, a time that has come: zero times
-// and false while t is before its start.
 type knownWindow func(t time.Time) (winStart, winEnd time.Time, ok bool)
 
-// windowAt is the step's knownWindow, which the warm-up's end and the window's set: it reads no
-// field the window's opening or end writes, so a goroutine started before them asks it.
 func (st *step) windowAt(t time.Time) (winStart, winEnd time.Time, ok bool) {
 	if st.warm == nil {
 		return st.winStart, st.winEnd, !t.Before(st.winStart)
@@ -1415,7 +1404,6 @@ func (st *step) windowAt(t time.Time) (winStart, winEnd time.Time, ok bool) {
 	return winStart, winEnd, true
 }
 
-// inWindow says whether t, a time that has come, is in the window.
 func (st *step) inWindow(t time.Time) bool {
 	winStart, winEnd, ok := st.windowAt(t)
 	return ok && inWindow(t, winStart, winEnd)
@@ -1902,11 +1890,6 @@ func (st *step) startProbes(ctx, winCtx context.Context, pulls *pullSpy) *probes
 	return p
 }
 
-// startWindowProbes starts, once the window is set, the probes of the window, each stopping at its
-// end: the polling ones when winCtx ends where a window end file ends the window, the reads at its
-// end then. The two lock samplers run from 20 s into the window to its end, the room sampler from
-// the window's start to its end, and the transaction-id hold sampler, unless -xact-interval 0
-// turned it off, over the whole window.
 func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 	lockFrom := st.winStart.Add(lockProbeDelay)
 	if lockFrom.After(st.winEnd) {

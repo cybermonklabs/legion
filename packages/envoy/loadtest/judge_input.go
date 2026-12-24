@@ -832,49 +832,34 @@ func readStepStatements(step string) (*stepStatements, error) {
 	return &f, nil
 }
 
-// stepStatements is pg-statements.json as judge-input reads it: the statements file, and its
-// meaning_graphs in the judge's own shape, which the outer field decodes in place of any the
-// statements file holds.
 type stepStatements struct {
 	pgStatementsOut
 	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs"`
 }
 
-// meaningGraphsNoteFile is the step's record of a replay that read no meaning graph (cluster.sh's
-// replay-mix given no --graph-bound), and stepMeaningGraphsNote its fields: meaning_graphs null
-// and why.
 const meaningGraphsNoteFile = "meaning-graphs.json"
 
 type stepMeaningGraphsNote struct {
 	Unmeasured string `json:"meaning_graphs_unmeasured"`
 }
 
-// judgeMeaningGraphs is pg-statements.json's meaning_graphs, loadgen graph-walkable's reading of
-// the meaning graphs at the window's start and end, of which the judge holds whether every large
-// graph was walkable (void.search.graph_not_walkable); an edge is nil where the file holds none.
 type judgeMeaningGraphs struct {
 	Start *judgeMeaningGraphsReading `json:"start"`
 	End   *judgeMeaningGraphsReading `json:"end"`
 }
 
-// judgeMeaningGraphsReading is one edge's reading: each kind's exact-read bound and comparison, why
-// the reading could not be taken, and each graph.
 type judgeMeaningGraphsReading struct {
 	Unmeasured string                  `json:"unmeasured,omitempty"`
 	Bounds     map[string]meaningBound `json:"bounds"`
 	Graphs     []judgeMeaningGraph     `json:"graphs"`
 }
 
-// judgeMeaningGraph is one graph: its partition's copies of each kind and whether it is walkable.
 type judgeMeaningGraph struct {
 	Graph    string           `json:"graph"`
 	Copies   map[string]int64 `json:"copies"`
 	Walkable bool             `json:"walkable"`
 }
 
-// coldLarge are the reading's graphs that are large by their kinds' bounds and not walkable, and
-// unbounded each kind a graph holds copies of that Bounds gives no bound for, as "kind (graph)":
-// whether such a graph is large cannot be told.
 func (r *judgeMeaningGraphsReading) coldLarge() (cold, unbounded []string) {
 	for _, g := range r.Graphs {
 		large := false

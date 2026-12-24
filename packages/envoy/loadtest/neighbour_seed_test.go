@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// neighbourTestMigrations are the fixture repository's migration sets at its first commit: a
-// broker table and a concurrent index build; the daemon's version table, its claims with a check
-// of listed values, a check over two columns, an array, a JSON object and an index, deliveries
-// whose key refers to claims and whose kind is an enum, a table nothing reads, a table of a type
-// the fill makes no value of, and a table whose checks hold a column empty in every row; and one
-// Dispatch table. The daemon's directory also holds a Go
-// file, as its embedding package's does, and Dispatch's a census script, as its set at an older commit does.
 var neighbourTestMigrations = map[string]string{
 	"packages/envoy/internal/cipher/store/migrations/0001_init.up.sql": `-- the broker's requests
 create table requests (id bigint primary key, enrollment_id text not null,
@@ -50,8 +43,6 @@ create table pending_task_deliveries (id bigserial primary key, claim_token text
 	"packages/envoy/internal/dispatch/store/migrations/0001_init.census.sql": `select count(*) from issues;`,
 }
 
-// neighbourTestRepository makes a git repository of the migration sets, committed twice: the
-// second commit adds a column to claims. It answers the repository and both commits.
 func neighbourTestRepository(t *testing.T) (string, string, string) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -95,9 +86,6 @@ func neighbourTestRepository(t *testing.T) (string, string, string) {
 	return repo, first, git("rev-parse", "HEAD")
 }
 
-// neighbourTestNames are production database names of this test's own, so tests beside each other
-// on one server make databases of their own: each the name of a database the fixture stands for
-// and a suffix.
 func neighbourTestNames(t *testing.T) func(string) string {
 	t.Helper()
 	var b [4]byte
@@ -108,15 +96,6 @@ func neighbourTestNames(t *testing.T) func(string) string {
 	return func(name string) string { return name + suffix }
 }
 
-// neighbourTestProfile is the profile the seed and the drive tests run: legion_infra replays two
-// statements of its own, one of them on a column its schema lacks, and reads claims joined to
-// deliveries, an odd table and the waits whose every row a check holds empty; legion_linux_k8s
-// borrows them; broker replays its one; ledger is fitted on its catalog's schema; dispatch_stg is
-// idle. legion_infra's claims are measured at 2 MB, their key at 1 MB, and a table its schema
-// lacks at 1 MB. legion_infra writes each minute 10 inserts of 2 rows each, six tenths into claims,
-// three into the deliveries and one into the table its schema lacks; 5 updates of 3 claims each;
-// and 4 deletes of 1.5 rows each, half from claims, which the deliveries refer to, half from the
-// deliveries. ledger inserts 5 entries a minute, one a statement.
 func neighbourTestProfile(name func(string) string) neighbourProfile {
 	var calls, fittedCalls neighbourMinutes
 	for m := range calls {
@@ -158,12 +137,9 @@ func neighbourTestProfile(name func(string) string) neighbourProfile {
 	}}
 }
 
-// neighbourTestLedgerCatalog is the DDL of ledger's catalog read.
 const neighbourTestLedgerCatalog = `create table entries (id bigint primary key, account text not null, amount numeric not null);
 create index entries_account on entries (account);`
 
-// neighbourTestSchemaFile reads the fixture repository's schemas for profile at commit, with
-// ledger's catalog, through loadgen neighbour-schema, and answers what it wrote.
 func neighbourTestSchemaFile(t *testing.T, profile neighbourProfile, name func(string) string, args ...string) (neighbourSchemaFile, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -240,9 +216,6 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 	}
 }
 
-// seedNeighbourTestDatabases seeds profile's databases on the test server from the fixture
-// repository at its first commit, each dropped when the test ends, and answers the record, the
-// admin URL and the seed's options.
 func seedNeighbourTestDatabases(t *testing.T, profile neighbourProfile, name func(string) string) (neighbourSeedRecord, string, neighbourSeedOptions) {
 	t.Helper()
 	admin := shapeTestAdmin(t)

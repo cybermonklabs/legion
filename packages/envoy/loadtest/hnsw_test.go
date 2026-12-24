@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// countedEmbeddings is an index of embeddings, with its bytes and distinct values (counted is a
-// meaning graph's).
 func countedEmbeddings(name string, bytes, distinct int64) hnswIndexCount {
 	return hnswIndexCount{Name: name, Bytes: bytes, Distinct: distinct}
 }
 
-// comparedOf is the comparison of name on basis in c, failing the test where c holds none.
 func comparedOf(t *testing.T, c hnswCompare, name, basis string) hnswComparedIndex {
 	t.Helper()
 	for _, ix := range c.Indexes {
@@ -326,7 +323,6 @@ func TestHNSWCountCountsEachIndexsDistinctValuesOnARealServer(t *testing.T) {
 		t.Logf("%s: %d distinct values with %s", ix.Name, ix.Distinct, ix.SQL)
 	}
 
-	// Each row copied nine times over: ten times the rows, the same values.
 	for _, sql := range []string{
 		`insert into embeddings (kind, embedding) select kind, embedding from embeddings, generate_series(1, 9)`,
 		`insert into meaning_vectors select id, kind, embedding from meaning_vectors, generate_series(1, 9)`,

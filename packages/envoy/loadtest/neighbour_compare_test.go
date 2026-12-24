@@ -39,8 +39,6 @@ func TestTheScheduleShareIsEachMinutesSentOverItsSchedule(t *testing.T) {
 	}
 }
 
-// neighbourStoredText is a statement as pg_stat_statements stores it after the drive sent it with
-// a constant in it: the constant becomes a parameter numbered after the statement's own.
 const neighbourStoredText = "select token from claims where project = $1 and generation > $2"
 
 // TestTheServerMinutesAreEachStatementsIncreaseByShape: each statement's server calls and mean time

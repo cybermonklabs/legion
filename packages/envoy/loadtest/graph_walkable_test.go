@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// graphWalkableSchema is meaning_vectors as Dispatch's migration 20261212052520_meaning_vectors
-// makes it, cut to what the reading reads: list partitions by project_key, each named by
-// meaning_vectors_partition_name, a default partition, and the projects; a halfvec(3) holds the
-// vectors.
 const graphWalkableSchema = `create extension if not exists vector;
 create table public.projects (key text primary key);
 create function public.meaning_vectors_partition_name(p_key text) returns text
@@ -37,8 +33,6 @@ create table public.meaning_vectors (
 ) partition by list (project_key);
 create table public.meaning_vectors_default partition of public.meaning_vectors default;`
 
-// graphWalkableResidencySchema is the residency tables of Dispatch's migration
-// 20261221080933_meaning_vectors_residency.
 const graphWalkableResidencySchema = `create unlogged table meaning_vectors_residency_epochs (
   singleton boolean primary key default true check (singleton),
   epoch uuid not null,
@@ -53,9 +47,6 @@ create unlogged table meaning_vectors_residency (
   read_at timestamptz not null
 );`
 
-// graphWalkableRows are two projects' partitions and their graphs. At a bound of 5, BIG's 8 issue
-// copies put its partition above the bound; SMALL holds 6 copies, but 3 of each of two kinds, so
-// no kind of it is above the bound.
 const graphWalkableRows = `insert into public.projects values ('BIG'), ('SMALL');
 create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
 create table public.meaning_vectors_p_small partition of public.meaning_vectors for values in ('SMALL');
@@ -66,14 +57,11 @@ create index meaning_vectors_p_big_hnsw on public.meaning_vectors_p_big using hn
 create index meaning_vectors_p_small_hnsw on public.meaning_vectors_p_small using hnsw (embedding halfvec_cosine_ops);`
 
 const (
-	graphWalkableBig   = "public.meaning_vectors_p_big"
-	graphWalkableSmall = "public.meaning_vectors_p_small"
-	// graphWalkableBounds are the two kinds the fixture holds, each large above 5 copies: BIG's 8
-	// issue copies are, SMALL's 3 of each kind are not.
+	graphWalkableBig    = "public.meaning_vectors_p_big"
+	graphWalkableSmall  = "public.meaning_vectors_p_small"
 	graphWalkableBounds = "comment_block>5,issue>5"
 )
 
-// graphBytes is the size of the graph named, as the database answers it.
 func graphBytes(t *testing.T, conn *pgx.Conn, graph string) int64 {
 	t.Helper()
 	var n int64
@@ -83,8 +71,6 @@ func graphBytes(t *testing.T, conn *pgx.Conn, graph string) int64 {
 	return n
 }
 
-// graphWalkableDB makes a database of this test's own on the test server, runs each of sql in it,
-// and answers a -pg-file naming it and a connection to it.
 func graphWalkableDB(t *testing.T, sql ...string) (string, *pgx.Conn) {
 	t.Helper()
 	admin := shapeTestAdmin(t)
@@ -108,9 +94,6 @@ func graphWalkableExec(t *testing.T, conn *pgx.Conn, sql string) {
 	}
 }
 
-// recordResident writes what a prewarm pass records of partition: the epoch of the server's current
-// start where the epochs table holds none, and a row naming the partition's and its graph's current
-// files under it. It answers the row's read_at.
 func recordResident(t *testing.T, conn *pgx.Conn, partition string) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -140,8 +123,6 @@ func serverStarted(t *testing.T, conn *pgx.Conn) time.Time {
 	return at
 }
 
-// runGraphWalkableAgainst runs the command on the database pgFile names and reads back the file
-// it wrote; raw is nil where it wrote none.
 func runGraphWalkableAgainst(t *testing.T, pgFile string, extra ...string) (graphWalkableOut, []byte, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "graph-walkable.json")
@@ -157,7 +138,6 @@ func runGraphWalkableAgainst(t *testing.T, pgFile string, extra ...string) (grap
 	return f, raw, err
 }
 
-// readGraphs takes one reading at graphWalkableBounds and fails the test where it wrote none.
 func readGraphs(t *testing.T, pgFile string) graphWalkableOut {
 	t.Helper()
 	f, raw, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds)
@@ -253,8 +233,6 @@ func TestGraphWalkableReadsEachGraphByItsResidencyInTheCurrentStart(t *testing.T
 	notWalkable("a row of the graph's file before its reindex")
 	recordResident(t, conn, graphWalkableBig)
 
-	// vacuum full writes the partition and its graph to new files; the row then names the graph's
-	// new file and the partition's old one.
 	graphWalkableExec(t, conn, `vacuum full public.meaning_vectors_p_big`)
 	graphWalkableExec(t, conn, `update public.meaning_vectors_residency set graph_filenode = pg_relation_filenode(graph_oid)
 		where partition_oid = 'public.meaning_vectors_p_big'::regclass`)
@@ -298,7 +276,6 @@ func TestGraphWalkableCountsCopiesAsTheSearchCountsThem(t *testing.T) {
 		t.Errorf("with LOOSE1 at 6 copies the default partition is %+v and all_large_walkable %t, want 6 issue copies, above the bound, no graph and not walkable", def, r.AllLargeWalkable)
 	}
 
-	// BIG's statistics hold its 8 issue copies; 5 of them are then deleted, which a count would see.
 	graphWalkableExec(t, conn, `analyze public.meaning_vectors_p_big`)
 	graphWalkableExec(t, conn, `delete from public.meaning_vectors where project_key = 'BIG' and id > 'BIG-3'`)
 	big := graphOf(t, readGraphs(t, pgFile).meaningGraphsReading, graphWalkableBig)
@@ -447,8 +424,6 @@ func TestGraphWalkableGivesUpNamingEachColdLargeGraph(t *testing.T) {
 	}
 }
 
-// runGraphWalkableCommand runs the command as loadgen runs it and answers its exit status, its
-// error line and the file it wrote; raw is nil where it wrote none.
 func runGraphWalkableCommand(t *testing.T, pgFile string, extra ...string) (int, string, graphWalkableOut, []byte) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "graph-walkable.json")
@@ -465,15 +440,11 @@ func runGraphWalkableCommand(t *testing.T, pgFile string, extra ...string) (int,
 	return code, stderr.String(), f, raw
 }
 
-// stallLogLine is a pass-end line of the prewarm at at that read blocks, after its pod's name, as
-// cluster.sh keeps it and as slog's text handler writes it.
 func stallLogLine(at time.Time, blocks int) string {
 	return fmt.Sprintf(`dispatch-5d9c: time=%s level=INFO msg="dispatch: prewarmed meaning vector partitions; a search walks their graphs" warmed=[BIG] cold=[] blocks=%d windows=8 took=1.5s bound_passed=false`,
 		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), blocks)
 }
 
-// stallSessionLine is a session line of the prewarm at at whose session read sequential and probe
-// bytes, after its pod's name, as cluster.sh keeps it.
 func stallSessionLine(at time.Time, sequential, probe int) string {
 	return fmt.Sprintf(`dispatch-5d9c: time=%s level=INFO msg="dispatch: meaning vector prewarm session read" pass=1 session=0 scope=graphs sequential_bytes=%d sequential_seconds=1 probe_bytes=%d probe_seconds=0 read_bytes=%d read_ms=1 graphs_recorded=0 graphs_left=1`,
 		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), sequential, probe, sequential+probe)

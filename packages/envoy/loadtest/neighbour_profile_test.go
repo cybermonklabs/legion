@@ -14,13 +14,11 @@ import (
 	"time"
 )
 
-// The fixture's stored window, three hours around its replayed hour of 22:00.
 var (
 	storedTestStart = time.Date(2026, 11, 30, 21, 0, 0, 0, time.UTC)
 	storedTestHour  = storedTestStart.Add(time.Hour)
 )
 
-// storedTestMinutes is a series' value in each minute of the stored window, from 21:00.
 type storedTestMinutes [180]float64
 
 func everyMinute(v float64) storedTestMinutes {
@@ -31,7 +29,6 @@ func everyMinute(v float64) storedTestMinutes {
 	return out
 }
 
-// with is m with the minutes of the replayed hour at index (0 for 22:00) set to v.
 func (m storedTestMinutes) with(v float64, hourMinutes ...int) storedTestMinutes {
 	for _, i := range hourMinutes {
 		m[60+i] = v
@@ -39,9 +36,6 @@ func (m storedTestMinutes) with(v float64, hourMinutes ...int) storedTestMinutes
 	return m
 }
 
-// storedTestFixture writes a stored directory as Cloud Monitoring's raw pages give it: each file
-// one page, its series' points newest first; a CUMULATIVE series' points 38 s past each minute,
-// counting from a start days before; a DELTA's over each minute; a GAUGE's at each minute's end.
 type storedTestFixture struct {
 	dir   string
 	files map[string][]map[string]any
@@ -97,7 +91,6 @@ func (f *storedTestFixture) add(file, kind string, labels, resource map[string]s
 		"metricKind": metricKind, "points": points})
 }
 
-// insights adds a Query Insights series of database.
 func (f *storedTestFixture) insights(file, db string, labels map[string]string, values storedTestMinutes) {
 	kind := "CUMULATIVE"
 	if strings.HasSuffix(file, "latencies") {
@@ -106,7 +99,6 @@ func (f *storedTestFixture) insights(file, db string, labels map[string]string, 
 	f.add(file, kind, labels, map[string]string{"database": db, "resource_id": "example-project:dispatch-example"}, values)
 }
 
-// write writes every file, one page each.
 func (f *storedTestFixture) write(t *testing.T) string {
 	t.Helper()
 	for name, series := range f.files {
@@ -121,8 +113,6 @@ func (f *storedTestFixture) write(t *testing.T) string {
 	return f.dir
 }
 
-// neighbourTestStatements are the fixture's statements: the broker's one, two of legion_infra's,
-// legion_bet_v2's one and one of Dispatch's.
 var neighbourTestStatements = map[string]string{
 	"b1": "select r.id from requests r where r.enrollment_id = $1",
 	"s1": "select c.role, c.state from claims c where c.project = $1 and c.issue = $2 order by c.token",
@@ -131,24 +121,6 @@ var neighbourTestStatements = map[string]string{
 	"d1": "select key from issues where key = $1",
 }
 
-// writeNeighbourTestSeries writes the fixture's stored day. In the replayed hour, the instance runs
-// 600 CPU-s a minute (10 s/s), 1,200 in minute 7, and its databases' work (execution less I/O and
-// lock time) a minute is: dispatch 4 s; broker 1 s (1.2 s less 0.2 of I/O); legion_infra 2 s;
-// legion_bet_v2 2 s; and legion_linux_k8s 1 s, which holds no statement of its own. So of 10 s a
-// minute broker holds 0.1 and the daemons 0.5: at ten times, CPU targets of 10 and 50 s/s, 20 and
-// 100 in minute 7, and own work targets of 1/6 and 5/6 s/s. The hour from 21:00 runs at 900 CPU-s
-// a minute, the busiest of the window. The broker's one statement measured 50 calls and 0.6 s a
-// minute, of its 1 s of work. legion_infra's two measured 200 calls and 1 s, and 100 calls and
-// 0.5 s, every minute but minute 4, in which they measured nothing, and minute 6, in which they
-// measured 2 calls of 0.02 s and 1 of 0.01 s, under a tenth of their mean work a minute, while
-// legion_infra ran its 2 s in each.
-// legion_bet_v2's one measured 10 calls and 0.1 s, a twentieth of its work. ledger has no Query
-// Insights series and its own series show 30 transactions a minute, 40 reads, 10 inserts and 5
-// utility statements, and 400 tuples fetched. legion_infra writes 30 INSERT statements of 6 tuples
-// together a minute (none in minute 9, which processed 2 tuples), 4 UPDATEs of 12 tuples and 2
-// DELETEs of 5; legion_linux_k8s 5 INSERTs of 5 tuples and 2 UPDATEs of 8. dispatch_stg,
-// legion_vlx and postgres show no load; blocks_read_count gives broker 600 from disk and 6,000
-// from the buffer cache a minute, the daemons' databases 120 and 1,200 together.
 func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) string {
 	t.Helper()
 	f := newStoredTestFixture(t)
@@ -221,7 +193,6 @@ func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) s
 	return f.write(t)
 }
 
-// neighbourTestSizesCSV is the measured sizes: legion_infra's and dispatch's relations.
 const neighbourTestSizesCSV = `database,relation,kind,bytes
 legion_infra,claims,table,4000000
 legion_infra,claims_pkey,index,1000000
@@ -229,15 +200,10 @@ dispatch,issues,table,6000000000
 dispatch,issues_pkey,index,2000000000
 `
 
-// neighbourTestSeedSizesCSV is a dry run's seed sizes, legion_linux_k8s's.
 const neighbourTestSeedSizesCSV = `database,relation,kind,bytes
 legion_linux_k8s,claims,table,100000
 `
 
-// neighbourTestTableWritesCSV is the controller's two reads of legion_infra's and
-// legion_linux_k8s's pg_stat_user_tables an hour apart: between them legion_infra's claims took 300
-// inserts, 200 updates and 30 deletes, its deliveries 100 inserts and 10 deletes, and unread none;
-// legion_linux_k8s's processed_events took 50 inserts and 20 deletes, and its claims 40 updates.
 const neighbourTestTableWritesCSV = `datname,schemaname,relname,read1_at,read2_at,d_ins,d_upd,d_del,d_hot_upd,d_writes,read1_ins,read1_upd,read1_del,read2_ins,read2_upd,read2_del
 legion_infra,public,claims,2026-12-22 10:00:00.5+00,2026-12-22 11:00:01.25+00,300,200,30,150,530,100,50,0,400,250,30
 legion_infra,public,pending_task_deliveries,2026-12-22 10:00:00.5+00,2026-12-22 11:00:01.25+00,100,0,10,0,110,10,0,0,110,0,10
@@ -246,7 +212,6 @@ legion_linux_k8s,public,processed_events,2026-12-22 10:00:00.5+00,2026-12-22 11:
 legion_linux_k8s,public,claims,2026-12-22 10:00:00.5+00,2026-12-22 11:00:01.25+00,0,40,0,40,40,5,100,0,5,140,0
 `
 
-// neighbourTestDatabasesFlag is every database the fixture's controller listing names.
 const neighbourTestDatabasesFlag = "broker,dispatch,dispatch_stg,ledger,legion_bet_v2,legion_infra,legion_linux_k8s,legion_vlx,postgres"
 
 func neighbourTestFile(t *testing.T, name, body string) string {
@@ -258,8 +223,6 @@ func neighbourTestFile(t *testing.T, name, body string) string {
 	return path
 }
 
-// runNeighbourTestProfile runs loadgen neighbour-profile on dir for -hour with extra flags and
-// reads what it wrote.
 func runNeighbourTestProfile(t *testing.T, dir string, hour time.Time, extra ...string) (neighbourProfile, string, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "profile.json")
@@ -372,8 +335,6 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 		t.Errorf("broker's factor in minute 3 is %+v, want its 1 s of work over its mix's 0.6, 1/0.6, so b1 runs 10 x 50 x 1/0.6 calls", b.Mix)
 	}
 	infra := profileDatabase(t, p, "legion_infra")
-	// The mix's work over the hour is 87.03 s, a mean of 1.4505 s a minute, over a tenth of which
-	// minute 6's 0.03 s does not reach; s1's mean calls a minute are 11,602 / 60 and s2's 5,801 / 60.
 	const mixMean, s1Mean, s2Mean = 87.03e6 / 60, 11602.0 / 60, 5801.0 / 60
 	if !nearRel(infra.OwnMixWorkShare, 87.03/120) || !slices.Equal(infra.Mix.SparseMinutes, []int{4, 6}) || !nearRel(infra.Mix.BaseWorkUs[6], mixMean) ||
 		!nearRel(profileStatement(t, infra, "s1").BaseCalls[6], math.Round(s1Mean*1000)/1000) {
@@ -407,7 +368,6 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 			t.Errorf("%s's sizes are %s with gaps %v, want %s, named", db, d.SizeSource, d.Gaps, src)
 		}
 	}
-	// 10 GB of data less the file's 8,005,000,000 bytes, spread 3:1 as dispatch's relations.
 	stg := profileDatabase(t, p, "dispatch_stg")
 	if len(stg.Relations) != 2 || stg.Relations[0].Bytes != 1496250000 || stg.Relations[1].Bytes != 498750000 {
 		t.Errorf("dispatch_stg's estimate is %+v, want issues at 1,496,250,000 bytes and issues_pkey at 498,750,000", stg.Relations)
@@ -542,8 +502,6 @@ func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing
 	}
 }
 
-// neighbourTestWritesRun writes the neighbour.json of a run of legion_infra's writes alone, or of
-// the whole load, of the fixture's hour at multiple, in neighbour-cpu's fake window.
 func neighbourTestWritesRun(t *testing.T, writesOnly bool, hour time.Time, multiple float64) string {
 	t.Helper()
 	run := neighbourFile{ProfileSHA256: "sha", Hour: hour, Multiple: multiple, WritesOnly: writesOnly, WindowStart: neighbourCPUTestWindow, WindowEnd: neighbourCPUTestWindow.Add(time.Hour),
@@ -730,8 +688,6 @@ func TestTheNeighbourProfileCheckRecomputesTheTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The target is 6 s/s, 12 in minute 7: 32 vCPUs hold it. The load measured 25 s/s on 32 vCPUs,
-	// over their 65%, and on 48, within theirs, so the tier is 48.
 	runs := []neighbourTierRun{{VCPUs: 32, WindowStart: neighbourCPUTestWindow, MeasuredCPU: everyNeighbourMinute(25)},
 		{VCPUs: 48, WindowStart: neighbourCPUTestWindow.Add(2 * time.Hour), MeasuredCPU: everyNeighbourMinute(25)}}
 	cpu, own := neighbourGroupsTotal(p.Groups)

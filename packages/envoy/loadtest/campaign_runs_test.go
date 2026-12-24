@@ -32,7 +32,6 @@ func TestShapeTableReadsEachShapeAndEachCasesLadder(t *testing.T) {
 	if n4.Derive == nil || n4.Derive.DiskType != "HYPERDISK_BALANCED" || n4.IOPS != 70000 {
 		t.Fatalf("n4-48 read as %+v, want its derive onto Hyperdisk and its IOPS", n4)
 	}
-	// One tier is a shape of each case: the case's base shape at the tier, named after the case.
 	for _, want := range []struct {
 		c          shapeCase
 		tier, name string
@@ -102,8 +101,6 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 }
 
 func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShape(t *testing.T) {
-	// The move to Hyperdisk ends a poll before wave 1's first runs: n4-48's run, whose copy was not
-	// ready at the wave's start, then waits for a place.
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"fast"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -123,8 +120,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			wave1 = append(wave1, st.Jobs[j])
 		}
 	}
-	// No place waits on a copy: prod-32, last of the runs whose copy is ready, goes at once, and
-	// n4-48's run is made once its copy is ready and a place frees.
 	if last := wave1[len(wave1)-1]; last.Shape != "n4-48" || last.Kind != shapeKindFirst || len(wave1) != 7 ||
 		!slices.ContainsFunc(wave1[:6], func(j *campaignJob) bool { return j.Shape == "prod-32" }) {
 		t.Errorf("wave 1's seventh run is %s's %s run, want n4-48's first, its copy ready after the wave's start, and prod-32's among the six at once", last.Shape, last.Kind)
@@ -132,12 +127,9 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	if b, err := os.ReadFile(st.AloneExtra); err != nil || !strings.Contains(string(b), "monthly_usd") {
 		t.Errorf("the campaign priced no neighbours' instance for the alone case (%q): %v %s", st.AloneExtra, err, b)
 	}
-	// A shape's later runs are planned at the rate its step-1 prewarm read, the first at the dry run's.
 	if j := jobOfState(st, "prod-32", shapeKindFirst); j.PlannedPrewarmS != 1800 {
 		t.Errorf("prod-32's first run is planned at %g s, want 1,800, its scope at the dry run's rate", j.PlannedPrewarmS)
 	}
-	// Each shape's first prewarm step is its judged line, past 60 minutes: ep-32-cache's stop and
-	// start in rerank scope. Every run's hub claims are its store's, sized from the dry run's growth.
 	for _, j := range st.Jobs {
 		if j.Role != campaignRoleShape {
 			continue
@@ -155,7 +147,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			t.Errorf("%s's %s run takes --hub-claim-bytes %q, want its full store's claim %+v", j.Shape, j.Kind, argAfter(args, "--hub-claim-bytes"), j.Store)
 		}
 	}
-	// A prewarm step ends for each run that waits for a place: n4-48's first run.
 	if len(tc.cluster.yields) == 0 {
 		t.Errorf("no run was told to end its prewarm step, though n4-48's first run waited for a place")
 	}
@@ -183,9 +174,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	if all := shapeJobs(st, 0); len(all) != 13 {
 		t.Errorf("the campaign ran %v, want the first runs and the second runs with their controls alone", all)
 	}
-	// The decision that makes the second runs is taken once the first runs ended their measured step,
-	// their later steps going on; each run is still followed to its end, and the campaign's outcome
-	// waits for every run's end.
 	i := slices.IndexFunc(st.Decisions, func(x campaignDecision) bool {
 		return slices.ContainsFunc(x.Runs, func(r campaignPlannedRun) bool { return r.Kind == shapeKindSecond })
 	})
@@ -234,13 +222,11 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			continue
 		}
 		args := tc.cluster.jobs[j.Name].args
-		// cluster.sh takes a duration of one unit, so each the campaign gives is whole seconds.
 		for flag, want := range map[string]string{"--warmup": "1800s", "--duration": "3600s", "--prewarm-duration": "1200s", "--prewarm-at": "300s", "--headroom-duration": "900s"} {
 			if got := argAfter(args, flag); slices.Contains(args, flag) && got != want {
 				t.Errorf("%s's %s run takes %s %q, want %q", j.Shape, j.Kind, flag, got, want)
 			}
 		}
-		// A window of the whole hour starts at its first minute, whichever minute is the busiest.
 		if kept := filepath.Join(tc.state, "inputs", testScheduleName); argAfter(args, "--schedule") != kept || argAfter(args, "--schedule-start-minute") != "0" {
 			t.Errorf("%s's %s run takes --schedule %q from minute %q, want the kept %s from minute 0", j.Shape, j.Kind, argAfter(args, "--schedule"),
 				argAfter(args, "--schedule-start-minute"), kept)
@@ -266,8 +252,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 		case j.Kind == shapeKindControlDelay && argAfter(args, "--fault-delay") != "GET /api/v1/search=2s":
 			t.Errorf("%s's delay control holds no 2 s delay on search: %v", j.Shape, args)
 		}
-		// Every test shape's read limits are about 60,000 IOPS and 1,200 MiB/s, a quarter of
-		// which holds 3 sessions at either scope.
 		if j.Kind.firstSteps() {
 			records := []string{"restart:DISPATCH_MEANING_PREWARM_SESSIONS=3"}
 			wantScopes := []string{"graphs"}
@@ -287,7 +271,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			if argAfter(args, "--prewarm") != want || !slices.Equal(restarts, records) || !slices.Equal(scopes, wantScopes) {
 				t.Errorf("%s's first run takes --prewarm %q with the records %+v, want %q at the scopes %v", j.Shape, argAfter(args, "--prewarm"), j.PrewarmSessions, want, wantScopes)
 			}
-			// A first run's step 4 is planned at the dry run's 2 GB/s scaled by its 3 sessions over step 1's 8.
 			if b, err := os.ReadFile(filepath.Join(j.Dir, shapeRunRecordFile)); err != nil || !strings.Contains(string(b), `"prewarm_sessions"`) ||
 				!strings.Contains(string(b), `"rate_bytes_per_s": 750000000`) || !strings.Contains(string(b), `"hub_store"`) {
 				t.Errorf("%s's run.json holds no prewarm sessions, no step 4 planned at 750,000,000 B/s, or no hub store: %v %s", j.Shape, err, b)
@@ -334,9 +317,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			t.Errorf("the copy %s keeps no highest memory of its steps: %+v", cp.Key, cp.StepMemory)
 		}
 	}
-	// Each copy's recall check ran once, on the clone of the copy's first run at the head's build to
-	// pause after its measured step, resumed once the check ended; no run kept its clone, and the
-	// base's control never paused.
 	for _, cp := range st.Dumps[0].Copies {
 		rc := cp.Recall
 		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 26 {
@@ -358,8 +338,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 		case host.ended && !host.endedAt.After(recall.endedAt) || tc.cluster.resumes[a.Host].Before(recall.endedAt):
 			t.Errorf("the copy %s's host %s was resumed at %s or ended at %s, before its check ended at %s", cp.Key, a.Host, tc.cluster.resumes[a.Host], host.endedAt, recall.endedAt)
 		}
-		// The host's verdict, and those of the copy's runs that ended their measured step beside it, are
-		// taken once the check ends, before the host is resumed into its later steps.
 		for _, j := range st.Jobs {
 			if serving, _ := (&campaign{table: tc.table()}).copyOf(st.Dumps[0], j.Shape); j.Role == campaignRoleShape && serving.Key == cp.Key &&
 				j.Kind != shapeKindControl && tc.cluster.jobs[j.Name].createdAt.Equal(host.createdAt) && tc.tools.judged[j.Name].After(tc.cluster.resumes[a.Host]) {
@@ -370,8 +348,6 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			t.Errorf("the copy %s's -recall record lacks the server commit: %v %s", cp.Key, err, b)
 		}
 	}
-	// A run keeps its clone exactly where it pauses for its copy's check, the base's control never,
-	// and with every check passed each kept clone is deleted once its run ended.
 	for _, j := range st.Jobs {
 		args := tc.cluster.jobs[j.Name].args
 		if j.Role != campaignRoleShape {
@@ -585,7 +561,6 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			c := testStoreCampaign(t, testShapeTable())
 			clock := &fakeCampaignClock{at: ready.Add(tc.now)}
 			c.dir, c.now, c.out = t.TempDir(), clock.now, io.Discard
-			// A run made here fails the test in the fake's create, which finds no campaign state.
 			c.kube = &fakeCampaignCluster{t: t, jobs: map[string]*fakeCampaignJob{}}
 			c.st.Config.Clone = campaignDuration(10 * time.Minute)
 			prepared := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Shapes: []string{"prod-32"}, Job: "c1a2c-d1-c1", Instance: "example-scratch-p",
@@ -690,7 +665,6 @@ func TestCampaignMovesASecondRunAndItsControlsTogether(t *testing.T) {
 		}
 	}
 	runs = append(runs, campaignPlannedRun{Shape: "large-48", Kind: shapeKindRerun}, campaignPlannedRun{Shape: "n4-48", Kind: shapeKindFirst})
-	// prod-32's delay control and alone-32's second run would start past the dump's 24 hours.
 	fits := []bool{true, true, false, false, true, true, true, true, true, false, true}
 	if got, want := trioFits(runs, fits), []bool{false, false, false, false, false, false, true, true, true, false, true}; !slices.Equal(got, want) {
 		t.Errorf("the runs fit %v, want %v: each late run's second run and controls moved with it, the rest as planned", got, want)
@@ -721,7 +695,6 @@ func TestCampaignMovesASecondRunAndItsControlsTogether(t *testing.T) {
 // frees in time for its clone and patch, so its lateness is measured, not assumed.
 func TestCampaignMakesARunWhosePlaceFreesInTimeWhateverItsPlannedPrewarm(t *testing.T) {
 	tc := newTestCampaign(t, nil)
-	// ep-32-cache's scope at the dry run's rate is planned at about six days.
 	tc.start = append(tc.start, "-scope-bytes", "ep-32-cache=1e15")
 	_ = tc.run(tc.start...)
 	st := tc.stateNow()
@@ -729,9 +702,6 @@ func TestCampaignMakesARunWhosePlaceFreesInTimeWhateverItsPlannedPrewarm(t *test
 	if j.Name == "" || !slices.Contains(tc.cluster.creates, j.Name) || j.PlannedPrewarmS < 24*3600 {
 		t.Fatalf("ep-32-cache's first run is %+v, created %t, want a run made though planned past 24 hours; it printed:\n%s", j, slices.Contains(tc.cluster.creates, j.Name), &tc.out)
 	}
-	// Twice its planned prewarm end would outlive its instance: its full store holds step 4 for the
-	// instance's 35 hours less an hour less the replay before step 4, 10,800 s with its data cache's
-	// two hours (the plan drops the headroom steps, which would start a replay past 24 hours).
 	if s := j.Store; s == nil || s.FullS != 111600 || s.Step4S != s.FullS {
 		t.Errorf("ep-32-cache's first run's store is %+v, want its full store with 111,600 s of step 4, its instance's life less an hour", s)
 	}
@@ -835,7 +805,6 @@ func TestCampaignNamesTheJobsAfterAHostWithinRunJobsThirtyCharacters(t *testing.
 
 func TestCampaignTakenUpAfterACrashMidWaveFollowsItsJobsAndMakesNoneTwice(t *testing.T) {
 	tc := newTestCampaign(t, nil)
-	// Three copies, then the third shape Job of wave 1: the namespace took it, and the pod went.
 	tc.cluster.crashAt = 6
 	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
 		t.Fatalf("the first run ended with %v, want the crash", err)
@@ -964,10 +933,6 @@ func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPl
 // Jobs' PVCs given back, less the whole claims of every campaign Job running, a copy's hub among them.
 func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
 	const gib = 1 << 30
-	// prod-32's first run: 12,690 s of replay before step 4 at the ten-times rate (its headroom
-	// steps at their factors); step 4's least 3,600 s and full 9,600 s, twice its 4,800 s planned end.
-	// Each replica holds the events stream's 20 GiB an hour and the revisions stream's 10 GiB limit:
-	// a least store of three claims of 126 GiB, a full store of three of 168 GiB.
 	run := func(name string, state string, store *campaignRunStore) *campaignJob {
 		return &campaignJob{Name: name, Role: campaignRoleShape, Shape: "prod-32", Kind: shapeKindFirst, State: state, Store: store,
 			Planned: &campaignPlannedRun{Shape: "prod-32", Kind: shapeKindFirst, Headroom: true}}
@@ -1114,10 +1079,6 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 	if err != nil || len(posted.Streams) != 2 || *posted.Streams[1].GrowthBytesPerHour != testHubGrowth || posted.Streams[0].Discard != "new" {
 		t.Errorf("the dry run posted %+v (%v), want each stream's growth, limit and discard", posted, err)
 	}
-	// It posts the bytes each run's hub was sized for, and each campaign first run's least and full
-	// store by stream: prod-32's, before step 4 12,690 s at the ten-times rate, holds the revisions
-	// stream at its 10 GiB limit and the events stream's 20 GiB an hour over 3,600 s more, or 6,400 s,
-	// twice its step 4's end at the 3 GB/s its step 1 read.
 	stores, _, err := readStepFile[struct {
 		Runs []struct {
 			Run      string `json:"run"`
@@ -1300,8 +1261,6 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	if err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", unproven); err == nil || !strings.Contains(err.Error(), "window_rows") {
 		t.Errorf("a dry run that passed no window_rows was taken for the version with %v, want it refused naming it", err)
 	}
-	// An input refusal is the campaign's fault, and a setup stop is neither a pass nor a failure, so
-	// neither fails the version.
 	for _, waits := range []campaignCheckProof{
 		{Failure: "has no result: the check exited 3", InputFault: "it refused the input window_rows"},
 		{SetupStop: "pass_index:search_items(project_key,kind,issue_key)"},

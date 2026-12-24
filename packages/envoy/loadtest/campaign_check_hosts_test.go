@@ -101,8 +101,6 @@ func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testin
 			}
 			var exit exitStatusError
 			if tc.lost {
-				// With no run left, the check waits for a fix on its host's kept instance while that
-				// instance's life holds a full bound; only after it do the copy's runs move.
 				if !errors.As(err, &exit) || exit.status != campaignExitWaits || rc.Held != shapeRecallNoResult || rc.HostLost != "" {
 					t.Fatalf("the campaign ended with %v and the check %+v, want it waiting for a fix on its host's kept instance; it printed:\n%s", err, rc, &c.out)
 				}
@@ -317,7 +315,6 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 			t.Errorf("the dry run's copy %s's check record says %s (%v), want every value's source the head", cp.Key, b, err)
 		}
 	}
-	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so.
 	standIns := func(tc *testCampaign) {
 		tc.start = dropFlags(tc.start, "-depth-constant")
 		for _, name := range testCheckNames {
@@ -538,8 +535,6 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap") {
 		t.Errorf("the recall part's dry run whose check refused the documents' cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
 	}
-	// A head without the pass indexes stops the check at setup: neither a pass nor a failure, so the
-	// record proves nothing and fails nothing.
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-setup-stop"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
 	if err == nil || perr != nil || proof.Failure != "" || !strings.Contains(proof.SetupStop, "pass_index:") {

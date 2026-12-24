@@ -10,12 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// neighbourFileName is the step file loadgen neighbour-drive writes.
 const neighbourFileName = "neighbour.json"
 
-// neighbourStatReading is one statement of one database as pg_stat_statements holds it at one
-// moment, its rows summed over users and levels. IOMs is the time its block reads and writes took
-// (shared, local and temporary), which the server counts only with track_io_timing on.
 type neighbourStatReading struct {
 	Database   string
 	QueryID    int64
@@ -28,16 +24,12 @@ type neighbourStatReading struct {
 	Query      string
 }
 
-// neighbourReadings is one read of every database's pg_stat_statements rows, and the server's
-// count of evictions then.
 type neighbourReadings struct {
 	At      time.Time
 	Dealloc int64
 	Rows    []neighbourStatReading
 }
 
-// neighbourReadingsQuery reads every database's statements. The I/O columns are Postgres 17's
-// names.
 const neighbourReadingsQuery = `select d.datname, s.queryid, sum(s.calls)::bigint, sum(s.total_exec_time)::float8,
 	sum(s.shared_blk_read_time + s.shared_blk_write_time + s.local_blk_read_time + s.local_blk_write_time
 		+ s.temp_blk_read_time + s.temp_blk_write_time)::float8,
@@ -46,8 +38,6 @@ from pg_stat_statements s join pg_database d on d.oid = s.dbid
 where s.queryid is not null
 group by d.datname, s.queryid`
 
-// readNeighbourReadings reads every database's pg_stat_statements rows and the eviction count on
-// conn, whose database must hold the extension.
 func readNeighbourReadings(ctx context.Context, conn *pgx.Conn) (neighbourReadings, error) {
 	r := neighbourReadings{At: time.Now()}
 	if err := conn.QueryRow(ctx, "select dealloc from pg_stat_statements_info").Scan(&r.Dealloc); err != nil {
@@ -68,15 +58,11 @@ func readNeighbourReadings(ctx context.Context, conn *pgx.Conn) (neighbourReadin
 	return r, nil
 }
 
-// neighbourKey is one statement of one database in a reading.
 type neighbourKey struct {
 	database string
 	queryID  int64
 }
 
-// neighbourWindowDelta is each statement's increase between two readings, by database and
-// queryid. A statement only the end holds is new and counts from zero; one whose calls fell was
-// reset and counts its end figures whole; one only the start holds was evicted and is left out.
 func neighbourWindowDelta(start, end neighbourReadings) []neighbourStatReading {
 	before := map[neighbourKey]neighbourStatReading{}
 	for _, r := range start.Rows {
@@ -100,8 +86,6 @@ func neighbourWindowDelta(start, end neighbourReadings) []neighbourStatReading {
 	return out
 }
 
-// neighbourStatementDelta sums the increase of every statement of database whose text has text's
-// shape (neighbourStatementShape).
 func neighbourStatementDelta(delta []neighbourStatReading, database, text string) (neighbourStatReading, bool) {
 	want := neighbourStatementShape(text)
 	sum := neighbourStatReading{Database: database, Query: text}
@@ -120,12 +104,8 @@ func neighbourStatementDelta(delta []neighbourStatReading, database, text string
 	return sum, found
 }
 
-// neighbourShapeToken is a parameter or a number literal of a statement's text.
 var neighbourShapeToken = regexp.MustCompile(`\$\d+|\b\d+(?:\.\d+)?\b`)
 
-// neighbourStatementShape is text with each run of white space one space and each parameter and
-// number literal "?": pg_stat_statements stores each constant of a statement as a parameter
-// numbered after the statement's own, so a sent text and its stored text share only this.
 func neighbourStatementShape(text string) string {
 	return neighbourShapeToken.ReplaceAllString(strings.Join(strings.Fields(text), " "), "?")
 }

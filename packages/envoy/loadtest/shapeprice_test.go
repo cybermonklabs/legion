@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// describeJSON is an instance as `gcloud sql instances describe --format=json` writes it, with
-// the settings a price reads and the neighbours it ignores.
 func describeJSON(tier, edition, availability, diskType, diskGB string, extra string) string {
 	return fmt.Sprintf(`{
   "kind": "sql#instance",
@@ -41,8 +39,6 @@ func describeJSON(tier, edition, availability, diskType, diskGB string, extra st
 }`, tier, edition, availability, diskType, diskGB, extra)
 }
 
-// instanceLine is the scratch tool's `instance {json}` line for a shape, its whole numbers written
-// as numbers or, copied from the API, as strings (quoted).
 func instanceLine(zone, tier, edition, diskType string, diskGB, iops, throughput int, cache, quoted bool) string {
 	n := func(v int) string {
 		if quoted {
@@ -66,8 +62,6 @@ func priceTestFile(t *testing.T, name, body string) string {
 	return path
 }
 
-// shapePriceWith runs shape-price with args on the catalog file catalog, with an -out of its own,
-// and decodes what it wrote.
 func shapePriceWith(t *testing.T, catalog string, args ...string) (shapePriceOut, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "price.json")
@@ -86,7 +80,6 @@ func shapePriceWith(t *testing.T, catalog string, args ...string) (shapePriceOut
 	return got, nil
 }
 
-// shapePriceRun runs shape-price with args on a catalog file of the stored Catalog answer.
 func shapePriceRun(t *testing.T, args ...string) (shapePriceOut, error) {
 	t.Helper()
 	return shapePriceWith(t, writeCatalogFile(t, readCatalogFixture(t)), args...)
@@ -114,49 +107,33 @@ func checkMonthly(t *testing.T, what string, got, want shapeMonthlyUSD) {
 	}
 }
 
-// specShapeDiskGB is the disk the readings name for every spec shape: production's 642.6 GiB at
-// multiple 10 with 30% free.
 const specShapeDiskGB = "9180"
 
-// The us-west1 and us-central1 SKUs of the stored answer, the pricing page's figures: Enterprise
-// (general purpose and N4) $0.0826 a vCPU hour regional and $0.0413 zonal, $0.014 and $0.007 a GiB
-// hour; Enterprise Plus N2 $0.1074 and $0.0537, $0.0182 and $0.0091, its data cache $0.32 and $0.16
-// a GiB month; PD-SSD $0.34 and $0.17 a GiB month on either edition; Hyperdisk Balanced $0.23 and
-// $0.115 a GiB month, $0.04 and $0.02 an IOPS month and $0.16 and $0.08 a MiB/s month above 3,000
-// IOPS and 140 MiB/s. 730 hours a month; committed use takes 25% (one year) or 52% (three years)
-// off vCPU and memory alone. Each want is worked from those by hand, on 9180 GB of disk.
 var (
-	// 32 × 0.0826 × 730 = 1929.536, 208 × 0.014 × 730 = 2125.76, 9180 × 0.34 = 3121.2; zonal at half;
-	// 1y 1929.536 × 0.75 + 2125.76 × 0.75 + 3121.2; 3y × 0.48.
 	wantProd32 = shapeMonthlyUSD{
 		Regional:    shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 3121.2, Total: 7176.496},
 		Zonal:       shapePriceBreakdown{Compute: 964.768, Memory: 1062.88, Storage: 1560.6, Total: 3588.248},
 		Committed1Y: shapePriceBreakdown{Compute: 1447.152, Memory: 1594.32, Storage: 3121.2, Total: 6162.672},
 		Committed3Y: shapePriceBreakdown{Compute: 926.17728, Memory: 1020.3648, Storage: 3121.2, Total: 5067.74208},
 	}
-	// 48 × 0.0826 × 730 = 2894.304, 312 × 0.014 × 730 = 3188.64, 9180 × 0.34.
 	wantLarge48 = shapeMonthlyUSD{
 		Regional:    shapePriceBreakdown{Compute: 2894.304, Memory: 3188.64, Storage: 3121.2, Total: 9204.144},
 		Zonal:       shapePriceBreakdown{Compute: 1447.152, Memory: 1594.32, Storage: 1560.6, Total: 4602.072},
 		Committed1Y: shapePriceBreakdown{Compute: 2170.728, Memory: 2391.48, Storage: 3121.2, Total: 7683.408},
 		Committed3Y: shapePriceBreakdown{Compute: 1389.26592, Memory: 1530.5472, Storage: 3121.2, Total: 6041.01312},
 	}
-	// 48 × 0.0826 × 730, 384 × 0.014 × 730 = 3924.48, 9180 × 0.23 = 2111.4, (70000 − 3000) × 0.04 +
-	// (1200 − 140) × 0.16 = 2680 + 169.6; zonal 9180 × 0.115 = 1055.7, 67000 × 0.02 + 1060 × 0.08.
 	wantN448 = shapeMonthlyUSD{
 		Regional:    shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 11779.784},
 		Zonal:       shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 1055.7, IOPSThroughput: 1424.8, Total: 5889.892},
 		Committed1Y: shapePriceBreakdown{Compute: 2170.728, Memory: 2943.36, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 10075.088},
 		Committed3Y: shapePriceBreakdown{Compute: 1389.26592, Memory: 1883.7504, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 8234.01632},
 	}
-	// 32 × 0.1074 × 730 = 2508.864, 256 × 0.0182 × 730 = 3401.216, 9180 × 0.34, 1500 × 0.32 = 480.
 	wantEP32Cache = shapeMonthlyUSD{
 		Regional:    shapePriceBreakdown{Compute: 2508.864, Memory: 3401.216, Storage: 3121.2, DataCache: 480, Total: 9511.28},
 		Zonal:       shapePriceBreakdown{Compute: 1254.432, Memory: 1700.608, Storage: 1560.6, DataCache: 240, Total: 4755.64},
 		Committed1Y: shapePriceBreakdown{Compute: 1881.648, Memory: 2550.912, Storage: 3121.2, DataCache: 480, Total: 8033.76},
 		Committed3Y: shapePriceBreakdown{Compute: 1204.25472, Memory: 1632.58368, Storage: 3121.2, DataCache: 480, Total: 6438.0384},
 	}
-	// 64 × 0.0826 × 730 = 3859.072, 416 × 0.014 × 730 = 4251.52, 9180 × 0.34.
 	wantCustom64 = shapeMonthlyUSD{
 		Regional:    shapePriceBreakdown{Compute: 3859.072, Memory: 4251.52, Storage: 3121.2, Total: 11231.792},
 		Zonal:       shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 1560.6, Total: 5615.896},
@@ -165,9 +142,6 @@ var (
 	}
 )
 
-// specShape is one of the seven shapes of the spec, or the alone case's first ladder tier, as the
-// scratch tool describes its clone: zonal, in production's zone, on a disk the clone was raised to,
-// priced at the disk the readings name.
 type specShape struct {
 	name, instance string
 	vcpus          int
@@ -613,8 +587,6 @@ func TestShapePriceSizesATierFromACPUTarget(t *testing.T) {
 	}
 }
 
-// neighbourTierTestProfile is a profile neighbour-profile could write, its databases 250 and 50 GiB
-// (broker), 400 GiB and 1 MiB (legion) and none measured (ledger): 700 GiB and 1 MiB in all.
 func neighbourTierTestProfile() string {
 	const gib = 1 << 30
 	return fmt.Sprintf(`{"hour": "2026-11-30T22:00:00Z", "multiple": 10, "databases": [
@@ -623,13 +595,10 @@ func neighbourTierTestProfile() string {
   {"name": "ledger", "group": "daemons", "relations": []}]}`, 250*gib, 50*gib, 400*gib+1<<20)
 }
 
-// neighbourDecidedTier is the tier a calibration's runs of the whole load decided.
 const neighbourDecidedTier = `{"tier": "db-custom-48-319488", "vcpus": 48, "memory_mib": 319488,
   "why": "32 vCPUs are the fewest that hold the target; the load alone measured on 32 vCPUs, which miss; on 48, which hold: db-custom-48-319488",
   "target_p95_s_per_s": 20, "target_peak_s_per_s": 26, "target_vcpus": 32}`
 
-// neighbourTierFiles writes profile and the neighbour-cpu.json of a calibration run on it that
-// posts tier, with an own work tier beside it, and returns the two paths.
 func neighbourTierFiles(t *testing.T, tier, profile string) (tierPath, profilePath string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(profile))

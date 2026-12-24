@@ -16,42 +16,30 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// neighbourLeastRows is the rows a table the sizes do not hold takes where a statement of its
-// database reads it, or where a filled table's key refers to it: enough for each statement's
-// parameters to be drawn from rows that exist.
 const neighbourLeastRows = 1000
 
-// neighbourMaxBatchRows bounds one insert statement of the fill.
 const neighbourMaxBatchRows = 200000
 
-// neighbourIndexFloor is how far under its measured size an index may stay before the fill
-// rebuilds it at a lower fillfactor, which spreads the same entries over more pages.
 const neighbourIndexFloor = 0.9
 
-// fillTable is one table of a test-owned database as the fill makes its rows.
 type fillTable struct {
-	oid    uint32
-	schema string
-	name   string
-	ident  string
-	cols   []*fillColumn
-	fks    []fillFK
-	checks map[string]fillCheck
-	// target is the table's measured size, -1 where the sizes hold none; least is the rows it takes
-	// then, and why.
+	oid         uint32
+	schema      string
+	name        string
+	ident       string
+	cols        []*fillColumn
+	fks         []fillFK
+	checks      map[string]fillCheck
 	target      int64
 	least       int64
 	leastReason string
-	// rows is the rows the table holds, and next the last row number a fill's candidate took.
-	rows     int64
-	next     int64
-	bytes    int64
-	unfilled string
-	// k is the distinct values a column that is no key takes.
-	k int64
+	rows        int64
+	next        int64
+	bytes       int64
+	unfilled    string
+	k           int64
 }
 
-// fillColumn is one column and how its values are made.
 type fillColumn struct {
 	name      string
 	typ       string
@@ -65,12 +53,9 @@ type fillColumn struct {
 	floor     *int64
 	null      bool
 	useDef    bool
-	// prime spreads the column's values over the table's rows differently from its neighbours'.
-	prime int64
+	prime     int64
 }
 
-// fillFK is a foreign key: the referring columns, the referred table's columns, and what a delete
-// of a referred row does (pg_constraint.confdeltype: a and r refuse it while a row refers to it).
 type fillFK struct {
 	name       string
 	cols       []string
@@ -79,14 +64,11 @@ type fillFK struct {
 	onDelete   string
 }
 
-// fillCheck is a check constraint's columns.
 type fillCheck struct {
 	cols []string
 	def  string
 }
 
-// fillType is a type as the fill reads it: its base (a domain's), its element (an array's), and
-// its kind.
 type fillType struct {
 	name     string
 	typtype  string
@@ -95,20 +77,17 @@ type fillType struct {
 	elem     uint32
 }
 
-// neighbourFillReport is one table as the fill left it.
 type neighbourFillReport struct {
-	Table       string `json:"table"`
-	Rows        int64  `json:"rows"`
-	TargetBytes *int64 `json:"target_bytes,omitempty"`
-	Bytes       int64  `json:"bytes"`
-	LeastSize   string `json:"least_size,omitempty"`
-	Unfilled    string `json:"unfilled,omitempty"`
-	// Nulled and Defaulted are columns the fill left null or at their default to meet a check.
-	Nulled    []string `json:"nulled,omitempty"`
-	Defaulted []string `json:"defaulted,omitempty"`
+	Table       string   `json:"table"`
+	Rows        int64    `json:"rows"`
+	TargetBytes *int64   `json:"target_bytes,omitempty"`
+	Bytes       int64    `json:"bytes"`
+	LeastSize   string   `json:"least_size,omitempty"`
+	Unfilled    string   `json:"unfilled,omitempty"`
+	Nulled      []string `json:"nulled,omitempty"`
+	Defaulted   []string `json:"defaulted,omitempty"`
 }
 
-// neighbourIndexReport is one index as the fill left it.
 type neighbourIndexReport struct {
 	Index       string `json:"index"`
 	TargetBytes int64  `json:"target_bytes"`
@@ -117,19 +96,13 @@ type neighbourIndexReport struct {
 	Note        string `json:"note,omitempty"`
 }
 
-// neighbourFill fills every table of conn's database: each sized table to its measured size, each
-// other one a statement or a key needs to the least rows, every value by its column's type and
-// constraints, then each index the sizes hold that came out under its size rebuilt at a lower
-// fillfactor.
 type neighbourFill struct {
-	conn       *pgx.Conn
-	db         neighbourDatabase
-	statements []string
-	batchRows  int64
-	logger     *log.Logger
-	types      map[uint32]fillType
-	// versionTable is the table its runner records each migration in, which the fill leaves as
-	// the schema's migrations wrote it.
+	conn         *pgx.Conn
+	db           neighbourDatabase
+	statements   []string
+	batchRows    int64
+	logger       *log.Logger
+	types        map[uint32]fillType
 	versionTable string
 }
 
@@ -189,9 +162,6 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 	return reports, indexes, catalogOnly, nil
 }
 
-// neighbourMatchSizes is each table's measured size by its oid, and the sizes' tables the schema
-// lacks, which take no load. A relation is named as the catalog names it, with its schema or, in
-// public, without.
 func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uint32]int64, []string) {
 	byName := map[string]*fillTable{}
 	for _, t := range tables {
@@ -215,9 +185,6 @@ func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uin
 	return sized, missing
 }
 
-// leastRows gives each table the sizes do not hold its least rows: neighbourLeastRows where a
-// statement of the database names it, or a table that takes rows refers to it by a key that may
-// not be null; none otherwise.
 func (f *neighbourFill) leastRows(tables []*fillTable) {
 	for _, t := range tables {
 		if t.target >= 0 {
@@ -249,7 +216,6 @@ func (f *neighbourFill) leastRows(tables []*fillTable) {
 	}
 }
 
-// fkRequired says a row of t must refer to a row of fk's table: a referring column may not be null.
 func (t *fillTable) fkRequired(fk fillFK) bool {
 	for _, name := range fk.cols {
 		if c := t.col(name); c != nil && c.notNull {
@@ -268,7 +234,6 @@ func (t *fillTable) col(name string) *fillColumn {
 	return nil
 }
 
-// fillOrder is tables with every table another refers to before it.
 func fillOrder(tables []*fillTable) []*fillTable {
 	var out []*fillTable
 	done := map[*fillTable]bool{}
@@ -291,8 +256,6 @@ func fillOrder(tables []*fillTable) []*fillTable {
 	return out
 }
 
-// readTables reads every ordinary table of the database outside the system schemas and the
-// extensions, with its columns, keys and checks.
 func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 	rows, err := f.conn.Query(ctx, `select c.oid, n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
@@ -354,7 +317,6 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("list the constraints: %w", err)
 	}
-	// Attribute numbers count dropped columns, which readTables leaves out, so each is read by name.
 	nums, err := f.attNums(ctx, oids)
 	if err != nil {
 		return nil, err
@@ -410,7 +372,6 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 	return tables, nil
 }
 
-// attNums is each table's columns by attribute number.
 func (f *neighbourFill) attNums(ctx context.Context, oids []uint32) (map[uint32]map[int16]string, error) {
 	rows, err := f.conn.Query(ctx, `select attrelid, attnum, attname from pg_attribute where attrelid = any($1) and attnum > 0`, oids)
 	if err != nil {
@@ -430,8 +391,6 @@ func (f *neighbourFill) attNums(ctx context.Context, oids []uint32) (map[uint32]
 	return out, err
 }
 
-// readUniqueIndexes marks unique every column a unique index names, on a column or in an
-// expression, so no two rows share its key.
 func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, byOID map[uint32]*fillTable) error {
 	rows, err := f.conn.Query(ctx, `select indrelid, pg_get_indexdef(indexrelid) from pg_index where indrelid = any($1) and indisunique`, oids)
 	if err != nil {
@@ -458,7 +417,6 @@ func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, by
 	return nil
 }
 
-// readType reads oid's type, and its base's and element's, into f.types.
 func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
 	if _, ok := f.types[oid]; ok || oid == 0 {
 		return nil
@@ -478,8 +436,6 @@ func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
 	return nil
 }
 
-// The check constraints the fill reads values from: a column held to a list of values, and a
-// number held to a floor.
 var (
 	checkAnyPattern   = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ANY \(+ARRAY\[(.+?)\]`)
 	checkEqualPattern = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ('(?:[^']|'')*')(?:::[\w ]+)?\)+$`)
@@ -487,7 +443,6 @@ var (
 	checkLiteral      = regexp.MustCompile(`'((?:[^']|'')*)'`)
 )
 
-// applyCheck reads a single column's check into how its values are made.
 func applyCheck(c *fillColumn, def string) {
 	if m := checkAnyPattern.FindStringSubmatch(def); m != nil && m[1] == c.name {
 		for _, lit := range checkLiteral.FindAllStringSubmatch(m[2], -1) {
@@ -510,7 +465,6 @@ func applyCheck(c *fillColumn, def string) {
 	}
 }
 
-// resolved is oid's type with every domain followed to its base.
 func (f *neighbourFill) resolved(oid uint32) fillType {
 	t := f.types[oid]
 	for t.typtype == "d" {
@@ -519,8 +473,6 @@ func (f *neighbourFill) resolved(oid uint32) fillType {
 	return t
 }
 
-// valueExpr is the SQL that makes a column's value from x, an int8 expression that is distinct for
-// distinct rows where the column is a key; false where the fill has no value of the column's type.
 func (f *neighbourFill) valueExpr(t *fillTable, c *fillColumn, x string) (string, bool) {
 	if len(c.values) > 0 {
 		lits := make([]string, len(c.values))
@@ -544,7 +496,6 @@ func (f *neighbourFill) valueExpr(t *fillTable, c *fillColumn, x string) (string
 	return f.scalarExpr(t, c, typ, c.typ, x, typmodOf(c.typ))
 }
 
-// typmodOf is the length or dimension a formatted type names, -1 where it names none.
 func typmodOf(formatted string) int {
 	open, close := strings.IndexByte(formatted, '('), strings.IndexByte(formatted, ')')
 	if open < 0 || close < open {
@@ -557,7 +508,6 @@ func typmodOf(formatted string) int {
 	return n
 }
 
-// scalarExpr is the SQL of one value of typ from x, cast to formatted.
 func (f *neighbourFill) scalarExpr(t *fillTable, c *fillColumn, typ fillType, formatted string, x string, mod int) (string, bool) {
 	switch typ.name {
 	case "int2":
@@ -571,8 +521,6 @@ func (f *neighbourFill) scalarExpr(t *fillTable, c *fillColumn, typ fillType, fo
 	case "bool":
 		return fmt.Sprintf("((%s) %% 2 = 0)", x), true
 	case "text", "varchar", "bpchar", "citext", "name":
-		// Half the values are an upper-case word of letters and digits, which a check that holds
-		// the column to such a pattern passes; the rest are the column's name and a number.
 		v := fmt.Sprintf("case when ((%s) / 2) %% 2 = 0 then '%s-' || (%s) else 'X' || (%s) end", x, strings.ReplaceAll(c.name, "'", ""), x, x)
 		if mod > 0 {
 			v = fmt.Sprintf("right(%s, %d)", v, mod)
@@ -608,35 +556,20 @@ func (f *neighbourFill) scalarExpr(t *fillTable, c *fillColumn, typ fillType, fo
 	return "", false
 }
 
-// rowExpr is the int8 SQL of a candidate row's number, the generate_series column g.
 const rowExpr = "g"
 
-// nullRows is the SQL that leaves a column that may be null empty in a row: a quarter of the rows
-// leave every such column empty, a quarter none, and the rest each by a draw of its own, so that a
-// check that ties several columns' emptiness together finds rows that meet it.
 func nullRows(prime int64) string {
 	return fmt.Sprintf("(g %% 4 = 0 or (g %% 4 >= 2 and ((g * %d) / 7) %% 2 = 0))", prime)
 }
 
-// distinctValues is the values a column that is no key takes over rows at ratio: odd, so that a
-// column's value taken from an even row number has either parity, as a check over several
-// columns' parities, through their listed values or their forms, needs.
 func distinctValues(rows int64, ratio float64) int64 {
 	return max(1, int64(float64(rows)*ratio)) | 1
 }
 
-// checkExpr is the condition a row meets a check constraint by: its expression from its
-// definition not false, since a check passes a row its expression answers null for, where a
-// WHERE would drop it.
 func checkExpr(def string) string {
 	return "(" + strings.TrimSuffix(strings.TrimPrefix(def, "CHECK "), " NOT VALID") + ") is not false"
 }
 
-// insertSQL is the statement that writes candidate rows $1 to $2 of t and keeps those that meet
-// every check of t: each foreign key takes a row its table holds, a column that may be null is
-// empty in some rows, and the rest take the values valueExpr makes. It answers the statement, the
-// candidate rows it selects from, and why where a column that may not be null has no value the
-// fill can make.
 func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
 	return f.rowsSQL(t, func(i int, fk fillFK, alias string, pcols []string) string {
 		return fmt.Sprintf("join (select row_number() over () as j, %s from %s) as %s on %s.j = ((g * %d) %% %d) + 1",
@@ -644,9 +577,6 @@ func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
 	})
 }
 
-// rowsSQL is insertSQL with join making the row each foreign key i of t takes from its table,
-// whose referred columns are pcols, under alias; a key to t itself, or to a table that holds no
-// row, takes no join.
 func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias string, pcols []string) string) (string, string, string) {
 	fkOf := map[string]struct {
 		fk    fillFK
@@ -729,7 +659,6 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 		t.ident, strings.Join(cols, ", "), strings.Join(cols, ", "), from, where), from, ""
 }
 
-// unmetChecks is each check of t that none of the first candidates from meets.
 func (f *neighbourFill) unmetChecks(ctx context.Context, t *fillTable, from string) ([]string, error) {
 	names := slices.Sorted(maps.Keys(t.checks))
 	counts := make([]string, len(names))
@@ -753,14 +682,8 @@ func (f *neighbourFill) unmetChecks(ctx context.Context, t *fillTable, from stri
 	return out, nil
 }
 
-// neighbourFillTries bounds the batches a table takes that write no row, and the repairs of one
-// batch a constraint refuses.
 const neighbourFillTries = 8
 
-// fillTable writes t's rows: to its measured size where the sizes hold it, else its least rows.
-// Each batch makes candidate rows and keeps those that meet t's checks; a batch a constraint still
-// refuses is tried again with that constraint's columns left null, at their default or unique,
-// and a table no candidate of which is kept, or no repair fills, is left empty, with why.
 func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	if t.target <= 0 && t.least == 0 {
 		return nil
@@ -769,7 +692,6 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	t.k = distinctValues(max(t.least, neighbourLeastRows), ratio)
 	kept := 1.0
 	empty := 0
-	// insert writes n kept rows' worth of candidates, as many as the last batch's share kept asks.
 	insert := func(n int64) error {
 		candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
 		for range neighbourFillTries {
@@ -867,9 +789,6 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	return nil
 }
 
-// repair changes how t's values are made after err refused a batch, and false where it knows no
-// change that could meet it: a check's columns are left null where they may be, then at their
-// default; a key a row repeated is made unique.
 func (t *fillTable) repair(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
@@ -923,8 +842,6 @@ func (t *fillTable) repair(err error) bool {
 	return false
 }
 
-// setSequences moves each sequence a column of t takes its default from past the rows the fill
-// wrote, so a statement's insert takes a fresh value.
 func (f *neighbourFill) setSequences(ctx context.Context, t *fillTable) error {
 	if t.rows == 0 {
 		return nil
@@ -944,8 +861,6 @@ func (f *neighbourFill) setSequences(ctx context.Context, t *fillTable) error {
 	return nil
 }
 
-// sizeIndexes reads each index the sizes hold, and rebuilds at a lower fillfactor each that came
-// out under neighbourIndexFloor of its measured size, where its access method takes one.
 func (f *neighbourFill) sizeIndexes(ctx context.Context) ([]neighbourIndexReport, error) {
 	var out []neighbourIndexReport
 	for _, r := range f.db.Relations {

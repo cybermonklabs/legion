@@ -9,25 +9,18 @@ import (
 	"time"
 )
 
-// neighbourTierVCPUs are the tiers the neighbours' own instance is chosen from, cheapest first,
-// each at neighbourTierMiBPerVCPU, production's memory a vCPU (db-custom-32-212992).
 var neighbourTierVCPUs = []int{32, 48, 64, 96}
 
 const neighbourTierMiBPerVCPU = 6656
 
-// The shares of a tier's vCPUs the neighbours' load must stay within, the judge's db.cpu.p95_1m
-// and db.cpu.max_1m limits: its p95 minute and its highest minute.
 const (
 	neighbourTierP95Share  = 0.65
 	neighbourTierPeakShare = 0.85
 )
 
-// neighbourTierRule says how the neighbours' instance tier is chosen.
 const neighbourTierRule = "the cheapest of 32, 48, 64 and 96 vCPUs at 6,656 MiB a vCPU whose vCPUs hold the target's p95 minute at 65% " +
 	"and its highest minute at 85%, then the next tier, one step at a time, while the CPU the load alone measured on an instance of that tier misses either"
 
-// neighbourTier is the neighbours' own instance: its tier, why, and what it was chosen from. A
-// tier no run decides yet names the vCPUs the load must run alone on next.
 type neighbourTier struct {
 	Tier         string             `json:"tier,omitempty"`
 	VCPUs        int                `json:"vcpus,omitempty"`
@@ -40,9 +33,6 @@ type neighbourTier struct {
 	Runs         []neighbourTierRun `json:"runs,omitempty"`
 }
 
-// neighbourTierRun is one run of the whole load alone: its instance's vCPUs and the neighbours' CPU
-// it measured in each minute, with that CPU's p95 and highest minute and whether its vCPUs hold
-// them.
 type neighbourTierRun struct {
 	VCPUs       int              `json:"vcpus"`
 	WindowStart time.Time        `json:"window_start"`
@@ -52,7 +42,6 @@ type neighbourTierRun struct {
 	Holds       bool             `json:"holds"`
 }
 
-// neighbourGroupsTotal is every group's CPU target and own work target together in each minute.
 func neighbourGroupsTotal(groups []neighbourGroup) (cpu, own neighbourMinutes) {
 	for _, g := range groups {
 		for m := range cpu {
@@ -63,21 +52,16 @@ func neighbourGroupsTotal(groups []neighbourGroup) (cpu, own neighbourMinutes) {
 	return cpu, own
 }
 
-// neighbourP95Peak is the nearest-rank p95 of the minutes and their highest.
 func neighbourP95Peak(m neighbourMinutes) (float64, float64) {
 	sorted := slices.Clone(m[:])
 	slices.Sort(sorted)
 	return nearestRank(sorted, 0.95), sorted[len(sorted)-1]
 }
 
-// neighbourTierHolds says vcpus hold a p95 minute and a highest minute within those shares.
 func neighbourTierHolds(vcpus int, p95, peak float64) bool {
 	return p95 <= neighbourTierP95Share*float64(vcpus) && peak <= neighbourTierPeakShare*float64(vcpus)
 }
 
-// neighbourTierOf chooses the tier by neighbourTierRule from target and the tier runs, each run's
-// p95, highest minute and verdict recomputed from its measured CPU; of two runs on one tier, the
-// later counts.
 func neighbourTierOf(target neighbourMinutes, runs []neighbourTierRun) neighbourTier {
 	p95, peak := neighbourP95Peak(target)
 	t := neighbourTier{TargetP95: p95, TargetPeak: peak}
@@ -123,9 +107,6 @@ func neighbourTierOf(target neighbourMinutes, runs []neighbourTierRun) neighbour
 	return t
 }
 
-// checkNeighbourTier names each way the tier path posts differs from the one the profile p's
-// target and path's tier runs give, both the CPU target's and the own work target's; a file of
-// another profile than p's (sum) is named too.
 func checkNeighbourTier(path string, p neighbourProfile, sum string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

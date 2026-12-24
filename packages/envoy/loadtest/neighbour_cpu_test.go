@@ -17,16 +17,13 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// neighbourCPUTestWindow is the measured hour of neighbour-cpu's fixture.
 var neighbourCPUTestWindow = time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
 
-// minuteSeries is one grouped series of the fake: its labels and its value in each minute.
 type minuteSeries struct {
 	labels map[string]string
 	values neighbourMinutes
 }
 
-// minuteAnswer is projects.timeSeries.list's answer of grouped series aligned to the minute.
 func minuteAnswer(metric string, series ...minuteSeries) string {
 	var out []map[string]any
 	for _, s := range series {
@@ -42,11 +39,6 @@ func minuteAnswer(metric string, series ...minuteSeries) string {
 	return string(b)
 }
 
-// neighbourCPUTestFake answers the run's instance: 600 CPU-s a minute, 1,200 in minute 7, on vcpus
-// reserved cores; statement time a minute of 1 s on broker's test database, 2 s and 1 s on the
-// daemons' two and 6 s on dispatch, so shares of 0.1 and 0.3; and broker's test database reading
-// 6,000 blocks a minute from disk and 60,000 from the buffer cache. insights false answers no
-// Query Insights series.
 func neighbourCPUTestFake(insights bool, vcpus float64) http.HandlerFunc {
 	every := func(v float64) neighbourMinutes {
 		var m neighbourMinutes
@@ -93,16 +85,6 @@ func neighbourCPUTestFake(insights bool, vcpus float64) http.HandlerFunc {
 	}
 }
 
-// neighbourCPUTestRun writes a run's neighbour.json, of the writes alone or not: broker's CPU
-// target 1 s/s, 2 in minute 7, and its block target 100 from disk and 1,000 from the buffer cache
-// a second; the daemons' CPU target 3 s/s, 4.5 in minute 7, and a block target of 20 from disk.
-// Each of the daemons' statements ran 60 calls of 10 ms a minute by pg_stat_statements, and
-// broker's 60 of 5 ms. legion_infra stands beside production's figures: its own mix covering
-// 0.737 of its work at a factor of 1.5, 2.25 in minute 7; its CPU target 2.5 s/s, 3.5 in minute
-// 7, and a buffer cache target of 50 a second; its claims of 2 MiB measured and 3 MiB run; s1 at
-// 600 calls of 8 ms a minute at the multiple, 900 in minute 7, of which it sent 590 and 880; and
-// 100 inserts of 200 tuples a minute at the multiple, 120 of 240 in minute 7, of which it sent 98
-// writing 196 and 118 writing 236. Own mixes hold 0.6 of every neighbour database's work.
 func neighbourCPUTestRun(t *testing.T, writesOnly bool) string {
 	t.Helper()
 	var brokerCPU, daemonsCPU, brokerDisk, brokerBuffer, daemonsDisk, calls, mean10, mean5 neighbourMinutes
@@ -142,8 +124,6 @@ func neighbourCPUTestRun(t *testing.T, writesOnly bool) string {
 	return path
 }
 
-// runNeighbourCPUAgainst runs loadgen neighbour-cpu with extra flags against a fake on a run, of
-// the writes alone or not, and reads what it wrote.
 func runNeighbourCPUAgainst(t *testing.T, api string, writesOnly bool, extra ...string) (neighbourCPUFile, error) {
 	t.Helper()
 	path := neighbourCPUTestRun(t, writesOnly)
@@ -257,16 +237,12 @@ func TestNeighbourCPUJudgesAWindowRunInItsOwnMinutes(t *testing.T) {
 // p95 minute meets the target's, short over the hour or in the target's highest minute alone, or
 // 12% above, misses each line it misses, named; its block accesses keep a band of 25% either side.
 func TestNeighbourCPUCalibrationReachesItsTargetAndAtMostATenthAbove(t *testing.T) {
-	// The target's p95 minute, the 57th lowest of 60, is minute 56's 20, under 25, 25 and a highest
-	// minute of 30 in minute 59.
 	load := func(rest, p95, top, peak float64) neighbourMinutes {
 		c := everyNeighbourMinute(rest)
 		c[56], c[57], c[58], c[59] = p95, top, top, peak
 		return c
 	}
 	target := load(10, 20, 25, 30)
-	// 19 in the target's p95 minute and 20.5 in minute 10: the load's own p95 minute, the 57th
-	// lowest of its 60, is that 20.5, which meets the target's 20.
 	ownP95Met := load(10.2, 19, 25.5, 31)
 	ownP95Met[10] = 20.5
 	type verdict struct{ hour, p95, peak, blocks bool }
@@ -385,8 +361,6 @@ func TestNeighbourCPUTakesTheNeighboursOwnStatementsWithoutQueryInsights(t *test
 	}
 }
 
-// neighbourPostSection is the section of the comparison's Markdown under the heading that starts
-// with name, failing the test where it holds none.
 func neighbourPostSection(t *testing.T, md, name string) string {
 	t.Helper()
 	for _, section := range strings.Split(md, "\n## ") {

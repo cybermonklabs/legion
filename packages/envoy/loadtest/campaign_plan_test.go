@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// testPlanSteps are the step times every campaign-plan test gives: each run's clone, warm-up,
-// window, headroom steps and restart steps, on a dump snapshotted at midnight on 1 December.
 var testPlanSteps = []string{"-dump-snapshot", "2026-12-01T00:00:00Z", "-clone", "30m", "-warmup", "10m",
 	"-window", "1h", "-headroom", "1h", "-restarts", "20m"}
 
@@ -35,7 +33,6 @@ func runCampaignPlanOn(t *testing.T, args ...string) campaignPlan {
 	return plan
 }
 
-// planRun is the run named name in wave (1 for the first) of plan.
 func planRun(t *testing.T, plan campaignPlan, wave int, name string) campaignRun {
 	t.Helper()
 	if wave > len(plan.Waves) {
@@ -55,8 +52,6 @@ func TestCampaignPlanStartsEachWaveWhenTheLongestRunBeforeItEnds(t *testing.T) {
 	if !plan.Headroom || len(plan.HeadroomMissed) != 0 {
 		t.Fatalf("headroom=%v missed=%+v, want it kept: every replay starts by midnight on 2 December", plan.Headroom, plan.HeadroomMissed)
 	}
-	// a: clone 06:00, replay 07:30, headroom 08:40, end 10:00; b: replay 08:30, headroom 09:40, end
-	// 11:00; c: clone 11:00, replay 12:00, no headroom, end 13:30.
 	for _, c := range []struct {
 		wave           int
 		name           string
@@ -81,9 +76,6 @@ func TestCampaignPlanStartsEachWaveWhenTheLongestRunBeforeItEnds(t *testing.T) {
 }
 
 func TestCampaignPlanDropsTheHeadroomWhenItPushesALaterWavesReplayPastItsStartBy(t *testing.T) {
-	// The copy is ready at 18:30, so every run starts by 18:30 on 2 December. With the headroom wave
-	// 1 ends at 18:00 and c's replay starts at 19:00; without it wave 1 ends at 17:00 and c's starts
-	// at 18:00.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T18:30:00Z", "-wave", "a=1h,b=20h30m", "-wave", "c=30m")
 	if plan.Headroom {
 		t.Fatal("headroom kept, though in wave 1's runs it starts c's replay in wave 2 past its start_by")
@@ -101,7 +93,6 @@ func TestCampaignPlanDropsTheHeadroomWhenItPushesALaterWavesReplayPastItsStartBy
 }
 
 func TestCampaignPlanPlansAReplayPastItsStartBy(t *testing.T) {
-	// slow's replay starts at 06:30 on 2 December, past its start_by of 06:00, and wave 2 waits for it.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,slow=24h", "-wave", "c=30m")
 	for _, c := range []struct {
 		wave int
@@ -174,7 +165,6 @@ func TestCampaignPlanNeverHostsARecallCheckOnTheBasesControl(t *testing.T) {
 		{"shape": "base", "kind": "control", "dump_snapshot": "2026-11-24T00:00:00Z", "waiting_since": "2026-11-24T00:00:00Z"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// base ends first, but runs main's build, so a, the copy's next run to end, hosts the check.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "base=30m,a=1h", "-previous", previous,
 		"-recall-time", "1h", "-recall-copy", "prepared=base,a")
 	if len(plan.Recalls) != 1 || plan.Recalls[0].Run != "a" {
@@ -190,7 +180,6 @@ func TestCampaignPlanPlacesAHeldShapesRunRuledPendingAheadOfEveryOwedRun(t *test
 		{"shape": "n4-48", "kind": "second", "dump_snapshot": "2026-11-24T00:00:00Z", "waiting_since": "2026-11-24T00:00:00Z", "held_ruling": "`+ruling+`"}]}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		// On one place n4-48, pending again on its ruling, takes it before ep-32, which has waited longer.
 		plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-places", "1", "-wave", "b=1h,ep-32=2h", "-wave", "n4-48=30m", "-previous", previous)
 		if len(plan.Owed) != 2 || plan.Owed[0].Shape != "n4-48" || plan.Owed[0].HeldRuling != ruling {
 			t.Fatalf("%s: owed = %+v, want n4-48, ruled %s, ahead of ep-32", ruling, plan.Owed, ruling)
@@ -202,7 +191,6 @@ func TestCampaignPlanPlacesAHeldShapesRunRuledPendingAheadOfEveryOwedRun(t *test
 }
 
 func TestCampaignPlanTakesAWaitFromTheScopesBytesOverTheRate(t *testing.T) {
-	// a's scope holds 7.2 TB, read cold at 2 GB/s: an hour's wait, so its replay starts at 07:30.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a,b=30m", "-scope-bytes", "a=7.2e12", "-rate", "a=2e9")
 	a := planRun(t, plan, 1, "a")
 	if a.GraphWaitS != 3600 || !a.ReplayStart.Equal(at(t, "2026-12-01T07:30:00Z")) || a.WaitBytes != 7.2e12 || a.WaitRateBytesPerS != 2e9 {
@@ -214,9 +202,6 @@ func TestCampaignPlanTakesAWaitFromTheScopesBytesOverTheRate(t *testing.T) {
 }
 
 func TestCampaignPlanClonesEachRunOnceAPlaceIsFreeAndItsCopyIsReady(t *testing.T) {
-	// The A' copy is ready at 09:00, three hours after the prepared copy. On two places b and a, of
-	// the prepared copy, clone at 06:00, though x, of the A' copy, waits longest: no place waits on
-	// a copy. a ends at 10:00, and x clones on its place.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-places", "2", "-wave", "x=3h,b=2h,a=1h", "-copy", "aprime=x@2026-12-01T09:00:00Z")
 	for name, clone := range map[string]string{"a": "2026-12-01T06:00:00Z", "b": "2026-12-01T06:00:00Z", "x": "2026-12-01T10:00:00Z"} {
 		if r := planRun(t, plan, 1, name); !r.CloneStart.Equal(at(t, clone)) {
@@ -229,10 +214,6 @@ func TestCampaignPlanClonesEachRunOnceAPlaceIsFreeAndItsCopyIsReady(t *testing.T
 }
 
 func TestCampaignPlanGivesEachFreedPlaceToTheFirstRunWhoseCopyIsReady(t *testing.T) {
-	// Two copies and n4-48's move: the prepared copy at 06:00 (prod-32, a, b), the move onto
-	// Hyperdisk ending at 09:00 (n) and the A' copy at 12:00 (x). On two places a and b clone at
-	// 06:00; b's place frees at 09:30 and goes to n, x's copy not ready; a's at 11:00 to prod-32,
-	// last in order but the one ready; n's at 12:45 to x.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-places", "2", "-wave", "prod-32=3h,a=2h,x=1h,b=30m,n=15m",
 		"-move", "hd=n@2026-12-01T09:00:00Z", "-copy", "aprime=x@2026-12-01T12:00:00Z")
 	for name, clone := range map[string]string{"a": "2026-12-01T06:00:00Z", "b": "2026-12-01T06:00:00Z", "n": "2026-12-01T09:30:00Z",
@@ -244,9 +225,6 @@ func TestCampaignPlanGivesEachFreedPlaceToTheFirstRunWhoseCopyIsReady(t *testing
 }
 
 func TestCampaignPlanGivesAFreePlaceToASecondRunAheadOfAFirstRunWhoseCopyIsNotReady(t *testing.T) {
-	// On two places b and a, first runs of the prepared copy, clone at 06:00. a's place frees at
-	// 10:00 and goes to c, a first run, ahead of s, a cheaper second run; b's at 11:00 to s, since x's
-	// A' copy is ready only at 12:00; c's at 13:30 to x.
 	args := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-places", "2", "-wave", "a:first=1h,b:first=2h,x:first=1h,c:first=30m,s:second=30m",
 		"-copy", "aprime=x@2026-12-01T12:00:00Z"}
 	for _, p := range []string{"a=5000", "b=5000", "x=5000", "c=5000", "s=1000"} {
@@ -275,8 +253,6 @@ func TestCampaignPlanPlansAnOwedRunForLostReadingsOnItsStepsAlone(t *testing.T) 
 		{"shape": "e", "kind": "first", "steps": ["1", "2", "restart-2"], "dump_snapshot": "2026-11-24T00:00:00Z", "waiting_since": "2026-11-24T00:00:00Z"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Each replays at 07:30 and ends its window at 08:40: a there, e after its restart steps at
-	// 09:00, and b, owed nothing, after the headroom and restart steps at 10:00.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,e=1h,b=1h", "-previous", previous)
 	for _, c := range []struct {
 		name, end string
@@ -290,11 +266,6 @@ func TestCampaignPlanPlansAnOwedRunForLostReadingsOnItsStepsAlone(t *testing.T) 
 }
 
 func TestCampaignPlanClonesEveryRunAPlaceFreesForInTime(t *testing.T) {
-	// On one place a clones at 00:30, starts by 00:30 on 3 December and ends at 02:30. b's clone
-	// waits for that place, held by a, ahead of it in the order, past b's start_by: late for want of
-	// a place. d is n4-48's run on the prepared copy moved onto Hyperdisk, its move ending at 00:15
-	// on 3 December, too late to make and patch its clone by its start_by, the prepared copy's: late
-	// from its own steps.
 	plan := runCampaignPlanOn(t, "-dump-snapshot", testDump1, "-copy-ready", "2026-12-02T00:30:00Z", "-places", "1", "-wave", "a=23h,b=1h,d=10m",
 		"-move", "hd=d@2026-12-03T00:15:00Z")
 	for _, c := range []struct {
@@ -317,11 +288,6 @@ func TestCampaignPlanClonesEveryRunAPlaceFreesForInTime(t *testing.T) {
 }
 
 func TestCampaignPlanMarksAnN448WhoseMoveEndsWithEveryPlaceTakenLateFromItsOwnSteps(t *testing.T) {
-	// The prepared copy is ready at 00:30 on 2 December and n4-48's move ends at 01:30. On two places
-	// a clones at once, and s, a second run, takes the other place ahead of n4-48 during its move;
-	// both end at 01:00 on 3 December, too late for n4-48's clone by its start_by, 00:30 on 3
-	// December, 24 hours after the prepared copy was ready. Its steps would have fitted on a place
-	// free when its move ended, but s, behind it in the order, held that place: its move made it late.
 	plan := runCampaignPlanOn(t, "-dump-snapshot", testDump1, "-copy-ready", "2026-12-02T00:30:00Z", "-places", "2",
 		"-wave", "a:first=22h30m,n4-48:first=1h,s:second=22h30m", "-move", "hd=n4-48@2026-12-02T01:30:00Z")
 	if s := planRun(t, plan, 1, "s"); !s.CloneStart.Equal(at(t, "2026-12-02T00:30:00Z")) {
@@ -334,8 +300,6 @@ func TestCampaignPlanMarksAnN448WhoseMoveEndsWithEveryPlaceTakenLateFromItsOwnSt
 }
 
 func TestCampaignPlanClonesARunAtOnceOnAFreePlaceWhenItsLateCopyComes(t *testing.T) {
-	// On two places a clones at 00:30 and the other place stays free; d's copy comes at 05:45 and d
-	// clones on the free place then, within 24 hours of its copy's ready time.
 	plan := runCampaignPlanOn(t, "-dump-snapshot", testDump1, "-copy-ready", "2026-12-02T00:30:00Z", "-places", "2", "-wave", "a=3h,d=10m",
 		"-copy", "late=d@2026-12-02T05:45:00Z")
 	if d := planRun(t, plan, 1, "d"); !d.CloneStart.Equal(at(t, "2026-12-02T05:45:00Z")) || !d.CopyFits || !d.CloneFits {
@@ -344,8 +308,6 @@ func TestCampaignPlanClonesARunAtOnceOnAFreePlaceWhenItsLateCopyComes(t *testing
 }
 
 func TestCampaignPlanQueuesAWavesRunsPastItsPlaces(t *testing.T) {
-	// On two places a ends at 10:00 and b at 11:00, so c clones on a's place at 10:00, replays at
-	// 11:00 and, a wave 1 run, takes the headroom steps: it ends at 13:30, and so does the wave.
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,b=2h,c=30m", "-places", "2")
 	if c := planRun(t, plan, 1, "c"); !c.CloneStart.Equal(at(t, "2026-12-01T10:00:00Z")) || !c.ReplayStart.Equal(at(t, "2026-12-01T11:00:00Z")) ||
 		!plan.Waves[0].End.Equal(at(t, "2026-12-01T13:30:00Z")) || plan.Places != 2 {
@@ -355,9 +317,6 @@ func TestCampaignPlanQueuesAWavesRunsPastItsPlaces(t *testing.T) {
 }
 
 func TestCampaignPlanQueuesProd32AsWave1sSeventhRunAndFitsItFromItsStart(t *testing.T) {
-	// f has the shortest graph wait of the six, yet prod-32 waits for a place. With the headroom steps
-	// f ends at 16:30 on 2 December and prod-32 would replay at 19:00, past its start_by of 18:30;
-	// with none f ends at 15:30 and prod-32 replays at 18:00.
 	waves := []string{"-copy-ready", "2026-12-01T18:30:00Z", "-wave", "prod-32=2h,a=20h,b=20h,c=20h,d=20h,e=20h,f=19h"}
 	plan := runCampaignPlanOn(t, waves...)
 	if plan.Headroom || len(plan.HeadroomMissed) != 1 || plan.HeadroomMissed[0].Name != "prod-32" || !plan.HeadroomMissed[0].ReplayStart.Equal(at(t, "2026-12-02T19:00:00Z")) {
@@ -377,8 +336,6 @@ func TestCampaignPlanQueuesProd32AsWave1sSeventhRunAndFitsItFromItsStart(t *test
 
 func TestCampaignPlanPricesTheRunsInstanceHours(t *testing.T) {
 	waves := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,large-48=2h", "-wave", "c=30m"}
-	// a lives 06:00 to 10:00, large-48 06:00 to 11:00, c 11:00 to 13:30: 11.5 instance-hours. At 730
-	// USD a month an hour costs 1 USD: a 4 USD, large-48 10 at twice that, c 25 at ten times.
 	plan := runCampaignPlanOn(t, append(slices.Clone(waves), "-price", "a=730", "-price", "large-48=1460", "-price", "c=7300")...)
 	if plan.InstanceHours != 11.5 || plan.InstanceUSD == nil || *plan.InstanceUSD != 39 {
 		t.Fatalf("instance hours %g at %v USD, want 11.5 at 39", plan.InstanceHours, plan.InstanceUSD)
@@ -398,9 +355,6 @@ func TestCampaignPlanPricesTheRunsInstanceHours(t *testing.T) {
 func TestCampaignPlanHoldsEachCopysRecallCheckAfterItsHostRun(t *testing.T) {
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "b=2h,a=1h,c=30m", "-wave", "d=30m",
 		"-recall-time", "2h", "-recall-copy", "prepared=b,a,d", "-recall-copy", "aprime=c")
-	// a's restart steps start first of the prepared copy's runs: it ends at 10:00 and b at 11:00, so
-	// a hosts that check, 10:00 to 12:00, and wave 2 starts at 12:00. c hosts the A' copy's check,
-	// which starts first.
 	want := []campaignRecall{
 		{Copy: "aprime", Run: "c", Wave: 1, Start: at(t, "2026-12-01T09:30:00Z"), End: at(t, "2026-12-01T11:30:00Z")},
 		{Copy: "prepared", Run: "a", Wave: 1, Start: at(t, "2026-12-01T10:00:00Z"), End: at(t, "2026-12-01T12:00:00Z")},
@@ -425,13 +379,10 @@ func TestCampaignPlanHoldsEachCopysRecallCheckAfterItsHostRun(t *testing.T) {
 }
 
 func TestCampaignPlanDropsTheHeadroomWhenARecallCheckPushesAReplayPastItsStartBy(t *testing.T) {
-	// The copy is ready at 18:00, so every run starts by 18:00 on 2 December.
 	waves := []string{"-copy-ready", "2026-12-01T18:00:00Z", "-wave", "a=19h", "-wave", "b=30m"}
 	if plan := runCampaignPlanOn(t, waves...); !plan.Headroom {
 		t.Fatalf("headroom dropped with no recall check (missed %+v), want it kept: b's replay starts at 17:00", plan.HeadroomMissed)
 	}
-	// With the headroom step a ends at 16:00 and its check at 18:00, so b's replay would start at
-	// 19:00; with none, a ends at 15:00, its check at 17:00, and b's replay starts at 18:00.
 	plan := runCampaignPlanOn(t, append(slices.Clone(waves), "-recall-time", "2h", "-recall-copy", "prepared=a,b")...)
 	if plan.Headroom || len(plan.HeadroomMissed) != 1 || plan.HeadroomMissed[0].Name != "b" || !plan.HeadroomMissed[0].ReplayStart.Equal(at(t, "2026-12-02T19:00:00Z")) {
 		t.Fatalf("headroom=%v missed=%+v, want it dropped for b's replay at 19:00", plan.Headroom, plan.HeadroomMissed)

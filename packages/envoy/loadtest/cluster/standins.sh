@@ -204,7 +204,7 @@ file_store_place() {
   ip=$(kube_read get service "${P}storage" -o 'jsonpath={.spec.clusterIP}') ||
     die "up: kubectl could not read the cluster IP of Service ${P}storage"
   valid ip "$ip" || die "up: Service ${P}storage has no cluster IP the Dispatch pods can resolve storage.$NS.svc.cluster.local to: '$ip'"
-  # shellcheck disable=SC2016 # $i is jq's variable
+  # shellcheck disable=SC2016
   state_set '.file_store_ip = $i' --arg i "$ip"
 }
 

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// neighbourTestColumns is the part of the daemon's schema the statements below read.
 var neighbourTestColumns = neighbourColumns{
 	"claims":                  {"token": true, "project": true, "issue": true, "tree": true, "session": true, "state": true, "role": true},
 	"pending_task_deliveries": {"claim_token": true, "delivered_at": true, "confirmed_at": true},

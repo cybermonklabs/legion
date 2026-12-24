@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// hookedCampaignCluster is the fake namespace with a test's hooks: created after each Job the
-// namespace took, statused after each status read, and fetched after each read of a Job's files.
 type hookedCampaignCluster struct {
 	*fakeCampaignCluster
 	created  func(name string)
@@ -49,8 +47,6 @@ func (h *hookedCampaignCluster) Fetch(ctx context.Context, name string, from, to
 	return err
 }
 
-// testClaimsUnderWay is the storage the other claims and every Job of f not ended claim, as f's
-// quota counts it when it takes a Job.
 func testClaimsUnderWay(f *fakeCampaignCluster) float64 {
 	held := f.otherUsed
 	for _, j := range f.jobs {
@@ -61,16 +57,12 @@ func testClaimsUnderWay(f *fakeCampaignCluster) float64 {
 	return held
 }
 
-// testGiB is a GiB in bytes.
 const testGiB = 1 << 30
 
-// testTightRoom is a namespace whose quota leaves the campaign 2,100 GiB beside 300 GiB of other
-// claims: fewer first runs' least stores than wave 1's six places.
 func testTightRoom(tc *testCampaign) {
 	tc.cluster.storage, tc.cluster.otherUsed = 2400*testGiB, 300*testGiB
 }
 
-// testPlanRun is run i of the first wave of the campaign-plan file plan, each field as written.
 func testPlanRun(t *testing.T, plan string, i int) map[string]json.RawMessage {
 	t.Helper()
 	var p struct {
@@ -319,8 +311,6 @@ func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFo
 		if j.role != campaignRoleShape || j.shape != "prod-32" || j.kind == shapeKindFirst {
 			return
 		}
-		// The fake's runner is in its later steps from its measured step's end, once it no longer
-		// pauses, until its Job ends.
 		during[j.kind] = slices.ContainsFunc(slices.Collect(maps.Values(tc.cluster.jobs)), func(o *fakeCampaignJob) bool {
 			return o.role == campaignRoleShape && argAfter(o.args, "--wave") == "1" && o.measured() && !o.ended &&
 				(o.resumed || !slices.Contains(o.args, "--pause-after-measured"))
@@ -526,8 +516,6 @@ func TestCampaignDryRunPostsEachStepOfTheMoveAndOfEachCloneWithItsStartAndEnd(t 
 	}
 }
 
-// neighbourPostTools are the campaign's commands, whose neighbour-cpu writes its comparison's
-// Markdown beside its -out, as loadgen neighbour-cpu does, naming the run's directory.
 type neighbourPostTools struct{ *fakeCampaignTools }
 
 func (n neighbourPostTools) Loadgen(ctx context.Context, args []string) (int, error) {

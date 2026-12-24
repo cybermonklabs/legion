@@ -20,8 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// neighbourDrainBound is how long the calls in flight when the schedule ends may take to return
-// before they are cancelled.
 const neighbourDrainBound = 30 * time.Second
 
 const neighbourDefaultLimit = 100
@@ -242,7 +240,6 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	begin := time.Now()
 	file.DriveStart = begin
 	warm := newWarmupGate(begin, opt.warmupMin, opt.warmup, opt.warmupEndFile, opt.warmupPoll)
-	// The warm-up's watcher and the reads at the measured minutes' edges end with the schedule.
 	sideCtx, stopSide := context.WithCancel(ctx)
 	var sideWG sync.WaitGroup
 	sideWG.Go(func() { warm.watch(sideCtx) })

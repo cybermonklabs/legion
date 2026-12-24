@@ -20,24 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The seed restore loads a replay manifest's seed, the dump it names by seed.dump_sha256, into an
-// empty database, and records the seed as the copy's source, with the restore's start as the start
-// of the copy's build. The seed's parts are file artifacts of an issue, which the issue pod fetches
-// and its carrier (cluster.sh seed-carry) copies into the restore's directory, each under its part
-// name, writing seedReadyFile last; the restore writes seedWaitingFile once it waits for them. Once
-// the marker is there it refuses, before it loads anything, a part whose size or SHA-256 differs
-// from the manifest's and joined parts whose SHA-256 is not the seed's. It then loads the dump as
-// the masked dump's custom-format parts are loaded: its extensions first, their comments left out,
-// then every other entry.
-
-// The markers of the seed's directory: the restore's, that it waits for the parts, and the
-// carrier's, written once every part is in.
 const (
 	seedWaitingFile = "waiting"
 	seedReadyFile   = "ready"
 )
 
-// seedManifest is the part of a schema 1 replay manifest that the seed restore reads.
 type seedManifest struct {
 	Schema *int `json:"schema"`
 	Seed   *struct {
@@ -57,9 +44,6 @@ type seedPart struct {
 
 var seedPartFilePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// readSeedManifest reads the replay manifest at path, refusing one that is not schema 1, names no
-// seed, a seed with no dump SHA-256 or no part, a part with no plain file name, SHA-256 or size, or
-// no end of its replay window. It returns the manifest and the bytes it read.
 func readSeedManifest(path string) (*seedManifest, []byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -89,19 +73,12 @@ func readSeedManifest(path string) (*seedManifest, []byte, error) {
 	return &m, raw, nil
 }
 
-// seedSource is the source the seed restore records: the seed, by its dump's SHA-256, its
-// manifest's name and SHA-256 and the issue its parts are file artifacts of, whose snapshot is the
-// end of the manifest's replay window, and the restore's start, which starts the copy's build.
 func seedSource(m *seedManifest, raw []byte, name, issue string, start, restored time.Time) copySource {
 	sum := sha256.Sum256(raw)
 	return copySource{Kind: copySourceSeed, SnapshotTime: m.Window.To.UTC(), BuildStartedAt: start.UTC(), ManifestSHA256: hex.EncodeToString(sum[:]),
 		SeedDumpSHA256: m.Seed.DumpSHA256, SeedManifest: name, SeedIssue: issue, RestoredAt: &restored}
 }
 
-// restoreSeedOptions configures restoreSeed. Manifest is the replay manifest's path, Issue the issue
-// whose file artifacts the seed's parts are, Dir the directory the parts are carried into, Wait the
-// most the restore waits for the carrier's marker there, looking every Poll, and Start the
-// restore's start, which starts the copy's build.
 type restoreSeedOptions struct {
 	Manifest string
 	Issue    string
@@ -112,10 +89,6 @@ type restoreSeedOptions struct {
 	Jobs     int
 }
 
-// restoreSeed waits for the seed's parts (waitSeedParts), joins and checks them (joinSeedDump),
-// refuses a target that holds a table in public or whose server does not offer an extension the
-// dump creates, then creates the dump's extensions, loads the rest of it and records the seed as
-// the source. Nothing loads before every check has passed.
 func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logger *log.Logger) (copySource, error) {
 	m, raw, err := readSeedManifest(opts.Manifest)
 	if err != nil {
@@ -178,8 +151,6 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 		return copySource{}, fmt.Errorf("load the seed's dump: %w", err)
 	}
 	logger.Printf("loaded the seed's dump in %s", time.Since(started).Round(time.Millisecond))
-	// pg_restore leaves the planner no statistics, and the copy's census and multiply read every
-	// table.
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
@@ -190,8 +161,6 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 	return src, nil
 }
 
-// waitSeedParts makes the seed's directory, writes seedWaitingFile there and waits, looking every
-// opts.Poll, until the carrier's seedReadyFile is there, at most opts.Wait.
 func waitSeedParts(ctx context.Context, opts restoreSeedOptions, logger *log.Logger) error {
 	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
 		return err
@@ -220,10 +189,6 @@ func waitSeedParts(ctx context.Context, opts restoreSeedOptions, logger *log.Log
 	}
 }
 
-// joinSeedDump appends the seed's parts in dir, in the manifest's order, into the file out,
-// removing each once appended so the directory holds the dump about once; it refuses, naming it, a
-// part whose size or SHA-256 differs from the manifest's, and then joined parts whose SHA-256 is not
-// the seed's dump_sha256.
 func joinSeedDump(dir string, m *seedManifest, out string, logger *log.Logger) error {
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {

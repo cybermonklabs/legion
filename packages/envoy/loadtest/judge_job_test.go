@@ -61,10 +61,6 @@ func fakeJudgeMonitoring(dataCache bool) http.Handler {
 	})
 }
 
-// runJudgeJob runs judge -job, with extra flags, against the fake Cloud Logging, which holds the
-// Job's framed judge-input.json of an all-pass two-minute window (issue-read 2xx requests, socket and
-// bus live deliveries under their limits, no family or route judged alone, no restart), and
-// monitoring, and returns the step it judged and the judge's error.
 func runJudgeJob(t *testing.T, monitoring http.Handler, extra ...string) (string, error) {
 	t.Helper()
 	windowEnd := winStart.Add(2 * time.Minute)

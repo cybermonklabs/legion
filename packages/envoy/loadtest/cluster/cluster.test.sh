@@ -81,7 +81,7 @@ readonly -a cluster_test_parts_run=(
   render
   ci-lane
 )
-# shellcheck disable=SC2034 # read by name, in group_parts
+# shellcheck disable=SC2034
 readonly -a cluster_test_parts_cloudsql=(
   scratch-sql
   restore-cloudsql
@@ -117,7 +117,7 @@ readonly -a cluster_test_parts_cloudsql=(
   recall
   recall-variants
 )
-# shellcheck disable=SC2034 # read by name, in group_parts
+# shellcheck disable=SC2034
 readonly -a cluster_test_parts_shape=(
   shape-refusals
   shape-prewarm-headroom
@@ -3835,9 +3835,6 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP=
     READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
-  # The runner and the SQL pods of a run of the campaign's copies and shapes (prepare, derive, shape)
-  # inside a run-job Job take that Job's own deadline; a pod-database run's (tenfold, replay-mix)
-  # keep 12 hours, as does any run outside a run-job Job; the runner renders the deadline it is given.
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
   deadlines+=("$(CMD=shape JOB_DEADLINE_SECONDS="" job_pod_deadline "$RUNNER_DEADLINE_SECONDS")")
@@ -4692,7 +4689,6 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 ((RC == 0)) || fail "up --database cloudsql with a passing guard exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-# up's --dispatch-env: kept in state.json and set on the Dispatch Deployment it applies at 0.
 jq -e '.dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on"}' "$run_dir/state.json" >/dev/null ||
   fail "up did not record its --dispatch-env in state.json: $(jq -c .dispatch_env "$run_dir/state.json")"
 grep -qF -- 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on' "$fake/kubectl.log" ||
@@ -4739,12 +4735,9 @@ pass "up --database cloudsql names the database by address and login: it refuses
 }
 
 part_own_names() {
-# ---- a run with a name of its own: its own lock and object names, beside another run --------------
-
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-own-names
 export "${dsn_sentinel_env[@]}"
-# A bad name and an in-cluster database are refused before anything is made.
 for bad in Own7 own7- "$(printf 'a%.0s' {1..31})"; do
   LOADTEST_RUN_NAME=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
   { ((RC != 0)) && grep -qF "LOADTEST_RUN_NAME '$bad' is not" "$tmp/out"; } || fail "up took LOADTEST_RUN_NAME '$bad': exit $RC: $(cat "$tmp/out")"
@@ -4754,7 +4747,6 @@ LOADTEST_RUN_NAME=own7 run_cluster up "${up_args[@]}" --dispatch-commit "$commit
   fail "up took a run with a name of its own on the in-cluster database: exit $RC: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing a run's name"
 
-# Another run holds the namespace's lock, and a run named own7 comes up beside it.
 write_lock "$other_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 other_lock=$(cat "$fake/lock.json")
 LOADTEST_RUN_NAME=own7 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
@@ -4764,8 +4756,6 @@ LOADTEST_RUN_NAME=own7 run_cluster up "${up_args[@]}" --dispatch-commit "$commit
 run=$(jq -r .data.run "$fake/own7-lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [[ $run =~ ^lt-[0-9]{8}t[0-9]{6}-[0-9a-f]{4}$ ]] || fail "own7's run id is not one cluster.sh makes: $run"
-# Every object own7 sent, its lock among them, is named own7-..., and every Service selects this
-# run's pods alone: by its run label, or the hub by its own instance.
 named_docs=$(PATH=$real_path python3 -c 'import sys,yaml,json
 for d in yaml.safe_load_all(open(sys.argv[1])):
     if d: print(json.dumps(d))' "$fake/named.yaml") || fail "named.yaml does not parse as YAML"
@@ -4779,21 +4769,17 @@ done
 unselected=$(jq -r 'select(.kind == "Service") | .metadata.name + " " + ([.spec.selector // {} | to_entries[] | .key + "=" + .value] | join(","))' <<<"$named_docs" |
   grep -vE "dispatch-loadtest/run=$run(,|\$)|app.kubernetes.io/instance=own7-nats(,|\$)" || true)
 [ -z "$unselected" ] || fail "Services of own7 select pods other than its own: $unselected"
-# Every address of the namespace own7's pods dial is its own: the Services by name, and the file
-# store's fixed host by the alias of its own Service's cluster IP.
 hosts=$(grep -oE "[-a-z0-9]+\.$ns\.svc" "$fake/named.yaml" | sort -u)
 [ -z "$(grep -vE '^own7-' <<<"$hosts" | grep -vxF "storage.$ns.svc")" ] || fail "own7's pods dial hosts of the namespace not its own: $(tr '\n' ' ' <<<"$hosts")"
 jq -e '.file_store_ip == "10.96.0.78"' "$run_dir/state.json" >/dev/null || fail "state.json does not keep Service own7-storage's cluster IP: $(jq -c .file_store_ip "$run_dir/state.json")"
 grep -qF "get service own7-storage -o jsonpath={.spec.clusterIP}" "$fake/kubectl.log" || fail "up did not read Service own7-storage's cluster IP"
 grep -qzF $'        - ip: "10.96.0.78"\n          hostnames: [storage.'"$ns"$'.svc.cluster.local]\n' <<<"$(doc_of Deployment own7-dispatch "$fake/named.yaml")" ||
   fail "own7's Dispatch does not resolve the file store's host to its own Service: $(doc_of Deployment own7-dispatch "$fake/named.yaml" | grep -A6 hostAliases)"
-# Every kubectl call that names an object of the copy names one of own7's.
 named=$(grep -oE '(^| )((deployment|statefulset|job|service|svc|configmap|secret)s?[/ ][a-z0-9][-a-z0-9.]*|job-name=[-a-z0-9]+)' "$fake/kubectl.log" | sed 's/^ //' | sort -u)
 [ -n "$named" ] || fail "kubectl.log names no object"
 ! grep -vE '([/ ]|=)own7-' <<<"$named" || fail "a kubectl call names an object that is not own7's: $(grep -vE '([/ ]|=)own7-' <<<"$named" | tr '\n' ' ')"
 jq -e '[.deployments[].name] == ["own7-dispatch"]' "$run_dir/state.json" >/dev/null || fail "state.json's Deployments are not own7's: $(jq -c .deployments "$run_dir/state.json")"
 
-# down of own7 removes its lock and leaves the other run's.
 LOADTEST_RUN_NAME=own7 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of own7 exited $RC: $(cat "$tmp/out")"
 [ ! -f "$fake/own7-lock.json" ] || fail "down of own7 left its lock"
@@ -4842,8 +4828,6 @@ hook=$(jq -r '.secrets.github_webhook_secret' "$run_dir/state.json")
 grep -qxF "  ENVOY_GITHUB_WEBHOOK_SECRET: $hook" "$fake/applied.yaml" || fail "the listener's Secret does not hold state.json's webhook secret"
 ! grep -qF -- "$hook" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$tmp/out" 2>/dev/null || fail "the webhook secret is on a recorded command line or in the output"
 ! grep -qF -- "$pem" "$fake/kubectl.log" "$fake/kubectl-calls.log" 2>/dev/null || fail "a recorded kubectl command line holds the App key"
-# A Dispatch with no NATS (prepare's dispatch-fill and dispatch-m1) renders on this run's state with
-# none of the fake's settings: neither the App's nor the merge window's, which such a server refuses.
 nonats=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
@@ -4969,7 +4953,7 @@ grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects 
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -timeout 15m( sh)?$' "$fake/runner-starts" ||
   fail "the seed-finish call is not loadgen seed-finish -pg-file with copy's own -timeout 15m: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
@@ -5401,8 +5385,6 @@ grep -q 'DISPATCH_TEST_HOOKS=1' "$fake/kubectl.log" || fail "--fault-delay did n
 ! grep -q 'DISPATCH_TEST_PLANT_ITEM' "$fake/kubectl.log" || fail "--fault-delay set the plant hook too"
 run_at=$(rline 'run -source mix')
 ((se < run_at)) || fail "--fault-delay set the hook after the run started (set env $se, run $run_at)"
-# Given no --graph-bound, the run reads no meaning graph and says why, in its output and in the
-# step's meaning-graphs.json, which job-files ships.
 grep -qE '^pg-fd /work/loadgen pg-statements -step /work/steps/fd -meta /work/steps/fd/meta\.json -pg-file [^ ]+$' "$fake/runner-starts" ||
   fail "replay-mix with no --graph-bound ran pg-statements with -meaning-graphs: $(grep '^pg-' "$fake/runner-starts")"
 grep -qF 'replay-mix fd: the meaning graphs are not read at the window'"'"'s edges: replay-mix was given no --graph-bound' "$tmp/out" &&
@@ -5673,7 +5655,6 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "POD_UID")][0]
   fail "run-job's container does not take POD_UID from the downward API metadata.uid: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select(.name == "LEGION_ISSUE")][0].value == $i' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
-# The Job's own deadline reaches cluster.sh inside it, whose campaign runs give it to their pods.
 jq -e '.spec.activeDeadlineSeconds as $d | [.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_JOB_DEADLINE_SECONDS")][0].value == ($d | tostring)' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry the Job's activeDeadlineSeconds as LOADTEST_JOB_DEADLINE_SECONDS: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.template.spec.containers[0].resources.limits.memory' <<<"$job" >/dev/null ||
@@ -8009,11 +7990,11 @@ in_order "clone=$clone_at" "m1-guard=$(kline "DSN_INSTANCE=$m1inst")" \
   "m1-down=$(kline 'scale deployment dispatch-m1 --replicas 0')" "m1-deleted=$(kline 'delete deployment/dispatch-m1')" \
   "m1=$(kline '-out /work/copy/hnsw-m1.json')" "m1-delete=$m1_delete_at" "m10=$(kline '-out /work/copy/hnsw-m10.json')"
 in_order "m1=$(kline '-out /work/copy/hnsw-m1.json')" "copy-last-step=$(kline 'copy-rank-copy')" "m1-delete=$m1_delete_at"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -qF '/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -timeout 18h' "$fake/runner-starts" &&
   grep -A1 -- '^prepare-m1-seed-finish ' "$fake/runner-starts" | grep -qxF 'DSN_HOST=10.9.8.11' ||
   fail "the 1x clone's graph build is not loadgen seed-finish -only meaning_vectors -timeout --graph-build-timeout on the clone's address: $(grep -A3 -- '-seed-finish ' "$fake/runner-starts")"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -timeout 18h( sh)?$' ||
   fail "the copy's seed-finish does not take --graph-build-timeout as its -timeout: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"
 grep -qF "DSN_HOST=10.9.8.11" "$fake/guard-runs" && grep -qF "DSN_INSTANCE=$m1inst" "$fake/guard-runs" ||
@@ -8023,7 +8004,7 @@ grep -qx '  name: dispatch-fill' "$fake/applied.yaml" && grep -qx '  name: dispa
   fail "dispatch-fill and dispatch-m1 were not applied, dispatch-m1 on the clone's address and login Secret: $(grep -n 'name: dispatch-\|10.9.8' "$fake/applied.yaml")"
 m1=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 1' "$fake/hnsw-runs")
 m10=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 2' "$fake/hnsw-runs")
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 { [[ $m1 == *DSN_DBNAME=dispatch$'\n'DSN_HOST=10.9.8.11$'\n'DSN_INSTANCE=$m1inst$'\n'* && $m1 == *'/work/loadgen hnsw-count -pg-file "$f" -multiple 1 -out /work/copy/hnsw-m1.json'* ]] &&
   [[ $m10 == *DSN_DBNAME=dispatch$'\n'* && $m10 != *DSN_HOST=* && $m10 == *'/work/loadgen hnsw-count -pg-file "$f" -multiple 12 -out /work/copy/hnsw-m10.json -compare /work/copy/hnsw-m1.json'* ]]; } ||
   fail "the counts are not at multiple 1 on the clone and at copy.json's multiple with -compare on the instance: $(cat "$fake/hnsw-runs")"
@@ -8034,7 +8015,7 @@ grep -qxF 'psql dispatch drop index public."meaning_vectors_p0_hnsw"' "$fake/pod
 ! grep -q 'login=none' "$fake/psql-runs" || fail "a psql of prepare had its login from somewhere other than its environment"
 grep -qE "^$(basename "$run_dir") instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json neighbour-seed.json$" "$fake/job-files-runs" ||
   fail "prepare's job-files does not ship the instance, the copy, the two counts, prepare.json and neighbour-seed.json: $(cat "$fake/job-files-runs")"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -qxF 'DSN_DBNAME=dispatch' "$fake/neighbour-runs" &&
   grep -qF "/work/loadgen neighbour-seed -dsn-file \"\$f\" -profile /work/copy/neighbour-profile.json -schema /work/copy/neighbour-schema.json -instance $inst -prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix -out /work/copy/neighbour-seed.json" "$fake/neighbour-runs" ||
   fail "loadgen neighbour-seed did not run on the instance's DSN with the profile, the schemas, the instance, production's address and the prefix: $(cat "$fake/neighbour-runs" 2>/dev/null)"
@@ -8120,7 +8101,7 @@ part_prepare_graph_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-refused"
 FAKE_HNSW=refuse run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" --prod-address "$cloudsql_prod_addr"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -timeout 20h( sh)?$' &&
   grep -qF -- '-only meaning_vectors -timeout 20h' "$fake/runner-starts" ||
   fail "prepare's seed-finishes do not take --graph-build-timeout's default, 20h: $(grep -A8 -- '-seed-finish ' "$fake/runner-starts")"
@@ -8662,8 +8643,6 @@ no_create || fail "a refused shape created something"
 pass "shape refuses a warm-up under 30 minutes, no --graph-bound or one of another form, --headroom and --prewarm on a second or control-delay run, a control-delay run with no --fault-delay, --neighbour-conns of 0 or on an alone run, --prewarm cold, --prewarm-relations, a malformed or repeated --dispatch-env, --graph-start-bound, --variant-sql, a malformed --headroom, both or neither of --neighbour-profile and --drop-neighbours, and a --prewarm-past-60 that names no step, lacks its size or scope bytes, has a size under --prewarm-duration or comes with --webhook-rates, and its flags without it; the pause flags and a --hub-claim-bytes that is no whole number above 0 are refused too, each before the tool runs or anything is created"
 }
 
-# shape_prewarm_run ROOT HEADROOM PREWARM: shape_args's run, its window 15 min from neighbour minute
-# 39, with --headroom HEADROOM and --prewarm PREWARM in place of its own, either left out where empty.
 shape_prewarm_run() {
   local a skip=0 args=()
   shape_setup
@@ -8681,10 +8660,6 @@ shape_prewarm_run() {
   run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 }
 
-# shape_prewarm_own VERBS CURRENT VERBS_JSON SHAPE_JSON: the run's own lists: the tool's verbs
-# between the set and the delete, the steps in /work/steps/current, verbs.json's verbs, shape.json's
-# lists (SHAPE_JSON a jq test), a pg-statements and its bounds for each of its three steps, one
-# neighbour load, and no step after the measured one shipping a file of a step-1 name.
 shape_prewarm_own() {
   local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
@@ -8725,8 +8700,6 @@ shape_prewarm_later_files() {
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
 }
 
-# shape_prewarm_step ID EXIT SETTINGS: the prewarm step ID's replay, graph wait, report, shipped
-# files and arm record (its kind, SETTINGS or - for none, and its graph wait's EXIT).
 shape_prewarm_step() {
   local k=$1 x=$2 st=$3
   grep -qE "^replay-mix-prewarm-$k .* -duration 1m " "$fake/runner-starts" || fail "no prewarm step $k of -duration 1m: $(grep '^replay-mix-' "$fake/runner-starts")"
@@ -9310,7 +9283,6 @@ shape_start_by_setup() {
   scratch_env "$inst"
 }
 
-# The runs past --start-by take a copy of a seed whose ready time is an hour before the fake clock's start.
 shape_start_by_late_copy() {
   reuse_at "$fbuilt" "$fready"
   jq '.source.kind = "seed"' "$reuse" >"$reuse.seed" && mv -- "$reuse.seed" "$reuse"
@@ -9577,15 +9549,15 @@ grep -qxF 'psql postgres create extension if not exists pg_stat_statements' "$fa
   fail "pg_stat_statements was not made on postgres: $(cat "$fake/pod-calls")"
 cmp -s "$nprofile" "$fake/runner/work/steps/calibrate/neighbour-profile.json" && cmp -s "$nschema" "$fake/runner/work/steps/calibrate/neighbour-schema.json" ||
   fail "the neighbour profile and schemas were not staged in the runner"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -qxF 'DSN_DBNAME=postgres' "$fake/neighbour-runs" &&
   grep -qF "/work/loadgen neighbour-seed -dsn-file \"\$f\" -profile /work/steps/calibrate/neighbour-profile.json -schema /work/steps/calibrate/neighbour-schema.json -instance $inst -prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix -out /work/steps/calibrate/neighbour-seed.json" "$fake/neighbour-runs" ||
   fail "loadgen neighbour-seed did not run on the instance's postgres with the profile, the schemas, the instance, production's address and the prefix: $(cat "$fake/neighbour-runs" 2>/dev/null)"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -A8 -- '^calibrate-writes-only ' "$fake/runner-starts" | grep -qxF 'DSN_DBNAME=postgres' &&
   grep -A8 -- '^calibrate-writes-only ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/neighbour-profile\.json -warmup 1800s -duration 5520s -conns 64 -writes-only -out /work/steps/calibrate/neighbour-writes\.json( sh)?$' ||
   fail "the writes did not run alone on the instance's postgres with the profile for the warm-up, the hour and 2 min on 64 connections: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
-# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+# shellcheck disable=SC2016
 grep -A8 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qxF 'DSN_DBNAME=postgres' &&
   grep -A8 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/profile\.json -warmup 1800s -duration 5520s -conns 64 -out /work/steps/calibrate/neighbour\.json( sh)?$' ||
   fail "the whole load did not run on the profile made again with the writes' work: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
@@ -10429,7 +10401,7 @@ for kind in "$@"; do
   in_order "stale=$(kline "rm -f -- /work/steps/$step/window-end")" "graph-wait=$(kline "$job sh -c")" \
     "window-end=$(kline "touch /work/steps/$step/window-end")"
   [ -e "$fake/runner/work/steps/$step/window-end" ] || fail "the step past 60 minutes ($kind) did not touch its window's end file"
-  # shellcheck disable=SC2016 # $e is jq's variable
+  # shellcheck disable=SC2016
   jq -e --arg e "$want" '.ended == $e and (.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     and .bytes_read == 4000000000 and .bytes_left == 6000000000
     and .projected_end == (if $e == "prewarm_end" then null else (.at | fromdateiso8601) + 3000 | todateiso8601 end)' \

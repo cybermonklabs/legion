@@ -1,11 +1,5 @@
 package main
 
-// loadgen hnsw-count: each HNSW index the search walks, its bytes and the distinct values it holds.
-// A copy that multiplies the rows can leave a graph near its source's size: pgvector keeps the rows
-// of one value in one element where its insert finds that element, so a copy whose rows repeat
-// their source's vectors adds rows and few values. The count at the run's multiple against the
-// count at multiple 1 tells such a copy from one whose search walks a graph of the multiple's size.
-
 import (
 	"context"
 	"encoding/json"
@@ -21,23 +15,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// hnswCompareTenths is the share of the copy's multiple over the compared count's that an index's
-// bytes and distinct values must each grow by, in tenths: nine tenths, so a source whose own rows
-// share a vector still passes, at whatever multiple the copy was made (9 times at 10, 6.3 at 7).
 const hnswCompareTenths = 9
 
-// hnswGateDistinct is the fewest distinct values at the compared count a meaning graph needs for its
-// growth to refuse the copy: a smaller meaning graph, like every index of embeddings, is compared and
-// recorded, ungated, since a graph of a near-empty project keeps its few pages at any multiple.
 const hnswGateDistinct = 1000
 
-// The bases a comparison holds an index to: its bytes and its distinct values, each.
 const (
 	hnswBasisBytes    = "bytes"
 	hnswBasisDistinct = "distinct"
 )
 
-// hnswCountOut is hnsw-count's file; Compare is the comparison -compare made, absent without it.
 type hnswCountOut struct {
 	At       time.Time        `json:"at"`
 	Multiple int              `json:"multiple"`
@@ -46,11 +32,6 @@ type hnswCountOut struct {
 	Compare  *hnswCompare     `json:"compare,omitempty"`
 }
 
-// hnswIndexCount is one HNSW index: its schema-qualified name and table's, its operator class, its
-// key expression and predicate as the catalogue gives them ("" for no predicate), whether pgvector
-// normalizes its values (a cosine operator class), whether it is a meaning graph (an index on a
-// partition of meaning_vectors), its bytes, and the distinct values the statement SQL counted over
-// its key and predicate.
 type hnswIndexCount struct {
 	Name       string `json:"name"`
 	Table      string `json:"table"`
@@ -64,17 +45,12 @@ type hnswIndexCount struct {
 	SQL        string `json:"sql"`
 }
 
-// hnswCompare is each index of the compared file held to Factor times its bytes and its distinct
-// values there: nine tenths of this count's multiple over the compared file's.
 type hnswCompare struct {
 	File    string              `json:"file"`
 	Factor  float64             `json:"factor"`
 	Indexes []hnswComparedIndex `json:"indexes"`
 }
 
-// hnswComparedIndex is one index's comparison on one basis: its value in the compared file, its
-// value now (null for an index no longer found), whether it holds the factor's times, and whether
-// that decides the copy (Gated), with why not where it does not.
 type hnswComparedIndex struct {
 	Name    string `json:"name"`
 	Basis   string `json:"basis"`
@@ -85,12 +61,6 @@ type hnswComparedIndex struct {
 	Ungated string `json:"ungated,omitempty"`
 }
 
-// hnswIndexesQuery finds every index whose access method is hnsw on a table named embeddings or on
-// a partition of a table named meaning_vectors (pg_inherits), any schema: its name, its table's,
-// its operator class, its key expression and predicate, whether its operator class's family holds
-// pgvector's norm support function (HNSW_NORM_PROC, 2, which a cosine class names and with which
-// pgvector normalizes each value before it stores it), whether its table is such a partition, and
-// its bytes.
 const hnswIndexesQuery = `select format('%I.%I', ins.nspname, ic.relname), format('%I.%I', tns.nspname, tc.relname),
   opc.opcname, pg_catalog.pg_get_indexdef(i.indexrelid, 1, true), coalesce(pg_catalog.pg_get_expr(i.indpred, i.indrelid, true), ''),
   exists (select from pg_catalog.pg_amproc ap where ap.amprocfamily = opc.opcfamily and ap.amprocnum = 2),
@@ -108,9 +78,6 @@ cross join lateral (select exists (select from pg_catalog.pg_inherits inh join p
 where am.amname = 'hnsw' and (tc.relname = 'embeddings' or m.meaning)
 order by 1`
 
-// hnswDistinctSQL is the count of the distinct values index ix holds: its key expression over its
-// own table's rows, under its predicate, l2-normalized where pgvector normalizes the values of its
-// operator class. NULL keys count for nothing, as the index holds none.
 func hnswDistinctSQL(ix hnswIndexCount) string {
 	value := ix.Key
 	if ix.Normalized {
@@ -123,8 +90,6 @@ func hnswDistinctSQL(ix hnswIndexCount) string {
 	return sql
 }
 
-// countHNSWIndexes reads every HNSW index of hnswIndexesQuery on conn and counts its distinct
-// values with hnswDistinctSQL.
 func countHNSWIndexes(ctx context.Context, conn *pgx.Conn) (string, []hnswIndexCount, error) {
 	var database string
 	if err := conn.QueryRow(ctx, `select current_database()`).Scan(&database); err != nil {
@@ -157,13 +122,6 @@ func countHNSWIndexes(ctx context.Context, conn *pgx.Conn) (string, []hnswIndexC
 	return database, indexes, nil
 }
 
-// compareHNSWCounts holds each index of earlier, read from path, to nine tenths of now's multiple
-// over earlier's times its bytes and its distinct values there. A meaning graph of at least
-// hnswGateDistinct distinct values there is gated: each value below the factor refuses the copy, as
-// does the index's absence now. A smaller meaning graph and every index of embeddings are compared
-// and recorded, ungated, and refuse nothing. The rule is held in whole numbers (now × 10 ×
-// earlier's multiple against 9 × now's multiple × earlier), so a value at the factor exactly
-// passes.
 func compareHNSWCounts(earlier, now hnswCountOut, path string) (hnswCompare, error) {
 	current := make(map[string]hnswIndexCount, len(now.Indexes))
 	for _, ix := range now.Indexes {

@@ -13,16 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
-// meaningBoundsResidencyFile is where a Dispatch build's store holds its exact-read bound, and
-// meaningConstantsDispatch the directory of the Dispatch packages -constant names.
 const (
 	meaningBoundsResidencyFile = "packages/envoy/internal/dispatch/store/meaning_vectors_residency.go"
 	meaningConstantsDispatch   = "packages/envoy/internal/dispatch/"
 )
 
-// meaningBoundsGit is an empty git repository of the test's own, git run in it, and a writer of a
-// file at its path from the repository's root. The test process's GIT_* variables are taken out
-// first, and the machine's and the user's configuration with them, as namedChangeRepo does.
 func meaningBoundsGit(t *testing.T) (dir string, git func(args ...string) string, write func(path, src string)) {
 	t.Helper()
 	for _, kv := range os.Environ() {
@@ -58,11 +53,6 @@ func meaningBoundsGit(t *testing.T) (dir string, git func(args ...string) string
 	return dir, git, write
 }
 
-// meaningBoundsRepo is a git repository of the test's own with three commits of the store's
-// residency file: one holding the one constant, MeaningVectorExactWindows = 10000, after another
-// integer constant and beside a comment that names it with another value; one where the constant is
-// gone; and one that keeps the constant beside a function of the kind that returns its bound, the
-// per-kind form.
 func meaningBoundsRepo(t *testing.T) (dir, withConstant, without, perKind string) {
 	t.Helper()
 	dir, git, write := meaningBoundsGit(t)
@@ -102,13 +92,6 @@ func MeaningVectorExactBound(kind string) int64 {
 	return dir, withConstant, without, perKind
 }
 
-// meaningConstantsRepo is a git repository of the test's own whose one commit holds the store's
-// bound and the declarations -constant reads or refuses: in the store's files, a literal after a
-// comment that names it with another value, an expression of constants of other files, a name
-// declared in two files for two builds and an exported variable, and a constant of a package below
-// the store's directory; in api's, a literal, a variable that only a test file assigns and that a
-// function shadows, variables a function assigns, increments and points to, a constant of another
-// package's constant, a string, a constant of iota, and in a test file a constant of its own.
 func meaningConstantsRepo(t *testing.T) (dir, commit string) {
 	t.Helper()
 	dir, git, write := meaningBoundsGit(t)
@@ -173,7 +156,6 @@ func init() { meaningVectorWalkDepth = 15 }
 	return dir, git("rev-parse", "HEAD")
 }
 
-// meaningBoundsOutput is what runMeaningBounds prints for args, and its error.
 func meaningBoundsOutput(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -197,8 +179,6 @@ func meaningBoundsOutput(t *testing.T, args ...string) (string, error) {
 	return string(out), runErr
 }
 
-// meaningBoundsOneConstantFlags is the first line meaning-bounds prints of a store whose one
-// constant is 10000.
 const meaningBoundsOneConstantFlags = "-bound ask_part>10000 -bound comment_block>10000 -bound document_block>10000 -bound issue>10000 -bound message_block>10000"
 
 // TestMeaningBoundsReadsTheOneConstantForEveryKind: a build whose store holds the one constant has
@@ -281,7 +261,6 @@ func TestMeaningBoundsRefusesBadFlags(t *testing.T) {
 	}
 }
 
-// meaningConstantRecord is a constant as meaning-bounds' record holds it.
 type meaningConstantRecord struct {
 	Value  int64  `json:"value"`
 	Decl   string `json:"decl"`

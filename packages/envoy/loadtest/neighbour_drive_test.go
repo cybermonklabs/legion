@@ -75,8 +75,6 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 			t.Errorf("ledger's %s sent %d of %d scheduled (%s)", hash, sent, scheduled, s.FirstError)
 		}
 	}
-	// Claims' checks drop some candidate rows, and a read of rows from a key near a table's end
-	// finds fewer than it asks for, so only the deliveries' inserts must write every tuple.
 	for _, c := range []struct {
 		hash          string
 		writesAllAsks bool
@@ -353,8 +351,6 @@ func TestTheNeighbourDriveNamesAMinuteItCouldNotSend(t *testing.T) {
 // minute whole, which an hour from -warmup would cut.
 func TestTheNeighbourHourStartsWhereTheWarmUpEnded(t *testing.T) {
 	const minute = neighbourTestMinute
-	// latest is how long after the drive's start the warm-up may end, the look that found the file
-	// coming late on a busy machine, and still count as ended at its minimum: under -warmup's 40.
 	const latest = 14 * minute
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)

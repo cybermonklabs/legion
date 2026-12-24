@@ -40,15 +40,12 @@ const (
 	// of 30 s in its database (store.RoleStatementTimeout), and seed-finish signs in as that
 	// role in the load-test stack (stack.sh), where a vacuum of the whole seed can pass it.
 	// The connection is seed-finish's alone and closes when it ends, so the setting goes with it.
-	sqlNoStatementTimeout    = "set statement_timeout = 0"
-	sqlRequestKeysTable      = "select to_regclass('public.request_keys') is not null"
-	sqlRequestKeysDel        = "delete from public.request_keys"
-	sqlRequestKeysCount      = "select count(*) from public.request_keys"
-	sqlSearchTermTotalsTable = "select to_regclass('public.search_term_totals') is not null"
-	sqlSearchTermTotalsOwed  = "select count(*) from public.projects p where not exists (select 1 from public.search_term_totals t where t.project_key = p.key)"
-	// The boot work reads a paused meaning vector fill as settled (store.MeaningVectorWorkSettledIn),
-	// since only an operator ends a pause, and the server builds no partition's graph while it
-	// lasts.
+	sqlNoStatementTimeout      = "set statement_timeout = 0"
+	sqlRequestKeysTable        = "select to_regclass('public.request_keys') is not null"
+	sqlRequestKeysDel          = "delete from public.request_keys"
+	sqlRequestKeysCount        = "select count(*) from public.request_keys"
+	sqlSearchTermTotalsTable   = "select to_regclass('public.search_term_totals') is not null"
+	sqlSearchTermTotalsOwed    = "select count(*) from public.projects p where not exists (select 1 from public.search_term_totals t where t.project_key = p.key)"
 	sqlMeaningVectorFillPaused = "select paused from public.meaning_vectors_fill where singleton"
 )
 

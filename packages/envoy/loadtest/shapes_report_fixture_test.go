@@ -15,58 +15,39 @@ import (
 	"time"
 )
 
-// testRun is one judged run of a shape for shapes-report.
 type testRun struct {
-	shape      string
-	c          shapeCase
-	tier       string
-	regional   float64
-	measures   []measure
-	neighbours bool
-	// coldGraphs, where not nil, is a run whose graph-walkable wait gave up (gaveUp, "stalled"
-	// where empty) with these graphs still cold, so it replayed nothing and holds no report.
-	coldGraphs []string
-	gaveUp     string
-	// dump, copyID, kind and wave are the run's run.json, where empty a first-wave first run of
-	// testCopy on testDump1; record, where not nil, is written as run.json in their place, and
-	// noRecord writes no run.json.
+	shape              string
+	c                  shapeCase
+	tier               string
+	regional           float64
+	measures           []measure
+	neighbours         bool
+	coldGraphs         []string
+	gaveUp             string
 	dump, copyID, kind string
 	wave               int
 	record             map[string]any
 	noRecord           bool
-	// texts are text files of the run by name, written as given: its prewarm logs.
-	texts map[string]string
-	// replayAfter is when the run started (shape.json's run_started_at) after its copy was ready, at
-	// its dump's snapshot here, 10 h where 0; neighbour, where not nil, is a shared run's
-	// neighbour.json, else one that sent every minute's schedule; serverCommit (testCommit where
-	// empty), layout (A where empty) and fleet go to run.json; instance replaces fields of
-	// instance.json; env, where not nil, is shape.json's dispatch_env; files are more JSON files of
-	// the run by name; recall is the copy's recall check on the run's dump where the run hosts it,
-	// passing where empty.
-	replayAfter  time.Duration
-	neighbour    *neighbourFile
-	serverCommit string
-	layout       string
-	fleet        any
-	instance     map[string]any
-	env          map[string]string
-	files        map[string]any
-	recall       string
-	// prewarmRan, where above 0, is how long a run that gave up its graph wait had prewarmed, from
-	// the server's start to the last reading.
-	prewarmRan time.Duration
+	texts              map[string]string
+	replayAfter        time.Duration
+	neighbour          *neighbourFile
+	serverCommit       string
+	layout             string
+	fleet              any
+	instance           map[string]any
+	env                map[string]string
+	files              map[string]any
+	recall             string
+	prewarmRan         time.Duration
 }
 
-// The recall checks a test run hosts: passed where empty, missed, or none given.
 const (
 	recallMissed = "missed"
 	recallNone   = "none"
 )
 
-// testCommit is the server commit of a test run that names none.
 const testCommit = "c0ffee0"
 
-// The dumps a test's runs are made from, oldest first, and the copy a run is of where it names none.
 const (
 	testDump1 = "2026-12-01T06:00:00Z"
 	testDump2 = "2026-12-08T06:00:00Z"
@@ -74,13 +55,11 @@ const (
 	testCopy  = "copy-1"
 )
 
-// on is r as a run of the copy copyID made from dump, of kind, in the copy's wave.
 func on(r testRun, dump, copyID, kind string, wave int) testRun {
 	r.dump, r.copyID, r.kind, r.wave = dump, copyID, kind, wave
 	return r
 }
 
-// late is r with its graph wait given up past its deadline: it replayed nothing and holds no report.
 func late(r testRun) testRun {
 	r.coldGraphs, r.gaveUp, r.measures = []string{"meaning_vectors_p_big_hnsw"}, shapeGraphsWaitLate, nil
 	return r
@@ -100,7 +79,6 @@ func voidLine(id string, state measureState) measure {
 	return m
 }
 
-// passingLines are the lines of a counted run at ten times whose CPU and search pass.
 func passingLines() []measure {
 	return []measure{
 		gatedLine("load.rate_multiple", measurePass),
@@ -173,7 +151,6 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 		write(shapeGraphsWarmFile, map[string]any{"walkable_at": "2026-12-22T10:00:00Z", "graphs": []any{}})
 		write(reportFile, report{Schema: reportSchema, Measures: withJudgeTimes(t, r)})
 	}
-	// The scratch tool may write the disk size as a string, as Cloud SQL's API does, or as a number.
 	var disk any = "6426"
 	if i%2 == 1 {
 		disk = 6426
@@ -225,10 +202,6 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	return r.shape + ":" + string(r.c) + ":" + dir
 }
 
-// withJudgeTimes are r's measures with the judge's two time lines, copy.snapshot_to_build_hours and
-// run.ready_to_start_hours, read from the times r's shape.json gives (its own record in r.files, else
-// the build and ready time at its dump's snapshot and the start replayAfter later), where r's
-// measures give neither line itself and shape.json gives both times of it.
 func withJudgeTimes(t *testing.T, r testRun) []measure {
 	t.Helper()
 	snapshot := at(t, cmp.Or(r.dump, testDump1))
@@ -256,8 +229,6 @@ func withJudgeTimes(t *testing.T, r testRun) []measure {
 	return out
 }
 
-// testAloneExtraRegional is the regional price of the one neighbour instance every test run of
-// shapes-report is given, which a shape alone adds to its own.
 const testAloneExtraRegional = 1000.0
 
 func writeAloneExtra(t *testing.T, root string) string {
@@ -279,8 +250,6 @@ func runShapesReportOn(t *testing.T, runs ...testRun) (shapesSummary, error) {
 	return runShapesReportIn(t, t.TempDir(), nil, runs...)
 }
 
-// writeRecall writes a recall check on instance, run on commit, that passed or missed with its
-// readings, and returns its path.
 func writeRecall(t *testing.T, root, instance, commit string, passed bool) string {
 	t.Helper()
 	exit, outcome, mean := 0, shapeRecallPass, 0.995
@@ -301,9 +270,6 @@ func writeRecall(t *testing.T, root, instance, commit string, passed bool) strin
 	return path
 }
 
-// runArgs writes runs under root and returns their -run flags, with a -recall for each copy's check
-// on each dump, which the copy's first run there on the head's build that replayed hosts, on its
-// commit, as its recall says.
 func runArgs(t *testing.T, root string, runs []testRun) []string {
 	t.Helper()
 	var args []string
@@ -324,7 +290,6 @@ func runArgs(t *testing.T, root string, runs []testRun) []string {
 	return args
 }
 
-// runShapesReportIn runs shapes-report with flags on runs written under root, with -out root/out.
 func runShapesReportIn(t *testing.T, root string, flags []string, runs ...testRun) (shapesSummary, error) {
 	t.Helper()
 	out := filepath.Join(root, "out")
@@ -352,7 +317,6 @@ func shapeNamed(t *testing.T, sum shapesSummary, name string) shapeResult {
 	return shapeResult{}
 }
 
-// caseOf is case c's decision in sum.
 func caseOf(t *testing.T, sum shapesSummary, c shapeCase) shapeCaseResult {
 	t.Helper()
 	i := slices.IndexFunc(sum.Cases, func(r shapeCaseResult) bool { return r.Case == c })
@@ -366,8 +330,6 @@ func shared(shape string, regional float64, lines []measure) testRun {
 	return testRun{shape: shape, c: shapeShared, regional: regional, measures: lines, neighbours: true}
 }
 
-// lostTable writes the spec's shape table, prod-32's restarts a stop and two restarts, which
-// cluster.sh names stop, restart and restart-2, and returns its path.
 func lostTable(t *testing.T, root string) string {
 	t.Helper()
 	shapes := specTableShapes()
@@ -379,8 +341,6 @@ func lostTable(t *testing.T, root string) string {
 	return writeTable(t, root, specLadders, shapes)
 }
 
-// shipping is r holding the step files named, prewarm-<id>.json a prewarm-report output and any
-// other a related-checks.json.
 func shipping(r testRun, files ...string) testRun {
 	r.files = map[string]any{}
 	for _, name := range files {
@@ -392,15 +352,11 @@ func shipping(r testRun, files ...string) testRun {
 	return r
 }
 
-// scheduleMinute is source minute n of the peak hour as the replay ran it: offered requests, of
-// which it sent sent and dropped the rest.
 func scheduleMinute(n int, offered, sent int64) mixScheduleMinute {
 	return mixScheduleMinute{Minute: n, At: time.Date(2026, 12, 1, 16, n, 0, 0, time.UTC), Factor: 1.25, Seconds: 60,
 		Offered: offered, Dropped: offered - sent, Sent: sent}
 }
 
-// withSchedule is r holding its measured replay's summary.json, whose mix of hash mixSHA ran the
-// peak hour's schedule from the first of minutes on; with no minutes, the mix wrote no schedule.
 func withSchedule(r testRun, mixSHA string, minutes ...mixScheduleMinute) testRun {
 	mix := &mixRecord{MixSHA256: mixSHA, CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 10, SessionMultiple: 10}
 	if len(minutes) > 0 {
@@ -413,8 +369,6 @@ func withSchedule(r testRun, mixSHA string, minutes ...mixScheduleMinute) testRu
 	return r
 }
 
-// writeRecallForm writes a recall record of the form before outcome, exit_status and passed alone,
-// and returns its path.
 func writeRecallForm(t *testing.T, root string) string {
 	t.Helper()
 	path := filepath.Join(root, "recall-old.json")
@@ -424,7 +378,6 @@ func writeRecallForm(t *testing.T, root string) string {
 	return path
 }
 
-// owedNextDump is next_dump as SHAPE:KIND, in its order.
 func owedNextDump(sum shapesSummary) []string {
 	var owed []string
 	for _, n := range sum.NextDump {
@@ -433,8 +386,6 @@ func owedNextDump(sum shapesSummary) []string {
 	return owed
 }
 
-// writePrepared writes prepare's prepare.json for copy, prepared from dump and frozen and counted
-// after past the snapshot, and returns its path.
 func writePrepared(t *testing.T, root, dump, copyID string, after time.Duration) string {
 	t.Helper()
 	path := filepath.Join(root, fmt.Sprintf("prepare-%s-%s-%s.json", copyID, dump, after))
@@ -449,8 +400,6 @@ func writePrepared(t *testing.T, root, dump, copyID string, after time.Duration)
 	return path
 }
 
-// writeDerive writes derive's record of a move onto diskType of a copy of dump, finished after
-// past the snapshot, serving shapes, and returns its path.
 func writeDerive(t *testing.T, root, dump string, after time.Duration, diskType string, shapes ...string) string {
 	t.Helper()
 	path := filepath.Join(root, fmt.Sprintf("derive-%s-%s-%s.json", diskType, dump, after))
@@ -465,7 +414,6 @@ func writeDerive(t *testing.T, root, dump string, after time.Duration, diskType 
 	return path
 }
 
-// writePlan writes campaign-plan's output for dump with one wave of runs, and returns its path.
 func writePlan(t *testing.T, root, dump string, runs ...campaignRun) string {
 	t.Helper()
 	path := filepath.Join(root, "plan-"+dump+".json")
@@ -479,7 +427,6 @@ func writePlan(t *testing.T, root, dump string, runs ...campaignRun) string {
 	return path
 }
 
-// lineAt is a gated line of value v against limit, passing at or under it.
 func lineAt(id string, v, limit float64) measure {
 	state := measureFail
 	if v <= limit {
@@ -488,9 +435,6 @@ func lineAt(id string, v, limit float64) measure {
 	return measure{ID: id, Value: &v, Limit: &limit, Comparison: compareAtMost, Gated: true, State: state}
 }
 
-// readingLines are a run's stored lines at ten times: its database CPU's p95 and highest minute
-// and its search family's p95 and p99 in seconds, against the spec's limits, with an ungated
-// reading of the disk beside them.
 func readingLines(cpuP95, cpuMax, searchP95, searchP99 float64) []measure {
 	iops := 41000.0
 	return []measure{
@@ -504,14 +448,11 @@ func readingLines(cpuP95, cpuMax, searchP95, searchP99 float64) []measure {
 	}
 }
 
-// testDiskLimits are disk limits the shape table requires of every shape and ladder tier.
 func testDiskLimits() map[string]any {
 	return map[string]any{"read_limit_iops": 60000, "read_limit_mibps": 1200, "write_limit_iops": 15000, "write_limit_mibps": 800,
 		"disk_limits_source": "https://docs.cloud.google.com/sql/docs/postgres/storage-options-overview"}
 }
 
-// specTableShapes are the spec's seven shapes as the campaign's shape table holds them: the shared
-// case's prod-32, large-48 and shared-64, and the alone case's alone-32 and storage variants.
 func specTableShapes() []map[string]any {
 	shape := func(name, c, layout, copyFrom, tier, edition, disk string) map[string]any {
 		s := map[string]any{"name": name, "case": c, "layout": layout, "copy": copyFrom, "tier": tier, "edition": edition,
@@ -538,10 +479,8 @@ func specTableShapes() []map[string]any {
 	}
 }
 
-// specLadders are the spec's ladders of production's series, one for each case.
 var specLadders = map[shapeCase][]string{shapeShared: {"db-custom-96-638976"}, shapeAlone: {"db-custom-64-425984", "db-custom-96-638976"}}
 
-// writeTable writes the shape table of shapes and ladders, and returns its path.
 func writeTable(t *testing.T, root string, ladders map[shapeCase][]string, shapes []map[string]any) string {
 	t.Helper()
 	path := filepath.Join(root, "table.json")
@@ -562,7 +501,6 @@ func writeTable(t *testing.T, root string, ladders map[shapeCase][]string, shape
 	return path
 }
 
-// instanceOf is the scratch tool's instance line of a clone set to the table's shape s.
 func instanceOf(s map[string]any) map[string]any {
 	inst := map[string]any{"tier": s["tier"], "edition": s["edition"], "dataDiskType": s["disk_type"], "dataDiskSizeGb": s["storage_gb"],
 		"dataCacheEnabled": s["data_cache_gb"] != nil}
@@ -572,8 +510,6 @@ func instanceOf(s map[string]any) map[string]any {
 	return inst
 }
 
-// specRun is a run of the spec's shape name in its case and layout, its instance set as the table
-// holds it.
 func specRun(t *testing.T, name string, regional float64, lines []measure) testRun {
 	t.Helper()
 	i := slices.IndexFunc(specTableShapes(), func(s map[string]any) bool { return s["name"] == name })
@@ -589,8 +525,6 @@ func specRun(t *testing.T, name string, regional float64, lines []measure) testR
 	return r
 }
 
-// ladderRun is case c's run of its ladder's tier, named as the campaign names it, its instance set
-// as the case's first prepared PD-SSD shape's with that tier.
 func ladderRun(t *testing.T, c shapeCase, tier string, regional float64, lines []measure) testRun {
 	t.Helper()
 	base := map[shapeCase]string{shapeShared: "prod-32", shapeAlone: "alone-32"}[c]
@@ -601,12 +535,6 @@ func ladderRun(t *testing.T, c shapeCase, tier string, regional float64, lines [
 	return r
 }
 
-// specFixedSet is the spec's seven shapes' stored runs on the prepared copy, the derived copy on
-// Hyperdisk and the A′ copy. Shared: prod-32's CPU p95 fails within a tenth of its limit, large-48
-// passes twice beside a run void for its neighbour load, shared-64 passes once. Alone: alone-32
-// passes twice, ep-32-cache once, and n4-48 and n4-48-inrow are void for their instance and their
-// dump's age. The prepared copy's recall check, which prod-32's run hosts, is prepared. The base's
-// control answers search fast from its exact fallback, yet its own times fail the search limits.
 func specFixedSet(t *testing.T, prepared string) []testRun {
 	t.Helper()
 	prod32 := specRun(t, "prod-32", 7176.50, readingLines(0.70, 0.80, 0.8, 2.0))
@@ -631,22 +559,11 @@ func specFixedSet(t *testing.T, prepared string) []testRun {
 	}
 }
 
-// shapesPost is what a reader reads of shapes-report's post: each case with its shapes and, where
-// the post states them (decided), its named shape and that shape's price; and each shape with its
-// case, its price for that case, the highest CPU p95 it posts, its state, whether its stop has a
-// posted resolution, and its runs.
 type shapesPost struct {
 	cases  []postedCase
 	shapes map[string]postedShape
 }
 
-// workOut is the named shape the spec's rule names from p alone: each case takes its shapes by
-// price and then the lower highest CPU p95 of their counted runs, passes over each with a failing
-// counted run or a resolved stop, waits for the architect at a stop or hold with none, and names
-// the first that has at least two passing counted runs; the named shape is the cheaper of the
-// cases' named shapes, on the same tie-break. It holds each shape's posted highest CPU p95 to its
-// counted runs' and its state to their verdicts, and each decided case's named shape and price to
-// the work.
 func (p shapesPost) workOut(t *testing.T, from string) string {
 	t.Helper()
 	show := func(v *float64) string {
@@ -755,17 +672,14 @@ type postedShape struct {
 	runs           []postedRun
 }
 
-// stopped is whether the shape's posted state is a stop or a hold.
 func (s postedShape) stopped() bool { return s.state == shapeStateStopped || s.state == shapeStateHeld }
 
-// postedRun is one run of a shape as posted: whether it counted, whether it passed, and its CPU p95.
 type postedRun struct {
 	dir             string
 	counted, passes bool
 	cpuP95          *float64
 }
 
-// postedInJSON reads the post out of shapes.json by its fields' names, failing on each it lacks.
 func postedInJSON(t *testing.T, b []byte) shapesPost {
 	t.Helper()
 	var doc map[string]any
@@ -828,8 +742,6 @@ func postedInJSON(t *testing.T, b []byte) shapesPost {
 	return post
 }
 
-// postedInMarkdown reads the post out of SHAPES.md's tables by their columns' names: the cases',
-// the shapes', the runs' and the lines'.
 func postedInMarkdown(t *testing.T, md string) shapesPost {
 	t.Helper()
 	post := shapesPost{shapes: map[string]postedShape{}}
@@ -859,9 +771,6 @@ func postedInMarkdown(t *testing.T, md string) shapesPost {
 	return post
 }
 
-// postedInShapeRows reads the post out of SHAPES.md's rows of the shapes alone: each row's case,
-// price, highest CPU p95, state, resolution and counted runs, each run as "DIR: pass|fail, CPU p95
-// V". The cases are the rows' cases, which state no named shape.
 func postedInShapeRows(t *testing.T, md string) shapesPost {
 	t.Helper()
 	post := shapesPost{shapes: map[string]postedShape{}}
@@ -887,8 +796,6 @@ func postedInShapeRows(t *testing.T, md string) shapesPost {
 	return post
 }
 
-// postedShapeRow is a shape's row of SHAPES.md, without its runs: its case, regional price, highest
-// CPU p95 of its counted runs, state and whether its stop has a posted resolution.
 func postedShapeRow(t *testing.T, row map[string]string) postedShape {
 	t.Helper()
 	s := postedShape{name: markdownCell(t, row, "Shape"), c: markdownCell(t, row, "Case"), state: markdownCell(t, row, "State"),
@@ -899,7 +806,6 @@ func postedShapeRow(t *testing.T, row map[string]string) postedShape {
 	return s
 }
 
-// markdownCell is row's cell in column, failing where the table has no such column.
 func markdownCell(t *testing.T, row map[string]string, column string) string {
 	t.Helper()
 	v, ok := row[column]
@@ -909,7 +815,6 @@ func markdownCell(t *testing.T, row map[string]string, column string) string {
 	return v
 }
 
-// markdownNumber is a cell's number, nil for "-".
 func markdownNumber(t *testing.T, text string) *float64 {
 	t.Helper()
 	if text == "-" {
@@ -922,8 +827,6 @@ func markdownNumber(t *testing.T, text string) *float64 {
 	return &f
 }
 
-// markdownRows are the rows of md's table whose columns start with first, each row by its
-// table's column names.
 func markdownRows(t *testing.T, md string, first ...string) []map[string]string {
 	t.Helper()
 	cells := func(line string) []string {
@@ -958,13 +861,11 @@ func markdownRows(t *testing.T, md string, first ...string) []map[string]string 
 	return nil
 }
 
-// withRecall is r hosting its copy's recall check on its dump, as recall says.
 func withRecall(r testRun, recall string) testRun {
 	r.recall = recall
 	return r
 }
 
-// readShapesSummary reads the shapes.json written to out.
 func readShapesSummary(t *testing.T, out string) shapesSummary {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(out, shapesReportFile))

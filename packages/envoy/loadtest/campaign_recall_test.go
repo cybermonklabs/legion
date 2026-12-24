@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// testStoppedOnTwoDumps is whether the campaign ended stopped on a copy whose recall check passed on
-// neither of two dumps in a row.
 func testStoppedOnTwoDumps(err error, st *campaignState) bool {
 	var exit exitStatusError
 	return errors.As(err, &exit) && exit.status == campaignExitStopped && st.Outcome != nil &&

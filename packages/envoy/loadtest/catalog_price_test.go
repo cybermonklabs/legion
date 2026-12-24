@@ -18,14 +18,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// catalogFixturePages is the stored Catalog answer: the two pages of the list of Cloud SQL's SKUs,
-// each SKU of us-west1 (Oregon) and us-central1 (Iowa) a shape is billed for, the multi-region
-// "Americas" SKUs of Enterprise's general-purpose series on the second page, and SKUs of the same
-// service that price no shape here (MySQL, extended support, C4, another region, a commitment, a
-// tiered developer SKU and a trial).
 var catalogFixturePages = []string{"testdata/catalog/cloudsql-skus-page-1.json", "testdata/catalog/cloudsql-skus-page-2.json"}
 
-// catalogPages is the stored answer decoded, so a test can take a SKU out or change one.
 type catalogPages []map[string]any
 
 func readCatalogFixture(t *testing.T) catalogPages {
@@ -95,7 +89,6 @@ func (p catalogPages) with(t *testing.T, skuID, newID string, change func(map[st
 	return p
 }
 
-// catalogRequests is what a fake Catalog was asked: each page token, in order.
 type catalogRequests struct {
 	mu     sync.Mutex
 	tokens []string
@@ -108,9 +101,6 @@ func (r *catalogRequests) seen() []string {
 	return slices.Clone(r.tokens)
 }
 
-// serveCatalog is a fake Cloud Billing Catalog API answering the list of Cloud SQL's SKUs from
-// pages, page i+1 behind the page token page i names, to the test's access token alone, as Google
-// answers a request with no valid credential; a token that names no page it holds is refused.
 func serveCatalog(t *testing.T, pages catalogPages) (string, *catalogRequests) {
 	t.Helper()
 	bodies := make([][]byte, len(pages))
@@ -154,17 +144,13 @@ func serveCatalog(t *testing.T, pages catalogPages) (string, *catalogRequests) {
 	return srv.URL + "/v1", seen
 }
 
-// catalogTestFetchedAt is when the stored answer's catalog file says it was read.
 var catalogTestFetchedAt = time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
 
-// writeCatalogFile writes pages' SKUs as catalog-fetch writes its file for us-west1 and
-// us-central1, fetched at catalogTestFetchedAt, and returns its path.
 func writeCatalogFile(t *testing.T, pages catalogPages) string {
 	t.Helper()
 	return writeCatalogFileFor(t, pages, shapePriceRegion, shapePriceBesideRegion)
 }
 
-// writeCatalogFileFor is writeCatalogFile with regions as the file's regions.
 func writeCatalogFileFor(t *testing.T, pages catalogPages, regions ...string) string {
 	t.Helper()
 	f := catalogFile{Service: catalogCloudSQLService, API: catalogSKUsURL(catalogBase), FetchedAt: catalogTestFetchedAt, Regions: regions}
@@ -188,7 +174,6 @@ func writeCatalogFileFor(t *testing.T, pages catalogPages, regions ...string) st
 	return path
 }
 
-// readTestCatalog indexes pages' SKUs as shape-price indexes a catalog file's.
 func readTestCatalog(t *testing.T, pages catalogPages) catalogIndex {
 	t.Helper()
 	_, skus, err := readCatalogFile(writeCatalogFile(t, pages))
@@ -198,8 +183,6 @@ func readTestCatalog(t *testing.T, pages catalogPages) catalogIndex {
 	return indexCatalog(skus)
 }
 
-// catalogFetchRun runs catalog-fetch with args against the fake at api with tokens and decodes the
-// file it wrote; the path is that of a file the command was told to write, whether or not it did.
 func catalogFetchRun(t *testing.T, api string, tokens oauth2.TokenSource, args ...string) (catalogFile, string, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalog.json")

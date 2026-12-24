@@ -50,8 +50,6 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The scratch-instance tool's Job aliases sqladmin.googleapis.com to Google's private API
-	// address; only the sign-in host must resolve to the stand-in, and only in Dispatch's pods.
 	var aliased []string
 	for _, path := range manifests {
 		body, err := os.ReadFile(path)

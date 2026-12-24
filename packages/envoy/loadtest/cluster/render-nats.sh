@@ -49,9 +49,6 @@ IMAGES=(
   "natsBox.container.image mirror.gcr.io/natsio/nats-box:0.20.0"
 )
 ALLOWED_KINDS=" ConfigMap Deployment Secret Service StatefulSet "
-# The release name the chart renders with, whose RELEASE_PREFIX becomes __P__: the chart derives
-# every object name, the routes between the servers and the instance label its Services and spread
-# select by from the release, so a run with a name of its own (cluster.sh's P) has a hub of its own.
 RELEASE_PREFIX=xprefixx-
 
 out=$here/manifests/nats.yaml

@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// testSeedStart is the dry run's start of tc on a seed: -seed-manifest, a replay manifest whose
-// seed's snapshot, the end of its replay window, is weeks before the campaign's clock, and
-// -seed-issue, in place of the dump's flags, with the GitHub fake in -up-args and a merges rate in
-// -replay-args, which a run on a seed's copy needs.
 func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
@@ -23,8 +19,6 @@ func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
 }
 
-// withCampaignArgs is start with the JSON array file of flag replaced by one holding its flags and
-// then extra.
 func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string) []string {
 	t.Helper()
 	b, err := os.ReadFile(argAfter(start, flag))
@@ -45,7 +39,6 @@ func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string
 	return append(dropFlags(start, flag), flag, path)
 }
 
-// testSeedCopyJobs are the names of the prepare Jobs of dump 1's copies.
 func testSeedCopyJobs(st *campaignState) []string {
 	var out []string
 	for _, j := range st.Jobs {

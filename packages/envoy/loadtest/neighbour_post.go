@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// neighbourPostStatementsATable is how many of a database's statements one table of its minutes
-// sets beside each other: each takes four columns, and a wider table is no longer read.
 const neighbourPostStatementsATable = 4
 
 func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
@@ -187,5 +185,4 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 	}
 }
 
-// neighbourPercent is a share as a percentage to a tenth.
 func neighbourPercent(share float64) string { return fmt.Sprintf("%.1f%%", 100*share) }

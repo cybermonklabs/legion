@@ -238,7 +238,6 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, in.Effects...)
 
 	measures = append(measures, judgeDiagnostics(in)...)
-	// The lines a run void for counts for nothing on, ungated (shapes-report reads them).
 	measures = append(measures, voidMeasures(in.Void)...)
 	measures = append(measures, searchVoidMeasures(in)...)
 	measures = append(measures, writeLimitVoidMeasure(in.CloudSQLIO, in.DiskLimits))
@@ -384,8 +383,6 @@ func judgeDiagnostics(in judgeInput) []measure {
 	return append(out, searchDegradedMeasures(in.Void)...)
 }
 
-// The ids and units of the database's reads, all diagnostics. A disk rate's lines are its base
-// and .mean, .p95_1m, .max_1m and .max_1m_of_limit (rateMeasures).
 const (
 	measureDBIOReads                 = "db.io.reads"
 	measureDBIOReadTime              = "db.io.read_time_ms"
@@ -419,21 +416,14 @@ const (
 	unitBytesPerSecond  = "bytes/s"
 )
 
-// mibBytes is the bytes of one MiB, the unit the disk's throughput limits are given in.
 const mibBytes = 1 << 20
 
-// trackIOTimingOff is why a read time is unmeasured where track_io_timing was off.
 const trackIOTimingOff = "track_io_timing was off at an edge of the window, so Postgres timed no read"
 
-// unmeasuredDiagnostic is an ungated measure the run did not read, with why.
 func unmeasuredDiagnostic(id, unit, reason string) measure {
 	return measure{ID: id, Unit: unit, State: measureUnmeasured, Reason: reason}
 }
 
-// pgIOMeasures are pg_stat_io's reads over the window: every backend's reads, their time and its
-// mean, each with the client backends' in its reason, and the same three of the relations' reads,
-// whose mean is the mean read latency; the times and the means are unmeasured with
-// track_io_timing off, and a mean with no read. None for a step without the reading.
 func pgIOMeasures(io *pgIOWindow) []measure {
 	if io == nil {
 		return nil
@@ -442,7 +432,6 @@ func pgIOMeasures(io *pgIOWindow) []measure {
 	reads := diagnostic(measureDBIOReads, float64(all.Reads), unitCount)
 	reads.Reason = fmt.Sprintf("pg_stat_io's reads over the window of every backend; client backends %d", client.Reads)
 	if all.ReadBytes != nil && all.Reads > 0 {
-		// Postgres 18's pg_stat_io counts one read of several adjacent blocks as one read.
 		reads.Reason += fmt.Sprintf("; %d bytes, %.0f a read", *all.ReadBytes, float64(*all.ReadBytes)/float64(all.Reads))
 	}
 	rel := io.Relation
@@ -471,8 +460,6 @@ func pgIOMeasures(io *pgIOWindow) []measure {
 	return []measure{reads, readTime, mean, relReads, diagnostic(measureDBIORelationReadTime, rel.ReadTimeMs, unitMilliseconds), relMean}
 }
 
-// statementReadMeasure is id, the milliseconds statement s waited for each block it read from
-// outside shared buffers in the window.
 func statementReadMeasure(id string, s rankedStatement, io *pgIOWindow) measure {
 	switch {
 	case io == nil:
@@ -487,9 +474,6 @@ func statementReadMeasure(id string, s rankedStatement, io *pgIOWindow) measure 
 	return m
 }
 
-// searchStatementMeasures are db.search.read_ms_per_block, the milliseconds the search route's
-// statements waited for each block they read from outside shared buffers in the window, summed
-// over them, and each statement's own; unmeasured, naming why, for a watcher given no list of them.
 func searchStatementMeasures(s *pgSearchStatements, io *pgIOWindow) []measure {
 	if s == nil {
 		return []measure{unmeasuredDiagnostic(measureSearchReadMean, unitMilliseconds,
@@ -511,10 +495,6 @@ func searchStatementMeasures(s *pgSearchStatements, io *pgIOWindow) []measure {
 	return append([]measure{m}, each...)
 }
 
-// readingsMeasures are the instance's disk reads and writes a second, by minute against the
-// shape's limits, its memory, the hot set's bytes beside its memory quota and its shared_buffers,
-// its memory's components and its data cache; each line of the Cloud SQL reads only where the step
-// holds them.
 func readingsMeasures(in judgeInput) []measure {
 	var out []measure
 	f, l := in.CloudSQLIO, in.DiskLimits
@@ -540,9 +520,6 @@ func readingsMeasures(in judgeInput) []measure {
 	return out
 }
 
-// rateMeasures are a disk rate's lines: its mean, the nearest-rank p95 of its minutes and its
-// highest minute, a rate a second, and that highest minute's share of limit, a rate a second given
-// by the judge's flag, unmeasured where the flag was not given.
 func rateMeasures(base, unit string, r cloudsqlRate, limit float64, flag string) []measure {
 	out := []measure{
 		cloudsqlMeasure(base+".mean", r.PerSMean, unit, r.Metric),
@@ -561,8 +538,6 @@ func rateMeasures(base, unit string, r cloudsqlRate, limit float64, flag string)
 	return append(out, m)
 }
 
-// hotSetShares are the hot set's total bytes as a share of the instance's memory and of its
-// shared_buffers, each unmeasured where the step holds no reading of it or the hot set none.
 func hotSetShares(h pgHotSet, f *cloudsqlIOFile, sharedBuffers *int64) []measure {
 	memory := unmeasuredDiagnostic(measureHotSetOfMemory, unitRatio, "the step holds no "+cloudsqlIOFileName+" with the instance's memory quota")
 	buffers := unmeasuredDiagnostic(measureHotSetOfSharedBuffers, unitRatio, pgStatementsFileName+" holds no shared_buffers_bytes")
@@ -581,8 +556,6 @@ func hotSetShares(h pgHotSet, f *cloudsqlIOFile, sharedBuffers *int64) []measure
 	return []measure{memory, buffers}
 }
 
-// memoryComponentMeasures are each of the memory's components' mean and highest minute, in percent
-// of the instance's memory, or one line unmeasured where Cloud Monitoring held none.
 func memoryComponentMeasures(c cloudsqlMemoryComponents) []measure {
 	if len(c.Components) == 0 {
 		return []measure{unmeasuredDiagnostic(measureMemoryComponents, unitPercent, fmt.Sprintf("Cloud Monitoring holds no point of %s for the window", cmp.Or(c.Metric, cloudsqlMemoryComponentsMetric)))}
@@ -595,8 +568,6 @@ func memoryComponentMeasures(c cloudsqlMemoryComponents) []measure {
 	return out
 }
 
-// cloudsqlMeasure is a diagnostic of value, unmeasured where Cloud Monitoring held no point of
-// metric for the window.
 func cloudsqlMeasure(id string, value *float64, unit, metric string) measure {
 	if value == nil {
 		return unmeasuredDiagnostic(id, unit, fmt.Sprintf("Cloud Monitoring holds no point of %s for the window", metric))
@@ -604,8 +575,6 @@ func cloudsqlMeasure(id string, value *float64, unit, metric string) measure {
 	return diagnostic(id, *value, unit)
 }
 
-// dataCacheMeasures are the data cache's highest use, its quota and its hit ratio, each unmeasured
-// on an instance with no data cache, and the ratio where no read reached the cache.
 func dataCacheMeasures(c cloudsqlDataCache) []measure {
 	if c.Absent != "" {
 		return []measure{unmeasuredDiagnostic(measureDataCacheUsedMax, unitBytes, c.Absent),
@@ -632,8 +601,6 @@ func derefFloat(p *float64) float64 {
 	return *p
 }
 
-// hotSetMeasure is the hot set's bytes at the window's start, naming each listed relation the
-// database did not hold; unmeasured where it held none of them.
 func hotSetMeasure(h pgHotSet) measure {
 	missing := ""
 	if len(h.Missing) > 0 {
@@ -647,10 +614,6 @@ func hotSetMeasure(h pgHotSet) measure {
 	return m
 }
 
-// diskLimits are the shape's disk limits the judge is given, each a rate a second and 0 where not
-// given: the read IOPS and MiB/s its disk's type and size allow, and the regional write IOPS and
-// MiB/s of its disk type and vCPUs (Cloud SQL's storage page), which a zonal run's writes must stay
-// under, since production runs regional. The judge cannot know the shape, so each is a flag.
 type diskLimits struct {
 	ReadIOPS   float64 `json:"read_iops,omitempty"`
 	ReadMiBps  float64 `json:"read_mibps,omitempty"`
@@ -658,17 +621,11 @@ type diskLimits struct {
 	WriteMiBps float64 `json:"write_mibps,omitempty"`
 }
 
-// measureVoidDiskWriteLimit is the void line of a run whose writes passed the regional write limit
-// in a minute, and voidWriteLimitMinutes how many such minutes a counted run may hold.
 const (
 	measureVoidDiskWriteLimit = "void.disk.write_limit"
 	voidWriteLimitMinutes     = 0.0
 )
 
-// writeLimitVoidMeasure is void.disk.write_limit, the window's minutes whose write IOPS or write
-// throughput is above the shape's regional write limit, at most 0: production's regional instance
-// could not have taken such a minute's writes. It is unmeasured, naming why, where the judge was
-// given no write limit, the step holds no Cloud SQL reads, or Cloud Monitoring held no write point.
 func writeLimitVoidMeasure(f *cloudsqlIOFile, l diskLimits) measure {
 	unmeasured := func(reason string) measure {
 		return measure{ID: measureVoidDiskWriteLimit, Unit: unitCount, Limit: new(voidWriteLimitMinutes), Comparison: compareAtMost,
@@ -707,8 +664,6 @@ func writeLimitVoidMeasure(f *cloudsqlIOFile, l diskLimits) measure {
 	return m
 }
 
-// The disk at ten times: the copy's size, the projection's at ten times, and the disk that holds
-// the larger of the two with diskTenfoldFreeTenths of it free, in whole GiB.
 const (
 	measureDiskCopyBytes       = "db.disk.copy_bytes"
 	measureDiskProjectionBytes = "db.disk.projection_bytes"
@@ -716,8 +671,6 @@ const (
 	diskTenfoldFreeTenths      = 3
 )
 
-// diskAtTenfold is the disk at ten times as the report holds it: the copy's bytes, the projection's,
-// which of the two is larger, the disk that holds it with 30% free, and the shape's disk type.
 type diskAtTenfold struct {
 	CopyBytes       *int64 `json:"copy_bytes"`
 	ProjectionBytes *int64 `json:"projection_bytes"`
@@ -726,8 +679,6 @@ type diskAtTenfold struct {
 	DiskType        string `json:"disk_type"`
 }
 
-// diskAtTenfoldOf is the disk that holds the larger of copyBytes, the database's size at the
-// window's start, and projection (0 for none) with 30% free; nil where neither is known.
 func diskAtTenfoldOf(copyBytes *int64, projection int64, diskType string) *diskAtTenfold {
 	d := &diskAtTenfold{CopyBytes: copyBytes, DiskType: diskType}
 	var larger int64
@@ -748,8 +699,6 @@ func diskAtTenfoldOf(copyBytes *int64, projection int64, diskType string) *diskA
 	return d
 }
 
-// diskAtTenfoldMeasures are the copy's bytes, the projection's and the disk at ten times, each
-// unmeasured, naming why, where its reading is missing.
 func diskAtTenfoldMeasures(copyBytes *int64, projection int64, diskType string) []measure {
 	copyLine := unmeasuredDiagnostic(measureDiskCopyBytes, unitBytes, pgStatementsFileName+" holds no database_bytes, the database's size at the window's start")
 	if copyBytes != nil {
@@ -778,9 +727,6 @@ func diskAtTenfoldMeasures(copyBytes *int64, projection int64, diskType string) 
 	return []measure{copyLine, projectionLine, disk}
 }
 
-// limitingMinute is one minute of the window and what limits the shape in it: the CPU's share of the
-// instance's vCPUs, the disk's highest share of a limit the judge was given and which limit it is,
-// the active backends and those waiting by wait-event type, and the larger of the two shares.
 type limitingMinute struct {
 	Minute      time.Time      `json:"minute"`
 	CPU         *float64       `json:"cpu"`
@@ -791,10 +737,6 @@ type limitingMinute struct {
 	Limiting    string         `json:"limiting,omitempty"`
 }
 
-// limitingMinutesOf is the resource that limits the shape by minute of the measured window, oldest
-// first: a Cloud Monitoring point stands for the minute that ends at its time, and an activity
-// sample for the minute it was read in. Limiting names cpu or disk, the larger share, where the
-// minute holds both.
 func limitingMinutesOf(in judgeInput) []limitingMinute {
 	ws, we := in.Measured.From, in.Measured.To
 	rows := map[time.Time]*limitingMinute{}
@@ -862,8 +804,6 @@ func limitingMinutesOf(in judgeInput) []limitingMinute {
 	return out
 }
 
-// The lines of the resource that limits the shape: the minutes the CPU's share is the larger and
-// those the disk's is, the most active backends a sample saw and the most waiting on each type.
 const (
 	measureLimitingCPUMinutes  = "db.limiting.cpu_minutes"
 	measureLimitingDiskMinutes = "db.limiting.disk_minutes"
@@ -871,9 +811,6 @@ const (
 	measureBackendsWaitingMax  = "db.backends.waiting.%s.max_1m"
 )
 
-// limitingMeasures are the minutes the CPU limits the shape and those its disk does, unmeasured
-// where no minute holds both shares, and the most active backends and the most waiting on each
-// wait-event type in a sample, unmeasured where the step holds no sample.
 func limitingMeasures(rows []limitingMinute, activity *pgActivityWindow) []measure {
 	cpu, disk := 0, 0
 	for _, r := range rows {
@@ -916,18 +853,11 @@ func limitingMeasures(rows []limitingMinute, activity *pgActivityWindow) []measu
 	return out
 }
 
-// The record's lines: each extension of the database with its version, and the named changes the
-// run's server build was judged against.
 const (
 	measureRunExtensionFormat = "run.extension.%s"
 	measureRunNamedChanges    = "run.named_changes"
 )
 
-// recordMeasures are run.extension.<name>, each extension of the database at the window's start, 1
-// with its version as the reason, and run.named_changes, how many named changes the server build
-// carries, unmeasured for a judge given no -named-changes. That line names no change: a line names
-// one only where its route is of a change the build lacks (withLackedChanges), and the report's
-// named changes name each.
 func recordMeasures(extensions []pgExtension, named []heldChange) []measure {
 	var out []measure
 	for _, e := range extensions {
@@ -950,12 +880,8 @@ func recordMeasures(extensions []pgExtension, named []heldChange) []measure {
 	return append(out, m)
 }
 
-// measureSearchFound is the share of the replay's search answers that found at least one item.
 const measureSearchFound = "search.found_share"
 
-// searchFoundMeasures are search.found_share, the replay's 2xx search answers in the window that
-// list at least one item over those that list their items, ungated with that count as its basis;
-// none for a run that drove no saved mix, and unmeasured, naming why, with no such answer.
 func searchFoundMeasures(r *searchFoundReading) []measure {
 	switch {
 	case r == nil:
@@ -973,8 +899,6 @@ func searchFoundMeasures(r *searchFoundReading) []measure {
 	return []measure{m}
 }
 
-// relatedChecksFile is the step's related_checks rows written in the measured window, which the
-// run stores before it deletes the instance: each column's name and the rows, as relatedChecks.
 const relatedChecksFile = "related-checks.json"
 
 type relatedChecks struct {
@@ -982,9 +906,6 @@ type relatedChecks struct {
 	Rows    [][]any  `json:"rows"`
 }
 
-// The related_checks columns of the cross-project leg: its read time, null where no leg ran or the
-// pool refused the connection; whether it was dropped, null where no leg ran; and why, null unless
-// dropped. relatedDropReasons are the reasons the server writes.
 const (
 	relatedLegMSColumn      = "cross_project_ms"
 	relatedDroppedColumn    = "cross_project_dropped"
@@ -994,7 +915,6 @@ const (
 
 var relatedDropReasons = []string{"grace_ended", "slot_wait", "read_failed", "no_connection"}
 
-// column is each row's value in the column name, and false where the file has no such column.
 func (r *relatedChecks) column(name string) ([]any, bool) {
 	i := slices.Index(r.Columns, name)
 	if i < 0 {
@@ -1009,11 +929,6 @@ func (r *relatedChecks) column(name string) ([]any, bool) {
 	return out, true
 }
 
-// relatedLegMeasures are the related checks' cross-project leg, ungated: its p50, p95 and p99 by
-// nearest rank over the rows with a leg time, its dropped share over the rows with a dropped flag,
-// and each drop reason's count. Each is unmeasured, naming why, where the step holds no
-// related-checks.json or it has no row to read, and where the file lacks the column it reads: the
-// run's build writes no cross-project leg.
 func relatedLegMeasures(r *relatedChecks) []measure {
 	ids := []string{measureRelatedLeg + ".p50", measureRelatedLeg + ".p95", measureRelatedLeg + ".p99"}
 	dropped := measureRelatedLeg + ".dropped_share"
@@ -1087,9 +1002,6 @@ func relatedLegMeasures(r *relatedChecks) []measure {
 	return out
 }
 
-// reportReadings is report.json's readings: the disk limits the run was judged against, the disk at
-// ten times, the 1-minute series of each reading, which Cloud Monitoring keeps at that grain for six
-// weeks only, and the resource that limits the shape by minute.
 type reportReadings struct {
 	DiskLimits    diskLimits       `json:"disk_limits"`
 	DiskAtTenfold *diskAtTenfold   `json:"disk_at_tenfold,omitempty"`
@@ -1097,9 +1009,6 @@ type reportReadings struct {
 	Limiting      []limitingMinute `json:"limiting"`
 }
 
-// readingSeries is one reading's points by minute, each at the end of its minute for a Cloud
-// Monitoring series, at its read for a pg_stat_activity sample and at the start of its minute for
-// the request lines' search answers.
 type readingSeries struct {
 	ID     string               `json:"id"`
 	Unit   string               `json:"unit"`
@@ -1107,7 +1016,6 @@ type readingSeries struct {
 	Points []cloudsqlGaugePoint `json:"points"`
 }
 
-// reportReadingsOf is in's readings for the report, nil for a run that holds none of them.
 func reportReadingsOf(in judgeInput) *reportReadings {
 	r := &reportReadings{DiskLimits: in.DiskLimits, DiskAtTenfold: diskAtTenfoldOf(in.DatabaseBytes, in.ProjectionBytes, in.DiskType),
 		Series: readingsSeriesOf(in), Limiting: limitingMinutesOf(in)}
@@ -1117,10 +1025,6 @@ func reportReadingsOf(in judgeInput) *reportReadings {
 	return r
 }
 
-// readingsSeriesOf is each reading's 1-minute series in: the database's CPU and memory, the disk's
-// reads and writes a second, the memory's components, the data cache's use and hit ratio, the
-// active backends and those waiting by wait-event type, and the search answers, their p95, the
-// share marked degraded and those without a warm meaning graph; a reading with no point has none.
 func readingsSeriesOf(in judgeInput) []readingSeries {
 	out := []readingSeries{}
 	add := func(id, unit, source string, points []cloudsqlGaugePoint) {
@@ -1192,8 +1096,6 @@ func readingsSeriesOf(in judgeInput) []readingSeries {
 	return out
 }
 
-// renderReadingsMarkdown appends the disk at ten times, the resource that limits the shape by
-// minute and the ids of the readings' series; nothing for a report with no readings.
 func renderReadingsMarkdown(b *strings.Builder, r *reportReadings) {
 	if r == nil {
 		return
@@ -1236,9 +1138,6 @@ func renderReadingsMarkdown(b *strings.Builder, r *reportReadings) {
 	}
 }
 
-// The void lines' limits: the stub embedder's query answer times at most 10% from production's at
-// each quantile, each Dispatch pod's p95 minute of CPU below 90% of its limit, no search answer
-// without a warm meaning graph, and no edge of the window with a large meaning graph not walkable.
 const (
 	voidEmbedLimit       = 0.10
 	voidPodCPU           = 0.90
@@ -1246,8 +1145,6 @@ const (
 	voidNotWalkableEdges = 0.0
 )
 
-// measureVoidPodCPUFormat is a Dispatch pod's void line; measureVoidNoPodCPU stands for every pod
-// where the run names none.
 const (
 	measureVoidPodCPUFormat     = "void.dispatch.%s.cpu_p95"
 	measureVoidNoPodCPU         = "void.dispatch.cpu_p95"
@@ -1255,14 +1152,8 @@ const (
 	measureVoidGraphNotWalkable = "void.search.graph_not_walkable"
 )
 
-// compareBelow holds a value under its limit, the limit itself not passing.
 const compareBelow measureComparison = "<"
 
-// voidMeasures are the lines a run void for counts for nothing on, each ungated and each pass,
-// fail or unmeasured with why: void.embed.query.p50, .p95 and .p99, |drawn / production - 1| at
-// most 0.10, and void.dispatch.<pod>.cpu_p95, the pod's p95 minute of CPU over its limit below
-// 0.90. A run with no reading of either has its lines unmeasured, never passed. The search's void
-// lines are searchVoidMeasures'.
 func voidMeasures(v *voidReadings) []measure {
 	unmeasured := func(id, unit string, limit float64, comparison measureComparison, reason string) measure {
 		return measure{ID: id, Unit: unit, Limit: new(limit), Comparison: comparison, State: measureUnmeasured, Reason: reason}
@@ -1321,16 +1212,11 @@ func voidMeasures(v *voidReadings) []measure {
 	return out
 }
 
-// measureRunBaseBuild is the line of a base build's run, in place of the search's void lines and
-// degraded shares, and baseBuildNote why they do not apply to it.
 const (
 	measureRunBaseBuild = "run.base_build"
 	baseBuildNote       = "the base's build has no meaning-vector reach, prewarm or degraded mark, so the void and walkable rules of the search do not apply"
 )
 
-// searchVoidMeasures are the search's void lines, void.search.cold_graph and
-// void.search.graph_not_walkable, or, for a base build, which has neither its meaning graphs' reach
-// nor their marks, run.base_build in their place.
 func searchVoidMeasures(in judgeInput) []measure {
 	if in.BaseBuild {
 		m := diagnostic(measureRunBaseBuild, 1, unitCount)
@@ -1340,9 +1226,6 @@ func searchVoidMeasures(in judgeInput) []measure {
 	return []measure{searchColdGraphMeasure(in.Void), graphNotWalkableMeasure(in.MeaningGraphs, in.MeaningGraphsUnmeasured)}
 }
 
-// searchColdGraphMeasure is void.search.cold_graph, the window's search answers marked
-// meaning_partial for a missing or cold meaning graph, at most 0; unmeasured, naming why, where the
-// run has no reading of its search answers, none in the window, or none whose line carries the mark.
 func searchColdGraphMeasure(v *voidReadings) measure {
 	s, reason := searchMarkedOf(v)
 	if s == nil {
@@ -1362,8 +1245,6 @@ func searchColdGraphMeasure(v *voidReadings) measure {
 	return m
 }
 
-// searchDegradedOf is v's reading of the measured window's search answers, or nil with why the run
-// has none to judge.
 func searchDegradedOf(v *voidReadings) (*searchDegradedReading, string) {
 	switch {
 	case v == nil:
@@ -1376,8 +1257,6 @@ func searchDegradedOf(v *voidReadings) (*searchDegradedReading, string) {
 	return v.SearchDegraded, ""
 }
 
-// searchAnsweredOf is searchDegradedOf's reading where the window holds a search answer, or nil
-// with why not.
 func searchAnsweredOf(v *voidReadings) (*searchDegradedReading, string) {
 	s, reason := searchDegradedOf(v)
 	switch {
@@ -1389,9 +1268,6 @@ func searchAnsweredOf(v *voidReadings) (*searchDegradedReading, string) {
 	return s, ""
 }
 
-// searchMarkedOf is searchAnsweredOf's reading where a search answer's line carries the degraded
-// mark, or nil with why not: a window whose lines carry no mark, not even an empty one, is of a
-// build that writes none, whose answers without a warm meaning graph no reading could tell.
 func searchMarkedOf(v *voidReadings) (*searchDegradedReading, string) {
 	s, reason := searchAnsweredOf(v)
 	switch {
@@ -1404,11 +1280,6 @@ func searchMarkedOf(v *voidReadings) (*searchDegradedReading, string) {
 	return s, ""
 }
 
-// graphNotWalkableMeasure is void.search.graph_not_walkable, the edges of the window at which
-// graph-walkable read a meaning graph not walkable that is large by its kinds' bounds and
-// comparisons, at most 0: it fails naming each such graph and its edge, and where no edge read one
-// it is unmeasured, naming why, while either edge is missing, unmeasured or holds a kind with no
-// bound, or with notRead, the step's own why, where the run read no meaning graph.
 func graphNotWalkableMeasure(g *judgeMeaningGraphs, notRead string) measure {
 	unmeasured := func(reason string) measure {
 		return measure{ID: measureVoidGraphNotWalkable, Unit: unitCount, Limit: new(voidNotWalkableEdges), Comparison: compareAtMost,
@@ -1452,23 +1323,14 @@ func graphNotWalkableMeasure(g *judgeMeaningGraphs, notRead string) measure {
 	return m
 }
 
-// measureSearchDegraded is the share of the window's search answers marked degraded; each class's
-// share is its id and the class, and each meaning_partial cause's its id, the reason and the cause.
 const measureSearchDegraded = "search.degraded"
 
-// searchShareOf is the ungated share n of answers, with that count over them as its basis.
 func searchShareOf(id string, n, answers int) measure {
 	m := diagnostic(id, float64(n)/float64(answers), unitRatio)
 	m.Basis = &measureBasis{AtOrBelow: int64(n), Total: int64(answers)}
 	return m
 }
 
-// searchDegradedMeasures are search.degraded, the share of the measured window's search answers
-// that are 2xx answers degraded (degradedClass), search.degraded.<class>, each of the four
-// classes' share, and search.degraded.meaning_partial.<cause>, each named cause's share; each
-// ungated with its count over the answers, every status, as its basis. A window whose lines carry
-// no search_degraded is read by search_shape and search_fallback, which show no other, and says
-// so. With no answer in the window the share is unmeasured, never 0, and no class has a line.
 func searchDegradedMeasures(v *voidReadings) []measure {
 	s, reason := searchAnsweredOf(v)
 	if s == nil {
@@ -1494,8 +1356,6 @@ func searchDegradedMeasures(v *voidReadings) []measure {
 	return out
 }
 
-// searchUnmarkedNote says, for a window none of whose lines carries search_degraded, that its
-// classes were read from today's line form, which shows no other; "" otherwise.
 func searchUnmarkedNote(s *searchDegradedReading) string {
 	if s.Marked > 0 {
 		return ""
@@ -1503,19 +1363,11 @@ func searchUnmarkedNote(s *searchDegradedReading) string {
 	return fmt.Sprintf("; no line carries %s, so the classes are read from %s and %s, which show no %s", searchDegradedField, searchShapeField, searchFallbackField, searchClassOther)
 }
 
-// searchDegradedCounts are search answers marked degraded: in all, by class and, for
-// meaning_partial, by cause.
 type searchDegradedCounts struct {
 	n                int
 	byClass, byCause map[string]int
 }
 
-// searchDegradedAtInf is h with each 2xx search answer marked degraded of the routes keep accepts
-// moved above every limit, into +Inf, whatever its own time, and those answers' counts; with why,
-// and h as it is, where the judge input holds no reading of the search answers to take them from.
-// An answer leaves each finite bucket at or above its request line's time; where the histogram put
-// it in a lower bucket than its line's time gives, a bucket is held at the one below it, so the
-// buckets stay cumulative.
 func searchDegradedAtInf(h seriesHist, v *voidReadings, keep func(map[string]string) bool) (seriesHist, searchDegradedCounts, string) {
 	s, why := searchDegradedOf(v)
 	if s == nil {
@@ -1550,8 +1402,6 @@ func searchDegradedAtInf(h seriesHist, v *voidReadings, keep func(map[string]str
 	return out, counts, ""
 }
 
-// searchDegradedText says how many answers counts holds, by class and cause, counted above every
-// limit.
 func searchDegradedText(counts searchDegradedCounts) string {
 	var parts []string
 	for _, class := range searchClasses {
@@ -1563,8 +1413,6 @@ func searchDegradedText(counts searchDegradedCounts) string {
 	return fmt.Sprintf("%d 2xx answers marked degraded counted above every limit (%s)", counts.n, strings.Join(parts, ", "))
 }
 
-// searchDegradedCountMeasures are the ungated counts beside a search line idOf names: idOf of
-// degraded.<class> for each class and degraded.meaning_partial.<cause> for each cause counts holds.
 func searchDegradedCountMeasures(idOf func(stat string) string, counts searchDegradedCounts) []measure {
 	var out []measure
 	for _, class := range searchClasses {

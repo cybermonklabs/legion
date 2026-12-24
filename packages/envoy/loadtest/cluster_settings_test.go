@@ -89,8 +89,6 @@ func manifestValues(t *testing.T, name string) map[string]string {
 	return envValues(manifestText(t, name))
 }
 
-// manifestText is the copy's manifest name as its file holds it for a run with no name of its own:
-// the prefix placeholder of every object name a run's own name fills (__P__) is empty for it.
 func manifestText(t *testing.T, name string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("cluster", "manifests", name))

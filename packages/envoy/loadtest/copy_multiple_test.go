@@ -160,8 +160,6 @@ func TestTheCopyOfARestoredDumpRecordsItsSourceItsBuildStartAndItsReadyTimeOnce(
 	}
 }
 
-// copyCLIOptions is the copy's options as loadgen copy parses args beside the flags of an in-cluster
-// target; a test runs them on a storetest target of its own.
 func copyCLIOptions(t *testing.T, args ...string) copyOptions {
 	t.Helper()
 	dsn := filepath.Join(t.TempDir(), "dsn")
