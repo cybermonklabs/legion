@@ -161,8 +161,8 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was not made", posted.Head, posted.Title)
 		}
 	}
-	x.w.require(t, "the committed link, before any read",
-		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(x.tt, "Not judged: the Dispatch issue of #401"))
+	x.w.require(t, "the committed link, before any read: T keeps its verdict while only #401's facts are owed",
+		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"))
 	if reads := x.h.GitHub.PullReads(); len(reads) != 0 {
 		t.Fatalf("REST reads before the window's pass = %+v, want none", reads)
 	}
