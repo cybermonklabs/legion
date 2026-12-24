@@ -45,6 +45,7 @@ const issue = {
 >;
 
 function drawnDocument(route: IssueRoute): Artifact | undefined {
+  if (route.kind === "steps") return undefined;
   const { activeTab, drawn } = issueDocuments(route, issue);
   const byTab: Partial<Record<IssueTab, Artifact | undefined>> = drawn;
   return byTab[activeTab];

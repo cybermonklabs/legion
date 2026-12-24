@@ -1,17 +1,21 @@
 import { expect, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
-
+import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
-import { StepsTab } from "./StepsTab";
+import { PlanTab } from "../plan/PlanTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 
 function renderTab(read: () => Promise<IssueSteps>) {
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
-  const view = renderWithQueries(<StepsTab active issueKey="CORE-1" />);
+  const view = renderWithQueries(
+    <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
+      <PlanTab artifact={undefined} issueKey="CORE-1" />
+    </MemoryRouter>
+  );
   return {
     listSteps,
     restore: () => {
