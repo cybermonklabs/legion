@@ -63,6 +63,11 @@ type Options struct {
 	NotificationLanes                       []string
 	Replicas                                int
 	ClickHouseMemory                        int64
+	// Migrated says the given servers start with the store already migrated and its reader logins
+	// made, as the clickhouse_migrated test service starts them, so the first Start on them in a
+	// process neither clears nor makes the store, and that store's MigrateSchema and GrantReaders
+	// change nothing.
+	Migrated bool
 
 	replicaNative [2]string
 }
@@ -94,6 +99,7 @@ func EnvOptions() Options {
 		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
 		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
+		Migrated:         os.Getenv("TELEMETRY_CLICKHOUSE_MIGRATED") == "1",
 	}
 }
 
@@ -109,6 +115,7 @@ type Store struct {
 	servers         []helper.Server
 	down            map[string]bool
 	managedReplicas bool
+	seeded          bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -196,22 +203,16 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
-	for _, server := range servers {
-		client := telemetry.NewClient(server.URL, Admin)
-		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
-			if err := client.Exec(ctx, statement); err != nil {
-				t.Fatalf("clear the store on %s: %s: %v", server.Name, statement, err)
-			}
-		}
+	if options.Migrated && started.ID != "" {
+		t.Fatal("Options.Migrated names servers that start with the store migrated, and these are containers the test started, which start empty")
 	}
-	admin := telemetry.NewClient(clickHouse, Admin)
-	for _, statement := range []string{
-		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
-		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
-	} {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("clear the store: %s: %v", statement, err)
+	seeded := options.Migrated && claimSeed(servers)
+	if seeded {
+		for _, server := range servers {
+			awaitActiveReplica(t, server)
 		}
+	} else if err := PrepareClickHouse(ctx, clickHouse, servers); err != nil {
+		t.Fatal(err)
 	}
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
@@ -226,26 +227,89 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
+	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
+		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
+		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNative != [2]string{},
+		seeded: seeded}
+	if !options.WithoutCI {
+		store.ProvisionCI(t)
+	}
+	return store
+}
+
+var seededServers sync.Map
+
+func claimSeed(servers []helper.Server) bool {
+	seeded := true
+	for _, server := range servers {
+		if _, used := seededServers.LoadOrStore(server.URL, true); used {
+			seeded = false
+		}
+	}
+	return seeded
+}
+
+func awaitActiveReplica(t testing.TB, server helper.Server) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the events database on "+server.Name+" to mark its replica active", func() (string, bool) {
+		active, err := ActiveReplica(ctx, server.URL)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("active: %t", active), active
+	})
+}
+
+// ActiveReplica says whether the events database on the server at url has marked its replica
+// active under the server's own Keeper session, the last step of the replica's start. A server
+// that starts from a migrated copy answers /ping before that, and until then refuses each schema
+// change with NOT_A_LEADER.
+func ActiveReplica(ctx context.Context, url string) (bool, error) {
+	answer, err := telemetry.NewClient(url, Admin).Query(ctx, "SELECT count() FROM system.zookeeper"+
+		" WHERE path IN (SELECT replica_path FROM system.database_replicas WHERE database = 'events')"+
+		" AND name = 'active' AND ephemeralOwner = (SELECT client_id FROM system.zookeeper_connection WHERE name = 'default')")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(answer) == "1", nil
+}
+
+// PrepareClickHouse clears an earlier store from servers and makes the events database on each,
+// and the schema login and its grants through admin, the URL of the server that keeps the logins,
+// so the store's migrations can then fill it.
+func PrepareClickHouse(ctx context.Context, admin string, servers []helper.Server) error {
+	for _, server := range servers {
+		client := telemetry.NewClient(server.URL, Admin)
+		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
+			if err := client.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
+			}
+		}
+	}
+	logins := telemetry.NewClient(admin, Admin)
+	for _, statement := range []string{
+		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
+		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
+	} {
+		if err := logins.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("clear the store: %s: %w", statement, err)
+		}
+	}
 	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
 	for _, server := range servers {
 		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
-			t.Fatalf("make the store on %s: %s: %v", server.Name, database, err)
+			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
 		}
 	}
 	for _, statement := range append([]string{
 		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
 	}, schemaGrants()...) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("make the store: %s: %v", statement, err)
+		if err := logins.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("make the store: %s: %w", statement, err)
 		}
 	}
-	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
-		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNative != [2]string{}}
-	if !options.WithoutCI {
-		store.ProvisionCI(t)
-	}
-	return store
+	return nil
 }
 
 func (s *Store) ProvisionCI(t testing.TB) {
@@ -364,6 +428,9 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	if s.seeded {
+		return nil
+	}
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
@@ -373,17 +440,28 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 
 func (s *Store) GrantReaders(t testing.TB) {
 	t.Helper()
-	admin := s.Client(Admin)
+	if s.seeded {
+		return
+	}
+	if err := GrantReaderLogins(t.Context(), s.Client(Admin)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// GrantReaderLogins makes the store's reader logins through client, an Admin client of a server
+// that keeps the logins, and grants each its role.
+func GrantReaderLogins(ctx context.Context, client *telemetry.Client) error {
 	for _, statement := range []string{
 		"CREATE USER " + Reader.User + " IDENTIFIED WITH sha256_password BY '" + Reader.Password + "'",
 		"GRANT legion_reader TO " + Reader.User,
 		"CREATE USER " + DispatchReader.User + " IDENTIFIED WITH sha256_password BY '" + DispatchReader.Password + "'",
 		"GRANT legion_dispatch_reader TO " + DispatchReader.User,
 	} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("grant the readers: %s: %v", statement, err)
+		if err := client.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("grant the readers: %s: %w", statement, err)
 		}
 	}
+	return nil
 }
 
 func (s *Store) Query(t testing.TB, login telemetry.Login, statement string) string {
