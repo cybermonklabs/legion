@@ -5,6 +5,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -402,8 +403,7 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
         ))}
       </ul>
       {earlier > 0 ? (
-        <button
-          type="button"
+        <Button
           aria-expanded={open}
           onClick={() => {
             if (open && history.isError) void history.refetch();
@@ -417,7 +417,7 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
               : open
                 ? "Hide earlier results"
                 : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
-        </button>
+        </Button>
       ) : null}
     </>
   );
