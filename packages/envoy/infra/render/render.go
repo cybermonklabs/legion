@@ -1,7 +1,3 @@
-// Package render is `envoy-infra render`: it prints what the AWS components register, from the
-// same inputs, through the same functions the components build it with, so a program that needs
-// one of those renderings outside Pulumi reads it here rather than rebuilding it. Each flag sets a
-// component input, and a value the component refuses is refused here, naming the flag.
 package render
 
 import (
@@ -147,7 +143,6 @@ func (s *subcommand) refusedInput(err error) int {
 	return s.refused(name, err)
 }
 
-// Command runs `envoy-infra render` on args, the words after "render", and returns its exit code.
 func Command(args []string, stdout, stderr io.Writer) int {
 	usage := func(problem string) int {
 		stderrf(stderr, "envoy-infra render: %s\n", problem)

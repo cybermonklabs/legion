@@ -229,6 +229,11 @@ func (s *rankArchives) build(a *rankArchive) error {
 	g.Go(func() error {
 		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", a.legion, "./cmd/legion")
 	})
+	if _, err := os.Stat(filepath.Join(a.root, "packages/daemon/cmd/legiond")); err == nil {
+		g.Go(func() error {
+			return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", filepath.Join(filepath.Dir(a.legion), "legiond"), "./cmd/legiond")
+		})
+	}
 	g.Go(func() error {
 		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/envoy"), nil, "build", "-trimpath", "-tags", "testhooks", "-o", a.dispatch, "./cmd/dispatch")
 	})

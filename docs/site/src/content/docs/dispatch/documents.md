@@ -241,7 +241,7 @@ with the approval state:
 
 | Chip | Meaning |
 | --- | --- |
-| `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
+| `Awaiting approval` | A request for a person's approval is open. A parent approval does not clear it. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
 | `Approved v12 · changed since` | Version 12 was approved, then a later version changed the document, and Dispatch did not carry the approval to it (below). |
 | `Changes requested` | A reviewer asked for changes. |
@@ -259,9 +259,9 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Dispatch carries it forward to a later version when
-that version's text is the text approved, such as an edit undone exactly, or when every change
-since that version is one of these, none of which changes a decision:
+An approval stands at the version it names. Except for a parent architect's approval, Dispatch
+carries it forward to a later version when that version restores the approved text or when every
+change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -293,6 +293,26 @@ answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.
+
+Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
+You can approve requirements that divide work already approved for the parent.
+You can approve a test plan that keeps every agreed check at least as strong.
+The test plan can add checks or add a missing subject or program mark to an agreed check.
+Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
+Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
+
+Dispatch records the parent issue, the architect, and the exact approved versions in review
+history. A newer draft does not inherit this approval. The standing approval read excludes
+a review from a former parent.
+Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
+A person must also approve changes to term definitions in the child's spec or Verification.
+An issue whose parent belongs to another project also needs a person's approval.
+If a person requests changes, that decision stands until a person approves the document.
+Dispatch records no new approval on refusal and reports the document, version, and reason.
+Dispatch prints a notice instead of recording an approval if a document is missing, unreadable or at a different version.
+A refusal that needs a person takes priority over a notice.
+A parent approval leaves a person's open approval request unchanged.
+The architect can use `dispatch request-approval` to ask the person to approve that version, even after the parent approves.
 
 ## Block links
 

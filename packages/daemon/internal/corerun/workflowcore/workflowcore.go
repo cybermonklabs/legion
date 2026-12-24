@@ -43,11 +43,10 @@ type Engine interface {
 	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
-	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
-	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error
 	HeadChecks(pr record.PullRequest) string
 	ProvenReview(run record.Run) string
 	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
@@ -61,6 +60,7 @@ type Engine interface {
 	FactOpen(ctx context.Context) bool
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason, cause string) error
+	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart) error
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64, fresh bool) error
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,

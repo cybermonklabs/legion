@@ -27,22 +27,11 @@ type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconf
 
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
-// CredentialRefused is a launch whose GitHub token GitHub refused for a role of it: the App's
-// installation on the owner is missing or suspended, or grants nothing the token asks for
-// (appauth's LaunchFailure). Its message is Err's. Nothing was started, and every later try meets
-// the same answer until a person changes the installation, so the caller charges no launch failure
-// and holds the launch with the refusal on the claim (supervise's credentialHeld).
 type CredentialRefused struct{ Err error }
 
 func (e *CredentialRefused) Error() string { return e.Err.Error() }
 func (e *CredentialRefused) Unwrap() error { return e.Err }
 
-// CredentialWaits is a launch whose GitHub token could not be minted for a reason a later try may
-// not meet: no answer, an outage, a rate limit, a grant that waits on a person, or a failure of the
-// App's token_command that does not say which (appauth's LaunchFailure). Its message is Err's.
-// RetryAfter is the wait GitHub's rate limit asked for, zero where it asked none. The caller
-// charges no launch failure and tries again after its backoff, or after RetryAfter where that is
-// longer (supervise's credentialWaits).
 type CredentialWaits struct {
 	Err        error
 	RetryAfter time.Duration
@@ -55,22 +44,12 @@ func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
 
-// AgentSecretsDir is a tmux pane's own agent-secrets directory under dispatch_token_broker, its
-// AGENT_SECRETS_KEY_DIR: `<state_dir>/secrets/<claim>-agent_secrets`, holding the key.pem of the
-// key the pane's `dispatch` proves its trades at the secrets broker with, which each launch makes
-// afresh, and the record of the launch's registration of that key. It is named for its claim token
-// so the daemon prunes it with the claim's other secret files (ClaimOwns); its name holds a "_",
-// which no claim token holds, so it is never another claim's boot token file.
 func AgentSecretsDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
 }
 
 const agentSecretsDirName = "agent_secrets"
 
-// IsClaimDir reports whether name, a directory of SecretsDir, is named as a claim's directory is:
-// its gh directory (GHConfigDir) or its agent-secrets directory (AgentSecretsDir). Every other
-// directory there is the daemon's own, such as the provider-env directory, and outlives every
-// claim.
 func IsClaimDir(name string) bool {
 	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
 }
@@ -89,8 +68,6 @@ var claimFiles = func() []string {
 	return names
 }()
 
-// claimFiles, each a file, and the claim's gh directory (GHConfigDir) and agent-secrets directory
-// (AgentSecretsDir), each a directory. A name is
 func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	rest, ok := strings.CutPrefix(name, string(token))
 	switch {

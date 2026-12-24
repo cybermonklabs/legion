@@ -8,6 +8,7 @@ go_library(
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",
+        "doc.go",
         "head_runes.go",
         "origins.go",
         "reference_images.go",
@@ -40,6 +41,7 @@ go_test(
         "units16_test.go",
         "whitespace_fixture_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/text_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
     ],

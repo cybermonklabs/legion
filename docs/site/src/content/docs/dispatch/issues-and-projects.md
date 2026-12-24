@@ -260,8 +260,9 @@ assignee, or on the project's default assignee while nobody holds the issue. Eve
 default, so every ask reaches somebody.
 Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
 who has signed in. For a limited member, the API accepts themselves, the project owner, or
-someone who has written or acted in that project. The web picker does not list people for
-limited members. An invitation alone does not make someone assignable.
+someone who wrote, acted, or was named on an item the member can read in that project.
+The web picker does not list people for limited members. An invitation alone does not make
+someone assignable.
 An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
@@ -451,6 +452,7 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier

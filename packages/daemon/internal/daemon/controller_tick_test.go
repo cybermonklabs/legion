@@ -108,7 +108,6 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 }
 
-// silent worker is admission's own (internal/admit's silent_tick_test.go).
 func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
