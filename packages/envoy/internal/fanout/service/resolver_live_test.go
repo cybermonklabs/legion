@@ -969,6 +969,16 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 		t.Fatalf("the retire step of the pending session published no retirement request")
 	}
 	context1.Retire()
+	// A retire step taken before the owner decides the retiring head publishes one more request,
+	// which can fill the window to the batch bound while the pending view stands.
+	testwait.Until(t, "the heads view to hold the retirement", func() (listenerwire.FanoutContextStatus, bool) {
+		var st protocol.ContextState
+		var held bool
+		restartCaller.call(t, func(_ context.Context, p *scan.Partition) {
+			st, held = p.State().Contexts[protocol.ContextKey{Session: context1.SID, Context: context1.Ctx}]
+		})
+		return st.Status, held && st.Status != listenerwire.FanoutContextStatusRegistered
+	})
 	testwait.Until(t, "the retire-end hook to be called once the heads view holds the retirement", func() (int, bool) {
 		done := retire()
 		mu.Lock()
