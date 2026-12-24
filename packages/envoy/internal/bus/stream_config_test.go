@@ -177,7 +177,7 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 
 const prePrivateWakeGeneration = 9
 
-// Main's generation 9 settings, as released before the private wake family, so the rollout
+// Generation 9's released settings, the last before the private wake family, so the rollout
 // test can play that listener.
 var prePrivateWakeStream = struct {
 	maxAge, duplicates time.Duration
@@ -204,7 +204,7 @@ var prePrivateWakeStream = struct {
 	},
 }
 
-func TestThePrivateWakeFamilyTakesAGenerationAfterMains(t *testing.T) {
+func TestThePrivateWakeFamilyTakesAGenerationAfterNine(t *testing.T) {
 	t.Parallel()
 	if streamConfigGeneration <= prePrivateWakeGeneration {
 		t.Fatalf("stream generation %d carries the private wake family, which generation %d does not; a changed subject list takes a new generation", streamConfigGeneration, prePrivateWakeGeneration)
