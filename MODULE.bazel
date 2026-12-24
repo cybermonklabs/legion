@@ -444,6 +444,7 @@ change_base(
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
+        "packages/envoy/logtest/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",
     ],
