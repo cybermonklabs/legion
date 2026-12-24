@@ -118,7 +118,7 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 			require.NoError(t, err)
 			defer conn.Close()
-			deadline, ok := ctx.Deadline()
+			deadline, ok := testnats.Context(t).Deadline()
 			require.True(t, ok)
 			require.NoError(t, conn.SetDeadline(deadline))
 			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",

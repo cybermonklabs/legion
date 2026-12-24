@@ -287,7 +287,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", request.URL.Host)
 				require.NoError(t, err)
 				defer conn.Close()
-				deadline, ok := testwait.Context(t).Deadline()
+				deadline, ok := testnats.Context(t).Deadline()
 				require.True(t, ok)
 				require.NoError(t, conn.SetDeadline(deadline))
 				require.NoError(t, request.Write(conn))
