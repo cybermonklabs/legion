@@ -2,9 +2,10 @@
 // session: the read of GET /api/v1/agents/{session_id}/answers and of GET
 // /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
 // too. It lists an item from the commit of the write that addressed it: the rows of
-// event_recipients that the write records at its commit, or that the outbox's lookup path or the
-// catch-up pass records for an event an older build wrote, and the delivery intents of the
-// session's mentions and messages while they are pending. The read finds the session's rows in
+// event_recipients that the write records at its commit, that the outbox's lookup path records at
+// its attempts for an event an older build wrote, or that the catch-up pass records for an event an
+// older build wrote or published, and the delivery intents of the session's mentions and messages
+// while they are pending. The read finds the session's rows in
 // the window through the partial index event_recipients_session, keyed by the addressee and the
 // event's time, so it reads no row of another session and no row before the window (query). An
 // after read (Changes) answers what changed in that list since an earlier read's position,
@@ -110,9 +111,10 @@ func pendingIntents(postKind string, atCut bool, filter string) string {
 //     declines alone (an ask a person chose not to answer) - created since the window's start,
 //     of which event_recipients holds a row that addresses the session: the route, claimant,
 //     credit, author, follower and answer-party rows the write records at the event's commit,
-//     and the rows the outbox's lookup path and the catch-up pass record for an event an older
-//     build wrote. A role's row names no session, so the list never holds what an issue's role:
-//     route delivered. A row is listed from the commit, whatever becomes of its copy: an item
+//     the rows the outbox's lookup path records at its attempts for an event an older build wrote,
+//     and those the catch-up pass records for an event an older build wrote or published. A role's
+//     row names no session, so the list never holds what an issue's role: route delivered. A row is
+//     listed from the commit, whatever becomes of its copy: an item
 //     whose copy the outbox could not send is still the session's to read. The arm reads the
 //     session's rows in the window through event_recipients_session, partial on a session's rows
 //     of a person's words and keyed by (addressee, event_at), and each row's event through
