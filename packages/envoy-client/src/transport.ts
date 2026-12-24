@@ -174,6 +174,7 @@ export type EnvoyClientConfig = {
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
@@ -729,7 +730,9 @@ type AttemptOutcome =
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
-export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | "retry">): {
+export function resolveCallTiming(
+  config: Pick<EnvoyClientConfig, "timeoutMs" | "retry" | "retryDelayMs">
+): {
   timeoutMs: number;
   attempts: number;
   retryDelayMs: number;
@@ -737,7 +740,7 @@ export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | 
   return {
     timeoutMs: config.timeoutMs ?? LISTENER_CALL_TIMEOUT_MS,
     attempts: config.retry === false ? 1 : LISTENER_CALL_ATTEMPTS,
-    retryDelayMs: LISTENER_CALL_RETRY_DELAY_MS,
+    retryDelayMs: config.retryDelayMs ?? LISTENER_CALL_RETRY_DELAY_MS,
   };
 }
 
