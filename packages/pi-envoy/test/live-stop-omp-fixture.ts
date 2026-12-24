@@ -1,5 +1,7 @@
 import { afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -102,6 +104,37 @@ function heldStream(text: string, id: string): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start: (stream) => stream.enqueue(new TextEncoder().encode(prefix)),
   });
+}
+
+function diagFirstExtension(file: string): string {
+  return `import { appendFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+const file = ${JSON.stringify(file)};
+const stamp = (label, at = Date.now()) =>
+  appendFileSync(file, JSON.stringify({ at, label, pid: process.pid }) + "\\n");
+stamp("diag-first.ts module evaluated" + (isMainThread ? "" : " (worker)"));
+if (isMainThread) {
+  let last = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    if (now - last >= 250) stamp("omp event loop blocked " + (now - last) + " ms from here", last);
+    last = now;
+  }, 50);
+  timer.unref();
+}
+export default function diagFirst(pi) {
+  stamp("diag-first.ts factory called");
+  pi.on("session_start", () => {
+    stamp("diag-first.ts session_start");
+  });
+}
+`;
+}
+
+interface DiagRow {
+  readonly at: number;
+  readonly label: string;
+  readonly pid?: number;
 }
 
 interface HostLaunch<H> {
@@ -250,19 +283,45 @@ async function openSession<H>(
   await writeStandinProfile(home, base, launch.profile);
 
   const closed: { error?: unknown } = {};
-  const diagStart = performance.now();
+  const diagFile = join(root, "diag-timeline.jsonl");
+  const diagFirst = join(root, "diag-first.ts");
+  await writeFile(diagFirst, diagFirstExtension(diagFile));
+  const diagFixture: DiagRow[] = [];
+  const diagLaunch = Date.now();
+  const diagAt = () => `+${Date.now() - diagLaunch}ms`;
+  const diagTimeline = (when: string) => {
+    let lines: string[] = [];
+    try {
+      lines = readFileSync(diagFile, "utf8")
+        .split("\n")
+        .filter((line) => line !== "");
+    } catch (error) {
+      console.error(`[diag] no timeline file: ${String(error)}`);
+    }
+    const rows = [...diagFixture, ...lines.map((line) => JSON.parse(line) as DiagRow)].sort(
+      (a, b) => a.at - b.at
+    );
+    console.error(
+      `[diag] timeline ${when}; ms after the fixture's launch stamp | label | pid:\n${rows
+        .map(
+          (row) => `[diag]   ${String(row.at - diagLaunch).padStart(7)} | ${row.label} | ${row.pid ?? "test"}`
+        )
+        .join("\n")}`
+    );
+  };
   let diagSeen = 0;
   const diagTimer = setInterval(() => {
     for (; diagSeen < requests.length; diagSeen++) {
       const request = requests[diagSeen];
-      console.error(`[diag] +${Math.round(performance.now() - diagStart)}ms ${request?.path}`);
+      console.error(`[diag] ${diagAt()} stand-in request ${request?.path}`);
     }
   }, 25);
-  cleanup.push(() => clearInterval(diagTimer));
+  cleanup.push(async () => clearInterval(diagTimer));
+  diagFixture.push({ at: diagLaunch, label: "fixture: launch stamp (before transcript write and spawn)" });
   const host = launch.start(
     binary,
     {
-      extensions: [join(import.meta.dir, "../extensions/envoy.ts"), ...extensions],
+      extensions: [diagFirst, join(import.meta.dir, "../extensions/envoy.ts"), ...extensions],
       home,
       workspace,
       sessions,
@@ -271,12 +330,29 @@ async function openSession<H>(
         ENVOY_NATS_URL: nats,
         DISPATCH_URL: base,
         DISPATCH_TOKEN: fixtureSecret("dsp"),
+        ENVOY_DIAG_TIMELINE: diagFile,
       },
     },
     (error) => {
       closed.error = error;
     }
   );
+  diagFixture.push({ at: Date.now(), label: "fixture: launch.start returned (transcript written, omp spawned)" });
+  for (const name of readdirSync(sessions).filter((file) => file.endsWith(".jsonl"))) {
+    diagFixture.push({
+      at: Date.now(),
+      label: `fixture: transcript ${name} holds ${statSync(join(sessions, name)).size} bytes`,
+    });
+  }
+  const diagScreen = () =>
+    typeof host === "object" && host !== null && "screen" in host && typeof host.screen === "function"
+      ? String(host.screen()).split("\n").slice(-40).join("\n")
+      : undefined;
+  const diagScreens = setInterval(() => {
+    const screen = diagScreen();
+    if (screen !== undefined) console.error(`[diag] screen at ${diagAt()}:\n${screen}\n[diag] end of screen`);
+  }, 5_000);
+  cleanup.push(async () => clearInterval(diagScreens));
   function observe<T>(what: string, probe: () => T | Promise<T>) {
     return until(what, () => {
       if (closed.error !== undefined) throw closed.error;
@@ -288,13 +364,17 @@ async function openSession<H>(
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   }).catch((error: unknown) => {
-    console.error(`[diag] gave up at +${Math.round(performance.now() - diagStart)}ms; paths: ${JSON.stringify(requests.map((request) => request.path))}`);
-    if (typeof host === "object" && host !== null && "screen" in host && typeof host.screen === "function") {
-      console.error(`[diag] screen:\n${String(host.screen())}`);
-    }
+    clearInterval(diagScreens);
+    diagFixture.push({ at: Date.now(), label: "fixture: gave up waiting for the registration" });
+    diagTimeline("at the give-up");
+    console.error(`[diag] stand-in paths: ${JSON.stringify(requests.map((request) => request.path))}`);
+    console.error(`[diag] screen at the give-up (${diagAt()}):\n${diagScreen()}\n[diag] end of screen`);
     throw error;
   });
-  console.error(`[diag] registered at +${Math.round(performance.now() - diagStart)}ms`);
+  clearInterval(diagScreens);
+  diagFixture.push({ at: Date.now(), label: "fixture: saw POST /v1/interests/subscribe" });
+  diagTimeline("at the registration");
+  cleanup.push(async () => diagTimeline("at cleanup"));
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
