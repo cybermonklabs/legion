@@ -1,0 +1,5 @@
+kind: Added
+body: A2 Legion sessions can report defects to Dispatch. The architect can also withdraw a defect without changing the A1 tool path.
+time: 2026-12-24T04:52:24.127493707Z
+custom:
+    Issue: infra-3570-e5

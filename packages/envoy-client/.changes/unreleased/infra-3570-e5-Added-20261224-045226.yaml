@@ -1,0 +1,5 @@
+kind: Added
+body: Use `dispatch defect report` and `dispatch defect withdraw` to record defects or resolve them. `dispatch results` shows whether the exact pull request head has an independent pass.
+time: 2026-12-24T04:52:26.060808981Z
+custom:
+    Issue: infra-3570-e5

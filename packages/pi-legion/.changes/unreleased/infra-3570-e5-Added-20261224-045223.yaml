@@ -1,0 +1,5 @@
+kind: Added
+body: A2 workers can report defects to Dispatch, and A2 architects can report or withdraw them. A1 sessions keep the existing daemon route.
+time: 2026-12-24T04:52:23.416900309Z
+custom:
+    Issue: infra-3570-e5

@@ -1,0 +1,5 @@
+kind: Added
+body: The shared schemas support independent-pass evidence, delivery checks, typed merge queue updates, and waits for queue changes or close basis.
+time: 2026-12-24T04:52:25.372992923Z
+custom:
+    Issue: infra-3570-e5

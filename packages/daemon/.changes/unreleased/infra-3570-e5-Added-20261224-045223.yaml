@@ -1,0 +1,5 @@
+kind: Added
+body: Architects and mergers can wait for their issue’s merge queue updates, and engine attempts can wait for a close-basis update (daemon API entry `20261224045142`). Mergers report the delivered commit after Dispatch confirms the merge.
+time: 2026-12-24T04:52:23.24384582Z
+custom:
+    Issue: infra-3570-e5
