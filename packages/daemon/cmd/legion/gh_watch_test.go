@@ -36,7 +36,7 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 		{"run watch at a slow interval", []string{"-R", "acme/widgets", "run", "watch", "42", "--interval", "120"}, runTopic},
 		{"pr checks --watch", []string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, checksTopic},
 		{"pr checks --watch=true", []string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, checksTopic},
-		{"pr checks --watch of an owner with no gh directory", []string{"pr", "checks", "1", "-R", "initech/widgets", "--watch"}, checksTopic},
+		{"pr checks --watch whose repository cannot be resolved", []string{"pr", "checks", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets", "--watch"}, checksTopic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := legionGh(t, env, tc.args...)
