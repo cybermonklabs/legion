@@ -20,6 +20,8 @@ import (
 	_ "github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	_ "github.com/sjawhar/envoy/internal/dispatch/prclose"
 	_ "github.com/sjawhar/envoy/internal/dispatch/privateprojects"
+	_ "github.com/sjawhar/envoy/internal/dispatch/push"
+	_ "github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	_ "github.com/sjawhar/envoy/internal/dispatch/readiness"
 	_ "github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	_ "github.com/sjawhar/envoy/internal/dispatch/startup"

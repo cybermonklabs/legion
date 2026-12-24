@@ -310,6 +310,8 @@ var corpusTables = map[string]corpusTable{
 				reason: "the write drops it at heldWatchersLabel too: a refusal of the label rule is logged and answered muted, and the write goes on"},
 			"api.describedWatchersLabel": {kind: corpusDrops,
 				reason: "the write drops it at describedWatchersLabel too: a refusal of the label rule is logged as text, and the write goes on"},
+			"api.valuedWatchersLabel": {kind: corpusDrops,
+				reason: "the write drops it at valuedWatchersLabel too: a refusal of the label rule is logged and answered empty, and the write goes on"},
 		},
 		carryHelpers: map[string]corpusResult{
 			"api.claimAtCall": {reason: "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands", code: "c5b8f4abbd51afcc"},

@@ -467,22 +467,21 @@ var socketProjectAccessStop = RouteStop{Kind: Holds, Reason: "the read of the pr
 
 var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one stored version by its number, and its not-found reaches a writer " +
 	"on this route only through docs.approvedVersion, whose every caller hands it a number a read of the same transaction found: " +
-	"carryNewestApproval the newest review's version, which NewestReview reads on the write's transaction, through carryApproval " +
-	"(approval_carry.go:63), whose one caller is the document version write (writeVersionTx, mutation.go:2441), and through " +
-	"CarryUploadedApproval (approval_carry.go:78), an upload's (artifacts.go:912); changesAskAttributesAlone the version the open approval " +
-	"request names for the document, which openApprovalAsk reads on the write's transaction (moveApprovalAsk, approval_ask.go:77-101), whose " +
-	"callers are writeVersionTx (mutation.go:2438), an upload's MoveApprovalAsk (artifacts.go:906) and a reopen's follow (ask_lifecycle.go:294); " +
-	"and an issue restore's readSpecRemoval each number it read from artifact_versions on its transaction (decision_restore_plan.go:150,198). " +
-	"A review and an approval request name a version that stood when " +
+	"carryNewestApproval the newest review's version, which NewestReview reads on the write's transaction, through carryApproval, whose one " +
+	"caller is the document version write (writeVersionTx), and through CarryUploadedApproval, an upload's (storeArtifact); " +
+	"changesAskAttributesAlone the version the open approval request names for the document, which openApprovalAsk reads on the write's " +
+	"transaction (moveApprovalAsk), whose callers are writeVersionTx, an upload's MoveApprovalAsk (storeArtifact) and a reopen's follow " +
+	"(Service.followVersion); and an issue restore's readSpecRemoval each number it read from artifact_versions on its transaction " +
+	"(issueRestore.removalOf). A review and an approval request name a version that stood when " +
 	"they were written, and a document's versions are deleted only all together by its removal (versions.DeleteVersionsOf, which only " +
 	"removeArtifact sends, through artifactRemovalClears), which refuses a document any review or approval request names (artifactIsUntouched) " +
 	"and takes its owner lock first, so the row stands on the write's snapshot. The other callers answer pgx.ErrNoRows themselves, so " +
 	"versions.Text's not-found ends in them: editNoticeVersion as no version, and transactionVersionMarkdown, which these routes call for a " +
-	"named version's diff (namedVersionDiff, server.go:3809,3816), as no version (server.go:3836-3838); specFormMarkdown, which these routes " +
-	"call for the form gate's read of a document (specFormJudge.read, spec_form.go:547), and blockWordingAt as VERSION_NOT_FOUND " +
-	"(spec_form.go:686-689); documentVersionAt and readParentApprovalContent with errors of their own. The census's caller items under this " +
-	"stop name the calls these routes make, not where the not-found goes; refs.VersionTexts.BlockText runs on the reference reads and " +
-	"on POST /api/v2/issues/{key}/results alone, whose judge runs the same resolveCheckPin",
+	"named version's diff (namedVersionDiff), as no version; specFormMarkdown, which these routes call for the form gate's read of a " +
+	"document (specFormJudge.read), and blockWordingAt as VERSION_NOT_FOUND; documentVersionAt and readParentApprovalContent with errors of " +
+	"their own. The census's caller items under this stop name the calls these routes make, not where the not-found goes; " +
+	"refs.VersionTexts.BlockText runs on the reference reads and on POST /api/v2/issues/{key}/results alone, whose judge runs the same " +
+	"resolveCheckPin",
 	Facts: Facts{
 		Code: map[string]string{
 			"docs.approvedVersion":       "437b6acf08537ba1",

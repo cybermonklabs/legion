@@ -22,6 +22,7 @@ var writeRoutesV2 = map[string][]Route{
 	"dispatch_mapping_querier_row":            {{Method: http.MethodPost, Pattern: "/api/v2/mapping/querier-row"}},
 	"dispatch_mapping_judged_querier_row":     {{Method: http.MethodPost, Pattern: "/api/v2/mapping/judged-querier-row"}},
 	"dispatch_mapping_row_querier_row":        {{Method: http.MethodPost, Pattern: "/api/v2/mapping/row-querier-row"}},
+	"dispatch_mapping_shaped_querier_row":     {{Method: http.MethodPost, Pattern: "/api/v2/mapping/shaped-querier-row"}},
 	"dispatch_mapping_optional_title":         {{Method: http.MethodPost, Pattern: "/api/v2/mapping/optional-title"}},
 	"dispatch_mapping_title_equal":            {{Method: http.MethodPost, Pattern: "/api/v2/mapping/title-equal"}},
 	"dispatch_mapping_title_unless":           {{Method: http.MethodPost, Pattern: "/api/v2/mapping/title-unless"}},

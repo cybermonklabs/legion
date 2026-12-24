@@ -75,18 +75,11 @@ const mentionCandidatesSQL = `
 		select login from candidates
 		where email is null and login = any($2::text[])
 		order by position limit 1
-<<<<<<< 2d7c93ed8d2e4d01ef411170c42fc480bc54944a
 	)`
 
-var recordMentionsSQL = `with ` + mentionCandidatesSQL + `, reached as (
-		select c.login, c.position, p.key as project_key
-		from candidates c
-		join public.projects p on p.key = case when $6::text is not null
-=======
-	), project as (
+var recordMentionsSQL = `with ` + mentionCandidatesSQL + `, project as (
 		select p.key, p.owner, p.visibility
 		from public.projects p where p.key = case when $6::text is not null
->>>>>>> e36c277a255e2c2fb0c60a9d8b67c30dd76f796e
 			then (select project_key from issues where key = $6::text)
 			else (select project_key from artifacts where id = $7::uuid) end
 	), reached as (

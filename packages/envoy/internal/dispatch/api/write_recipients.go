@@ -281,15 +281,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-<<<<<<< 2d7c93ed8d2e4d01ef411170c42fc480bc54944a
 		recorded, err := s.recordedWriteRecipients(ctx, event.Event)
 		for _, item := range recorded {
-			add(item)
+			addRecipient(item)
 		}
 		if err != nil {
-=======
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
->>>>>>> e36c277a255e2c2fb0c60a9d8b67c30dd76f796e
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {

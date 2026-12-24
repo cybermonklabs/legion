@@ -53,3 +53,17 @@ func (s *server) handleRowQuerierRow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeRowQuerierRow(input string) (*ruleAtCall, error) { return nil, nil }
+
+func readShapedQuerierRow(ctx context.Context, q versions.ShapedQuerier, key string) error {
+	var title string
+	return q.QueryRow(ctx, "select title from rows where key = $1", key).Scan(&title)
+}
+
+// corpus: mapping/shaped-querier-row-unread
+func (s *server) handleShapedQuerierRow(w http.ResponseWriter, r *http.Request) {
+	if err := readShapedQuerierRow(r.Context(), rowPool, r.Header.Get("Key")); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) judgeShapedQuerierRow(input string) (*ruleAtCall, error) { return nil, nil }
