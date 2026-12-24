@@ -335,6 +335,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.pool == nil || r.records == nil {
 		return errors.New("outbox requires Postgres and its record store")
 	}
+	r.withdrawRetiredControllerNotices(ctx)
 	rows, err := r.listDue(ctx, "", nil, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("list due outbox rows: %w", err)
@@ -2090,6 +2091,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
+	if finished, err := r.rootArchitectDeathDisposition(ctx, row, payload, architect, held); err != nil || finished {
+		return err
+	}
 	lingers := tree.root.Lingers()
 	stopped := stoppedWithTree(lingers, held)
 	if lingers && !stopped && held.ProjectReleased() {
@@ -2508,7 +2512,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if payload.Kind == record.ParkedDecisionNotice {
+	if payload.Kind == record.ParkedDecisionNotice || isRetiredControllerNotice(payload.Kind) {
 		return nil
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)

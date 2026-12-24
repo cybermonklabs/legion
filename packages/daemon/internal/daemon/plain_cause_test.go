@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
+	reason       string
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -99,6 +101,9 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				if got.outbox != want.outbox || got.kind != want.kind {
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
+				}
+				if strings.Contains(got.reason, death) {
+					t.Errorf("the %s %s repeats the structured death evidence in its reason %q", got.outbox, got.kind, got.reason)
 				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)

@@ -42,12 +42,17 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 	cfg.ControllerWakeInterval = time.Hour
 	rt := fake.NewRuntime()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	o := fakeRuntime(rt, &built{})
+	builtRuntime := &built{}
+	o := fakeRuntime(rt, builtRuntime)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
+	o.entrySweep = time.Hour
+	booted := make(chan *supervisor, 1)
+	o.bootSupervisor = func(s *supervisor) { booted <- s }
 	var passes *owedPassTimer
 	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
 	d := startDaemon(t, cfg, o)
+	sup := testwait.Receive(t, "the daemon's supervisor to boot", booted)
 
 	token, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -79,7 +84,7 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 	}
 	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	runningTree := func(issue string, authority treelifecycle.Authority) {
+	runningTree := func(issue string) {
 		t.Helper()
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
@@ -102,20 +107,12 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
+			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, treelifecycle.AuthorityWorkflow)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
-	}
-	rowsOf := func(issue string) int {
-		t.Helper()
-		var rows int
-		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", issue).Scan(&rows); err != nil {
-			t.Fatalf("count the outbox rows of %s: %v", issue, err)
-		}
-		return rows
 	}
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
@@ -128,7 +125,7 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 	}
 
 	held := cfg.Project + "-1"
-	runningTree(held, treelifecycle.AuthorityWorkflow)
+	runningTree(held)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
@@ -176,22 +173,90 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 		paidBefore = paid
 		return quiet
 	})
-	runningTree(failed, treelifecycle.AuthorityOperator)
+	runningTree(failed)
+	listener.refuseUnheldRoles()
 	died := "worker-died on " + failed
-	topic := architectTopic(failed)
-	listener.refuseFirstOf(topic, died, 2)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
-		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
+	architectToken, err := claim.NewToken(token, failed, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the root architect's failure reaches its own topic and the outbox settles", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(topic), died)) == 1
+	machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: architectToken, Project: token, Tree: failed, Issue: failed, Role: claim.RoleArchitect,
+		State: supervise.StateQueued,
+	}, "Reply ready and wait.")
+	if err != nil {
+		t.Fatalf("create the root architect: %v", err)
+	}
+	if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: architectToken}); err == nil || !strings.Contains(err.Error(), "pane launch failed") {
+		t.Fatalf("launch the root architect = %v, want its one launch refused", err)
+	}
+	failedClaim := machine.Claim()
+	if failedClaim.State != supervise.StateFailed || failedClaim.FailureCause != supervise.CauseLaunchRefused {
+		t.Fatalf("the root architect stands at %s with cause %s, want a terminal launch refusal", failedClaim.State, failedClaim.FailureCause)
+	}
+	failedLaunch := failedClaim.Generation
+	deathRow := func() (lastError string, present bool) {
+		t.Helper()
+		err := pool.QueryRow(t.Context(), `select last_error from outbox
+			where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'
+			and payload->>'role' = 'architect'`, failed).Scan(&lastError)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false
+		}
+		if err != nil {
+			t.Fatalf("read the architect's death row: %v", err)
+		}
+		return lastError, true
+	}
+	testwait.WithinPolling(t, 30*time.Second, 25*time.Millisecond, "the death notice to wait for the unregistered architect", func() bool {
+		lastError, present := deathRow()
+		return present && strings.Contains(lastError, "waits for its architect's recovery")
 	})
-	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told)+len(tried) != 0 {
-		t.Fatalf("the controller's topic took %+v and refused %+v; want no publish attempt", told, tried)
+	architect := architectTopic(failed)
+	if told, tried := named(listener.acceptedOn(architect), died), named(listener.refusedOn(architect), died); len(told)+len(tried) != 0 {
+		t.Fatalf("the death notice was accepted %+v and refused %+v before recovery; want no publish attempt", told, tried)
 	}
-	refused, taken := named(listener.refusedOn(topic), died), named(listener.acceptedOn(topic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the architect's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
+	listener.refuseFirstOf(architect, died, 2)
+
+	if d.claim(architectToken).State == string(supervise.StateFailed) {
+		status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil, true)
+		if status/100 != 2 && d.claim(architectToken).Generation <= failedLaunch {
+			t.Fatalf("retry the failed architect = %d %s, want a new launch", status, body)
+		}
+	}
+	testwait.WithinPolling(t, 30*time.Second, 25*time.Millisecond, "the architect to start on a new launch", func() bool {
+		return lastLaunch(t, rt, architectToken).Generation > failedLaunch
+	})
+	relaunch := lastLaunch(t, rt, architectToken)
+	builtRuntime.mu.Lock()
+	workerAddress := builtRuntime.address
+	builtRuntime.mu.Unlock()
+	dialShim(t, workerAddress, relaunch.BootToken)
+	session, secret := registerLaunch(t, d, relaunch)
+	listener.holds(string(architectToken), session)
+	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: architectToken, SessionID: session, Secret: secret, Generation: relaunch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready recovered architect = %d %s, want 204", status, body)
+	}
+	testwait.WithinPolling(t, 30*time.Second, 25*time.Millisecond, "the recovered architect to take its failure and finish the death row", func() bool {
+		_, present := deathRow()
+		return !present && len(named(listener.acceptedOn(architect), died)) == 1
+	})
+	attempts := append(named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)...)
+	if len(attempts) != 0 {
+		t.Fatalf("the controller received attempts for %s: %+v", died, attempts)
+	}
+	taken := named(listener.acceptedOn(architect), died)[0]
+	if taken.DedupeKey == "" {
+		t.Fatal("the accepted death notice carried no deduplication key")
+	}
+	refused := named(listener.refusedOn(architect), died)
+	listener.mu.Lock()
+	unusedRefusals := listener.refuse[architect]
+	listener.mu.Unlock()
+	if unusedRefusals != 0 || len(refused) < 2 {
+		t.Fatalf("the architect's topic refused %d publishes with %d scripted refusals unused; want both scripted refusals exercised", len(refused), unusedRefusals)
 	}
 	for _, try := range refused {
 		if try.DedupeKey != taken.DedupeKey {
@@ -220,7 +285,11 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+failed+"/events":
+			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+				t.Errorf("write Dispatch events for %s: %v", failed, err)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed:
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
 				"key": failed, "project": project, "title": "held", "status": "in_progress", "rank": "U",

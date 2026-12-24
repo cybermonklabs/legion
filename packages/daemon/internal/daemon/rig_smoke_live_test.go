@@ -52,7 +52,7 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	r.step("the-scratch-dispatch-publishes-on-the-rigs-nats", r.smokeDispatch)
 	r.step("the-daemon-restarts-on-its-port-and-the-shim-binds-again", func() { r.smokeDaemonRestart(token) })
 	r.step("the-front-blocks-and-lets-through-a-sessions-registrations", func() { r.smokeFront(token) })
-	r.step("the-controller-runs-in-its-own-window-and-holds-its-role", func() { r.smokeController(controller) })
+	r.step("the-controller-runs-in-its-own-window-and-holds-its-role", func() { r.smokeController(controller, key) })
 	r.step("the-teardown-reader-names-the-rigs-processes", func() { r.smokeTeardownReader(token, controller) })
 	r.step("a-killed-process-group-leaves-no-process", func() { r.smokeKilledGroup(token) })
 }
@@ -389,7 +389,7 @@ func (r *rig) smokeFront(token claim.Token) {
 	r.note("the listener read %s's registration at %s, after the front let it through at %s", session, clockAt(time.UnixMilli(seen)), clockAt(unblocked))
 }
 
-func (r *rig) smokeController(token claim.Token) {
+func (r *rig) smokeController(token claim.Token, issue string) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		launch = r.rt.current(token)
@@ -428,32 +428,47 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-	var ticks []rigNotice
-	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		ticks = r.noticesFor(session, string(record.TickNotice))
-		return len(ticks) > 0
-	}) {
-		r.fails("tick-notice", "the listener stored no %s notice for %s's session %s within 5m", record.TickNotice, token, session)
-	}
-	first := rigEventID(ticks[0].data)
-	if first == "" {
-		r.fails("tick-notice", "the first tick stored for %s (sequence %d) names no event id", session, ticks[0].seq)
-	}
-	copies := 0
-	for _, tick := range ticks {
-		if rigEventID(tick.data) == first {
-			copies++
+	countReconciles := func() int {
+		var count int
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from processed_events
+			where event_id like $1`, "reconcile-tick:"+r.cfg.Project+":%").Scan(&count); err != nil {
+			r.fails("reconcile", "read the committed reconciliation passes: %v", err)
 		}
+		return count
+	}
+	before := countReconciles()
+	if !testwait.Holds(paneReady, time.Second, func() bool { return countReconciles() > before }) {
+		r.fails("reconcile", "no reconciliation pass committed while controller session %s was live", session)
+	}
+	r.note("a reconciliation pass committed after controller session %s took its role", session)
+
+	reason := "Read this controller delivery once: " + randomSuffix(r.t)
+	enqueueOutbox(r.t, r.st.Pool(), r.records, mustOutboxRow(r.t, issue, record.ControllerNotice{
+		Kind: record.TreeStalledNotice, Reason: reason,
+	}, time.Now()))
+	var notice rigNotice
+	var copies int
+	if !testwait.Holds(5*time.Minute, time.Second, func() bool {
+		copies = 0
+		for _, stored := range r.noticesFor(session, string(record.TreeStalledNotice)) {
+			if stored.reason == reason {
+				notice = stored
+				copies++
+			}
+		}
+		return copies > 0
+	}) {
+		r.fails("controller-notice", "the listener stored no matching tree-stalled notice for %s's session %s within 5m", token, session)
 	}
 	if copies != 1 {
-		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
+		r.fails("controller-notice", "the listener stored %d copies of the tree-stalled notice for %s, want one", copies, session)
 	}
-	key := ticks[0].key
-	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
-		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
+	event := rigEventID(notice.data)
+	key := notice.key
+	if _, createdAt, ok := record.ParseOutboxKey(key); event == "" || !ok || createdAt.IsZero() {
+		r.fails("controller-notice", "tree-stalled notice stored at sequence %d for %s has event %q and outbox key %q", notice.seq, session, event, key)
 	}
-	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
-		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
+	r.note("the listener stored tree-stalled event %s under %s for %s at sequence %d", event, key, session, notice.seq)
 	var (
 		cards []string
 		moved bool
@@ -468,20 +483,28 @@ func (r *rig) smokeController(token claim.Token) {
 			now = current.Session
 			return true
 		}
-		cards = rigCards(current.SessionFile, first)
+		cards = rigCards(current.SessionFile, event)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick's event %s (outbox key %s) within 10m", token, session, first, key)
+		r.fails("controller-delivery", "no Envoy card in the transcript of %s's session %s names event %s (outbox key %s) within 10m", token, session, event, key)
 	}
 	if moved {
-		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick's event %s, so its transcript is not that session's",
-			token, now, session, first)
+		r.fails("controller-delivery", "%s's claim names session %q, not %s, the session the listener stored event %s for",
+			token, now, session, event)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick's event %s, want one:\n%s",
-			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
+		r.fails("controller-delivery", "%d Envoy cards in the transcript of %s's session %s name event %s, want one:\n%s",
+			len(cards), token, session, event, strings.Join(cards, "\n---\n"))
 	}
-	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
+	r.note("the transcript of %s's session %s shows the tree-stalled notice once:\n%s", token, session, indentOutput(cards[0]))
+	var pending bool
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from outbox
+		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'tick')`, r.cfg.Project).Scan(&pending); err != nil {
+		r.fails("reconcile", "read pending timer notices: %v", err)
+	}
+	if ticks := r.noticesFor(session, "tick"); pending || len(ticks) != 0 {
+		r.fails("reconcile", "the timer left a controller tick pending (%t) or delivered (%d) for %s", pending, len(ticks), session)
+	}
 }
 
 func (r *rig) smokeTeardownReader(tokens ...claim.Token) {

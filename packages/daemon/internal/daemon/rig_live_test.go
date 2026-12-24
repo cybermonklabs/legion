@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -62,18 +63,19 @@ const rigRunEnv = "LEGION_E2E_RUN"
 var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
 type rigOptions struct {
-	script              string
-	model               rigModel
-	dispatch            bool
-	listenerBinary      string
-	listenerEnv         []string
-	dispatchTokenFile   string
-	listenerPublishDeny []string
-	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	headListener        bool
-	project             string
-	dispatchBinary      string
-	dispatchEnv         []string
+	script                string
+	model                 rigModel
+	dispatch              bool
+	listenerBinary        string
+	checkoutListenerGrant bool
+	listenerEnv           []string
+	dispatchTokenFile     string
+	listenerPublishDeny   []string
+	supervising           func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	headListener          bool
+	project               string
+	dispatchBinary        string
+	dispatchEnv           []string
 }
 
 type rig struct {
@@ -125,6 +127,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
+	if opts.checkoutListenerGrant {
+		g := natsgrant.ListenerHost(grants.Machine)
+		grants.Listener = natsGrant{
+			Publish:   natsRules{Allow: g.Publish, Deny: g.PublishDeny},
+			Subscribe: natsRules{Allow: g.Subscribe, Deny: g.SubscribeDeny},
+		}
+	}
 	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
 	listenerBinary, listenerRevision := opts.listenerBinary, ""
 	if opts.headListener {

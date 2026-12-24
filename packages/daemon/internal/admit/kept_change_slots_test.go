@@ -79,7 +79,7 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 
 func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", id, intake.ControllerTick{},
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", id, intake.ReconcileTick{},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...); err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}

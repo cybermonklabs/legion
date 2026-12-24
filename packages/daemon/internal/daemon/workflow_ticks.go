@@ -11,16 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const firstControllerTick = time.Minute
+const firstReconcileTick = time.Minute
 
-func (w *workflowRuntime) tickController(ctx context.Context) {
+func (w *workflowRuntime) tickReconcile(ctx context.Context) {
 	if w.controllerTicks != nil {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case at := <-w.controllerTicks:
-				w.applyControllerTick(ctx, at)
+				w.applyReconcileTick(ctx, at)
 			}
 		}
 	}
@@ -28,7 +28,7 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 	if interval <= 0 {
 		interval = time.Hour
 	}
-	delay := firstControllerTick
+	delay := firstReconcileTick
 	if w.controllerFirstWake > 0 {
 		delay = w.controllerFirstWake
 	}
@@ -38,7 +38,7 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	case at := <-first.C:
-		w.applyControllerTick(ctx, at)
+		w.applyReconcileTick(ctx, at)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -47,7 +47,7 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case at := <-ticker.C:
-			w.applyControllerTick(ctx, at)
+			w.applyReconcileTick(ctx, at)
 		}
 	}
 }

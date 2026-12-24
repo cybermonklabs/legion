@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first, stop time.Time) time.Time {
+func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first, stop time.Time) supervise.ActivityReport {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, pool.Config().ConnString())
@@ -42,43 +43,41 @@ func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first,
 			t.Fatalf("the report of %s at %s: known %t, %v", token, at, known, err)
 		}
 	}
-	since := first
 	for at := first; !at.After(fixedNow.Add(-time.Minute)); at = at.Add(10 * time.Minute) {
 		if !stop.IsZero() && at.Equal(stop) {
 			report(at, false)
-			since = at.Add(time.Minute)
-			report(since, true)
+			report(at.Add(time.Minute), true)
 			continue
 		}
 		report(at, true)
 	}
-	return since
+	activity, known, err := st.ClaimActivity(ctx, token, uint64(generation))
+	if err != nil || !known {
+		t.Fatalf("read the activity of %s: known %t, %v", key, known, err)
+	}
+	return activity
 }
 
-func TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch(t *testing.T) {
+func TestBackgroundActivityKeepsTheStartOfItsCurrentStretch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	admission.UseWorkerSilence(silenceBound, backgroundBound)
-	registerController(t, pool)
 	oldStep := fixedNow.Add(-6 * time.Hour)
 	first := fixedNow.Add(-5 * time.Hour)
 	seedPhaseWorker(t, pool, "LEGION-780", "A", phase.Implementing, claim.RoleImplementer, oldStep)
-	runsOn := reportsBackgroundEvery(t, pool, "LEGION-780", first, time.Time{})
 	seedPhaseWorker(t, pool, "LEGION-790", "B", phase.Implementing, claim.RoleImplementer, oldStep)
-	began := reportsBackgroundEvery(t, pool, "LEGION-790", first, first.Add(2*time.Hour))
-	if !runsOn.Equal(first) || began.Sub(first) != 2*time.Hour+time.Minute {
-		t.Fatalf("premise: the stretches began at %s and %s, want %s and two hours and a minute later", runsOn, began, first)
-	}
-
-	tick(t, pool, admission, "tick-1")
-
-	silent := tickNotice(t, pool).Silent
-	if len(silent) != 1 || silent[0].Issue != "LEGION-780" || silent[0].Role != claim.RoleImplementer {
-		t.Fatalf("the tick names %#v as silent, want LEGION-780's implementer alone: its job has run %s since its first report, past the %s bound, and LEGION-790's new job %s, inside it",
-			silent, fixedNow.Sub(first), backgroundBound, fixedNow.Sub(began))
-	}
-	if named := silent[0]; !named.BackgroundSince.Equal(first) {
-		t.Errorf("the tick says LEGION-780's work has run since %s, want %s, the first report of its stretch", named.BackgroundSince, first)
+	restart := first.Add(2 * time.Hour)
+	runsOn := reportsBackgroundEvery(t, pool, "LEGION-780", first, time.Time{})
+	beganAgain := reportsBackgroundEvery(t, pool, "LEGION-790", first, restart)
+	last := fixedNow.Add(-10 * time.Minute)
+	for _, tc := range []struct {
+		activity supervise.ActivityReport
+		since    time.Time
+	}{
+		{runsOn, first},
+		{beganAgain, restart.Add(time.Minute)},
+	} {
+		if got := tc.activity; !got.Background || !got.At.Equal(last) || !got.BackgroundSince.Equal(tc.since) {
+			t.Errorf("activity = %+v, want running since %s with the last report at %s", got, tc.since, last)
+		}
 	}
 }

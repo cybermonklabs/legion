@@ -320,7 +320,7 @@ func (r *mnwRig) slotted(key string) bool {
 
 func (r *mnwRig) tick() {
 	r.t.Helper()
-	r.w.applyControllerTick(r.ctx, r.clock())
+	r.w.applyReconcileTick(r.ctx, r.clock())
 }
 
 func (r *mnwRig) ranked() {

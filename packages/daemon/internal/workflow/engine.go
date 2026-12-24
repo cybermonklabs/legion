@@ -302,7 +302,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.workerSilent(ctx, tx, fact)
 	case intake.WorkerBackgroundStalled:
 		return e.workerBackgroundStalled(ctx, tx, fact)
-	case intake.ControllerTick:
+	case intake.ReconcileTick:
 		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
 			return intake.Result{}, err
 		}

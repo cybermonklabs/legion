@@ -185,6 +185,7 @@ const sharedReturnReportsFenceMigration = 20261222161205
 const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -356,5 +357,5 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 
 func tick(t *testing.T, pool *store.Pool, handlers []intake.Handler, eventID string) {
 	t.Helper()
-	applyFact(t, pool, "controller", eventID, intake.ControllerTick{}, handlers...)
+	applyFact(t, pool, "controller", eventID, intake.ReconcileTick{}, handlers...)
 }

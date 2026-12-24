@@ -76,6 +76,8 @@ const InboundEnvelopeSchema = z
     source_session: z.string().optional(),
     topic: z.string().optional(),
     dedupe_key: z.string().optional(),
+    origin_key: z.string().optional(),
+    origin_session: z.string().optional(),
     issued_at: z.number().int().optional(),
     expires_at: z.number().int().optional(),
     kept_at: z.number().int().optional(),

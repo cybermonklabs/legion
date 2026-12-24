@@ -24,7 +24,7 @@ func init() {
 }
 
 func controllerInboundEscalation(t *testing.T) {
-	r := prepareControllerInboundRig(t, controllerInboundScript, "ESCALATE", phase.Accepting)
+	r := prepareControllerInboundRig(t, controllerInboundScript, "ESCALATE", phase.Accepting, "")
 	var child struct{ Key string }
 	r.person.request(t, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": r.cfg.Project, "title": "Child needing a remedy", "parent": r.rootIssue,

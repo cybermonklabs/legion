@@ -150,7 +150,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		before := snapshot(t, pool, members...)
 
 		for _, id := range []string{"tick-1", "tick-2"} {
-			applyFact(t, pool, admission, id, intake.ControllerTick{})
+			applyFact(t, pool, admission, id, intake.ReconcileTick{})
 			if got := snapshot(t, pool, members...); !reflect.DeepEqual(got, before) {
 				t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
 			}
@@ -332,7 +332,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				if !tc.pass {
 					return
 				}
-				applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+				applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 				if got := snapshot(t, pool, adoptable, refused); !reflect.DeepEqual(got, before) {
 					t.Fatalf("the records after a pass = %#v, want them as they stood, %#v", got, before)
 				}
@@ -363,7 +363,7 @@ func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 	before := snapshot(t, pool, keys...)
 
 	for _, id := range []string{"tick-1", "tick-2"} {
-		applyFact(t, pool, admission, id, intake.ControllerTick{})
+		applyFact(t, pool, admission, id, intake.ReconcileTick{})
 		if got := snapshot(t, pool, keys...); !reflect.DeepEqual(got, before) {
 			t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
 		}

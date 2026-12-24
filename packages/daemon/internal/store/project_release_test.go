@@ -545,7 +545,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 				t.Fatalf("record the release: %v", err)
 			}
 			_, _, err = st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
 			var releasing *ProjectReleasingError
 			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
 				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)

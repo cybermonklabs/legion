@@ -88,17 +88,12 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it about a `triage` issue an agent labelled `legion`, so it can admit the issue, park it or leave it to a person.
-A person's label moves the issue to `todo` without the controller.
+A person's `legion` label moves a triage issue to `todo` without the controller.
 The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
 
-The daemon also wakes it when an admission slot frees and on a timer, every
-`controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over
-and the clear defects Legion's agents report.
+The daemon reconciles admission and repairs Dispatch statuses every `controller_wake_interval_seconds` (one hour by default).
+It does not wake the controller for this pass, a triage or `todo` issue, or a released slot.
+Use `legion state` to read the capacity.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -464,13 +459,13 @@ If the daemon cannot read a pull request linked on the blocker, merges do not en
   No pull request attributed or linked to the blocker can remain open, including one from a fork.
 
 With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
-This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
+This applies even if the merges, the move to `done`, and the reopen all occurred between the daemon's reads.
 The daemon checks the plan that was in force when the merge conditions held.
 If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
-If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
+If the reads keep failing, the wait returns after two reconciliation intervals from the first admission pass that saw the blocker open with an incomplete read.
 A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
 The dependent gives back its slot under the usual started-issue rule.
-After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
+After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the daemon to confirm new merges.
 
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
@@ -1088,7 +1083,7 @@ No other task's start names them.
 If a later version removes the task that carries reports, those reports are no longer carried.
 Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
 Otherwise the next return of the generation carries them.
-On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
+On an open next change that has not passed its last step, Legion joins them to that change when it next judges the change, for example during reconciliation or a read of its checks.
 It tells the owning architect, and that change's merge resolves them.
 Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
 The restart raises the pass of a task whose work ran, not the issue generation.

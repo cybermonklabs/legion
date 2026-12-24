@@ -102,6 +102,7 @@ type workflowRuntime struct {
 	controllerWake                                                     time.Duration
 	controllerFirstWake                                                time.Duration
 	controllerTicks                                                    <-chan time.Time
+	reconcileCapabilities                                              func()
 	workerTicks                                                        <-chan time.Time
 	keptSweepTicks                                                     <-chan time.Time
 	idlePeriod                                                         time.Duration
@@ -348,7 +349,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
