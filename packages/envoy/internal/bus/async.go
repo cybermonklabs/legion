@@ -136,9 +136,6 @@ type window struct {
 	afterConnected        atomic.Pointer[func()]
 	pinCountRead          atomic.Pointer[func()]
 	connectionWaitEntered atomic.Pointer[func()]
-	requestSubscribed     atomic.Pointer[func()]
-	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
-	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -384,14 +381,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
-	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
-		(*subscribed)()
-	}
 	timeout := cmp.Or(opts.Timeout, publishAcknowledgementTimeout)
 	deadline := time.Now().Add(timeout)
-	if set := w.requestDeadlineSet.Load(); set != nil {
-		(*set)(deadline)
-	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
 		endReplies(inboxSub, false)
@@ -454,9 +445,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}
 		lost := func() error {
 			return fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject)
-		}
-		if begins := w.requestWaitBegins.Load(); begins != nil {
-			(*begins)(replies)
 		}
 		var expired <-chan time.Time
 		var flushSettled func()

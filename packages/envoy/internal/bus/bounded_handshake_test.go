@@ -302,7 +302,7 @@ func (d *doneWatch) Done() <-chan struct{} {
 
 //nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
-	floor := readFloor.Swap(int64(testwait.UntilGiveUp(t)))
+	floor := readFloor.Swap(int64(untilGiveUp(t)))
 	t.Cleanup(func() { readFloor.Store(floor) })
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
