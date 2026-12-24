@@ -1,6 +1,7 @@
 import Engine.Proofs.R9ADelivery.FrozenHistory
 import Engine.Proofs.R9ADelivery.AlreadyDraining
 import Engine.Proofs.R9ADelivery.LegacyOwnership
+import Engine.Proofs.R9ADelivery.LegacyBirth
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -80,8 +81,8 @@ private theorem fenceStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
   exact parentOpenAfterModeReflection (by assumption) _ _ _ _ opened
 
 private theorem attachedStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
-    {target : OpaqueModeDrain.Mode} {parent : ParentDutyKey} {key : EscalationKey}
-    (edge : RuleRunner.Step Original s p (.mode (.fence target)) t)
+    {event : OpaqueModeDrain.Event} {parent : ParentDutyKey} {key : EscalationKey}
+    (edge : RuleRunner.Step Original s p (.mode event) t)
     (opened : DutyOpen t key (.parent parent)) : DutyOpen s key (.parent parent) := by
   have reflected : ∃ issue mode row,
       (NativeDuties.world s.fleet).dispatch.issues issue = some row ∧
@@ -111,6 +112,45 @@ theorem actualFenceDoesNotOpenParent (r : Runner Original) {fence issue old : Na
     exact closed (attachedStepDoesNotOpenParent edge opened)
 
 #print axioms actualFenceDoesNotOpenParent
+
+private theorem finishStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
+    {issue epoch : Nat} {target : OpaqueModeDrain.Mode} {parent : ParentDutyKey} {key : EscalationKey}
+    (edge : RuleRunner.Step Original s p (.drain (.finishSwitch issue epoch target)) t)
+    (opened : DutyOpen t key (.parent parent)) : DutyOpen s key (.parent parent) := by
+  cases edge
+  cases ‹NativeDrain.Step _ _ _ (.finishSwitch _ _ _) _ _›
+  exact parentOpenAfterModeReflection (by assumption) _ _ _ _ opened
+
+private theorem abortStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
+    {issue epoch : Nat} {parent : ParentDutyKey} {key : EscalationKey}
+    (edge : RuleRunner.Step Original s p (.drain (.abortSwitch issue epoch)) t)
+    (opened : DutyOpen t key (.parent parent)) : DutyOpen s key (.parent parent) := by
+  cases edge
+  cases ‹NativeDrain.Step _ _ _ (.abortSwitch _ _) _ _›
+  exact parentOpenAfterModeReflection (by assumption) _ _ _ _ opened
+
+theorem actualConclusionDoesNotOpenParent (r : Runner Original) {m issue epoch : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {parent : ParentDutyKey} {key : EscalationKey}
+    (concluded : CutoverConclusion r m issue epoch owner target abort)
+    (closed : ¬ DutyOpen (r.state m) key (.parent parent)) :
+    ¬ DutyOpen (r.state (m + 1)) key (.parent parent) := by
+  intro opened
+  have uniform : r.policy m = Original := by simp [Runner.policy]
+  rcases concluded.2.1 with native | ⟨_, attached⟩
+  · cases abort
+    · change r.event m = .drain (.finishSwitch issue epoch target) at native
+      have edge := r.nativeStepAt m _ native (by intro _ h; cases h)
+      rw [uniform] at edge
+      exact closed (finishStepDoesNotOpenParent edge opened)
+    · change r.event m = .drain (.abortSwitch issue epoch) at native
+      have edge := r.nativeStepAt m _ native (by intro _ h; cases h)
+      rw [uniform] at edge
+      exact closed (abortStepDoesNotOpenParent edge opened)
+  · have edge := r.nativeStepAt m _ attached (by intro _ h; cases h)
+    rw [uniform] at edge
+    exact closed (attachedStepDoesNotOpenParent edge opened)
+
+#print axioms actualConclusionDoesNotOpenParent
 
 /-- Reopening eligibility cannot manufacture an old snapshot for a
 parent duty that was ineligible at the native fence. -/
@@ -275,5 +315,37 @@ theorem closedFenceParentFollowsActualConclusion (r : Runner Original) (input : 
     · exact Or.inr ⟨debt, resumed⟩
 
 #print axioms closedFenceParentFollowsActualConclusion
+
+/-- A parent's last reopening in installed A1 is the assignment edge even
+when the source was written under an earlier owner. -/
+theorem parentReopenedInActiveLegacyHasOwner (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {n handoff epoch opened : Nat} {parent : ParentDutyKey}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    (afterHandoff : handoff < opened)
+    (initialSwitch : CutoverConclusion r handoff parent.parent.issue epoch .a2 .a1 false)
+    (initialRun : CutoverRunAt (r.state (handoff + 1)) parent.parent epoch res)
+    (opening : LastDutyOpening r opened n parent.parent (.parent parent) debt)
+    (active : ((r.state (opened + 1)).native.drain.ledger (timed (r.state (opened + 1))) parent.parent.issue).phase =
+      .active .a1)
+    (observedOwner : LegacyDeciderOwns r n parent.parent)
+    (tenure : ∀ k, handoff < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current parent.parent ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) parent.parent.issue).phase ≠ .active .a2) :
+    LegacyOwnsDeliveryDuty r b n parent.parent (.parent parent) := by
+  have afterOpening := opening.1
+  obtain ⟨owner, assignment⟩ := openingInActiveLegacyHasEntry r boot configured afterHandoff initialSwitch initialRun
+    active (fun k lo hi => ⟨(tenure k lo (by omega)).1, (tenure k lo (by omega)).2.1⟩) (by
+      intro e previous target abort conclusion
+      exact actualConclusionDoesNotOpenParent r conclusion opening.2.1
+        (opening.2.2.2.2 (opened + 1) (by omega) (by omega)).1)
+  refine legacyOwnsDeliveryOfExactEntry r b boot (entry := opened + 1) (owned := n) (by omega) (Nat.le_refl _)
+    owner (by omega) opening (Or.inl assignment) ⟨observedOwner, Or.inl rfl⟩ initialRun.2.2 ?_
+  intro k lo hi
+  have afterEntry : opened + 1 ≤ k := by
+    simpa only [Nat.min_eq_left (show opened + 1 ≤ n by omega)] using lo
+  exact tenure k (by omega) hi
+
+#print axioms parentReopenedInActiveLegacyHasOwner
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

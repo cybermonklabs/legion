@@ -39,7 +39,8 @@ theorem dutyHasLastOpeningAfterClosedCut (r : Runner Original) (boot : Boots r)
     exact (closed opened).elim
   | succ previous ih =>
     have earlier : lower ≤ previous := by
-      by_contra! beyond
+      apply Classical.byContradiction
+      intro beyond
       have eq : lower = previous + 1 := by omega
       subst lower
       exact closed opened

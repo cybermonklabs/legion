@@ -56,23 +56,20 @@ theorem sourceBornInsideDrainHasLegacyEntry (r : Runner Original) (boot : Boots 
 #print axioms sourceBornInsideDrainHasLegacyEntry
 
 
-/-- If the birth edge is already under active A1, attach it to the last
-actual install before that edge, not necessarily the first native handoff. -/
-theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots r)
+/-- Attach an opening in active A1 to its last actual installation,
+whether or not it also wrote a new durable source. -/
+theorem openingInActiveLegacyHasEntry (r : Runner Original) (boot : Boots r)
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
-    {handoff nativeEpoch birth : Nat} {key : EscalationKey} {duty : DutyId}
-    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    {handoff nativeEpoch birth : Nat} {key : EscalationKey} {res : Admission.Reservation}
     (afterHandoff : handoff < birth)
     (initialSwitch : CutoverConclusion r handoff key.issue nativeEpoch .a2 .a1 false)
     (initialRun : CutoverRunAt (r.state (handoff + 1)) key nativeEpoch res)
     (atEntry : ((r.state (birth + 1)).native.drain.ledger (timed (r.state (birth + 1))) key.issue).phase = .active .a1)
     (tenure : ∀ k, handoff < k → k ≤ birth + 1 →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key)
-    (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
-    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt) :
+    (notInstalling : ∀ epoch old target abort, ¬ CutoverConclusion r birth key.issue epoch old target abort) :
     LegacyDeciderOwns r (birth + 1) key ∧ LegacyDeciderOwns r (birth + 1) key (some birth) := by
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
-  have sourceNotControl := dutyBirthIsNotControlEdge r missing born
   have certify {m epoch : Nat} {owner target : OpaqueModeDrain.Mode} {abort : Bool}
       (afterStart : handoff ≤ m) (beforeBirth : m < birth)
       (cutover : CutoverConclusion r m key.issue epoch owner target abort)
@@ -109,7 +106,7 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
       have beforeBirth : m < birth := by
         by_cases eq : m = birth
         · subst m
-          exact (sourceNotControl.2 _ _ _ _ _ cutover).elim
+          exact (notInstalling _ _ _ _ cutover).elim
         · omega
       have actualOwner : owner = .a1 :=
         OpaqueModeDrain.Phase.active.inj ((era (birth + 1) earlier (Nat.le_refl _)).2.1.symm.trans atEntry)
@@ -123,6 +120,24 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
     m, earlier, epoch, old, target, abort, installed, _, _, _⟩ := certificate
   exact ⟨⟨row, res, found, keyMatch, nonNative, held, belongs, active, stamp,
     m, earlier, epoch, old, target, abort, installed⟩, assigned⟩
+
+#print axioms openingInActiveLegacyHasEntry
+
+theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {handoff nativeEpoch birth : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    (afterHandoff : handoff < birth)
+    (initialSwitch : CutoverConclusion r handoff key.issue nativeEpoch .a2 .a1 false)
+    (initialRun : CutoverRunAt (r.state (handoff + 1)) key nativeEpoch res)
+    (atEntry : ((r.state (birth + 1)).native.drain.ledger (timed (r.state (birth + 1))) key.issue).phase = .active .a1)
+    (tenure : ∀ k, handoff < k → k ≤ birth + 1 →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key)
+    (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
+    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt) :
+    LegacyDeciderOwns r (birth + 1) key ∧ LegacyDeciderOwns r (birth + 1) key (some birth) :=
+  openingInActiveLegacyHasEntry r boot configured afterHandoff initialSwitch initialRun atEntry tenure
+    (fun epoch old target abort => (dutyBirthIsNotControlEdge r missing born).2 _ epoch old target abort)
 
 #print axioms sourceWrittenInActiveLegacyHasEntry
 
