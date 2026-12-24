@@ -447,15 +447,26 @@ def wrap_imports(scanned, inputs, ids, trees, compiler):
         ids[rev][path] = key
     return given
 
+def load_target(tree, source, specifier):
+    if specifier is None:
+        return None
+    specifier = re.split(r"[?#]", specifier, maxsplit=1)[0]
+    if specifier.startswith(("node:", "bun:")):
+        return specifier
+    return tree.resolve(source, specifier)
+
+
 def modeled_wrappers(tree, scanned, ids, given, revision):
     result = {}
     for (rev, path), wrappers in given.items():
         if rev != revision:
             continue
-        unread = scanned[ids[path]]["unmodeledImports"]
+        scan = scanned[ids[path]]
+        unread = scan["unmodeledImports"]
         if "*" not in unread:
             blocked = {candidate for specifier in unread
                        for candidate in tree.candidates(path, specifier) or ()}
+            blocked.update(load_target(tree, path, specifier) for specifier, _ in scan["dynamicLoads"])
             models = result[path] = defaultdict(set)
             for specifier, names in wrappers.items():
                 if (module := tree.resolve(path, specifier)) is not None and module not in blocked:
@@ -474,6 +485,14 @@ def wrapper_imports(trees, scanned, ids):
             scan = scanned.get(ids[rev].get(source))
             if scan is None or "*" in scan["unmodeledImports"]:
                 return None
+            loaded_names = set()
+            for specifier, members in scan["dynamicLoads"]:
+                target = load_target(tree, source, specifier)
+                if target is None or (target == module and members is None):
+                    return None
+                if target == module:
+                    loaded_names.update(members)
+            names.update(loaded_names)
             unread = {path for specifier in scan["unmodeledImports"]
                       for path in tree.candidates(source, re.split(r"[?#]", specifier, maxsplit=1)[0]) or ()}
             if module in tree.closure((direct - {module}) | unread):
@@ -481,7 +500,7 @@ def wrapper_imports(trees, scanned, ids):
             if module in direct:
                 bindings = {name for specifier, name in scan["namedImports"]
                             if tree.resolve(source, specifier) == module}
-                if not bindings:
+                if not bindings and not loaded_names:
                     return None
                 names.update(bindings)
         return names
@@ -1117,6 +1136,21 @@ def check(graph, scratch, base):
         )
         callers = callers_of((head_tree, base_tree), changed)
         candidates = source_candidates(head_tree)
+        load_paths = {path for path in changed if SOURCE.search(path) and any(
+            re.search(r"\brequire\b|\bcreateRequire\b|\bimport\s*\(|\\u", text)
+            for text in (base_texts.get(path, ""), head_texts.get(path, ""))
+        )}
+        load_inputs, load_before, load_after = syntax_inputs(
+            old_files, base_tree.texts(load_paths & old_files), head_tree.texts(load_paths & head_files), load_paths,
+        )
+        compiler = timeout_compiler() if load_inputs else None
+        parsed = parse_sources(load_inputs, compiler)
+        for tree, ids in ((base_tree, load_before), (head_tree, load_after)):
+            for source, key in ids.items():
+                targets = {target for specifier, _ in parsed[key]["dynamicLoads"]
+                           if (target := load_target(tree, source, specifier)) in tree.paths}
+                for target in tree.closure(targets) - {source}:
+                    callers[target].add(source)
         if scope is not None:
             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
             scope |= callers.keys() & candidates
@@ -1182,9 +1216,10 @@ def check(graph, scratch, base):
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        compiler = timeout_compiler() if inputs else None
+        if inputs and compiler is None:
+            compiler = timeout_compiler()
         ids = {"base": before_ids, "head": after_ids}
-        parsed = parse_sources(inputs, compiler) if inputs else {}
+        parsed.update(parse_sources({key: value for key, value in inputs.items() if key not in parsed}, compiler))
         given = wrap_imports(parsed, inputs, ids, trees, compiler)
         modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
         imports_for = wrapper_imports(trees, parsed, ids)

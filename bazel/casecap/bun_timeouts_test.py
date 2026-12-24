@@ -824,6 +824,41 @@ class BunTimeoutTest(TestCase):
                 self.assertIn("Bun row", err)
                 self.assertIn("rose" if name == "hostGate raise" else "timeout is UNKNOWN", err)
 
+    def test_hidden_paths_to_the_wrapper_stay_in_scope(self):
+        provider = "test/host-tools.ts"
+        caller = 'import { skipWithout } from "./host-tools";\n'
+        gate = GATE + 'export function skipWithout(...names: string[]): boolean { return names.length === 0; }\n'
+        row = '.hostGate().test("a", () => {}, 30_000);\n'
+        require_import = 'import { createRequire } from "node:module";\n'
+        cases = {
+            "import.meta.require": (gate, caller + 'import.meta.require("./host-tools")' + row),
+            "createRequire": (gate, require_import + caller + 'createRequire(import.meta.url)("./host-tools")' + row),
+            "bound createRequire": (gate, require_import + caller + 'const load = createRequire(import.meta.url);\nload("./host-tools")' + row),
+            "only a bound createRequire": (gate, require_import + 'const load = createRequire(import.meta.url);\nload("./host-tools")' + row),
+            "unknown specifier": (gate, caller + '(await import(getPath())).hostGate().test("a", () => {}, 30_000);\n'),
+            "namespace merge": (gate + 'export namespace skipWithout { export const gate = hostGate; }',
+                                caller + 'skipWithout.gate().test("a", () => {}, 30_000);\n'),
+            "property assignment": (gate + 'skipWithout.gate = hostGate;',
+                                    caller + 'skipWithout.gate().test("a", () => {}, 30_000);\n'),
+            "function loads the wrapper": (
+                gate + 'export function sneaky(name: string, ms: number): void {\n'
+                       '  import.meta.require("./host-tools").hostGate().test(name, () => {}, ms);\n}\n',
+                'import { sneaky } from "./host-tools";\nsneaky("a", 30_000);\n',
+            ),
+        }
+        for name, (text, source) in cases.items():
+            with self.subTest(name=name):
+                before = {FILE: source, provider: text}
+                err, _, _ = self.check_change(before, {FILE: source.replace("30_000", "900_000")}, [(FILE, provider)])
+                self.assertIn("timeout is UNKNOWN", err)
+
+        ordinary = caller + 'const entry = "./other";\nawait import(entry);\nskipWithout("jj");\n'
+        destructured = 'const { skipWithout } = await import("./host-tools");\nskipWithout("jj");\n'
+        for source in (ordinary, destructured):
+            before = {FILE: source, provider: gate, "test/other.ts": "export const other = 1;"}
+            err, _, _ = self.check_change(before, {FILE: source + "\n"}, [(FILE, provider)])
+            self.assertEqual(err, "")
+
     def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
         provider = "test/host-tools.ts"
         gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
@@ -843,7 +878,7 @@ class BunTimeoutTest(TestCase):
                 self.assertEqual(problems, [])
         self.assertIn("timeout rose from 30000 to 600000 ms", raised[0])
         self.assert_unknown(flag, 1, "a file that calls it changed: test/caller.test.ts")
-        self.assertEqual(constant, [])
+        self.assert_unknown(constant, 1, "a file that calls it changed: test/caller.test.ts")
 
     def test_every_registration_form_is_read_or_unknown(self):
         escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
