@@ -49,11 +49,6 @@ func IsMergeOutputCheck(name string) bool {
 // ruleset takes merge-bot from this App alone (its integration_id).
 const MergeBotApp int64 = 5341240
 
-// otherAppsMergeBot is pins, the Apps the rules take merge-bot from alone, but the bot's own
-// (MergeBotApp). Merge-bot from another App is a check the bot does not post, so R1's readiness
-// needs its run like any required check's. The bot's own merge-bot, which it posts only right
-// before it merges, and merge-bot the rules pin to no App, which the bot's own run satisfies, are
-// its output and no input of its readiness (IsMergeOutputCheck).
 func otherAppsMergeBot(pins []int64) []int64 {
 	return slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == MergeBotApp })
 }
@@ -86,8 +81,6 @@ func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][
 	return "", false
 }
 
-// checkRunOfApp finds one rule's exact check producer. A status or a run from another App
-// supplies no result for that rule.
 func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 	for _, run := range runs {
 		if run.Name == name && run.App == app {

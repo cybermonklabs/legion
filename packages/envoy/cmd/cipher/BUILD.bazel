@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags cipher_test_backoff
+# gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
 # gazelle:exclude modules_test.go
@@ -37,6 +39,7 @@ go_library(
     srcs = [
         "airlock.go",
         "answer_words.go",
+        "backoff_test_hook.go",
         "chain.go",
         "children.go",
         "client.go",
@@ -71,6 +74,7 @@ go_library(
         "proxy_trust_read_unix.go",
         "register.go",
         "removed_github_flags.go",
+        "renew_test_unit.go",
         "result_grant.go",
         "secret.go",
         "secret_core_linux.go",
@@ -254,7 +258,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_backoff",
-    srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
 )
@@ -269,7 +272,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_time_unit",
-    srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
     visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
@@ -301,7 +303,6 @@ _CIPHER_TEST_DATA = glob(["testdata/**"]) + [
     ":cipher_test_backoff",
     ":cipher_test_stamped",
     "//packages/contracts:fixtures/short-thumbprint.json",
-    "//packages/envoy/internal/cipher/api:all_files",
 ]
 
 _CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
@@ -556,6 +557,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -579,6 +581,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -749,8 +752,7 @@ alias(
 # keep
 go_test_part(
     name = "cipher_github_session_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "cipher_test",
     args = [
         "-test.run",
@@ -760,7 +762,7 @@ go_test_part(
         ":github_session_gh_2106",
         ":github_session_gh_298",
     ],
-    deadline = 120,
+    deadline = 60,
     env = dict(
         _CIPHER_TEST_ENV,
         GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",

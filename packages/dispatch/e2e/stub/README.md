@@ -28,10 +28,7 @@ stand before the tag:
  *  what it decided */
 ```
 
-The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time
-(`e2e/README.md`, "The Playwright configuration"), and declares `@stack stub`; every other spec
-file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
+Files named `*.stub.e2e.ts` run in `stub` and `stub-phone` and declare `@stack stub`. All other specs declare `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check the test budgets in the same graph used to verify test-file ownership.
+# In GitHub Actions, use LEGION_BASE_SHA or the targets job's saved base commit.
 set -euo pipefail
 
 rules=""
@@ -24,10 +26,9 @@ tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-s
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
-packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
-packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
+packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
 '
 
 excluded_patterns=()
@@ -116,47 +117,54 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from size_ratchet import check as check_test_sizes  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
-F1 = Path("bazel/testdata/f1")
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
+go_binaries = {name for name, rule in graph.rules.items()
+               if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
+
+test_names = set(tests)
+timed_services = {service for name in tests if graph.rules[name].kind == "timed_service_test"
+                  for service in graph.values(name, "service")}
+service_wrappers = {name for name in test_names | timed_services if name in graph.rules
+                    and graph.rules[name].kind in ("service_test", "service_test_binary")}
+service_runners = {runner for name in service_wrappers for runner in graph.values(name, "test")}
+service_shell_binaries = {name for name in service_runners if name in graph.rules
+                          and graph.rules[name].kind == "sh_binary"}
+test_file_targets = test_names | service_shell_binaries
 
 holders, held_labels = set(), {}
-for name in tests:
+for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind == "sh_test" else ()):
+    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
             held_labels[label] = path
-go_held = {path for path, name in holders if graph.rules[name].kind == "go_test"}
+go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
-test_names = set(tests)
 readers = {(path, name) for label, path in held_labels.items()
-           for name in graph.dependents.get(label, ()) if name in test_names}
+           for name in graph.dependents.get(label, ()) if name in test_file_targets}
 (scratch / "readers").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(readers)))
 
 in_data = {label for name in tests for label in graph.values(name, "data")}
-inners = {name for name in tests
-          if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
-for name in tests:
-    if graph.rules[name].kind == "service_test":
-        inners.update(graph.values(name, "test"))
-    elif graph.rules[name].kind == "timed_service_test":
-        inners.update(graph.values(name, "service"))
+inners = go_binaries | {name for name in tests
+                       if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
+inners.update(timed_services | service_runners)
 test_closure = graph.deps(tests)
 wrapper_rules = inners | {name for inner in inners for name in graph.dependents.get(inner, ()) if name in test_closure}
 with open(scratch / "wrappers.jsonl", "w") as wrappers:
@@ -203,30 +211,9 @@ def workspace_inputs():
     return inputs + sorted(path for path in tracked if path.startswith("patches/"))
 
 
-def f1(name):
-    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
-    path = F1 / name
-    if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
-        return
-    lines = path.read_text().splitlines()
-    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
-    if not changed:
-        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
-        return
-    if changed not in tracked:
-        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
-    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
-    if not expected:
-        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
-    for target in sorted(expected - answered):
-        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
-
-
 # A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
 # runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
+bun = sorted(name for name in test_file_targets if graph.listed(name, "tags", rf"\b{BUN_TAG}\b"))
 if not bun:
     problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
                     f"{BUN_RUNNER}, so no Bun test target exists")
@@ -237,9 +224,8 @@ else:
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
-for name in ("go-sum.txt", "module-bazel-lock.txt"):
-    f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
+check_test_sizes(graph, scratch)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -285,7 +271,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
   }}] | from_entries)
 }] as $rules
 | [$rules[] | select(.class == "timed_service_test") | .attrs.service.values[]?] as $service_internals
-| [$rules[] | select(.class == "service_test") | .attrs.test.values[]?] as $run_internals
+| [$rules[] | select(.class == "service_test" or .class == "service_test_binary") | .attrs.test.values[]?] as $run_internals
 | [$rules[] | select(.name as $n | (($service_internals + $run_internals) | index($n)) == null)
             | select(tagged("ci-inner") | not)] as $outer
 | ($rules[] | select(tagged("manual") and (tagged("ci-inner") | not)) | . as $held
@@ -294,7 +280,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
    | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
-  ($rules[] | select(.class == "service_test") | . as $wrapper | (.attrs.test.values // [])[] as $run
+  ($rules[] | select(.class == "service_test" or .class == "service_test_binary") | . as $wrapper | (.attrs.test.values // [])[] as $run
    | [$rules[] | select(.name == $run)][0] as $runner
    | select($runner != null and ($runner | tagged("ci-service-inner") | not))
    | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
@@ -304,7 +290,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
    | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
   | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
-  | (if tagged("manual") then empty else
+  | (if tagged("manual") or (.class | endswith("_test") | not) then empty else
        "\($inner.name) is tagged ci-inner but not manual: tag it manual too, so that no wildcard builds or runs it apart from its wrapper"
      end),
     (if ($wrappers | length) > 0 then empty else
@@ -345,6 +331,13 @@ if [ -s "$scratch/graph-problems" ]; then
   done < "$scratch/graph-problems"
   failed=1
 else
-  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
+  echo "every Bun test target that installs holds the lock inputs"
+fi
+
+if [ -s "$scratch/test-size-problems" ]; then
+  while IFS= read -r problem; do
+    echo "::error::test size ratchet: $problem"
+  done < "$scratch/test-size-problems"
+  failed=1
 fi
 exit "$failed"

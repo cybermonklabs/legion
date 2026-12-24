@@ -2,46 +2,38 @@ package mergewindow_test
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The window takes a required check that the rules pin to an App only from that App's check run
-// (spec, "Producers"), by its own rule and by the bot's strict rule, which it applies where the
-// bot's mode judges head checks (Snapshot.BotHeadChecks). The rows are those of the bot's
-// TestMergeBotReadyRequiresEveryProducerOfAName: the rules pin ci-ok and lint to GitHub Actions, so
-// a commit status of either, or a run of it by another App, counts for nothing, and a required
-// check that no rule pins counts from every producer of its name, as GitHub counts it. Each
-// refusal names the check and how it stands, a pinned check with no run of its App included.
-// The window's own rule passes a skipped or a neutral run, as GitHub does; the strict rule does not.
 func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 	t.Parallel()
-	const actions, other = "15368", "5341240"
-	run := func(name, app, conclusion string) cistore.Check {
-		return cistore.Check{Name: name, AppID: app, Status: "completed", Conclusion: conclusion}
+	const actions, other int64 = 15368, 5341240
+	run := func(name string, app int64, conclusion string) cievidence.CheckRun {
+		return cievidence.CheckRun{Name: name, AppID: app, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(conclusion)}
 	}
-	// ok is the Actions run of ci-ok that passed, which each row has but those of ci-ok's own.
 	ok := run("ci-ok", actions, "success")
-	lint := func(app, conclusion string) []cistore.Check { return []cistore.Check{ok, run("lint", app, conclusion)} }
-	// The strict rule applies only to a head the window's own rule takes, so where that rule
-	// refuses, the strict rule's answer is the same refusal.
+	lint := func(app int64, conclusion string) []cievidence.CheckRun {
+		return []cievidence.CheckRun{ok, run("lint", app, conclusion)}
+	}
 	const noLint, noCIOK, strictLint = "lint has no run from App 15368", "ci-ok has no run from App 15368", "lint has no successful run"
 	for _, tc := range []struct {
 		name           string
-		runs           []cistore.Check // the head's check runs
-		context, state string          // the head's one commit status
-		unpinned       string          // a required check beside ci-ok and lint that no rule pins, "" for none
-		lacksCIOK      bool            // the head's first record holds no run of ci-ok
-		window, strict string          // how each rule's refusal says the check stands, "" where #1 is ready
+		runs           []cievidence.CheckRun
+		context, state string
+		unpinned       string
+		lacksCIOK      bool
+		window, strict string
 	}{
 		{name: "lint success beside pending lint status", runs: lint(actions, "success"), context: "lint", state: "pending"},
 		{name: "lint success beside failed lint status", runs: lint(actions, "success"), context: "lint", state: "failure"},
@@ -51,11 +43,11 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 		{name: "distinct pending status leaves head ready", runs: lint(actions, "success"), context: "legacy", state: "pending"},
 		{name: "distinct failed status leaves head ready", runs: lint(actions, "success"), context: "legacy", state: "failure"},
 		{name: "same-name successes remain ready", runs: lint(actions, "success"), context: "lint", state: "success"},
-		{name: "only a lint status passes", runs: []cistore.Check{ok}, context: "lint", state: "success", window: noLint, strict: noLint},
+		{name: "only a lint status passes", runs: []cievidence.CheckRun{ok}, context: "lint", state: "success", window: noLint, strict: noLint},
 		{name: "only another App's lint run passes", runs: lint(other, "success"), context: "legacy", state: "success", window: noLint, strict: noLint},
-		{name: "only a ci-ok status passes", runs: []cistore.Check{run("lint", actions, "success")}, context: "ci-ok", state: "success",
+		{name: "only a ci-ok status passes", runs: []cievidence.CheckRun{run("lint", actions, "success")}, context: "ci-ok", state: "success",
 			lacksCIOK: true, window: noCIOK, strict: noCIOK},
-		{name: "only another App's ci-ok run passes", runs: []cistore.Check{run("ci-ok", other, "success"), run("lint", actions, "success")},
+		{name: "only another App's ci-ok run passes", runs: []cievidence.CheckRun{run("ci-ok", other, "success"), run("lint", actions, "success")},
 			context: "legacy", state: "success", window: noCIOK, strict: noCIOK},
 		{name: "ci-ok success from Actions beside a failed ci-ok status", runs: lint(actions, "success"), context: "ci-ok", state: "failure"},
 		{name: "an unpinned required check passes as a status alone", runs: lint(actions, "success"), context: "legacy", state: "success", unpinned: "legacy"},
@@ -72,45 +64,34 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 			h.Open(1, "ACME-1", head, "b1", "main")
 			h.Approve(1, head)
 			if tc.lacksCIOK {
-				// The window's view keeps a run it saw, so ci-ok's run stays out of the first record.
 				h.CI.Lacks(head, "ci-ok")
 				h.SettleAsRecorded(1, head)
 			} else {
 				h.Settle(1, head)
 			}
 			h.Reconcile()
-			// The ruleset's checks, with ci-ok and lint from Actions alone.
 			required := []string{"ci-ok", "lint"}
 			if tc.unpinned != "" {
 				required = append(required, tc.unpinned)
 			}
+			pinned := strconv.FormatInt(actions, 10)
 			h.Exec(`update merge_window_repositories set required_checks = $1, required_check_apps = $2::jsonb, merge_queue = false where repo = $3`,
-				required, `{"ci-ok": [`+actions+`], "lint": [`+actions+`]}`, mergewindowtest.Repo)
-			state, present, err := h.CI.Head(t.Context(), "o", "r", "1", head)
-			if err != nil || !present {
-				t.Fatalf("initial CI record: present=%v, err=%v", present, err)
+				required, `{"ci-ok": [`+pinned+`], "lint": [`+pinned+`]}`, mergewindowtest.Repo)
+			record, err := h.CI.Read(t.Context(), mergewindowtest.Repo, head)
+			if err != nil || !record.Known {
+				t.Fatalf("initial CI record: known=%v, err=%v", record.Known, err)
 			}
-			state.Number = "1"
-			// Each of the row's runs gets an id above every run the record held.
-			ids := cistore.Check{CheckRunID: 10}
-			for _, check := range tc.runs {
-				ids.CheckRunID++
-				check.CheckRunID = ids.CheckRunID
-				state.Checks[check.Name] = check
+			record.Runs = slices.DeleteFunc(record.Runs, func(held cievidence.CheckRun) bool {
+				return slices.ContainsFunc(tc.runs, func(r cievidence.CheckRun) bool { return r.Name == held.Name })
+			})
+			for i, r := range tc.runs {
+				r.ID = 1001 + int64(i)
+				record.Runs = append(record.Runs, r)
 			}
-			state.Statuses = map[string]cistore.Status{tc.context: {
-				Context: tc.context, State: tc.state, CreatedAt: h.Clock.Now().UTC().Format(time.RFC3339Nano),
-			}}
-			state.Generation++
-			body, err := json.Marshal(cistore.SummaryOf(state))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var payload map[string]any
-			if err := json.Unmarshal(body, &payload); err != nil {
-				t.Fatal(err)
-			}
-			h.Deliver(payload)
+			record.Generation++
+			view := cievents.WindowView(record, "")
+			view.MergeStatuses([]cievents.WindowStatus{{Context: tc.context, State: tc.state, CreatedAt: h.Clock.Now().UTC()}})
+			h.RecordChecks(1, head, view)
 
 			attributor := delivery.NewAttributor()
 			var strict bool
@@ -157,8 +138,6 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 	}
 }
 
-// The first App always passes. The second App still decides whether both
-// rules pass, and strict readiness does not count a neutral run.
 func TestAPinnedCheckRequiresEveryApp(t *testing.T) {
 	t.Parallel()
 	const actions, other = 15368, 5341240
@@ -212,8 +191,8 @@ func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		pins  []int64                // the Apps the rules take merge-bot from alone, none for any App
-		runs  []mergewindow.CheckRun // the head's runs of merge-bot
+		pins  []int64
+		runs  []mergewindow.CheckRun
 		ready bool
 	}{
 		{"the bot's own merge-bot failed under rules that take it from the bot", []int64{bot}, []mergewindow.CheckRun{mergeBot(bot, "failure")}, true},
@@ -232,7 +211,6 @@ func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 			pr.Mergeable = mergewindow.MergeableYes
 			pr.SuccessfulChecks = []string{"ci-ok"}
 			pr.CheckRuns = tc.runs
-			// The lists of names merge every producer of a name, as delivery.windowCheckResults does.
 			if slices.ContainsFunc(tc.runs, func(run mergewindow.CheckRun) bool { return run.Failed }) {
 				pr.FailedChecks = []string{checknames.MergeBotCheck}
 			} else if len(tc.runs) != 0 {

@@ -25,9 +25,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		change func(*mergewindow.PullRequest, *mergebot.Input)
-		// want is the record of #7 left out, its number and rank aside; the zero value is #7
-		// taken into the group.
-		want mergebot.LeftOut
+		want   mergebot.LeftOut
 	}{
 		{"every fact holds at its head", func(*mergewindow.PullRequest, *mergebot.Input) {}, mergebot.LeftOut{}},
 		{"a READY comment and no approval at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
@@ -54,15 +52,10 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"the results of its issue were not read", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = mergebot.IssueResults{}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "issue_results"}},
-		// A ci-ok still running at the head reports no conclusion: no success there.
 		{"a running ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p)
 			p.RunningChecks = []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		// Under a ruleset that requires ci-ok (botRequired), only a success of the check run named
-		// exactly ci-ok passes it. Where its run tested nothing at the head, ci-ok's job posts a
-		// passing verdict under another name (.github/scripts/ci-targets/gate.py), which
-		// contracts.NamesCIOK still reads as ci-ok's.
 		{"a failed ci-ok at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p)
 			p.FailedChecks = []string{mergebot.CIOKCheck}
@@ -76,8 +69,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"only ci-ok (not tested: the merge window holds this pull request) passed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p, "ci-ok (not tested: the merge window holds this pull request)")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		// A neutral or skipped ci-ok passes the window (PassedChecks) but is no success
-		// (SuccessfulChecks), so only FirstUnsuccessfulCheck's exact name keeps this head out.
 		{"a neutral ci-ok and a successful ci-ok (run <n> tests this head) at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p, "ci-ok (run 8 tests this head)")
 			p.PassedChecks = append(p.PassedChecks, mergebot.CIOKCheck)
@@ -109,8 +100,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			p.FailedChecks = []string{checknames.MergeBotCheck}
 			p.CheckRuns = append(p.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "failure", App: mergewindow.MergeBotApp, Failed: true})
 		}, mergebot.LeftOut{}},
-		// R1 omits only the bot's own producer: merge-bot that the rules take from another App is a
-		// check the bot does not post, so it holds the head as any required check does.
 		{"merge-bot from another App failed at its head", func(p *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Snapshot.Rules = mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{checknames.MergeBotCheck: {actionsApp}}}
 			p.FailedChecks = []string{checknames.MergeBotCheck}
@@ -148,14 +137,9 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "skills/x/SKILL.md", Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		// A pull request whose queue place was not read may already be in the merge queue, and
-		// the window frees it to keep its verdict (mergewindow, onItsWayIn): a group must not
-		// hold a pull request GitHub may hold already.
 		{"its queue place was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Unread = []string{mergewindow.UnreadQueue}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactQueue}},
-		// With no queue cap the window frees a pull request whose rank was not read, which has no
-		// place in the delivery order and no issue whose results the bot could read.
 		{"its rank was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Rank = mergewindow.DeliveryRank{Unread: "the Dispatch issue of #7"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactRank}},
@@ -178,8 +162,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	}
 }
 
-// replaceCIOK makes p a head where the check run named ci-ok did not pass and names did, in both
-// lists of passing checks, as the window lists a head's checks (delivery.windowCheckResults).
 func replaceCIOK(p *mergewindow.PullRequest, names ...string) {
 	for _, list := range []*[]string{&p.PassedChecks, &p.SuccessfulChecks} {
 		*list = append(slices.DeleteFunc(slices.Clone(*list), func(name string) bool { return name == mergebot.CIOKCheck }), names...)
@@ -258,8 +240,6 @@ func TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed(t *testing
 // enum does not add a test case to this fixture.
 func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 	t.Parallel()
-	// The fixture sets N=10. Ten ready pull requests fill the group, and #11 is beyond that size.
-	// Each other head fails one fact.
 	var prs []mergewindow.PullRequest
 	for number := 1; number <= 11; number++ {
 		prs = append(prs, readyPull(number, 1))
@@ -305,8 +285,6 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		t.Fatalf("no #%d", number)
 		return mergewindow.DeliveryRank{}
 	}
-	// The order the bot judges them in: the window's free admissions first, by rank and then
-	// number, and every other admission after them.
 	want := []mergebot.LeftOut{
 		{Number: 11, Reason: mergebot.LeftOutBeyondSize},
 		{Number: 21, Reason: mergebot.LeftOutNotApproved},

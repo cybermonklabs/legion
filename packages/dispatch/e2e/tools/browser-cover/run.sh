@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# run.sh <sha> <real|stub> <shard> <shards> [deadline seconds]: run one browser-cover shard (pod.sh
-# says what it runs) in a build Job, keep the pod's log and decode its result document. Exits 0 once
-# the log holds BS-DONE and a result, 2 when it does not or setup failed. The Job is deleted on
-# every exit once it exists. RESULT_DIR (default: the run's own temporary directory) receives
-# result-<stack>-<shard>.json. Required: BS_NAMESPACE, the build namespace the Job runs in;
-# AGENT_INFRA_CATALOG_REPO, the repository ../job/catalog.sh reads the clusters from; and the
-# inputs render.sh requires.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../job/catalog.sh"
@@ -140,7 +133,6 @@ if ! grep -q '^BS-DONE' "$log" 2> /dev/null; then
   fi
 fi
 
-# The log without the result's base64 lines, then the result decoded.
 awk '/^BS-RESULT-BEGIN/ {skip = 1; print; next} /^BS-RESULT-END/ {skip = 0} !skip' "$log" 2> /dev/null || true
 echo "== Job $job on ${cluster:-?}: queued $(( admitted - created )) s, ran $(( finished - admitted )) s, log $log"
 grep -q '^BS-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod"; exit 2; }

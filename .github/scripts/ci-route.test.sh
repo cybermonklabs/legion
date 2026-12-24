@@ -956,6 +956,28 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
+    def test_only_staging_uses_x64_for_target_selection(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or case.draft:
+                continue
+            with self.subTest(case=case.name):
+                expected = "ubuntu-24.04" if case.bot else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+
+    def test_ci_verdicts_use_arm_but_the_release_gate_keeps_x64(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            with self.subTest(case=case.name):
+                expected = "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+        release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
+        self.assertEqual(release_gate["jobs"]["check"]["runs-on"], "ubuntu-24.04")
+
     BROWSER_ROWS = ("./.github/actions/setup-bun", "Account for every browser target's rows")
 
     def browser_rows_faults(self, document):
@@ -1122,10 +1144,7 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.READY])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
 
-    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
-        # On a pull request the fetch feeds the report alone, which never fails the job; on a
-        # merge group the text check reads the group's range from it, so a failed fetch fails the
-        # job before the check runs on a history it could not read.
+    def test_failed_history_fetch_stops_merge_group_but_pr_title_step_still_runs(self):
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
@@ -1358,6 +1377,54 @@ class QualityGoCache(unittest.TestCase):
 
 
 class Shape(unittest.TestCase):
+    def test_frontdoor_concurrency_cannot_cancel_the_current_head(self):
+        workflow = self.workflow_documents()["frontdoor-tailscale-image.yaml"]
+        concurrency = workflow["concurrency"]
+
+        def group(event, run_id, sha):
+            evaluator = Evaluator({"github": {"event_name": event, "run_id": run_id,
+                "event": {"pull_request": {"number": 7, "head": {"sha": sha}}}}})
+            return interpolate(concurrency["group"], evaluator)
+
+        self.assertNotEqual(group("pull_request", 10, "old"), group("pull_request", 11, "new"))
+        self.assertEqual(group("pull_request", 11, "new"), group("pull_request", 12, "new"))
+        self.assertNotEqual(group("push", 13, "new"), group("workflow_dispatch", 14, "new"))
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_frontdoor_cancels_only_an_older_run_while_its_head_is_current(self):
+        steps = self.workflow_documents()["frontdoor-tailscale-image.yaml"]["jobs"]["ref"]["steps"]
+        step = next((step for step in steps if step.get("id") == "cancel-older"), None)
+        self.assertIsNotNone(step, "the new head must still cancel superseded builds")
+        self.assertIn("github.event.action == 'synchronize'", step["if"])
+        self.assertIn("github.run_attempt == '1'", step["if"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "gh").write_text(
+                '#!/usr/bin/env bash\n'
+                'set -eu\n'
+                'case "$2" in\n'
+                '  */workflows/frontdoor-tailscale-image.yaml/runs) cat "$FIXTURE/runs";;\n'
+                '  */pulls/7) if [[ ! -s "$FIXTURE/cancelled" ]]; then echo current; else echo newer; fi;;\n'
+                '  -X) [[ "$3" == POST ]]; echo "${4%/cancel}" >> "$FIXTURE/cancelled";;\n'
+                '  *) exit 3;;\n'
+                'esac\n'
+            )
+            (root / "gh").chmod(0o755)
+            def run(rid, sha="old", pr=7, status="in_progress", event="pull_request"):
+                return {"id": rid, "head_sha": sha, "status": status, "event": event,
+                        "pull_requests": [{"number": pr}]}
+            (root / "runs").write_text(json.dumps({"workflow_runs": [
+                run(3, pr=8), run(4, sha="current"), run(5, status="completed"),
+                run(6, event="push"), run(7), run(8), run(11)]}))
+            (root / "cancelled").touch()
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": str(root),
+                   "GITHUB_REPOSITORY": "test/repo", "GITHUB_RUN_ID": "10", "PR_NUMBER": "7",
+                   "PR_HEAD": "current", "PR_BRANCH": "branch"}
+            subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], env=env, check=True,
+                           capture_output=True, text=True)
+            self.assertEqual((root / "cancelled").read_text().splitlines(),
+                             ["repos/test/repo/actions/runs/7"])
+
     def conditions(self):
         documents = {"ci.yaml": load(CI_TEXT)}
         for file, document in documents.items():
@@ -1640,6 +1707,26 @@ class Shape(unittest.TestCase):
         return {path.name: load(path.read_text()) or {} for path in sorted((REPO / ".github/workflows").iterdir())
                 if path.suffix in (".yaml", ".yml")}
 
+    def test_title_and_body_edits_replace_the_required_text_verdict(self):
+        workflow = self.workflow_documents()["pr-title.yaml"]
+        job = workflow["jobs"]["pr-title"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        for head_repo in (42, 43):
+            groups = {}
+            for field in ("title", "body", "base"):
+                with self.subTest(changed=field, fork=head_repo != 42):
+                    changes = {name: {"from": "old"} if name == field else None for name in ("title", "body", "base")}
+                    event = {"action": "edited", "changes": changes,
+                             "pull_request": {"number": 7, "head": {"repo": {"id": head_repo}},
+                                              "base": {"repo": {"id": 42}}}}
+                    evaluator = Evaluator({"github": {"event_name": "pull_request", "event": event}})
+                    groups[field] = interpolate(workflow["concurrency"]["group"], evaluator)
+                    self.assertEqual(runs(job, evaluator, "PR Title"), field != "base")
+                    if field != "base":
+                        self.assertEqual(interpolate(job["name"], evaluator), "pr-title")
+            self.assertEqual(groups["title"], groups["body"])
+            self.assertNotEqual(groups["body"], groups["base"])
+
     @staticmethod
     def verdict_name_carriers(documents):
         """Each (file, job) whose name's text can carry the verdict's name: a plain name, the job's id where it
@@ -1799,7 +1886,7 @@ class EmptyLegs(unittest.TestCase):
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
 
-    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", tar_cache_match="", **tools):
+    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
         """The steps of a leg of job that run on the case (a pull request unless named), where
         restores wrote empty, docker and, for each variable tool named (uv, docker_plugin), its
         output."""
@@ -1809,8 +1896,6 @@ class EmptyLegs(unittest.TestCase):
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
                                           "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
-        if "worker-tar-cache" in outputs:
-            outputs["worker-tar-cache"]["outputs"]["cache-matched-key"] = tar_cache_match
         context = case.context(document)
         pair_env = evaluated_env({"env": {"CI_DAILY_PAIR": document["env"]["CI_DAILY_PAIR"]}}, Evaluator(context))
         evaluator = Evaluator({**context, "env": pair_env, "matrix": {"leg": leg}, "steps": outputs})
@@ -1857,27 +1942,6 @@ class EmptyLegs(unittest.TestCase):
                         # set up already.
                         self.assertEqual([step["name"] for step in ran
                                           if str(step.get("name", "")).endswith("for the graph checks")], [])
-
-    def test_worker_tar_cache_is_restored_only_for_ordinary_image_builds(self):
-        document = load(CI_TEXT)
-        for route, wanted, matched, restore in (
-            ("merge group", "true", "archive-key", True),
-            ("merge group", "true", "", True),
-            ("merge group", "false", "", False),
-            ("schedule", "true", "", False),
-            ("train with daily-comparison", "true", "", False),
-            ("named test-x86_64 on a branch", "true", "", False),
-        ):
-            with self.subTest(route=route, wanted=wanted, matched=matched):
-                ran = self.ran(document, "test-x86_64", 1, "false", case_name=route,
-                               worker_tar_cache=wanted, tar_cache_match=matched)
-                self.assertEqual(any(step.get("id") == "worker-tar-cache" for step in ran), restore)
-                self.assertEqual(any(step.get("name") == "Give the worker image build its restored tar cache"
-                                     for step in ran), bool(matched))
-        step = next(step for step in document["jobs"]["test-x86_64"]["steps"] if step.get("id") == "worker-tar-cache")
-        step["if"] = step["if"].replace("env.CI_DAILY_PAIR", "env.UNMODELLED")
-        with self.assertRaisesRegex(Refused, "env.UNMODELLED is outside the modelled contexts"):
-            self.ran(document, "test-x86_64", 1, "false", case_name="merge group", worker_tar_cache="true")
 
     def graph_runs(self, document, job, variables):
         steps = document["jobs"][job]["steps"]

@@ -8,28 +8,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// The two values of a deployment's shared leak check as these tests write them: a neutral
-// repository, and a manifest digest of the shape `sha256sum` prints and another one, so a test
-// reads which source a value came from.
 const (
 	theLeakCheckRepository = "example-org/deployment"
 	theManifestSHA256      = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 	otherManifestSHA256    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-// deploymentDaemonEnvironment is the leak check's part of the environment a deployment's own
-// program writes into every daemon container, spelled as that program spells it: the two names
-// are literals here and never leakguard's constants, so a rename of either constant fails
-// TestTheDeploymentsDaemonEnvironmentNamesTheSetting rather than leaving every daemon the
-// deployment runs with no setting and no refusal.
 var deploymentDaemonEnvironment = map[string]string{
 	"LEGION_LEAK_CHECK_REPOSITORY":      theLeakCheckRepository,
 	"LEGION_LEAK_CHECK_MANIFEST_SHA256": theManifestSHA256,
 }
 
-// A daemon handed deploymentDaemonEnvironment, and nothing in its file, reads both values: the
-// setting the deployment wrote is the one it runs. A name either side spells otherwise leaves one
-// value unread, and the load is then refused or reads no setting.
 func TestTheDeploymentsDaemonEnvironmentNamesTheSetting(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), envMap(deploymentDaemonEnvironment))
 	if err != nil {
@@ -41,10 +30,6 @@ func TestTheDeploymentsDaemonEnvironmentNamesTheSetting(t *testing.T) {
 	}
 }
 
-// The setting is read from the file or from the daemon's environment, and the file overrides the
-// environment key by key, as postgres_dsn overrides LEGION_POSTGRES_DSN: a file that names one
-// member takes the other from the environment. Neither anywhere is a deployment that runs no
-// shared leak check, which loads.
 func TestTheLeakCheckSettingIsTheFileOverTheEnvironmentKeyByKey(t *testing.T) {
 	want := leakguard.Setting{Repository: ghrepo.MustParse(theLeakCheckRepository), ManifestSHA256: theManifestSHA256}
 	for _, tc := range []struct {
@@ -78,10 +63,6 @@ func TestTheLeakCheckSettingIsTheFileOverTheEnvironmentKeyByKey(t *testing.T) {
 	}
 }
 
-// One value without the other is refused at load, naming the half that is set and the two places
-// the missing half may come from: whichever source the one value came from, the half that is
-// missing is no setting the daemon can run. A value the file names does not stand in for the half
-// the environment lacks.
 func TestOneLeakCheckValueWithoutTheOtherIsRefused(t *testing.T) {
 	const together = "; the repository and the manifest sha256 of the deployment's leak check are set together or not at all"
 	const missingManifest = " is set and the manifest sha256 is not: set LEGION_LEAK_CHECK_MANIFEST_SHA256, or leak_check.manifest_sha256 in legion.yaml" + together
@@ -112,11 +93,6 @@ func TestOneLeakCheckValueWithoutTheOtherIsRefused(t *testing.T) {
 	}
 }
 
-// A malformed value is refused naming where it came from: a repository that is no owner/name, a
-// manifest digest that is not 64 lowercase hex digits — one of capitals, one a digit short, one
-// that is no hex at all — an empty member, a member the block does not have, and a block that is
-// no mapping. A repository is named as written only where it has a key's shape or a repository's
-// (parseRepository), and a digest never, since a near miss of one is a run of hex digits.
 func TestAMalformedLeakCheckValueIsRefused(t *testing.T) {
 	both := func(repository, sha string) string {
 		return "leak_check:\n  repository: " + repository + "\n  manifest_sha256: " + sha + "\n"
