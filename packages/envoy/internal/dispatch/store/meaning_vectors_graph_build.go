@@ -34,6 +34,15 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // hold would keep the builds' own sessions from taking it.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
+// readyMeaningGraphBuildSession readies conn, a meaning graph build's own connection, for its
+// build: no client connection check, the maintenance application name, and MeaningGraphBuildsKey
+// in shared mode, session-level, taken with the session's default statement_timeout lifted for
+// its wait (ExecLockWait).
+func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
+	return ExecLockWait(ctx, conn, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false), pg_advisory_lock_shared($2)`,
+		MaintenanceIndexBuildApplication, MeaningGraphBuildsKey)
+}
+
 // ErrMeaningVectorIndexBuildHeld is what a graph pass answers, having built nothing, where another
 // session holds meaningVectorsIndexLockKey, or another process's graph builds still hold
 // MeaningGraphBuildsKey.
@@ -418,8 +427,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if err := p.s.locking.PinSession(ctx, conn); err != nil {
 		return graphLaunch{}, errors.Join(err, p.s.endGraphBuildSession(ctx, pooled, nil))
 	}
-	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false), pg_advisory_lock_shared($2)`,
-		MaintenanceIndexBuildApplication, MeaningGraphBuildsKey); err != nil {
+	if err := readyMeaningGraphBuildSession(ctx, conn); err != nil {
 		return graphLaunch{}, errors.Join(fmt.Errorf("ready meaning graph %s's session: %w", build.Index, err), p.s.endGraphBuildSession(ctx, pooled, nil))
 	}
 	stop, err := p.othersRun(ctx)

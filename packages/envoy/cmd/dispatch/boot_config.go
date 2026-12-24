@@ -18,6 +18,7 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -27,6 +28,7 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
@@ -91,6 +93,7 @@ type bootConfig struct {
 	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
@@ -147,6 +150,7 @@ type bootConfig struct {
 	ProofOrigins              []string
 	ServedOrigins             []string
 	FormerOrigins             []string
+	Push                      pushSettings
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix
 	FileStoreBucket           string

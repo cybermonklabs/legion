@@ -27,7 +27,7 @@ const SearchWordCountsListedSQL = `exists (select 1 from search_word_projects wh
 
 // SearchWordCountsFillBatch is the most rows one batch of the walk reads. The walk sizes its
 // batches by the time each holds the search items lock, as the search items fill does
-// (nextSearchItemsFillBatch), against SearchWordCountsFillBatchTarget: a walk starts at one row,
+// (NextTimedBatch), against SearchWordCountsFillBatchTarget: a walk starts at one row,
 // and each kind at one row again.
 //
 // It is higher than SearchItemsFillBatch because a row costs the walk less: it reads the row's
@@ -92,7 +92,7 @@ func (s *Store) SearchWordCountsRelists(ctx context.Context) (int64, error) {
 // FillSearchWordCounts walks search_items to its end, counting each listed project's rows past its
 // cursor, and answers how many rows holding a word it counted. Each batch is one short
 // transaction under the search items lock (fillSearchWordCountsBatch), sized by the time the batch
-// before it held the lock (nextSearchItemsFillBatch, up to SearchWordCountsFillBatch), since a
+// before it held the lock (NextTimedBatch, up to SearchWordCountsFillBatch), since a
 // worker batch waits behind the walk's batch that holds it. A walk stopped mid-way leaves each
 // cursor at its last committed batch, and the next walk resumes from the smallest of them, at one
 // row again.
@@ -142,7 +142,7 @@ func (s *Store) FillSearchWordCounts(ctx context.Context) (int64, error) {
 				"relisted", batch.relisted)
 			return counted, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchWordCountsFillBatch, SearchWordCountsFillBatchTarget, batch.held, batch.newKind)
+		size = NextTimedBatch(size, SearchWordCountsFillBatch, batch.held, SearchWordCountsFillBatchTarget, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchWordCountsWalkCountingLine, "rows", counted, "batches", batches, "batch", size, "elapsed", now.Sub(started))
@@ -260,8 +260,8 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("begin a search word counts batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchWordCountsBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchWordCountsBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var fromKind, fromID *string
@@ -377,8 +377,8 @@ func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) err
 		return fmt.Errorf("begin a recount of %s's search word counts: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
 		return fmt.Errorf("zero %s's search word counts: %w", project, err)

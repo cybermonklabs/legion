@@ -20,10 +20,11 @@ type Store struct {
 	Tx   pgx.Tx
 }
 
-// DrainSearchItemsQueue takes the lock, then writes through upsertSearchItems and deletes the rows
-// of the items gone: the worker's batch, which a search's drain runs past its stop.
+// DrainSearchItemsQueue takes the lock through lockSearchItems, then writes through
+// upsertSearchItems and deletes the rows of the items gone: the worker's batch, which a search's
+// drain runs past its stop.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) error {
-	if err := s.Tx.Exec(ctx, lockSearchItemsQuery); err != nil {
+	if err := lockSearchItems(ctx, s.Tx); err != nil {
 		return err
 	}
 	if err := upsertSearchItems(ctx, s.Tx); err != nil {
@@ -91,4 +92,12 @@ func (s *Store) QueueItems(ctx context.Context) error {
 	s.Tx.Exec(ctx, "insert into search_items_queue (kind, item_id) values ($1, $2)")
 	s.Tx.Exec(ctx, "delete from search_items_fill")
 	return s.Tx.Exec(ctx, "insert into search_word_counts (project_key, word, items) values ($1, $2, 1)")
+}
+
+// lockSearchItems takes the lock as its first statement, so its callers hold it once it answers.
+func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
+		return err
+	}
+	return nil
 }

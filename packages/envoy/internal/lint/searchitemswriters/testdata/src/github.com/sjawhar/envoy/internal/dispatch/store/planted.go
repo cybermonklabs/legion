@@ -74,3 +74,103 @@ func (s *Store) Copies(ctx context.Context) {
 var writesAsAValue = func(ctx context.Context, tx pgx.Tx) {
 	tx.Exec(ctx, "update only search_items as s set id = $2 where s.id = $1") // want `^searchitemswriters: writesAsAValue writes search_items outside the search items lock: "update only search_items as s set id = \$2 where s\.id = \$1"\.`
 }
+
+// lockInItsAnswer takes the lock in its one result: its callers hold it once it answers.
+func lockInItsAnswer(ctx context.Context, tx pgx.Tx) error {
+	return ExecLockWait(ctx, tx, lockSearchItemsQuery)
+}
+
+func (s *Store) WritesAfterALockInAnAnswer(ctx context.Context) error {
+	if err := lockInItsAnswer(ctx, s.Tx); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "delete from search_items where kind = 'ask'")
+}
+
+// lockAsAStatement takes the lock as a statement of its own: its callers hold it once it answers.
+func lockAsAStatement(ctx context.Context, tx pgx.Tx) {
+	ExecLockWait(ctx, tx, lockSearchItemsQuery)
+}
+
+func (s *Store) WritesAfterALockAsAStatement(ctx context.Context) {
+	lockAsAStatement(ctx, s.Tx)
+	s.Tx.Exec(ctx, "truncate search_items")
+}
+
+// lockNothing answers as a lock's helper does, but takes no lock.
+func lockNothing(ctx context.Context, tx pgx.Tx) error {
+	return tx.Exec(ctx, "select 1")
+}
+
+func (s *Store) WritesAfterAHelperThatTakesNoLock(ctx context.Context) error {
+	if err := lockNothing(ctx, s.Tx); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "delete from search_items where kind = 'issue'") // want `^searchitemswriters: Store\.WritesAfterAHelperThatTakesNoLock writes search_items outside the search items lock: "delete from search_items where kind = 'issue'"\.`
+}
+
+// lockWhen takes the lock on a branch alone.
+func lockWhen(ctx context.Context, tx pgx.Tx, take bool) error {
+	if take {
+		return ExecLockWait(ctx, tx, lockSearchItemsQuery)
+	}
+	return nil
+}
+
+func (s *Store) WritesAfterALockOnABranch(ctx context.Context) error {
+	if err := lockWhen(ctx, s.Tx, false); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "update search_items set kind = 'ask'") // want `^searchitemswriters: Store\.WritesAfterALockOnABranch writes search_items outside the search items lock: "update search_items set kind = 'ask'"\.`
+}
+
+// lockUnlessCancelled can answer before it takes the lock.
+func lockUnlessCancelled(ctx context.Context, tx pgx.Tx) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ExecLockWait(ctx, tx, lockSearchItemsQuery)
+}
+
+func (s *Store) WritesAfterALockThatCanAnswerFirst(ctx context.Context) error {
+	if err := lockUnlessCancelled(ctx, s.Tx); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "insert into search_items (kind, id) values ('ask', 'a-3')") // want `^searchitemswriters: Store\.WritesAfterALockThatCanAnswerFirst writes search_items outside the search items lock: "insert into search_items \(kind, id\) values \('ask', 'a-3'\)"\.`
+}
+
+// lockTheRowsQuery is another lock: a share lock on rows of search_items, as the BM25 fill's batch
+// takes.
+const lockTheRowsQuery = `select 1 from search_items s join unnest($1::text[]) k (id) on s.id = k.id for share of s`
+
+// lockTheRows takes the other lock alone, first.
+func lockTheRows(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if err := ExecLockWait(ctx, tx, lockTheRowsQuery, ids); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) WritesAfterAnotherLock(ctx context.Context) error {
+	if err := lockTheRows(ctx, s.Tx, []string{"a-1"}); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "delete from search_items where id = 'a-1'") // want `^searchitemswriters: Store\.WritesAfterAnotherLock writes search_items outside the search items lock: "delete from search_items where id = 'a-1'"\.`
+}
+
+// lockSpelledOut runs the lock's SQL spelled out, not the store's constant.
+func lockSpelledOut(ctx context.Context, tx pgx.Tx) error {
+	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
+}
+
+func (s *Store) WritesAfterTheLocksSQLSpelledOut(ctx context.Context) error {
+	if err := lockSpelledOut(ctx, s.Tx); err != nil {
+		return err
+	}
+	return s.Tx.Exec(ctx, "delete from search_items where id = 'a-2'") // want `^searchitemswriters: Store\.WritesAfterTheLocksSQLSpelledOut writes search_items outside the search items lock: "delete from search_items where id = 'a-2'"\.`
+}
+
+func (s *Store) WritesBeforeTheHelper(ctx context.Context) error {
+	s.Tx.Exec(ctx, "delete from search_items where id = 'a-4'") // want `^searchitemswriters: Store\.WritesBeforeTheHelper writes search_items outside the search items lock: "delete from search_items where id = 'a-4'"\.`
+	return lockSearchItems(ctx, s.Tx)
+}

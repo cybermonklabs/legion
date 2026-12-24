@@ -172,8 +172,14 @@ func recountWordCounts(t *testing.T, store *Store, projects ...string) {
 
 type wordCountWriterAtBatchStep struct{ commit func() }
 
-func (gate *wordCountWriterAtBatchStep) TraceQueryStart(ctx context.Context, _ *pgx.Conn, step pgx.TraceQueryStartData) context.Context {
-	if gate.commit != nil && step.SQL == lockSearchItemsQuery {
+func (*wordCountWriterAtBatchStep) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*wordCountWriterAtBatchStep) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (gate *wordCountWriterAtBatchStep) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if gate.commit != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(q *pgx.QueuedQuery) bool { return q.SQL == lockSearchItemsQuery }) {
 		commit := gate.commit
 		gate.commit = nil
 		commit()
@@ -181,7 +187,10 @@ func (gate *wordCountWriterAtBatchStep) TraceQueryStart(ctx context.Context, _ *
 	return ctx
 }
 
-func (*wordCountWriterAtBatchStep) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*wordCountWriterAtBatchStep) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (*wordCountWriterAtBatchStep) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // The triggers keep a project off the list equal to a count of its rows of search_items after every
 // kind of statement that writes it: an insert that holds a row with no word and a row of no

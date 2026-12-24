@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 98,
+	Order: 102,
 	Settings: []setting{
 		{Name: "DISPATCH_INDEX_UPKEEP_TABLES", Default: "none", Required: "no",
 			Description: "Comma-separated tables whose HNSW indexes the server keeps up: each `<schema>.<table>` or `<schema>.<prefix>*`, as the catalog spells them, `*` only last. On each named table the server owns `vacuum_index_cleanup`, rebuilds each HNSW index with `REINDEX INDEX CONCURRENTLY` when it is due, one after another, smallest first, then runs one `VACUUM (INDEX_CLEANUP ON, PARALLEL 0)` of the table, and starts no rebuild unless `DISPATCH_DATABASE_GAUGE` names a gauge. Every server stamps the tables its setting names once a minute; a table that no server has stamped for 10 minutes gets its option reset, so a roll that changes the setting undoes nothing. An entry that is not that shape refuses startup, naming the setting."},

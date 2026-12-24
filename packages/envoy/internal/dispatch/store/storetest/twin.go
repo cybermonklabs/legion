@@ -36,7 +36,7 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the database to copy: %v", err)
 	}
-	copyName := randomName(t, "dispatch_test_")
+	copyName := newPrivateDatabaseName(t, testDatabasePrefix)
 	testwait.Until(t, "no session connected to "+name+", so it can be copied (the sessions last read)", func() (string, bool) {
 		database.Pool.Reset()
 		for _, pool := range pools {
@@ -60,8 +60,9 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 		return "", true
 	})
 	testcleanup.Add(t, func() { dropDatabase(copyName) })
-	if err := adminExec(t, testdb.WithoutJIT(copyName), nil); err != nil {
-		t.Fatalf("turn JIT off on the copy %s: %v", copyName, err)
+	end, bounded := testdb.ConnectEnd(t)
+	if err := productionSettings(end, bounded, copyName, "the copy "+copyName, nil); err != nil {
+		t.Fatal(err)
 	}
 	t.Logf("storetest: %s copied from %s", copyName, name)
 	copied, err := store.Open(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, copyName)))

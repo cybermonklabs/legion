@@ -36,6 +36,7 @@ go_test(
         "item_clauses_project_rule_test.go",
         "listed_rule_test.go",
         "listed_test.go",
+        "lock_waits_test.go",
         "not_signed_in_test.go",
         "owner_writes_test.go",
         "person_error_test.go",

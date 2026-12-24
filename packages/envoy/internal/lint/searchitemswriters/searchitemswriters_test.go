@@ -26,10 +26,15 @@ var census = Census{
 // one caller takes no lock, an exported writer whose caller takes the lock, an unexported writer
 // handed to a call as a value under the lock, a copy, a function literal a package-level
 // declaration holds, and a write under a constant of the lock's name and statement in api are
-// reported. The worker's batch, the fill's batch, which takes the lock in a function literal, the
-// upsert both call under the lock, an unexported writer whose one caller takes the lock first,
-// each writer the routes reach, which takes the lock itself, a read of search_items, writes of its
-// queue, its fill's record and the word counts, and a write in a test file are not.
+// reported; so is a write after a call of a helper that takes no lock, that takes it on a branch,
+// that can answer before it takes it, that takes another lock through ExecLockWait or that runs
+// the lock's SQL spelled out, and a write before a call of the store's lockSearchItems. The
+// worker's batch, which takes the lock through lockSearchItems, the fill's batch, which takes it in
+// a function literal, the upsert both call under the lock, an unexported writer whose one caller
+// takes the lock first, a write after a helper that takes the lock in its one result or as a
+// statement of its own, each writer the routes reach, which takes the lock itself, a read of
+// search_items, writes of its queue, its fill's record and the word counts, and a write in a test
+// file are not.
 //
 // The routes are held in the root, cmd/server, at the writes' own lines: a route that reaches a
 // write through a call, a goroutine it starts, a writer it hands a call and an interface whose
@@ -43,11 +48,11 @@ func TestAWriteOutsideTheLockOrOnARoutesPathIsReported(t *testing.T) {
 			line, fn, route, chain)
 	}
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Elsewhere, serverPackage, apiPackage, storePackage),
-		reaches(59, "store.Store.Relabel", "POST /api/v1/issues/{key}/move", "api.server.moveIssue -> store.Store.Relabel"),
-		reaches(65, "store.Store.Refill", "POST /api/v1/refill", "api.server.refill -> store.Store.Refill"),
-		reaches(71, "store.Store.Clear", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Clear"),
-		reaches(77, "store.Store.Rewrite", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Rewrite"),
-		reaches(83, "store.Store.CopyItems", "POST /api/v1/import", "api.server.importItems -> store.Store.CopyItems"),
+		reaches(60, "store.Store.Relabel", "POST /api/v1/issues/{key}/move", "api.server.moveIssue -> store.Store.Relabel"),
+		reaches(66, "store.Store.Refill", "POST /api/v1/refill", "api.server.refill -> store.Store.Refill"),
+		reaches(72, "store.Store.Clear", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Clear"),
+		reaches(78, "store.Store.Rewrite", "PATCH /api/v1/items/{id}", "api.server.editItem -> store.Store.Rewrite"),
+		reaches(84, "store.Store.CopyItems", "POST /api/v1/import", "api.server.importItems -> store.Store.CopyItems"),
 	)
 }
 

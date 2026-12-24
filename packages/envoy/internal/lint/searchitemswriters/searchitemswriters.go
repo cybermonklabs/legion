@@ -13,17 +13,24 @@
 // migration defines one that writes search_items.
 //
 // The lock is judged in the pass of each package. A function's writes run under the lock where its
-// body, its function literals' included, names the store's constant lockSearchItemsQuery before its
-// first write, or where it is unexported and every call of it in its package comes after its caller
-// named the lock, or from a caller whose every call does, to any depth: the store's
-// upsertSearchItems writes for the worker's batch and the fill's batch, each of which takes the lock
-// first. It reads the order the names come in, not transactions: that the lock and the write share
-// one is the store's code to keep, which its own tests read. An exported function or method that
-// writes takes the lock itself, since a caller outside its package cannot; so does a function no
-// call of its package names, such as one only handed as a value, and a function literal that a
-// package-level declaration holds. A constant of that name in another package, and the lock's SQL
-// spelled out, are not the lock. Writers names the writers the rule must see write, so it cannot
-// pass by seeing nothing, and the store's constant gone is reported too.
+// body, its function literals' included, names the store's constant lockSearchItemsQuery, or ends
+// a call of a store function that takes the lock first, before its first write, or where it is
+// unexported and every call of it in its package comes after its caller took the lock, or from a
+// caller whose every call does, to any depth: the store's upsertSearchItems writes for the
+// worker's batch and the fill's batch, each of which takes the lock first. A store function takes
+// the lock first where its first statement calls the store's ExecLockWait with the constant as the
+// statement it runs: the call as the statement, its one value, its one result or an if's init
+// statement, so the function answers nothing before it holds the lock (the store's
+// lockSearchItems). One whose ExecLockWait is on a branch or after another statement, or runs
+// another statement, such as the BM25 fill's row lock or the lock's SQL spelled out, takes no lock
+// its callers count. It reads the order the names and the calls come in, not transactions: that
+// the lock and the write share one is the store's code to keep, which its own tests read. An
+// exported function or method that writes takes the lock itself, since a caller outside its
+// package cannot; so does a function no call of its package names, such as one only handed as a
+// value, and a function literal that a package-level declaration holds. A constant of that name in
+// another package, and the lock's SQL spelled out, are not the lock. Writers names the writers the
+// rule must see write, so it cannot pass by seeing nothing, and the store's constant gone is
+// reported too.
 //
 // The routes are judged in each root pass (a main package, a test package) whose closure holds
 // package api, over the server program as package program summarises it: no route the server
@@ -107,9 +114,11 @@ var Stops = []Stop{
 }
 
 const (
-	// storePackage declares lockConstant, the statement of the search items lock.
+	// storePackage declares lockConstant, the statement of the search items lock, and lockWait,
+	// the function the store runs a lock's statement through.
 	storePackage = report.ModulePath + "/internal/dispatch/store"
 	lockConstant = "lockSearchItemsQuery"
+	lockWait     = "ExecLockWait"
 )
 
 // rule is what a writer the rule refuses is told: the rule, and why the word counts need it.
@@ -118,8 +127,8 @@ const rule = "Every writer of search_items takes the search items lock (store.lo
 	"The word counts the term picker reads (search_word_counts, kept by triggers on search_items, filled by a walk under the same lock) are exact only so (packages/envoy/ARCHITECTURE.md, Invariants)"
 
 // writer is one function the lock is judged in, with what its own body does: where it writes
-// search_items, where it first names the store's lock constant, and each call of a function of its
-// package, in source order.
+// search_items, where it first holds the store's lock (names its constant, or ends a call of a
+// function that takes it first), and each call of a function of its package, in source order.
 type writer struct {
 	// name is a declared function's name (astread.FuncName), or the name of the package-level
 	// value whose declaration holds a function literal.
@@ -156,23 +165,48 @@ type callSite struct {
 func judgeLocks(pass *analysis.Pass, census []Function) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	var lock types.Object
+	var wait *types.Func
 	if pass.Pkg.Path() == storePackage {
 		if constant, ok := pass.Pkg.Scope().Lookup(lockConstant).(*types.Const); ok {
 			lock = constant
 		}
+		wait, _ = pass.Pkg.Scope().Lookup(lockWait).(*types.Func)
+	}
+	locksFirst := map[*types.Func]bool{}
+	if lock != nil && wait != nil {
+		for _, file := range folded.Files {
+			if file.Test {
+				continue
+			}
+			for _, declared := range file.Syntax.Decls {
+				decl, ok := declared.(*ast.FuncDecl)
+				if !ok || decl.Body == nil || len(decl.Body.List) == 0 || !takesTheLock(pass.TypesInfo, decl.Body.List[0], wait, lock) {
+					continue
+				}
+				if fn, ok := pass.TypesInfo.Defs[decl.Name].(*types.Func); ok {
+					locksFirst[fn] = true
+				}
+			}
+		}
 	}
 	read := func(body ast.Node, name string, fn *types.Func, exported bool) *writer {
 		w := &writer{name: name, fn: fn, exported: exported}
+		holds := func(at token.Pos) {
+			if !w.lockAt.IsValid() || at < w.lockAt {
+				w.lockAt = at
+			}
+		}
 		ast.Inspect(body, func(node ast.Node) bool {
 			if c, ok := node.(*ast.CallExpr); ok {
 				if callee := calledFunction(pass.TypesInfo, c); callee != nil && callee.Pkg() == pass.Pkg {
 					w.calls = append(w.calls, call{callee: callee, at: c.Pos()})
+					if locksFirst[callee] {
+						holds(c.End())
+					}
 				}
 			}
 			if ident, ok := node.(*ast.Ident); ok && lock != nil && pass.TypesInfo.Uses[ident] == lock {
-				if !w.lockAt.IsValid() {
-					w.lockAt = ident.Pos()
-				}
+				holds(ident.Pos())
 				return false
 			}
 			if program.CopiesIntoSearchItems(pass.TypesInfo, folded, node) {
@@ -299,6 +333,33 @@ func judgeLocks(pass *analysis.Pass, census []Function) {
 		function := entry.Name[strings.LastIndex(entry.Name, ".")+1:]
 		report.Absence(pass, astread.DeclarationOf(files[entry.File], function), "searchitemswriters.Writers names %s, which the rule no longer sees write search_items: point the census at the writer that does now, or teach the rule to see it", entry.Name)
 	}
+}
+
+// takesTheLock is whether statement, as it runs, calls the store's wait (ExecLockWait) on the
+// lock's constant before anything else of it: as the statement, its one value, its one result or
+// the init statement of an if.
+func takesTheLock(info *types.Info, statement ast.Stmt, wait *types.Func, lock types.Object) bool {
+	var value ast.Expr
+	switch s := statement.(type) {
+	case *ast.ExprStmt:
+		value = s.X
+	case *ast.AssignStmt:
+		if len(s.Rhs) == 1 {
+			value = s.Rhs[0]
+		}
+	case *ast.ReturnStmt:
+		if len(s.Results) == 1 {
+			value = s.Results[0]
+		}
+	case *ast.IfStmt:
+		return takesTheLock(info, s.Init, wait, lock)
+	}
+	c, ok := ast.Unparen(value).(*ast.CallExpr)
+	if !ok || len(c.Args) < 3 || calledFunction(info, c) != wait {
+		return false
+	}
+	query, ok := ast.Unparen(c.Args[2]).(*ast.Ident)
+	return ok && info.Uses[query] == lock
 }
 
 // calledFunction is the function or method a call names, its generic origin, or nil for a call

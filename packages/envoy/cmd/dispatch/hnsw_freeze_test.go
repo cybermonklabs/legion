@@ -57,12 +57,21 @@ func freezeHarness(t *testing.T, processes int) freezetest.Harness {
 
 func freezeScenario(t *testing.T, which string) {
 	t.Helper()
+	freezeScenarioWith(t, which, false)
+}
+
+// freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
+// between its tables and its pass (freezetest.Harness.CheckpointBeforePass).
+func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
+	t.Helper()
 	processes := 1
 	if which == "g" {
 		processes = 2
 	}
 	ctx := testwait.Context(t)
-	if err := freezeHarness(t, processes).Scenario(ctx, which); err != nil {
+	h := freezeHarness(t, processes)
+	h.CheckpointBeforePass = checkpointBeforePass
+	if err := h.Scenario(ctx, which); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -78,6 +87,11 @@ func freezeAllCase(t *testing.T, which string) {
 //nolint:paralleltest // the fixture advances the server-wide xid counter; the inventory row's below-threshold fixture must not run beside that advance.
 func TestHNSWFreezeSkipsIndexCleanupAndFreezesEveryTable(t *testing.T) {
 	freezeScenario(t, "a")
+}
+
+//nolint:paralleltest // the fixture advances the server-wide xid counter; a checkpoint may run between case a's tables and its pass, and the case judges the freeze whether or not one does.
+func TestHNSWFreezeSkipsIndexCleanupAndFreezesEveryTableWhenACheckpointRunsBeforeThePass(t *testing.T) {
+	freezeScenarioWith(t, "a", true)
 }
 
 //nolint:paralleltest // the fixture advances the server-wide xid counter.
