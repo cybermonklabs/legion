@@ -337,6 +337,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishClaimStates(st, workflow, runID)
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerEventsWith = workflow.writeWithWorkerEvents
 		plan.workerPrompt = workflow.enqueueWorkerPrompt
 		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)

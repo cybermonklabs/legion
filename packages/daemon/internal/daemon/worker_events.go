@@ -196,6 +196,20 @@ func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerev
 	})
 }
 
+func (w *workflowRuntime) writeWithWorkerEvents(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := w.queueWorkerEvent(ctx, tx, event); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (w *workflowRuntime) enqueueWorkerPrompt(ctx context.Context, prompt workerevent.Event, delivery supervise.Delivery, text string) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.queueWorkerPrompt(ctx, tx, prompt, delivery, text)

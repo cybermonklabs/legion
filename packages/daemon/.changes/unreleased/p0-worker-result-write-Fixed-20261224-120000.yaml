@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A prompt's result that the store did not take is no longer lost. The claim's machine keeps it and
+  writes it again at its next decision until the store takes it, so the worker lane holds it once.
+  A result the store refuses, one past the 32 a machine keeps, and one still owed when the machine
+  is evicted are logged as dropped, naming their kind, session, delivery and send.
+time: 2026-12-24T12:00:00Z
+custom:
+    Issue: INFRA-979

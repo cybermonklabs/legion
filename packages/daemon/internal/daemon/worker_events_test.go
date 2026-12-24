@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -184,6 +185,49 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	}
 	if refused := strings.Count(r.logged.String(), "outbox worker event refused by the listener and dropped"); refused != 1 {
 		t.Fatalf("logged %d refusals of a worker event, want one; log:\n%s", refused, r.logged.String())
+	}
+}
+
+func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
+	t.Parallel()
+	result := workerevent.Event{Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer", Session: "session-1",
+		Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
+	for i, tc := range []struct {
+		name     string
+		run      string
+		writeErr error
+		want     string
+	}{
+		{name: "both are written", run: stateTestRun, want: "write 1, events 1"},
+		{name: "an event the outbox refuses undoes the claim write", want: "write 0, events 0"},
+		{name: "a failed claim write queues no event", run: stateTestRun, writeErr: errors.New("the claim write failed"), want: "write 0, events 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r := newStateRig(t)
+			w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", stateRun: tc.run}
+			table := fmt.Sprintf("claim_write_probe_%d", i)
+			write := func(ctx context.Context) error {
+				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "create table "+table+" (id int)"); err != nil {
+						return err
+					}
+					return tc.writeErr
+				})
+			}
+			err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, write)
+			var written, events int
+			if err := r.pool.QueryRow(ctx, `select count(*) from pg_tables where tablename = $1`, table).Scan(&written); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("write %d, events %d", written, events); got != tc.want || (err == nil) != (written == 1) {
+				t.Fatalf("after the joined write (error %v) the store holds %s, want %s", err, got, tc.want)
+			}
+		})
 	}
 }
 
