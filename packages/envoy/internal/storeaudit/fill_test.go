@@ -3,6 +3,7 @@ package storeaudit_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,17 +85,24 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 			t.Fatalf("the rig makes no store of the maker kind %s (%s)", maker.Kind, store)
 		}
 	}
-	var did []string
-	if len(buckets) > 0 {
-		did = append(did, c.bucketsCreate(t, acc, buckets, replicas))
-	}
-	if len(rows) > 0 {
+	var applied []string
+	apply := func() {
+		if len(rows) == 0 {
+			return
+		}
 		changes, err := c.apply(t, acc, rows)
 		if err != nil {
 			t.Fatalf("apply the rows %v on %s: %v", rows, acc.name, err)
 		}
-		did = append(did, fmt.Sprintf("apply %v: %v", rows, changes))
+		applied = append(applied, fmt.Sprintf("apply %v: %v", rows, changes))
 	}
+	var did []string
+	if len(buckets) > 0 {
+		did = append(did, c.bucketsCreateBeside(t, acc, buckets, replicas, apply))
+	} else {
+		apply()
+	}
+	did = append(did, applied...)
 	if len(sessionListener) > 0 {
 		p := processNamed(t, list, storesites.SessionListener)
 		did = append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, sessionListener)...)
@@ -101,27 +110,63 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 	return did
 }
 
-// bucketsCreate runs `envoy-infra buckets create` of buckets on acc as its admin, its replies under
+// bucketsCommand is `envoy-infra buckets create` on a run account as its admin, its replies under
 // targetInbox, the operator's maker of a copied bucket, with an environment holding no
-// ENVOY_STREAMS_OPERATOR_MADE.
-func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string, replicas int) string {
+// ENVOY_STREAMS_OPERATOR_MADE. Made on the test's goroutine, it runs on any (run).
+type bucketsCommand struct {
+	ctx                     context.Context
+	binary, url, seed, home string
+}
+
+// bucketsCreateCommand is the bucketsCommand of acc.
+func (c *cluster) bucketsCreateCommand(t *testing.T, acc *runAccount) bucketsCommand {
 	t.Helper()
 	seed := filepath.Join(t.TempDir(), "admin.seed")
 	if err := os.WriteFile(seed, []byte(acc.seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"buckets", "create", "--nats", c.URLs[0], "--inbox-prefix", targetInbox, "--replicas", strconv.Itoa(replicas)}
+	return bucketsCommand{ctx: testwait.Context(t), binary: envoyInfra(t), url: c.URLs[0], seed: seed, home: t.TempDir()}
+}
+
+// run makes buckets at replicas, and answers what it did, for the report, its command line and
+// output, for the log, and its error.
+func (b bucketsCommand) run(buckets []string, replicas int) (did, log string, err error) {
+	args := []string{"buckets", "create", "--nats", b.url, "--inbox-prefix", targetInbox, "--replicas", strconv.Itoa(replicas)}
 	for _, bucket := range buckets {
 		args = append(args, "--bucket", bucket)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), envoyInfra(t), args...)
-	cmd.Env = []string{"NATS_NKEY_SEED_FILE=" + seed, "HOME=" + t.TempDir()}
+	cmd := exec.CommandContext(b.ctx, b.binary, args...)
+	cmd.Env = []string{"NATS_NKEY_SEED_FILE=" + b.seed, "HOME=" + b.home}
 	out, err := cmd.CombinedOutput()
-	t.Logf("$ envoy-infra %s\n%s", strings.Join(args, " "), out)
+	return fmt.Sprintf("envoy-infra buckets create %v at %d copies", buckets, replicas), fmt.Sprintf("$ envoy-infra %s\n%s", strings.Join(args, " "), out), err
+}
+
+// bucketsCreate runs acc's bucketsCommand of buckets at replicas and answers what it did.
+func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string, replicas int) string {
+	t.Helper()
+	return c.bucketsCreateBeside(t, acc, buckets, replicas, func() {})
+}
+
+// bucketsCreateBeside runs acc's bucketsCommand of buckets at replicas on a goroutine of its own
+// while beside runs on the test's, which makes other stores, and answers what the command did once
+// both have ended.
+func (c *cluster) bucketsCreateBeside(t *testing.T, acc *runAccount, buckets []string, replicas int, beside func()) string {
+	t.Helper()
+	command := c.bucketsCreateCommand(t, acc)
+	var did, log string
+	var err error
+	created := make(chan struct{})
+	go func() {
+		defer close(created)
+		did, log, err = command.run(buckets, replicas)
+	}()
+	beside()
+	<-created
+	t.Log(log)
 	if err != nil {
 		t.Fatalf("envoy-infra buckets create on %s: %v", acc.name, err)
 	}
-	return fmt.Sprintf("envoy-infra buckets create %v at %d copies", buckets, replicas)
+	return did
 }
 
 // copiedBuckets are the register's buckets whose maker is `envoy-infra buckets create`, by their
@@ -137,7 +182,8 @@ func copiedBuckets(list storesites.List) []string {
 }
 
 // apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
-// on acc as its admin.
+// on acc as its admin, each row's at once beside the others: Apply reads and makes each row's
+// stream and its consumers alone, so its changes are those of the rows' Applies in the table's order.
 func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
@@ -150,17 +196,24 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 	}
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
 	defer cancel()
-	return reconcile.Apply(ctx, conn, stores)
+	changes := make([][]reconcile.Change, len(stores))
+	errs := make([]error, len(stores))
+	var applied sync.WaitGroup
+	for i, store := range stores {
+		applied.Go(func() { changes[i], errs[i] = reconcile.Apply(ctx, conn, []topology.Store{store}) })
+	}
+	applied.Wait()
+	return slices.Concat(changes...), errors.Join(errs...)
 }
 
 // runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their
-// own in that account, and stops them and their calloutd once they have made what they were run
-// for: with wants, once the account holds each store wants names (a maker on a hub that lacks the
-// buckets it copies makes its own stores and then waits for those, never serving); without, once
-// each reaches its serving point (or exits, where it has none). The run's own calloutd then starts
-// with none of their connections in its read. It answers each maker's command, arguments and
-// settings, what each did, and each line of its output that names a store (the session listener's
-// own line among them).
+// own in that account, and stops them all at once, and their calloutd, once they have made what
+// they were run for: with wants, once the account holds each store wants names (a maker on a hub
+// that lacks the buckets it copies makes its own stores and then waits for those, never serving);
+// without, once each reaches its serving point (or exits, where it has none). The run's own
+// calloutd then starts with none of their connections in its read. It answers each maker's
+// command, arguments and settings, what each did, and each line of its output that names a store
+// (the session listener's own line among them).
 func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
@@ -237,8 +290,13 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 		}
 	}
 	stores := storeNames(list)
+	for _, s := range starts {
+		if !s.exited() {
+			s.Terminate(t)
+		}
+	}
 	for i, s := range starts {
-		s.stop(t)
+		s.WaitExit(t, "SIGTERM at the end of its run")
 		for _, line := range namingLines(s.Output.String(), stores) {
 			did = append(did, launches[i].name+": "+line)
 		}
@@ -259,16 +317,19 @@ func (c *cluster) fillControl(t *testing.T, list storesites.List, acc *runAccoun
 	return c.makeStores(t, list, acc, stores, replicasOf(run))
 }
 
-// fillApplied fills acc as the applied hub: `envoy-infra buckets create`, the table's Apply and the
-// session listener, each run as the register gives it with the switch unset.
+// fillApplied fills acc as the applied hub: `envoy-infra buckets create` beside the table's Apply,
+// which make different stores, then the session listener, each run as the register gives it with
+// the switch unset.
 func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccount) []string {
 	t.Helper()
-	did := []string{c.bucketsCreate(t, acc, copiedBuckets(list), 3)}
-	changes, err := c.apply(t, acc, nil)
-	if err != nil {
-		t.Fatalf("apply the table on %s: %v", acc.name, err)
-	}
-	did = append(did, fmt.Sprintf("apply: %v", changes))
+	var changes []reconcile.Change
+	created := c.bucketsCreateBeside(t, acc, copiedBuckets(list), 3, func() {
+		var err error
+		if changes, err = c.apply(t, acc, nil); err != nil {
+			t.Fatalf("apply the table on %s: %v", acc.name, err)
+		}
+	})
+	did := []string{created, fmt.Sprintf("apply: %v", changes)}
 	p := processNamed(t, list, storesites.SessionListener)
 	return append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, nil)...)
 }

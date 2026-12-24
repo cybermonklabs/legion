@@ -168,10 +168,9 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		}
 	}
 	streams := []struct {
-		name string
-		// admin is whether only the admin reads the stream, which jsread's grant leaves out.
-		admin bool
-		want  func(*testing.T, nats.StreamConfig)
+		name         string
+		jsreadDenied bool
+		want         func(*testing.T, nats.StreamConfig)
 	}{
 		{"KV_envoy_listener", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
@@ -280,7 +279,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
-			if stream.admin {
+			if stream.jsreadDenied {
 				probe = admin
 			}
 			got := probe.stream(t, stream.name)

@@ -1,8 +1,8 @@
 package storeaudit_test
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/storesites"
 )
@@ -45,38 +46,17 @@ type siteRecord struct {
 	Verb         string        `json:"verb"`
 	Store        string        `json:"store"`
 	Frames       []recordFrame `json:"frames"`
+	Gated        bool          `json:"gated"`
 }
 
 // readRecords is each line of path; a start that sent no stream request leaves no file.
 func readRecords(t *testing.T, path string) []siteRecord {
 	t.Helper()
-	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var records []siteRecord
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 1<<20), 1<<24)
-	for scanner.Scan() {
-		var r siteRecord
-		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
-			t.Fatalf("read a record of %s: %v: %s", path, err, scanner.Bytes())
-		}
-		records = append(records, r)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return records
+	return parseRecords(t, path, recordFile(t, path))
 }
 
-// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
-// order. A last line the recorder is still writing is left for the next read.
-func openCandidates(t *testing.T, path string) []siteRecord {
+// recordFile is the record file at path, nil where there is none.
+func recordFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -85,19 +65,41 @@ func openCandidates(t *testing.T, path string) []siteRecord {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = data[:bytes.LastIndexByte(data, '\n')+1]
-	open := map[uint64]siteRecord{}
-	var order []uint64
+	return data
+}
+
+// parseRecords is each line of data, lines of the record file at path.
+func parseRecords(t *testing.T, path string, data []byte) []siteRecord {
+	t.Helper()
+	var records []siteRecord
 	for line := range bytes.Lines(data) {
 		var r siteRecord
 		if err := json.Unmarshal(line, &r); err != nil {
 			t.Fatalf("read a record of %s: %v: %s", path, err, line)
 		}
-		switch r.Event {
-		case "candidate":
+		records = append(records, r)
+	}
+	return records
+}
+
+// terminal is whether event, a record's, ends its candidate.
+func terminal(event string) bool {
+	return event == "confirmed" || event == "dropped"
+}
+
+// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
+// order. A last line the recorder is still writing is left for the next read.
+func openCandidates(t *testing.T, path string) []siteRecord {
+	t.Helper()
+	data := recordFile(t, path)
+	open := map[uint64]siteRecord{}
+	var order []uint64
+	for _, r := range parseRecords(t, path, data[:bytes.LastIndexByte(data, '\n')+1]) {
+		switch {
+		case r.Event == "candidate":
 			open[r.ID] = r
 			order = append(order, r.ID)
-		case "confirmed", "dropped":
+		case terminal(r.Event):
 			delete(open, r.ID)
 		}
 	}
@@ -141,14 +143,14 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 			states[event.ID] = s
 			order = append(order, event.ID)
 		}
-		switch event.Event {
-		case "candidate":
+		switch {
+		case event.Event == "candidate":
 			if s.candidate || s.terminal {
 				problems = append(problems, fmt.Sprintf("duplicate or out-of-order candidate id %d", event.ID))
 				s.invalid = true
 			}
 			s.record, s.candidate = event, true
-		case "confirmed", "dropped":
+		case terminal(event.Event):
 			if !s.candidate || s.terminal {
 				problems = append(problems, fmt.Sprintf("duplicate or orphan terminal %s for candidate id %d", event.Event, event.ID))
 				s.invalid = true
@@ -202,8 +204,10 @@ func numericEndpoint(address string) (string, string, error) {
 // unrecorded is each store request the servers showed that no confirmed record answers for. A
 // record answers for one request of its own subject, from its socket's local endpoint to the member
 // its remote endpoint names, so a request from a path no hook recorded finds no record left for its
-// connection and subject, even beside a listed site that asks the same.
-func unrecorded(sent []streamObservation, records []siteRecord, members map[string]string) []string {
+// connection and subject, even beside a listed site that asks the same. Each such request's line
+// names the candidates of its subject and connection in files, each start's record file
+// (candidatesFor).
+func unrecorded(sent []streamObservation, records []siteRecord, files [][]siteRecord, members map[string]string) []string {
 	var missing []string
 	credits := map[requestSource]int{}
 	for _, record := range records {
@@ -232,13 +236,42 @@ func unrecorded(sent []streamObservation, records []siteRecord, members map[stri
 		}
 		source := requestSource{observation.member, client, observation.subject}
 		if credits[source] == 0 {
-			missing = append(missing, fmt.Sprintf("the server saw %s (%s) from %s client %s at %s without a confirmed exact candidate", request, observation.subject, observation.member, client, observation.source))
+			missing = append(missing, fmt.Sprintf("the server saw %s (%s) from %s client %s at %s without a confirmed exact candidate; the record files' candidates of it on that connection: %s",
+				request, observation.subject, observation.member, client, observation.source, candidatesFor(files, client, observation.subject)))
 			continue
 		}
 		credits[source]--
 	}
 	slices.Sort(missing)
 	return missing
+}
+
+// candidatesFor names each candidate of subject on the connection whose local endpoint is client in
+// files, each start's record file, with when it opened, whether it waited at the recorder's gate and
+// its terminal line, or "none" where there is none.
+func candidatesFor(files [][]siteRecord, client, subject string) string {
+	var named []string
+	for i, lines := range files {
+		ends := map[uint64]string{}
+		for _, r := range lines {
+			if terminal(r.Event) && ends[r.ID] == "" {
+				ends[r.ID] = r.Event
+			}
+		}
+		for _, r := range lines {
+			local, _, err := numericEndpoint(r.LocalAddr)
+			if r.Event != "candidate" || r.Subject != subject || err != nil || local != client {
+				continue
+			}
+			end := cmp.Or(ends[r.ID], "no terminal line")
+			named = append(named, fmt.Sprintf("start %d candidate %d opened at %s, gated %t: %s",
+				i+1, r.ID, time.Unix(0, r.TimeUnixNano).UTC().Format(time.RFC3339Nano), r.Gated, end))
+		}
+	}
+	if len(named) == 0 {
+		return "none"
+	}
+	return strings.Join(named, "; ")
 }
 
 // recordsOn is each distinct call path of records on store, one a line, for a failure that names a

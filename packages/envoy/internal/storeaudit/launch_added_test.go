@@ -5,53 +5,21 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
 // productionInterval is how long the run without the added settings holds after its serving
-// point: the longest period of the periodic work the serving processes run under production's
-// settings, Dispatch's CI reconcile (cireconcile.Interval) and the listeners' session consumer
-// sweep and role claim reap, each 5 minutes, and a margin for the pass to answer. The added
-// settings bring that work sooner; without them only this wait brings a pass.
-const productionInterval = 5*time.Minute + 10*time.Second
+// point. Under the rig's timing setting each periodic loop of the process runs at least every
+// periodCap, those whose production period is 5 minutes among them (Dispatch's CI reconcile,
+// cireconcile.Interval; the listeners' session consumer sweep and role claim reap), so periodCap
+// brings a pass of each and passMargin lets the last one answer. The added settings bring some of
+// that work sooner still; a run without them keeps the timing setting.
+const productionInterval = periodCap + passMargin
 
-// The reach-back Job adds only settings of the rig's connection, so its run without its added
-// settings is its run with them: addedPair makes that one run, whose report line says so, in each
-// build in one test.
-func TestAddedSettingsHideNoStoreInTheReachBackJob(t *testing.T) {
-	t.Run(string(untagged), func(t *testing.T) { addedSettingsHideNoStore(t, storesites.ReachBack) })
-	t.Run(string(storeaudit), func(t *testing.T) { addedSettingsRecord(t, storesites.ReachBack) })
-}
-
-func TestAddedSettingsHideNoStoreInTheWebhookListener(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.WebhookListener)
-}
-
-func TestAddedSettingsHideNoStoreInTheListenerBesideDispatch(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.DispatchListener)
-}
-
-func TestAddedSettingsHideNoStoreInDispatch(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.Dispatch)
-}
-
-func TestAddedSettingsRecordInTheWebhookListener(t *testing.T) {
-	addedSettingsRecord(t, storesites.WebhookListener)
-}
-
-func TestAddedSettingsRecordInTheListenerBesideDispatch(t *testing.T) {
-	addedSettingsRecord(t, storesites.DispatchListener)
-}
-
-func TestAddedSettingsRecordInDispatch(t *testing.T) {
-	addedSettingsRecord(t, storesites.Dispatch)
-}
-
-// addedSettingsHideNoStore: the process with the variable, run with its added settings and then
+// addedSettingsHideNoStore: the process with the variable, run with its added settings and run
 // without them but the rig's connection settings, requests in the second run no store the first
-// does not, and writes no store in either.
+// does not, and writes no store in either, in the untagged pass.
 func addedSettingsHideNoStore(t *testing.T, name string) {
 	with, without := addedPair(t, name, untagged)
 	if without == nil {
@@ -72,59 +40,87 @@ func addedSettingsHideNoStore(t *testing.T, name string) {
 	}
 }
 
-// addedSettingsRecord runs the pair's storeaudit passes, which record each request's site and
-// judge the writes and the records alone.
-func addedSettingsRecord(t *testing.T, name string) {
-	addedPair(t, name, storeaudit)
+// addedSettingsRecord runs one of the pair's storeaudit passes, without its added settings or with
+// them, on a cluster of the test's own: each records each request's site and is judged on its
+// writes and its records alone, so the two need no test in common.
+func addedSettingsRecord(t *testing.T, name string, withoutAdded bool) {
+	list := register(t)
+	addedRun(t, list, processNamed(t, list, name), storeaudit, withoutAdded)
 }
 
-// addedPair runs the process twice in build b, one run after the other on the test's one cluster,
-// each started once on a fresh account the applied hub's makers fill: first with its added
-// settings, then under its production settings with only the rig's connection settings added,
-// held one production interval after its serving point, each under the release's grant alone. A
-// process whose every added setting is of the rig's connection has no second run: its run without
-// them is its first, as that run's report line says, and without is nil. It fails t on what fails
-// every run and on a write from either, and answers the results.
-func addedPair(t *testing.T, name string, b build) (with, without *result) {
-	t.Helper()
-	list := register(t)
-	p := processNamed(t, list, name)
+// droppedSettings are the added settings of p that a run without its added settings leaves out:
+// each that is no setting of the rig's connection.
+func droppedSettings(p storesites.Process) []string {
 	var dropped []string
 	for _, a := range p.Added {
 		if !connectionSetting(a.Setting) {
 			dropped = append(dropped, a.Setting)
 		}
 	}
+	return dropped
+}
+
+// addedPair runs the process twice in build b, at once, as two subtests each on a cluster of its
+// own (addedRun): one with its added settings, the other without them. A process that drops no
+// setting (droppedSettings) has no second run: its run without them is its first, as that run's
+// report line says, and without is nil. It answers the results once both have ended.
+func addedPair(t *testing.T, name string, b build) (with, without *result) {
+	t.Helper()
+	list := register(t)
+	p := processNamed(t, list, name)
 	pair := []bool{false, true}
-	if len(dropped) == 0 {
+	if len(droppedSettings(p)) == 0 {
 		pair = pair[:1]
 	}
-	c := startCluster(t, len(pair))
-	var results []*result
-	for _, withoutAdded := range pair {
-		acc := c.account(t)
-		fill := c.fillApplied(t, list, acc)
-		r := productionRun(p, appliedHub+" with its added settings", b, true)
-		r.starts = 1
-		r.grant = grantRelease + ", alone: a run with or without its added settings takes no reduced-grant run"
-		r.notes = []string{"one start, with no restart: a run with or without its added settings is started once"}
-		if len(dropped) == 0 {
-			r.notes = append(r.notes, "its run without its added settings is this run: each setting it adds is of the rig's connection")
+	results := make([]*result, len(pair))
+	t.Run("pair", func(t *testing.T) {
+		for i, withoutAdded := range pair {
+			t.Run(addedLabel(withoutAdded), func(t *testing.T) {
+				t.Parallel()
+				results[i] = addedRun(t, list, p, b, withoutAdded)
+			})
 		}
-		if withoutAdded {
-			r.hub = appliedHub + " without its added settings"
-			r.withoutAdded = true
-			r.hold = productionInterval
-			r.notes = append(r.notes, fmt.Sprintf("held %s after its serving point, one production interval; it leaves out %v", productionInterval, dropped))
-		}
-		res := c.execute(t, list, acc, r, fill)
-		judgeRun(t, res)
-		judgeNoWrites(t, res)
-		c.clearAccount(t, acc)
-		results = append(results, res)
+	})
+	if slices.Contains(results, nil) {
+		t.FailNow()
 	}
 	if len(results) == 1 {
 		return results[0], nil
 	}
 	return results[0], results[1]
+}
+
+func addedLabel(withoutAdded bool) string {
+	if withoutAdded {
+		return "without its added settings"
+	}
+	return "with its added settings"
+}
+
+// addedRun runs p once in build b on a cluster of its own, on an account the applied hub's makers
+// fill, under the release's grant alone: with its added settings, or under its production settings
+// with only the rig's connection settings added, held one production interval after its serving
+// point. It fails t on what fails every run and on a write, and answers the result.
+func addedRun(t *testing.T, list storesites.List, p storesites.Process, b build, withoutAdded bool) *result {
+	t.Helper()
+	dropped := droppedSettings(p)
+	c := startCluster(t, 1)
+	acc := c.account(t)
+	fill := c.fillApplied(t, list, acc)
+	r := productionRun(p, appliedHub+" "+addedLabel(withoutAdded), b, true)
+	r.starts = 1
+	r.grant = grantRelease + ", alone: a run with or without its added settings takes no reduced-grant run"
+	r.notes = []string{"one start, with no restart: a run with or without its added settings is started once"}
+	if len(dropped) == 0 {
+		r.notes = append(r.notes, "its run without its added settings is this run: each setting it adds is of the rig's connection")
+	}
+	if withoutAdded {
+		r.withoutAdded = true
+		r.hold = productionInterval
+		r.notes = append(r.notes, fmt.Sprintf("held %s after its serving point, one production interval; it leaves out %v", productionInterval, dropped))
+	}
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	judgeNoWrites(t, res)
+	return res
 }
