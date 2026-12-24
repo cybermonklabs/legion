@@ -19,7 +19,14 @@ A read whose file name ends in `-dashboard.shape.json` sends the header `Dispatc
    jq -c '[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type: (getpath($p) | type)}] | unique' answer.json > <read>.shape.json
    ```
 
-3. From the repository root, lay the file out with Biome's formatter:
+3. For a references read, add the `state` and `visibility` paths that "The form" names.
+   `<list>` is `edges` for a read of `/api/v1/references` and `items` for one of `/api/v2/references`:
+
+   ```sh
+   jq -c --arg list <list> '. + [("node", "\($list).[].node") as $node | ("state", "visibility") as $field | {path: "\($node).\($field)", type: "string"}] | unique' <read>.shape.json > shape.json && mv shape.json <read>.shape.json
+   ```
+
+4. From the repository root, lay the file out with Biome's formatter:
 
    ```sh
    bunx biome format --write packages/envoy/internal/dispatch/api/testdata/main-answer-shapes/<read>.shape.json

@@ -198,12 +198,15 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 	}
 }
 
+func note(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
+
+const formProblem = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+
 // depends_on maps each target's id to the kind of the edge, build or runtime, in a flow mapping on
 // one line. Parse answers the edges in id order with their kinds, and refuses every other form and
 // kind, each problem naming the note and, for a bad edge, the edge.
 func TestParseDependsOnKinds(t *testing.T) {
 	t.Parallel()
-	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
 	for _, row := range []struct {
 		name     string
 		files    map[string][]byte
@@ -337,6 +340,40 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
 			},
 		},
+		{
+			name:     "a quoted kind holding a comment mark keeps the problem that names its edge",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: 'build#'}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build#" (write build or runtime)`, "x.md: " + formProblem},
+		},
+		{
+			name:     "a plain kind holding a tag mark keeps the problem that names its edge",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: build!}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build!" (write build or runtime)`, "x.md: " + formProblem},
+		},
+		{
+			name:  "an edge with no kind beside a kind holding a comment mark keeps both problems",
+			files: map[string][]byte{"x.md": note("depends_on: {a: , g: '#'}"), "a.md": note("title: A"), "g.md": note("title: G")},
+			problems: []string{
+				`x.md: depends_on edge "a" has no kind (write build or runtime)`,
+				`x.md: depends_on edge "g" has the unknown kind "#" (write build or runtime)`,
+				"x.md: " + formProblem,
+			},
+		},
+		{
+			name:     "an edge written twice, the second time with a tag mark, keeps the problem that names it",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: build, a: 'bad!'}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" is written more than once`, "x.md: " + formProblem},
+		},
+		{
+			name:     "a quoted kind holding an opening bracket keeps the problem that names its edge",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: '[x'}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "[x" (write build or runtime)`, "x.md: " + formProblem},
+		},
+		{
+			name:     "a quoted kind holding a comment mark and a closer keeps the problem that names its edge",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: '#}'}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "#}" (write build or runtime)`, "x.md: " + formProblem},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -372,10 +409,10 @@ func TestParseDependsOnKinds(t *testing.T) {
 // note spreads over more than one line is refused as the block mapping is, naming the note.
 func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 	t.Parallel()
-	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
-	const refusal = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
 	for _, row := range []struct{ name, matter string }{
 		{"the mapping breaks after an edge", "depends_on: {a: build,\n  g: runtime}"},
+		{"a key that is a list, in a mapping that breaks", "depends_on: {[a]: build,\n  g: runtime}"},
+		{"an edge to no note, in a mapping that breaks", "depends_on: {nobody: build,\n  g: runtime}"},
 		{"the mapping starts on the next line", "depends_on:\n  {a: build, g: runtime}"},
 		{"each edge on a line of its own", "depends_on: {\n  a: build,\n  g: runtime\n}"},
 		{"the mapping closes on the next line", "depends_on: {a: build, g: runtime\n  }"},
@@ -393,13 +430,13 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 			t.Parallel()
 			_, err := Parse(map[string][]byte{"x.md": note(row.matter), "a.md": note("title: A"), "g.md": note("title: G")})
 			if err == nil {
-				t.Fatalf("Parse accepted depends_on written as %q, want the problem x.md: %s", row.matter, refusal)
+				t.Fatalf("Parse accepted depends_on written as %q, want the problem x.md: %s", row.matter, formProblem)
 			}
 			var got []string
 			for _, problem := range parseProblems(err) {
 				got = append(got, problem.Error())
 			}
-			if want := []string{"x.md: " + refusal}; !slices.Equal(got, want) {
+			if want := []string{"x.md: " + formProblem}; !slices.Equal(got, want) {
 				t.Errorf("problems %q, want %q", got, want)
 			}
 		})
@@ -410,7 +447,6 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 // the depends_on mapping closes on its line, whatever follows it there or on the lines after it.
 func TestParseReadsAFrontMatterWrittenAsOneFlowMapping(t *testing.T) {
 	t.Parallel()
-	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
 	model, err := Parse(map[string][]byte{
 		"x.md": note("{\n  title: X,\n  depends_on: {a: build, g: runtime}, # both edges\n  paths: [internal/x]\n}"),
 		"y.md": note("{\n  title: Y,\n  depends_on: {a: runtime}}"),

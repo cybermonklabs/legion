@@ -365,42 +365,26 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 		}
 	}
 	for _, read := range referencesReads {
-		for _, row := range []struct {
-			given []string
-			names string
-		}{
-			{[]string{"compile"}, `"compile"`},
-			{[]string{"Build"}, `"Build"`},
-			{[]string{" runtime "}, `" runtime "`},
-			{[]string{""}, `""`},
-			{[]string{"build", "runtime"}, "is given 2 times; it takes one value"},
+		for _, row := range []struct{ query, names string }{
+			{"dependency_kind=compile", `"compile"`},
+			{"dependency_kind=Build", `"Build"`},
+			{"dependency_kind=+runtime+", `" runtime "`},
+			{"dependency_kind=", `""`},
+			{"dependency_kind=build&dependency_kind=runtime", "is given 2 times; it takes one value"},
+			{"dependency_kind=build;runtime", ""},
+			{"dependency_kind=%zz", ""},
+			{"dependency%5Fkind=build;runtime", ""},
+			{"dependency_kind=build&other=a;b", ""},
+			{"other=a;dependency_kind=build", ""},
 		} {
-			target := referencesTarget(read.path, "from", "api", url.Values{"dependency_kind": row.given})
+			target := referencesTarget(read.path, "from", "api", nil) + "&" + row.query
+			namesKey := row.names != "" || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 				refusal := decodeBody[errorBody](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
-					!strings.Contains(refusal.Error, "dependency_kind") || !strings.Contains(refusal.Error, row.names) {
-					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming dependency_kind and %s", target, response.Code, refusal.Code, refusal.Error, row.names)
-				}
-			})
-		}
-	}
-	for _, read := range referencesReads {
-		for _, suffix := range []string{
-			"&dependency_kind=build;runtime",
-			"&dependency_kind=%zz",
-			"&dependency%5Fkind=build;runtime",
-			"&dependency_kind=build&other=a;b",
-			"&other=a;dependency_kind=build",
-		} {
-			target := referencesTarget(read.path, "from", "api", nil) + suffix
-			t.Run(target, func(t *testing.T) {
-				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-				refusal := decodeBody[errorBody](t, response)
-				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
-					(read.list == "edges" && !strings.Contains(refusal.Error, "dependency_kind")) {
-					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY, naming dependency_kind on /api/v1", target, response.Code, refusal.Code, refusal.Error)
+					!strings.Contains(refusal.Error, row.names) || namesKey && !strings.Contains(refusal.Error, "dependency_kind") {
+					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming %q, and dependency_kind where %t", target, response.Code, refusal.Code, refusal.Error, row.names, namesKey)
 				}
 			})
 		}

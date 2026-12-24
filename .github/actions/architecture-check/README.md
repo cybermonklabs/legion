@@ -35,9 +35,13 @@ So a note set that the action accepts is a note set that the server accepts, exc
   `depends_on: {}`, a null `depends_on` (`depends_on:` or `~`), and a note without `depends_on` have no edge.
   The command refuses the set when an edge has no kind, has another kind or is written twice, naming the note and the edge.
   It refuses a `depends_on` that lists ids, the form without kinds, naming the note and each id as an edge with no kind.
-  It also refuses every other form, such as an empty list, a block mapping, and a flow mapping that does not start and end on the `depends_on` line, naming the note.
+  It also refuses every other form of a `depends_on` key written out in the front matter's own mapping, naming the note:
+  for example an empty list, a block mapping, and a flow mapping that does not start and end on the line of that key.
 
 ## What it does not check
+
+- A `depends_on` mapping over several lines whose key is reached through an alias or a merge key (`<<`).
+  The one-line rule reads only a `depends_on` key written out in the front matter's own mapping, and the command reads such a mapping's edges as the server does.
 
 - A component id that another source of the same Dispatch project already holds.
   The server reads the other sources of the project, and the action cannot.

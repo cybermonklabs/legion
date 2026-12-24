@@ -295,12 +295,15 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
 	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
-		matter.DependsOn = dependsOn{problems: []string{dependsOnForm}}
+		matter.DependsOn.edges = nil
+		if !slices.Contains(matter.DependsOn.problems, dependsOnForm) {
+			matter.DependsOn.problems = append(matter.DependsOn.problems, dependsOnForm)
+		}
 	}
 	return matter, body, nil
 }
 
-func flowDependsOn(block string) (key, value *yaml.Node) {
+func flowDependsOn(block string) (*yaml.Node, *yaml.Node) {
 	var document yaml.Node
 	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
 		return nil, nil
@@ -310,7 +313,7 @@ func flowDependsOn(block string) (key, value *yaml.Node) {
 		return nil, nil
 	}
 	for pair := 0; pair+1 < len(root.Content); pair += 2 {
-		key, value = root.Content[pair], root.Content[pair+1]
+		key, value := root.Content[pair], root.Content[pair+1]
 		if key.Kind != yaml.ScalarNode || key.Value != "depends_on" {
 			continue
 		}
