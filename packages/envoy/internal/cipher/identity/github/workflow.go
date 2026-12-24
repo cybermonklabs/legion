@@ -70,7 +70,6 @@ func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef,
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	// A match is already canonical because checkDeployEntry validated the configured ID.
 	if id != entry.RepositoryID {
 		if !repositoryIDPattern.MatchString(id) {
 			return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)

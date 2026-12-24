@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { isKnownBrokerRefusal } from "../refusal-text";
 import { BrokerRefusedError } from "../token-errors";
 
-// A job that records deploys prints the refusal from the broker's token endpoint.
 const INVALID_REQUEST =
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
 const sent = { session: "example-deploys" };

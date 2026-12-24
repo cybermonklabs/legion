@@ -150,7 +150,6 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     WORKFLOW_REF,
     REPOSITORY
   ),
-  // `github.deployRun` checks the signed repository ID and called workflow.
   policy(
     "claimMissing",
     "the subject token's repository_id claim is not a canonical positive decimal string"
@@ -342,8 +341,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The 'as_of' parameter names a time later than this trade, and a cut is a time that has passed\\.",
   "The scope 'read' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope\\.",
   "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'\\.",
-  // A result entry's and a deploy entry's read trade, refused since each entry's token holds its
-  // one scope and no trade narrows it (`oauth/exchange.go`, `writeProjectScope`).
   "A result entry's run is granted the scope results alone, and its trade may not ask for the scope read\\.",
   "A deploy entry's run is granted the scope deploys alone, and its trade may not ask for the scope read\\.",
   "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true\\. Trade for read without the parameter\\.",

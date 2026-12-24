@@ -36,8 +36,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
 		Scope: scopeDeployment,
-		// Dispatch serves a deploys token only on POST /api/v1/deploys, POST /api/v2/deploys,
-		// GET /api/v1/whoami and GET /api/v2/me (refuseLimitedToken).
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

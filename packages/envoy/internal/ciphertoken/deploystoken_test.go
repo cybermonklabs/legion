@@ -14,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// deploysSession and deploysService are the session a deploy entry fixes and the workflow it
-// lists, as its token names them.
 const (
 	deploysSession = "example-deploys"
 	deploysService = "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main"
 )
 
-// deploysToken is the answer a token the broker minted for a deploy entry's run gets
-// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS): the one scope deploys, the project scope deploys, the
-// entry's workflow as its service, its session, and no person, project, cut or run.
 func deploysToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
