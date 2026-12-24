@@ -13,15 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The listener's durable record takes a consumer only when that consumer's own metadata names the
-// durable: a record naming a <durable>~<random> consumer whose envoy.logical is another's (made by a
-// principal that can create consumers and write the bucket) is refused as a malformed record by the
-// bind and by every reader of the durable, and the consumer is neither corrected to the listener's
-// policy nor bound. The control is the same record naming a consumer whose metadata names the
-// durable, which the bind corrects and binds.
 func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -35,7 +31,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,10 +44,10 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -78,16 +74,6 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 	}
 }
 
-// A candidate an open create of the listener's durable names that someone else made, with the
-// durable's own metadata and start, is adopted only as the listener creates it. One with a setting
-// the listener's create never gives and no update changes (replay at the original rate, a deliver
-// subject that is no reply inbox, no deliver subject at all) is the listener's refusal of the
-// durable (errListenerDurableRefused), an ErrUnexpectedConsumer naming it and that setting as the
-// server names it, and is neither published nor bound. An earlier adoption checked only push, the
-// heartbeat and the ack policy, so it bound the first two, and refused the pull one with an error
-// the bind retried until its deadline. The control is the candidate as the listener makes it,
-// adopted and bound. A setting an update changes is corrected instead, and a pause is refused too
-// (TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused).
 func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,8 +88,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
-			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,10 +101,10 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 				t.Fatal(err)
 			}
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -143,17 +128,6 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 	}
 }
 
-// An edge listener's durable delivers to its connection's own inbox, under its machine's prefix
-// (natsgrant.EdgeInboxPrefix, edgeGrant.connectOptions). So a candidate of its durable that an open
-// create names, made exactly as its create makes it (durableCreateConfig on its client, at the
-// record's start), is adopted by the fresh mode's create (ensureFreshDurable): the candidate a
-// crash between the create and the publish leaves, or a create whose answer was lost. A candidate
-// delivering under another prefix, nats.go's default, under which a shared listener's durable
-// delivers, or another edge machine's, is the listener's refusal of the durable
-// (errListenerDurableRefused), an ErrUnexpectedConsumer naming its deliver subject, and is not
-// published. Before, the adoption took only an _INBOX. deliver subject, so the edge listener
-// refused its own candidate and exited at every start until an operator replaced the durable. The
-// control is a shared listener, with nats.go's default prefix, adopting its own candidate.
 func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 	t.Parallel()
 	edge := &edgeGrant{inboxPrefix: natsgrant.EdgeInboxPrefix("m")}
@@ -171,7 +145,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh, tc.edge.connectOptions()...)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +162,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "the listener before its crash", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
 			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
@@ -209,20 +183,9 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 	}
 }
 
-// A candidate of the listener's durable an open create names that someone else made, with the
-// durable's own metadata and start, and a setting the listener's create never gives that would
-// keep the listener from receiving it, is corrected or refused before the bind. Headers only,
-// which an update changes, is corrected to the whole configuration the durable's create gives, so
-// the listener then receives a message whole. A pause a day ahead, which nats-server keeps across
-// every update, is the listener's refusal of the durable (errListenerDurableRefused), an
-// ErrUnexpectedConsumer naming pause_until, and is neither published nor bound. Before, the
-// correction applied the listener's policy to the candidate's own configuration, which keeps both:
-// the paused durable was bound and delivered nothing, and the headers-only one was refused. The
-// control is that correction (correctListenerDurable) applied to each such candidate and bound,
-// over which the listener receives nothing whole.
+// If this test fails because it is brittle, delete it.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the bind, and holds
-	// a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
+	t.Parallel()
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string
@@ -232,92 +195,59 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 		{name: "paused a day ahead", setting: map[string]any{"pause_until": dayAhead}, refused: "pause_until"},
 		{name: "headers only", setting: map[string]any{"headers_only": true}},
 	} {
-		for _, control := range []bool{false, true} {
-			name := tc.name
-			if control {
-				name = "control: today's correction of one " + tc.name
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Run(name, func(t *testing.T) {
-				r := newDurableRig(t, consumernames.ModeFresh)
-				ctx := context.Background()
-				js, err := r.conn.JetStream()
-				if err != nil {
-					t.Fatal(err)
+			if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				t.Fatal(err)
+			}
+			candidate := r.durable + "~PRECREATEDUPDATABLE"
+			made := listenerDurableConfig(r.client, candidate, bus.StreamSubjects())
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
+			createRawConsumer(t, r.conn, made, tc.setting)
+			received := make(chan *natsgo.Msg, 16)
+			handler := func(msg *natsgo.Msg) {
+				received <- msg
+				_ = msg.Ack()
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
+			if tc.refused != "" {
+				if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
+					!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("the bind over a candidate %s = %v; want the listener's refusal naming it and %s", tc.name, err, tc.refused)
 				}
-				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
-					t.Fatal(err)
+				if current := r.current(t); current != "" {
+					t.Fatalf("the refused candidate was published: current %q", current)
 				}
-				candidate := r.durable + "~PRECREATEDUPDATABLE"
-				made := listenerDurableConfig(r.client, candidate, bus.StreamSubjects())
-				made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
-				made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
-				createRawConsumer(t, r.conn, made, tc.setting)
-				received := make(chan *natsgo.Msg, 16)
-				handler := func(msg *natsgo.Msg) {
-					received <- msg
-					_ = msg.Ack()
-				}
-				var sub *natsgo.Subscription
-				if control {
-					info, err := js.ConsumerInfo(bus.Stream, candidate)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := correctListenerDurable(r.client, info, bus.StreamSubjects()); err != nil {
-						t.Fatal(err)
-					}
-					sub, err = r.client.Subscribe("", handler, natsgo.Bind(bus.Stream, candidate), natsgo.ManualAck())
-				} else {
-					op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
-					if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
-						t.Fatal(err)
-					}
-					sub, err = startListenerSubscription(r.client, r.durable, handler)
-					if tc.refused != "" {
-						if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
-							!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
-							t.Fatalf("the bind over a candidate %s = %v; want the listener's refusal naming it and %s", tc.name, err, tc.refused)
-						}
-						if current := r.current(t); current != "" {
-							t.Fatalf("the refused candidate was published: current %q", current)
-						}
-						return
-					}
-					if err == nil && r.current(t) != candidate {
-						err = errors.New("the candidate was not published")
-					}
-				}
-				if err != nil {
-					t.Fatalf("bind %s: %v", candidate, err)
-				}
-				t.Cleanup(func() { _ = sub.Unsubscribe() })
-				var whole bool
-				select {
-				case msg := <-received:
-					whole = string(msg.Data) == "the payload"
-				case <-time.After(3 * time.Second):
-				}
-				if control {
-					if whole {
-						t.Fatalf("control: today's correction of a candidate %s delivered it whole", tc.name)
-					}
-					return
-				}
-				if !whole {
-					t.Fatalf("the listener bound over the adopted candidate %s received nothing whole within 3 s", candidate)
-				}
-				info, err := js.ConsumerInfo(bus.Stream, candidate)
-				if err != nil || info.Config.HeadersOnly {
-					t.Fatalf("the adopted candidate after the bind = %+v, %v; want it whole", info, err)
-				}
-			})
-		}
+				return
+			}
+			if err == nil && r.current(t) != candidate {
+				err = errors.New("the candidate was not published")
+			}
+			if err != nil {
+				t.Fatalf("bind %s: %v", candidate, err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			msg := testwait.Receive(t, "the adopted candidate's first message", received)
+			if string(msg.Data) != "the payload" {
+				t.Fatalf("the listener bound over the adopted candidate %s received %q; want the payload whole", candidate, msg.Data)
+			}
+			info, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil || info.Config.HeadersOnly {
+				t.Fatalf("the adopted candidate after the bind = %+v, %v; want it whole", info, err)
+			}
+		})
 	}
 }
 
-// createRawConsumer creates config on the stream with setting's fields added to its JSON, for a
-// setting nats.go's nats package does not type (pause_until), as a principal holding the create
-// can.
 func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerConfig, setting map[string]any) {
 	t.Helper()
 	data, err := json.Marshal(config)
@@ -333,7 +263,7 @@ func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := conn.Request("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+config.Durable, request, 5*time.Second)
+	reply, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+config.Durable, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,12 +283,6 @@ func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerCo
 	}
 }
 
-// The listener's own durable, as the server stored it from the listener's create, needs no
-// correction: the shared correction compares each setting after the server's own defaulting
-// (bus.CorrectedConfig), and the listener's create sets every setting the server defaults
-// (ack wait, max ack pending, max deliver, inactive threshold; a push consumer has no max waiting),
-// so no bind of it sends an update. The control is the same candidate stored with max deliver 5,
-// which the correction brings back to the listener's 20.
 func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)

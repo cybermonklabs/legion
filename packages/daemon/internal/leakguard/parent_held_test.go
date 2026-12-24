@@ -21,7 +21,6 @@ const (
 	forkReadToken      = "invented-fork-read-token"
 )
 
-// forkHarness holds the real repositories and the local stand-ins that a fork push reads.
 type forkHarness struct {
 	fixture fixturegit.Runner
 	git     string
@@ -35,14 +34,11 @@ type forkHarness struct {
 	base    string
 }
 
-// newForkHarness starts the fork fixture in GitHub's object format.
 func newForkHarness(t *testing.T) *forkHarness {
 	t.Helper()
 	return newForkHarnessFormat(t, "sha1")
 }
 
-// newForkHarnessFormat starts all three bare repositories and the clone at a clean shared commit.
-// The parent's upload pack accepts filters and reachable object IDs as GitHub's does.
 func newForkHarnessFormat(t *testing.T, format string) *forkHarness {
 	t.Helper()
 	root := t.TempDir()
@@ -63,9 +59,6 @@ func newForkHarnessFormat(t *testing.T, format string) *forkHarness {
 		}
 	}
 	h.run(root, fixturegit.InitWorkTree(h.clone, "main")[1:]...)
-	// Each repository is pinned before the first commit in it or push into it: a test walks the
-	// clone's .git/objects (cloneState), where an unpinned commit's detached maintenance makes and
-	// removes objects/maintenance.lock under it (noAutoMaintenance).
 	noAutoMaintenance(h.fixture, h.git, h.clone)
 	h.base = h.commit(t, h.clone, "base.md", "the shared base\n")
 	for _, bare := range []string{h.fork, h.parent, h.library} {
@@ -80,12 +73,10 @@ func newForkHarnessFormat(t *testing.T, format string) *forkHarness {
 	return h
 }
 
-// run uses real Git to build or inspect the fixture without recording a call by the guard.
 func (h *forkHarness) run(dir string, args ...string) string {
 	return h.fixture.Run(dir, append([]string{h.git}, args...)...)
 }
 
-// commit adds one file so a refusal can distinguish this commit's added line from others.
 func (h *forkHarness) commit(t *testing.T, repo, name, line string) string {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo, name), []byte(line), 0o600); err != nil {
@@ -96,7 +87,6 @@ func (h *forkHarness) commit(t *testing.T, repo, name, line string) string {
 	return h.run(repo, "rev-parse", "HEAD")
 }
 
-// advanceParent moves the parent's main in a separate worktree and proves the clone lacks the new tip.
 func (h *forkHarness) advanceParent(t *testing.T, name, line string) string {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "parent-work")
@@ -110,8 +100,6 @@ func (h *forkHarness) advanceParent(t *testing.T, name, line string) string {
 	return tip
 }
 
-// options gives the guard only the fixture's rules, programs, public visibility and invented token.
-// Callers may amend the options before making their guard.
 func (h *forkHarness) options(t *testing.T) Options {
 	t.Helper()
 	return Options{
@@ -122,7 +110,6 @@ func (h *forkHarness) options(t *testing.T) Options {
 	}
 }
 
-// request pushes the clone's current branch to a new ref at the fork, with no remote SHA to exclude.
 func (h *forkHarness) request() PushRequest {
 	head := h.run(h.clone, "rev-parse", "HEAD")
 	return PushRequest{Dir: h.clone, Remote: "origin", URL: forkDestinationURL, Updates: []Update{{
@@ -131,12 +118,10 @@ func (h *forkHarness) request() PushRequest {
 	}}}
 }
 
-// forkFileURL names a bare repository for real Git's upload pack, with URL metacharacters escaped.
 func forkFileURL(path string) string {
 	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
 }
 
-// readForkCapture reads a response verbatim. The curl stand-in prints those bytes, including CRLF.
 func readForkCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "fork-read", name))
@@ -146,8 +131,6 @@ func readForkCapture(t *testing.T, name string) []byte {
 	return data
 }
 
-// recordForkCall stores each invocation separately so another call cannot overwrite its argv,
-// directory or environment. The HOME listing survives removal of the temporary HOME.
 func recordForkCall(dir string) string {
 	return `set -e
 record=$(mktemp -d ` + shQuote(filepath.Join(dir, "call.XXXXXXXX")) + `)
@@ -163,10 +146,6 @@ if [[ -n $HOME && -d $HOME ]]; then printf 'yes'; fi > "$record/home-exists"
 `
 }
 
-// stubGit replaces the git stand-in. before runs after recording, with the original arguments,
-// the subcommand in $verb and the scratch path in $git_dir. afterFetch runs after recording the
-// scratch's object types and whether it has an alternates file. A row can exit, exec a sleeper,
-// or inspect the paths in either fragment.
 func (h *forkHarness) stubGit(t *testing.T, before, afterFetch string) {
 	t.Helper()
 	script := "#!/usr/bin/env bash\n" + recordForkCall(filepath.Join(h.root, "git-calls")) + `
@@ -247,8 +226,6 @@ fi
 	}
 }
 
-// stubCurl replaces the curl stand-in. The optional hook runs after capturing stdin and before
-// printing answer, so a case can return its own status or stop at the guard's deadline.
 func (h *forkHarness) stubCurl(t *testing.T, answer []byte, hook string) {
 	t.Helper()
 	body := filepath.Join(h.root, "curl-answer.http")
@@ -262,8 +239,6 @@ func (h *forkHarness) stubCurl(t *testing.T, answer []byte, hook string) {
 	}
 }
 
-// forkCall is a stand-in invocation before URL rewriting. Argv includes argv[0].
-// Stdin is recorded for curl, fetch and rev-list with --stdin, and cat-file with --batch-check.
 type forkCall struct {
 	Argv        []string
 	Dir         string
@@ -274,7 +249,6 @@ type forkCall struct {
 	record      string
 }
 
-// calls reads either stand-in's records ("git" or "curl"). The records have no order guarantee.
 func (h *forkHarness) calls(t *testing.T, program string) []forkCall {
 	t.Helper()
 	dir := filepath.Join(h.root, program+"-calls")
@@ -307,7 +281,6 @@ func (h *forkHarness) calls(t *testing.T, program string) []forkCall {
 	return calls
 }
 
-// forkNULFields removes the closing delimiter without losing empty arguments in a recorded argv.
 func forkNULFields(s string) []string {
 	if s == "" {
 		return nil
@@ -315,8 +288,6 @@ func forkNULFields(s string) []string {
 	return strings.Split(strings.TrimSuffix(s, "\x00"), "\x00")
 }
 
-// objectTypes reads the inventory of objects the fetch wrote to the scratch's packs and loose files.
-// The inventory verifies what the scratch stores, even if it is ever configured with an alternate.
 func (call forkCall) objectTypes(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(call.record, "object-types"))
@@ -326,7 +297,6 @@ func (call forkCall) objectTypes(t *testing.T) []string {
 	return strings.Fields(string(data))
 }
 
-// hasAlternates reports whether the scratch had an alternates file after the fetch.
 func (call forkCall) hasAlternates(t *testing.T) bool {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(call.record, "alternates-exists"))
@@ -336,19 +306,17 @@ func (call forkCall) hasAlternates(t *testing.T) bool {
 	return string(data) == "yes"
 }
 
-// publishParentMain makes the clone's current history public through the parent's main alone.
-// It returns the next parent commit, which the clone cannot use without a fetch.
 func (h *forkHarness) publishParentMain(t *testing.T) string {
 	t.Helper()
 	h.run(h.clone, "push", "--quiet", h.parent, "HEAD:refs/heads/main")
 	return h.advanceParent(t, "parent-tip.md", "the parent's new tip names "+leakguardtest.RulesHost+"\n")
 }
 
-// TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld checks an annotated tag, a missing
-// main tip, and the union of destination and parent history. A line in the push itself still refuses it.
 func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
+	t.Parallel()
 	const host = leakguardtest.RulesHost
 	t.Run("a tag of the parent that the clone has", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-tag.md", "the parent's tag names "+host+"\n")
 		h.run(h.clone, "tag", "--annotate", "--message", "a parent release", "v1")
@@ -357,6 +325,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		wantReport(t, New(h.options(t)).Push(bound(t), h.request()))
 	})
 	t.Run("the parent's main that the clone lacks", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-ancestor.md", "the parent's earlier commit names "+host+"\n")
 		h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+host+"\n")
@@ -365,6 +334,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		wantReport(t, New(h.options(t)).Push(bound(t), h.request()))
 	})
 	t.Run("a commit the destination holds and one the parent holds", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		destination := h.commit(t, h.clone, "destination.md", "the destination's main names "+host+"\n")
 		h.run(h.clone, "push", "--quiet", h.fork, "main")
@@ -393,6 +363,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		}
 	})
 	t.Run("the push's own commit with a refused line", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-side.md", "the parent's main names "+host+"\n")
 		h.run(h.clone, "push", "--quiet", h.parent, "main")
@@ -407,9 +378,8 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 	})
 }
 
-// TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks that the fetch requests commits only
-// and uses neither an alternate nor negotiation tips. The scratch stores commits, not trees or blobs.
 func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
+	t.Parallel()
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
 	tip := h.publishParentMain(t)

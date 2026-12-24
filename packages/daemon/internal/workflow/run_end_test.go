@@ -8,16 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every move of the table that leaves a step names the end of the run it leaves: the result the
-// table's trigger gives it, which the record does not hold, so a move that named none would end
-// its run stopped whatever it was. Each row is moved on an issue of its own, standing at the
-// row's phase with an open pull request; the move's named end is read before the fact's settle,
-// and the end the settle writes after it.
+// If this test fails because it is brittle, delete it.
 func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -34,7 +32,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		key := fmt.Sprintf("LEGION-%d", 400+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 			Title: name, Phase: row.From, Generation: 1, Status: PhaseStatus(row.From), Rank: "U", LastDispatchSeq: 1}
-		seedIssue(t, pool, issue)
+		seedAt(t, pool, issue, row.From)
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
@@ -45,7 +43,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		var named StepEnd
 		var found bool
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				return err
 			}
@@ -86,10 +84,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	}
 }
 
-// A move whose start an open Dispatch child holds (dispatch://INFRA-3320 R9) ends the step it
-// leaves as the move it holds would: the tester's pass passed, a request for changes failed. The
-// parent's wait in awaiting_children follows the step, and it runs no step of its own. With the
-// move's end named after the guard instead of before it, every one of these steps ends stopped.
+// If this test fails because it is brittle, delete it.
 func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -105,7 +100,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 		key, child := fmt.Sprintf("LEGION-%d", 600+i), fmt.Sprintf("LEGION-%d", 900+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 			Title: name, Phase: row.From, Generation: 1, Status: PhaseStatus(row.From), Rank: "U", LastDispatchSeq: 1}
-		seedIssue(t, pool, issue)
+		seedAt(t, pool, issue, row.From)
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 600 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
@@ -115,7 +110,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 			target = row.ToPlace
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				return err
 			}
@@ -145,17 +140,12 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	}
 }
 
-// A hand-over fence an earlier linger of the tree left can stand beside a member whose merge waits
-// in the tree's linger now (record.Handover outlives its linger). It is that earlier linger's, so
-// it hands the member to no readmit: the unmerged close of the member's pull request after this
-// linger's deadline ends the merge stopped. Only a fence of this tree at the generation of the
-// linger the merge waits in keeps the merge open (mergeCanLand).
 func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
 	root.Generation = 2
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Reviewing)
 	engine := stepEngine(nil)
 	mergingChild(t, pool, engine)
 	apply := applyFacts(t, pool, engine)

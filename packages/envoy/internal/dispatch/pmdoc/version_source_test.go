@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sourceAttribute is one held attribute as VersionSource lists it.
 func sourceAttribute(name, value string, kind BlockAttributeKind) model.BlockAttributeValue {
 	return model.BlockAttributeValue{Name: name, Value: value, Kind: string(kind)}
 }
 
-// wantTypedSource is what a test expects of one typed block of a listing: its path, type and the
-// id its markdown names, the exact bytes its range cuts from the markdown, and the attributes its
-// opening line holds. from is -1 where the test finds the bytes in the markdown itself, which
-// they stand in once.
 type wantTypedSource struct {
 	path, typ, savedID string
 	from, to           int
@@ -29,7 +24,6 @@ type wantTypedSource struct {
 	attributes         []model.BlockAttributeValue
 }
 
-// typedSourcesOf is each typed block of blocks, in the listing's order.
 func typedSourcesOf(blocks []SourceBlock) []SourceBlock {
 	var typed []SourceBlock
 	for _, block := range blocks {
@@ -40,9 +34,6 @@ func typedSourcesOf(blocks []SourceBlock) []SourceBlock {
 	return typed
 }
 
-// checkTypedSources holds every typed block of blocks, the listing of markdown, to want, in
-// document order: its path, type and saved id, its range, the bytes the range cuts from markdown,
-// and its held attributes.
 func checkTypedSources(t *testing.T, name, markdown string, blocks []SourceBlock, want []wantTypedSource) {
 	t.Helper()
 	for _, block := range blocks {
@@ -80,7 +71,6 @@ func checkTypedSources(t *testing.T, name, markdown string, blocks []SourceBlock
 	}
 }
 
-// listedPaths is each block of blocks as its path and its type, in the listing's order.
 func listedPaths(blocks []SourceBlock) []string {
 	paths := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -89,8 +79,6 @@ func listedPaths(blocks []SourceBlock) []string {
 	return paths
 }
 
-// fencedBody is a typed block's body as the daemon's PlanDocument cuts it from the block's bytes:
-// what stands after its opening line and before the line feed of its closing line.
 func fencedBody(text string) string {
 	_, rest, _ := strings.Cut(text, "\n")
 	closing := strings.LastIndexByte(rest, '\n')
@@ -100,9 +88,6 @@ func fencedBody(text string) string {
 	return rest[:closing]
 }
 
-// checkBodies holds the body the daemon cuts from each of typed, the typed blocks of markdown's
-// listing in order, to bodies: fencedBody of the bytes the block's range cuts from markdown, never
-// of the expected bytes. A range that does not lie inside markdown fails t.
 func checkBodies(t *testing.T, name, markdown string, typed []SourceBlock, bodies []string) {
 	t.Helper()
 	if len(typed) < len(bodies) {
@@ -120,18 +105,8 @@ func checkBodies(t *testing.T, name, markdown string, typed []SourceBlock, bodie
 	}
 }
 
-// oldSpecMarkdown is a stored version's exact bytes: a requirement whose opening line names its
-// id, then two whose bare opening lines name nothing at all.
 const oldSpecMarkdown = ":::requirement{#r-one}\nCafé 🧪 echo echo.\n:::\n\n:::requirement\nSame words.\n:::\n\n:::requirement\nSame words.\n:::\n"
 
-// The listing of a stored version reads every typed block at the byte range its saved markdown
-// gives it, with the id and the attributes its opening line holds: fixture literals whose lengths,
-// hashes and ranges are stated beside them, independently of this package. A version's bytes are
-// never rendered again: the range cuts the bytes as they were stored, the saved comment spans of a
-// legacy mark included, and the daemon's cut of a task's body leaves its multibyte text whole,
-// without a line feed. A typed block whose stored opening line names no attributes at all
-// (`:::requirement`) is listed as that block, holding none; the document parser refuses the line
-// in a write.
 func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -173,7 +148,6 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 				{
 					path: "1", typ: "plan_task", savedID: "t2", from: 95, to: 220,
 					text: ":::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::",
-					// Schema order, not the order the line writes them in.
 					attributes: []model.BlockAttributeValue{
 						sourceAttribute("needs", "dispatch://HIST-2/artifact/plan-md#b-t1", BlockAttributeBlockList),
 						sourceAttribute("parent", "dispatch://HIST-2/artifact/plan-md#b-t1", BlockAttributeBlockList),
@@ -285,7 +259,6 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 			t.Errorf("%s: listed %q, want %q", row.name, got, row.listed)
 		}
 		checkTypedSources(t, row.name, row.markdown, blocks, row.typed)
-		// The daemon cuts a body from the range the listing gives, never from the expected bytes.
 		checkBodies(t, row.name, row.markdown, typedSourcesOf(blocks), row.bodies)
 		again, err := VersionSource(row.markdown)
 		if err != nil || !reflect.DeepEqual(again, blocks) {
@@ -298,20 +271,11 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 	if _, err := ParseForWrite(oldSpecMarkdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
 		t.Errorf("ParseForWrite of a document holding `:::requirement` = %v, want the refusal of a malformed directive", err)
 	}
-	// The listing's own reading is of a typed block the schema declares; any other bare name is
-	// the malformed directive the document parser refuses.
 	if _, err := VersionSource(":::unknown\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
 		t.Errorf("the listing of a version holding `:::unknown` = %v, want the refusal of a malformed directive", err)
 	}
 }
 
-// A version stored with CR LF line endings, with lone carriage returns, or holding U+0000, in its
-// front matter too, is listed at the byte ranges of those bytes as stored: the parse reads each
-// line ending as a line feed and U+0000 as U+FFFD, as every reader of a document does, and reads
-// front matter apart from the blocks after it, and the listing maps each offset back, so a range
-// cuts the stored bytes, line endings and all. Its offsets count bytes, never characters: two
-// tasks after a multibyte paragraph, holding multibyte bodies and a multibyte attribute value,
-// stand where their bytes do.
 func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	t.Parallel()
 	const markdown = "Préface 🧪 € 中.\n\n:::plan_task{#t1 owner=\"Zoë 🧪\" steps=\"implementer reviewer\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\n中文 € é.\n:::\n"
@@ -329,7 +293,6 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 		name, ending                   string
 		firstAt, secondAt, secondUntil int
 	}{
-		// Offsets an independent count of the literal's UTF-8 bytes gives.
 		{name: "line feeds", ending: "\n", firstAt: 24, secondAt: 111, secondUntil: 195},
 		{name: "CR LF", ending: "\r\n", firstAt: 26, secondAt: 117, secondUntil: 203},
 		{name: "lone carriage returns", ending: "\r", firstAt: 24, secondAt: 111, secondUntil: 195},
@@ -366,8 +329,6 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 		{path: "1", typ: "requirement", savedID: "r-nul", from: 7, to: 39, text: ":::requirement{#r-nul}\r\nx\x00y\r\n:::"},
 	})
 
-	// Front matter holding U+0000 and ending its lines with CR LF: the parse reads the blocks after
-	// it from where it ends, and the listing counts the range from the version's first byte.
 	const withFrontmatter = "---\r\ntitle: a\x00b\r\n---\r\n\r\n:::requirement{#r-front}\r\nx\x00y\r\n:::\r\n"
 	blocks, err = VersionSource(withFrontmatter)
 	if err != nil {
@@ -381,18 +342,44 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	})
 }
 
-// A typed block at every level a document admits one - inside another typed block, a list item,
-// a quote, a quote in a quote, a footnote definition - is listed at the range of its own bytes as
-// the version stored them, whatever form its fences take: a longer fence, an indented opening
-// line, an opening line after a tab that ends a quote's or a list item's marker, a closing line
-// indented past its opener or with spaces after its colons, a fence line inside fenced code, an
-// `id="…"` and attributes separated by two spaces and written out of the schema's order, and lines
-// of a container's markers inside its range. A typed block no line of its own closes ends at the
-// last line it holds, or, in a typed block, at the closing line that closes both. Every attribute
-// its opening line holds is listed as the line writes it, in the schema's order, a server
-// attribute and one whose schema entry has `markdown: false` (a decision's `decided_by` and
-// `kept_by`) included, although the parse drops the latter from the tree. Each document is read
-// with line feeds and again with CR LF, and the ranges cut the same bytes from both.
+func TestTypedSourceRangesCountTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, text string }{
+		{name: "a task list first", text: "- [x] <!-- -->\n\n:::requirement{#r-task}\nBody.\n:::\n"},
+		{name: "front matter", text: "---\ntitle: a\n---\n\n:::requirement{#r-front}\nBody.\n:::\n"},
+		{name: "U+0000 and CR LF", text: "a\x00b\r\n\r\n:::requirement{#r-nul}\r\nx\x00y\r\n:::\r\n"},
+		{name: "front matter, U+0000 and CR LF", text: "---\r\ntitle: a\x00b\r\n---\r\n\r\n:::requirement{#r-front}\r\nx\x00y\r\n:::\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, err := VersionSource(test.text)
+			if err != nil {
+				t.Fatalf("VersionSource(%q): %v", test.text, err)
+			}
+			markdown := "\ufeff" + test.text
+			blocks, err := VersionSource(markdown)
+			if err != nil {
+				t.Fatalf("VersionSource(%q): %v", markdown, err)
+			}
+			if got, want := listedPaths(blocks), listedPaths(plain); !reflect.DeepEqual(got, want) {
+				t.Fatalf("VersionSource(%q) lists %q, want %q, the listing without the mark", markdown, got, want)
+			}
+			var want []wantTypedSource
+			for _, block := range typedSourcesOf(plain) {
+				want = append(want, wantTypedSource{
+					path: block.Path, typ: block.Type, savedID: block.SavedID,
+					from: block.Typed.From + 3, to: block.Typed.To + 3,
+					text:       test.text[block.Typed.From:block.Typed.To],
+					attributes: block.Typed.Attributes,
+				})
+			}
+			if len(want) == 0 {
+				t.Fatalf("VersionSource(%q) lists no typed block, so the row holds no range", test.text)
+			}
+			checkTypedSources(t, test.name, markdown, blocks, want)
+		})
+	}
+}
+
 func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 	t.Parallel()
 	corpus := func(name string) string {
@@ -439,7 +426,6 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 					path: "0", typ: "callout", savedID: "outer", from: -1, attributes: callout("note", "Outer"),
 					text: "::::callout{#outer kind=\"note\" title=\"Outer\"}\nBefore.\n\n:::callout{#inner kind=\"warning\" title=\"Inner\"}\nInside.\n::::",
 				},
-				// The outer block's closing line closes both.
 				{
 					path: "0.1", typ: "callout", savedID: "inner", from: -1, attributes: callout("warning", "Inner"),
 					text: ":::callout{#inner kind=\"warning\" title=\"Inner\"}\nInside.\n::::",
@@ -507,11 +493,9 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 				"7 blockquote", "7.0 blockquote", "7.0.0 callout", "7.0.0.0 paragraph", "7.1 paragraph",
 			},
 			typed: []wantTypedSource{
-				// No line closes it: it ends at the last line it holds, not at the quote's empty lines.
 				{path: "1.0", typ: "callout", savedID: "q1", from: -1, attributes: callout("note", "T"), text: ":::callout{#q1 kind=\"note\" title=\"T\"}\n> a"},
 				{path: "3.0", typ: "callout", savedID: "q2", from: -1, attributes: callout("note", "T"), text: ":::callout{#q2 kind=\"note\" title=\"T\"}\n> a\n> :::"},
 				{path: "5.0", typ: "callout", savedID: "q3", from: -1, attributes: callout("note", "T"), text: ":::callout{#q3 kind=\"note\" title=\"T\"}\n> a\n>\n>\n> :::"},
-				// Its quote ends at the outer quote's empty line, which it does not hold.
 				{path: "7.0.0", typ: "callout", savedID: "q4", from: -1, attributes: callout("note", "T"), text: ":::callout{#q4 kind=\"note\" title=\"T\"}\n> > a"},
 			},
 		},
@@ -545,7 +529,6 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 					sourceAttribute("state", "resolved", BlockAttributeEnum),
 					sourceAttribute("answered_by", "alice", BlockAttributeActor),
 					sourceAttribute("answered_at", "2026-09-12T13:20:00Z", BlockAttributeTimestamp),
-					// The value the line holds, its character references decoded.
 					sourceAttribute("selected", `["REST"]`, BlockAttributeStringList),
 					sourceAttribute("answer", "Ship REST first.", BlockAttributeString),
 					sourceAttribute("copied_from", "q1", BlockAttributeString),
@@ -566,8 +549,6 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 			markdown: ">\t:::callout{#qt kind=\"note\" title=\"T\"}\n> a\n> :::\n",
 			listed:   []string{"0 blockquote", "0.0 callout", "0.0.0 paragraph"},
 			typed: []wantTypedSource{
-				// The quote takes one of the tab's three columns, and the parse reads the other two
-				// as spaces before the fence: the range starts at the fence's own byte.
 				{path: "0.0", typ: "callout", savedID: "qt", from: 2, to: 49, attributes: callout("note", "T"), text: ":::callout{#qt kind=\"note\" title=\"T\"}\n> a\n> :::"},
 			},
 		},
@@ -596,7 +577,6 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 			want := make([]wantTypedSource, len(row.typed))
 			for index, typed := range row.typed {
 				if ending != "\n" {
-					// The same block's bytes with the other line ending, found where they stand.
 					typed.text, typed.from = strings.ReplaceAll(typed.text, "\n", ending), -1
 				}
 				want[index] = typed

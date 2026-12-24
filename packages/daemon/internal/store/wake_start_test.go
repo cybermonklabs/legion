@@ -18,23 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The reviewer's read-ahead of dispatch://INFRA-3589, finding 2. A root architect's entry start
-// and a production check's look name no phase and wait for no slot, as a wake's own start does
-// (resumeStartRow). Only the wake's start carries the wake's kind (record.SuperviseRequest.WakeKind,
-// wakeStartRow). The reads of the wakes taken while a release stands read a wake's start by that
-// kind: the teardown's pass-over, the cancel's delete and the two retells. So the entry start and
-// the look are work the pod was given, and no wake's.
-
-// entryTask and lookTask are the tasks of the two starts that are no wake's: the root architect's
-// entry start and a production check's look.
 const entryTask, lookTask = "the architect's entry task", "the check's look task"
 
-// wakesBesideWork is a release of the root's pod whose two stops have recorded the implementer and
-// the architect as `released`, and a wake of each taken since: a CI settlement's of the
-// implementer and a role message's of the architect, each with the start the wake queued
-// (queueWakeStart). With entry, the root architect's entry start is queued beside them, and with
-// look, a production check's look of the implementer. It answers the row of the release's
-// teardown.
 func wakesBesideWork(t *testing.T, st *Store, entry, look bool) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -69,8 +54,6 @@ func wakesBesideWork(t *testing.T, st *Store, entry, look bool) int64 {
 	return last
 }
 
-// startsOfTheRoot is each supervise start of the root the outbox holds, in id order, spelled
-// `role|phase|task|wakeKind|entry|checkLook`.
 func startsOfTheRoot(t *testing.T, st *Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select payload->>'role', coalesce(payload->>'phase', ''),
@@ -95,17 +78,11 @@ func startsOfTheRoot(t *testing.T, st *Store) []string {
 	return starts
 }
 
-// The entry start and the look of the two starts that are no wake's, as startsOfTheRoot spells
-// them: neither names a wake's kind.
 const (
 	entryStart = "architect||" + entryTask + "||2|"
 	lookStart  = "implementer||" + lookTask + "|||1"
 )
 
-// The teardown passes over a wake's own start of a role the release recorded, since that start
-// waits for the teardown and starts the role in the pod that comes back. A root architect's entry
-// start and a production check's look of such a role are the pod being given work, as a phase's
-// start is, and the teardown cancels the release for each.
 func TestATeardownReadsAnEntryStartOrACheckLookBesideAWakeAsWorkThePodWasGiven(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -133,10 +110,6 @@ func TestATeardownReadsAnEntryStartOrACheckLookBesideAWakeAsWorkThePodWasGiven(t
 	}
 }
 
-// A cancel deletes each wake taken under the mark and the start that wake queued, and hands its
-// builder the kind, the detail and the task of that wake (DroppedWake). The root architect's entry
-// start and a production check's look are no wake's start: they stay as they were queued, and
-// neither task reaches the builder as the wake's.
 func TestACancelKeepsAnEntryStartAndACheckLookQueuedBesideAWake(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -166,11 +139,6 @@ func TestACancelKeepsAnEntryStartAndACheckLookQueuedBesideAWake(t *testing.T) {
 	}
 }
 
-// The release's record and a cancel made while the project is paused rewrite the task of each
-// start a wake took under the mark (retellWakesUnderRelease, retellWakesOf). The root
-// architect's entry start and a production check's look are no wake's start, and keep their tasks.
-// The store does not import the workflow, so each rule here is a stand-in, as in
-// TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark.
 func TestARetellRewritesNoEntryStartAndNoCheckLook(t *testing.T) {
 	t.Parallel()
 	t.Run("the release's record", func(t *testing.T) {
@@ -215,12 +183,6 @@ func TestARetellRewritesNoEntryStartAndNoCheckLook(t *testing.T) {
 	})
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entry 40. A production check's look has
-// the shape of a start that brings its role back (resumeStartRow), but it is fenced on its check
-// and its look, and it finishes without acting when its look ended before it ran. A listener's
-// wake that read it as the role coming back would take nothing (workflow's listenerWakeReleased),
-// and the role would stay released when the look starts nothing. So StartQueued counts no look.
-// A cancel's resume of the same role at the same generation is such a start, and it counts.
 func TestAStartQueuedIsNoProductionChecksLook(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -247,14 +209,6 @@ func TestAStartQueuedIsNoProductionChecksLook(t *testing.T) {
 	}
 }
 
-// The forward merge of main 51d1a21f (#3995) into dispatch://INFRA-3589. An architect's start
-// queued for news of the approved design alone (record.SuperviseRequest.News) names no phase and
-// waits for no slot, so it has the shape of a start that brings its role back (resumeStartRow).
-// It finishes without acting at a claim it may not reach, and wherever the record owes nothing
-// when it runs (the daemon's startNewsOf). A listener's wake that read it as the role coming back
-// would take nothing (workflow's wakeReleased), and the role would stay released when that start
-// acts on nothing. So StartQueued counts no start of news alone, as it counts no look. The
-// architect's entry start of the same generation brings the role back, and it counts.
 func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -281,13 +235,6 @@ func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
 	}
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entry 41. A wake of a role of the mark's
-// set was taken under the mark, and then an operator suspended that role's claim, which cancels
-// the release (releaseOvertaken). The cancel resumes only the claims still suspended as
-// `released`, so it neither drops nor holds that wake. The release took no pod, so the wake's
-// resume is no pod's return: the cancel deletes it (dropTakenOverWakes). Left behind, it pairs
-// with the release recorded before the wake, and the records count a pod return for that release.
-// The wake's own start stays, for the operator's resume to run.
 func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -320,15 +267,6 @@ func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T
 	}
 }
 
-// The kept start of TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver was written for
-// a session a release stopped, and its task says that the release took the pod. The release took
-// none, and the role reads that task when the operator resumes it (R4 of dispatch://INFRA-3589:
-// the woken role's wake text is true). So the cancel rewrites that task in the same transaction,
-// through the workflow's rule (ReleaseCancelPause.TakenOverWakeTask), told the wake kind the start
-// carries, whether the project runs or is paused. Only that task changes: the start keeps its wake
-// kind and the rest of its payload, and the cancel's other starts keep theirs. The store does not
-// import the workflow, so the rule here is a stand-in; the workflow's
-// TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease holds its words.
 func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T) {
 	t.Parallel()
 	for _, paused := range []bool{false, true} {
@@ -372,13 +310,6 @@ func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testin
 	}
 }
 
-// The reviewer's second read-ahead of dispatch://INFRA-3589, D1: a release's record names the
-// release's mark, and that makes the teardown one-way. The teardown records the release once the
-// runtime has taken the pod, so a mark that a record names is a release whose pod is gone. A
-// second record answers the row the first wrote, writes nothing and says so (wrote false). The
-// teardown's next attempt is answered ReleaseActs, whatever happened since: here an operator took
-// a claim of the release over, which cancels a release whose pod still stands. A cancel of such a
-// mark is refused and leaves the mark as it is.
 func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -416,25 +347,12 @@ func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
 	}
 }
 
-// The runtime's read under the pod's launch turn commits the release where it acts
-// (CommitIssueRelease): the runtime takes the pod on that read, and its later steps can fail
-// once the pod is gone, before any record. A committed mark is answered ReleaseActs, marked
-// Committed and not PodTaken, so the teardown asks the runtime again and then records. That holds
-// after an operator took a claim of the release over, which cancels an uncommitted release; a
-// cancel of the committed mark is refused and leaves the mark. A read that does not act commits
-// nothing.
 func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openRunningTree(t, st)
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateIdle, "")
-	rootClaim(t, st, claim.RoleArchitect, supervise.StateIdle, "")
-	boundary, stop, last := releaseTwoRolesThroughTheStore(t, st)
-	stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
-	stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
-	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-	committed, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	release := committableRelease(t, st)
+	committed, err := st.CommitIssueRelease(ctx, "legion", release, PauseStopFence{Pod: "pod-a"}, record.OutOfWorkflow)
 	if err != nil || committed.Act != ReleaseActs || !committed.Committed || committed.PodTaken {
 		t.Fatalf("the runtime's read = %s (committed %t, pod taken %t), %v; want it to act and commit", committed.Act, committed.Committed, committed.PodTaken, err)
 	}
@@ -453,21 +371,13 @@ func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
 	}
 }
 
-// A runtime read that does not act commits nothing: the release whose claim an operator took over
-// before the runtime asked is cancelled, as a release that no runtime read committed is.
 func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openRunningTree(t, st)
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateIdle, "")
-	rootClaim(t, st, claim.RoleArchitect, supervise.StateIdle, "")
-	boundary, stop, last := releaseTwoRolesThroughTheStore(t, st)
-	stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
-	stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
+	release := committableRelease(t, st)
 	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
-	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-	read, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	read, err := st.CommitIssueRelease(ctx, "legion", release, PauseStopFence{Pod: "pod-a"}, record.OutOfWorkflow)
 	if err != nil || read.Act != ReleaseCancel || read.Committed {
 		t.Fatalf("the runtime's read after the takeover = %s (committed %t), %v; want a cancel that commits nothing", read.Act, read.Committed, err)
 	}
@@ -479,10 +389,6 @@ func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 	}
 }
 
-// D2 of the same read-ahead: the cancel deletes the resume of a wake of a role another path took
-// over (dropTakenOverWakes), but a pause's owed launch is no such wake. The stop transaction of a
-// project's pause takes it for a role whose launch the pause owes, and that resume is the record
-// that the pause still owes it, which the pause's resume settles and a cancel does not.
 func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -496,7 +402,7 @@ func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) 
 	pause, _ := pauseLegion(t, st, time.Now().UTC())
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
 			t.Fatalf("take the pause's owed launch of the implementer = %t, %v; want it taken", taken, err)
 		}
 		return nil
@@ -511,12 +417,6 @@ func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) 
 	}
 }
 
-// D3 of the same read-ahead: the delivery wake reads the claim as released from its machine,
-// outside the take's transaction, and a start can resume the role and be deleted before the take
-// reads the queued starts. So the take reads the claim's row too, and takes nothing unless the
-// record still holds the claim suspended as `released`. Here the record holds it idle: the take
-// answers NotReleased and records no resume. Once the claim is released again, the take takes
-// the wake.
 func TestADeliveryWakeTakesNothingForAClaimTheRecordHoldsLive(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -537,12 +437,6 @@ func TestADeliveryWakeTakesNothingForAClaimTheRecordHoldsLive(t *testing.T) {
 	}
 }
 
-// The delivery take reads the claim's row `for update`, so it and a write that takes the claim
-// over run one after the other (the class search at 3a255092, entry 51). Here an operator's
-// suspension of the released implementer has written the claim's row and not committed when the
-// take runs. The take waits for it, then reads the claim as no longer released and takes
-// nothing. A read with no lock would read the claim as released, take the wake and record a
-// resume, and the takeover would then commit over it.
 func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -581,7 +475,7 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	if err := takeover.Commit(ctx); err != nil {
 		t.Fatalf("commit the takeover: %v", err)
 	}
-	got := <-done
+	got := testwait.Receive(t, "the delivery take's answer", done)
 	if got.err != nil || got.wake.Taken || !got.wake.NotReleased {
 		t.Fatalf("the delivery take after the takeover = %+v, %v; want nothing taken and the claim named not released", got.wake, got.err)
 	}
@@ -590,10 +484,6 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	}
 }
 
-// earlierDaemonsWakes is a release of the root's pod whose two stops have recorded the implementer
-// and the architect as `released`, and a wake of each taken since, each with its start: the
-// architect's start as this daemon's wake queues it, with the wake's detail (queueWakeStart), and
-// the implementer's as an earlier daemon queued it, before a start carried the detail.
 func earlierDaemonsWakes(t *testing.T, st *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -621,16 +511,6 @@ func earlierDaemonsWakes(t *testing.T, st *Store) {
 		rootIssue, pods.WakeChecks))
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true: a cancel and a release's record
-// tell a wake's start again by rendering WakeTask from the wake's kind and the detail its start
-// carries (record.SuperviseRequest.WakeDetail). A start that an earlier daemon queued carries no
-// detail, so its task cannot be rendered again, and no words are cut out of it either. Each retell
-// leaves its task as it is and logs why: the release's record, a cancel while the project is
-// paused, and a cancel of a role whose claim an operator took over. A cancel while the project
-// runs drops that wake, and hands its builder the zero DroppedWake for that role, so the resume
-// carries no task of it, and logs why. The cancel deletes that start, so the line carries its
-// task, which the log then holds and no row does. The architect's start, which carries its
-// detail, is told again by each retell, and its dropped wake reaches the builder whole.
 func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	const kept = "store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; its task is kept as it is"
@@ -713,23 +593,15 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 	})
 }
 
-// The words of a wake's start in TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith:
-// the detail of a CI settlement, and the review round's sentences that follow the wake's own words.
 const (
 	settledHead    = "head1 failed build"
 	roundSentences = " The review round's two sentences follow the wake's task."
 )
 
-// renderedWake is a stand-in for the workflow's WakeTask, which the store does not import: the
-// words that open the task of a wake of kind and detail, for a session that stop stopped.
 func renderedWake(kind, detail, stop string) string {
 	return "Your " + stop + " session wakes for a " + kind + " wake: " + detail + "."
 }
 
-// retoldWake is a stand-in for the workflow's retells (retellWakeTask). It cuts the words of a
-// wake of kind and detail for a session that from stopped off the start of task, as one prefix,
-// and puts the words for a session that to stopped in their place. A task that does not begin
-// with those words is answered as it is.
 func retoldWake(from, to string) func(kind, detail, task string) string {
 	return func(kind, detail, task string) string {
 		rest, ok := strings.CutPrefix(task, renderedWake(kind, detail, from))
@@ -740,12 +612,6 @@ func retoldWake(from, to string) func(kind, detail, task string) string {
 	}
 }
 
-// wakeOfAnotherKindUnderTheMark is a release of the root's pod whose two stops have recorded the
-// implementer and the architect as `released`, and two wakes of the implementer taken since. The
-// first is a CI settlement's: its resume, and its start, whose task is rendered for that wake
-// (renderedWake). The second is a backstop's, taken once the first resume was closed, with no
-// start of its own. So the implementer's newest resume under the mark is the backstop's, and its
-// one start is the settlement's. It answers the task of that start.
 func wakeOfAnotherKindUnderTheMark(t *testing.T, st *Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -771,17 +637,6 @@ func wakeOfAnotherKindUnderTheMark(t *testing.T, st *Store) string {
 	return task
 }
 
-// The reviewer's read-ahead of dispatch://INFRA-3589 at 9e3e6d92, minor 1. A retell renders the
-// words of a wake's start again and cuts them off the task as one prefix (workflow's
-// retellWakeTask). So it renders them from the kind the start's task was rendered with: the wake
-// kind the start carries (record.SuperviseRequest.WakeKind). The role's newest resume under the
-// mark can be another wake's. Here the implementer's start is a CI settlement's, and its newest
-// resume is a backstop's (wakeOfAnotherKindUnderTheMark). Rendered from the resume's kind, the
-// words match nothing, and the task keeps the words of a release that took the pod. Each retell
-// tells the start again from its own kind: the release's record, a cancel while the project is
-// paused, and a cancel of a role an operator took over. A cancel while the project runs drops the
-// wake, and hands its builder the start's own kind (DroppedWake), which the builder renders the
-// task again with (workflow.CancelledWakeTask).
 func TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith(t *testing.T) {
 	t.Parallel()
 	const told = "told again"

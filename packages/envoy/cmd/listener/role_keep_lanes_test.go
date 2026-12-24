@@ -1,20 +1,28 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARepeatOfAKeptSendStoresOneCopy checks the stored copy's deadline and the same
-// message ID on every lane while a copy waits, then checks that a finished copy can be kept again.
 func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -42,7 +50,6 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 		return answer
 	}
 	first := keep("3h")
-	// Locate the first stored copy by its event ID so the repeat itself is exercised.
 	var firstAt time.Time
 	for _, filter := range []string{"notifications.envoy.kept.for.*.role." + role, "notifications.envoy.kept.role." + role} {
 		for _, stored := range rig.stored(filter) {
@@ -102,8 +109,6 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	}
 }
 
-// TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd checks that a waiting 3-hour copy
-// neither delays expiry notices and dead letters nor lets the shorter copies go stale.
 func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -130,8 +135,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	defaultCopy := rig.copyOf(role, ordinary.EventID)
 	rig.settle(role)
 
-	// The response names the deadline to millisecond precision. Move a minute past it, so
-	// classification cannot depend on the sub-millisecond portion of the server's store time.
 	sweep := newKeptRoleSweep()
 	rig.holdClock(time.UnixMilli(short.KeptUntil).Add(time.Minute))
 	sweepAgain(t, listener.cfg, sweep)
@@ -165,8 +168,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	}
 }
 
-// TestKeepTimeLanesDrainAndSweepEachLane checks independent lane claims and expiry, and
-// the one sweep position shared by the lanes even if a scan fails or one lane still holds a copy.
 func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	t.Parallel()
 	t.Run("claim drains other lanes while one is busy, then drains that lane in order", func(t *testing.T) {
@@ -237,8 +238,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		// Close only the scanning connection after its first read and before its second on the
-		// default family. The context stays open, so a scan that reports completion can advance.
 		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.role.`, before.sequence+1), 1, faulty.Conn.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
@@ -265,8 +264,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		if got := rig.expiryNotices(role); len(got) != 3 || slices.ContainsFunc(got, func(notice storedNotice) bool { return notice.notice.Sequence == waiting.Sequence }) {
 			t.Errorf("notices after the default keep ends = %d, want three expired copies and no notice for the 3-hour copy", len(got))
 		}
-		// The first completed pass took its heads before its handovers, so the next pass can
-		// first see the earlier copy finished and advance to the waiting lane's oldest copy.
 		sweepAgain(t, listener.cfg, sweep)
 		if sweep.from != waiting.Sequence {
 			t.Errorf("the waiting lane held the next scan at %d, want %d", sweep.from, waiting.Sequence)
@@ -285,11 +282,12 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	})
 }
 
-// storeInterleavedLaneCopy writes a fixture directly so an automatic handover cannot settle a
-// lane before the test installs its claim or starts its sweep.
 func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor, label string) bus.StoredMessage {
 	t.Helper()
 	item := listenerCopy(role, "", label)
+	if keepFor != "" {
+		item.Source = "dispatch"
+	}
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)
 	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
@@ -306,4 +304,185 @@ func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor
 		t.Fatalf("read %s from %s: sequence %d, %v; want sequence %d", label, subject, stored.Sequence, err, ack.Sequence)
 	}
 	return stored
+}
+
+type laneLookupResult struct {
+	lanes []keptLane
+	err   error
+}
+
+func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
+	t.Helper()
+	guard := heldKeptRoleGuard(t, newRoleKeepGuards(), role)
+	done := make(chan laneLookupResult, 1)
+	go func() {
+		lanes, err := keptRoleLanes(bus.WithLockHeld(ctx), cfg, role, guard)
+		done <- laneLookupResult{lanes, err}
+	}()
+	return done
+}
+
+func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptRoleGuard {
+	t.Helper()
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }}
+	if !guard.retake(testwait.Context(t)) {
+		t.Fatalf("take role %s's guard", role)
+	}
+	return guard
+}
+
+func reportsInline(report func()) { report() }
+
+func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(direct.Close)
+	relay := startListenerRelay(t, uri)
+	client, err := bus.Connect([]string{relay.relayed}, bus.WithPromptReconnect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return relay, client, direct
+}
+
+func TestAKeptLaneLookupLostWithItsConnectionIsSentAgain(t *testing.T) {
+	t.Parallel()
+	relay, client, direct := laneLookupClient(t)
+	const role = "lookup-reconnect"
+	subject := bus.KeptRoleForSubject(90*time.Minute, role)
+	if _, err := direct.JS().Publish(subject, []byte("copy"), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatal(err)
+	}
+	var logs logtest.Buffer
+	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now()), logger: logging.NewWithWriter("test", &logs)}
+	relay.arm(bus.KeptRoleForSubjects(role), 1)
+	done := startLaneLookup(t, testwait.Context(t), cfg, role)
+	testwait.Receive(t, "the lookup to reach the relay", relay.swallowed)
+	relay.drop()
+	result := testwait.Receive(t, "the lookup to finish after reconnect", done)
+	reportKeptRoleDrain(cfg, role, result.err)
+	want := []keptLane{{role: role}, {role: role, keepFor: 90 * time.Minute}}
+	if result.err != nil || !slices.Equal(result.lanes, want) {
+		t.Fatalf("lookup after reconnect = %v, %v; want %v and no error", result.lanes, result.err, want)
+	}
+	if errorLine.MatchString(logs.String()) {
+		t.Fatalf("lookup after reconnect logged ERROR: %s", logs.String())
+	}
+}
+
+func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	relay, client, direct := laneLookupClient(t)
+	if err := direct.JS().DeleteStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	const role = "lookup-error"
+	trigger := bus.KeptRoleForSubjects(role)
+	relay.pause(trigger, 2, cancel)
+	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now())}
+	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(t, ctx, cfg, role))
+	relay.mu.Lock()
+	attempts := 0
+	for _, link := range relay.links {
+		attempts += bytes.Count(link.seen, []byte(trigger))
+	}
+	relay.mu.Unlock()
+	if !errors.Is(result.err, natsgo.ErrStreamNotFound) || attempts != 1 {
+		t.Fatalf("lookup of missing stream = %v after %d attempts; want stream-not-found after one attempt", result.err, attempts)
+	}
+}
+
+func dropLookupAndKeepHold(relay *listenerRelay) {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	for _, link := range relay.links {
+		_ = link.client.Close()
+		if link.server != nil {
+			_ = link.server.Close()
+		}
+	}
+	relay.links = nil
+	relay.heldBy = nil
+}
+
+type discoveryDeadlineClock struct {
+	*clocktest.Fake
+	once     sync.Once
+	observed chan struct{}
+}
+
+func (c *discoveryDeadlineClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := c.Fake.WithTimeout(ctx, d)
+	return discoveryDeadlineContext{Context: bounded, clock: c}, cancel
+}
+
+type discoveryDeadlineContext struct {
+	context.Context
+	clock *discoveryDeadlineClock
+}
+
+func (ctx discoveryDeadlineContext) Err() error {
+	err := ctx.Context.Err()
+	if err == context.DeadlineExceeded {
+		ctx.clock.once.Do(func() { close(ctx.clock.observed) })
+	}
+	return err
+}
+
+func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
+	t.Parallel()
+	relay, client, _ := laneLookupClient(t)
+	fake := clocktest.New(time.Now())
+	deadline := fake.Now().Add(roleKeepDrainWindow)
+	checkDeadline := func() {
+		t.Helper()
+		if armed := fake.Armed(); !slices.Contains(armed, deadline) {
+			t.Fatalf("discovery deadlines = %v, want original deadline %v", armed, deadline)
+		}
+	}
+	witness := &discoveryDeadlineClock{Fake: fake, observed: make(chan struct{})}
+	cfg := listenerDeliveryHandlerConfig{client: client, clock: witness}
+	const role = "lookup-window"
+	trigger := bus.KeptRoleForSubjects(role)
+	relay.arm(trigger, 1)
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx, stop := clock.WithShownDeadline(parent)
+	defer stop()
+	done := startLaneLookup(t, ctx, cfg, role)
+	testwait.Receive(t, "the first lookup to reach the relay", relay.swallowed)
+	checkDeadline()
+	for lost := range 2 {
+		fake.Advance(roleKeepDrainWindow / 3)
+		dropLookupAndKeepHold(relay)
+		testwait.Until(t, "the next lookup to reach the relay or discovery to return", func() (string, bool) {
+			select {
+			case result := <-done:
+				t.Fatalf("discovery ended after %d lost lookups: %v", lost+1, result.err)
+			case <-relay.swallowed:
+				return "", true
+			default:
+				return "next lookup not yet sent", false
+			}
+			return "", false
+		})
+		checkDeadline()
+	}
+	fake.Advance(roleKeepDrainWindow - 2*(roleKeepDrainWindow/3))
+	result := testwait.Receive(t, "discovery to end at its window", done)
+	select {
+	case <-witness.observed:
+	default:
+		t.Fatal("the lookup returned without observing the discovery clock's deadline")
+	}
+	if !errors.Is(result.err, context.DeadlineExceeded) || !slices.Equal(result.lanes, []keptLane{{role: role}}) {
+		t.Fatalf("lookup at window = %v, %v; want default lane and deadline error", result.lanes, result.err)
+	}
 }

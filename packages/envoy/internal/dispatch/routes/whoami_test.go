@@ -26,15 +26,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
+// has a past-time answer that names what it may not leave out fail its test
+// (api.PanicOnMisnamedAbsentForTest).
 //
 // The tests that read GET /auth/whoami's event_head off a real event log open a database of their
 // own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
@@ -49,14 +53,14 @@ func standInEventLog(ctx *AppContext, head int64) {
 // storeRouter is the router main serves over database, with header identity naming the person and
 // a Lifetime, so it mounts GET /ws/live as production does. Its people are the database's own
 // table, as main's are: a header names a person by recording them there, and a project create
-// names its default from that same table (allowedLogin), so an in-memory store here would leave
-// the person the header names unknown to the create.
+// holds its default to that same table (access.OwnerAllowed reads the person's row), so an
+// in-memory store here would leave the person the header names unknown to the create.
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,

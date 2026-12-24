@@ -2,16 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
-/**
- * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
- */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
-  const query = useQuery({
+  const query = useQuery<AskWithTrees[]>({
     enabled: owner !== undefined,
     queryFn: () => {
       if (owner === undefined) {
@@ -36,10 +33,10 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
   );
 
   return {
-    /** Every ask of the owner, unfiltered: what the Pinned tab resolves a pinned ask from. */
     all: query.data ?? [],
     asks,
     error: query.isError ? query : undefined,
     pending: query.isPending,
+    updatedAt: query.dataUpdatedAt,
   };
 }

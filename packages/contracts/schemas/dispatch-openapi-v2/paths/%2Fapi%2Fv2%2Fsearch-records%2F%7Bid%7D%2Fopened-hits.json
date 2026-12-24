@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
+    "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing. Send {kind, id, rank} for a hit in the caller's own search, with its search_id in the path. rank is the hit's 1-based position in results plus offset. The response is 201 with {search_id, rank, kind, id, opened_at}. A hit belongs to the caller's search, not to a project. A project-scoped credential can report hits from its own searches.",
     "operationId": "postApiV2SearchRecordsByIdOpenedHits",
     "parameters": [
       {
@@ -79,6 +79,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -96,6 +97,7 @@
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "OPENED_HIT_NOT_AT_RANK": 409,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -105,6 +107,7 @@
       "SEARCH_RECORD_NOT_YOURS": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

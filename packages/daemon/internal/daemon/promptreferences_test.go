@@ -11,16 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// testPlugin lays out a pi-legion under dir as the image unpacks one: a manifest declaring
-// contract 3 and a skills directory, the legion.ts load marker naming interface 1, and files,
-// each named relative to the plugin's root.
 func testPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-legion")
 	all := map[string]string{
-		"package.json": `{"name":"@sjawhar/pi-legion","version":"0.0.0-test","legion":{"daemonApiVersion":3},` +
-			`"omp":{"extensions":["dist/legion.js"],"skills":["dist/skills"]}}`,
-		filepath.Join("dist", "legion.js"): "globalThis[Symbol.for(\"legion.pi-legion.loaded\")] = { from: import.meta.url, envoyInterface: 1 };\n" +
+		"package.json": `{"name":"@sjawhar/pi-legion","version":"0.0.0-test",` +
+			`"legion":{"daemonApiVersion":3,"skills":["dist/skills"]},` +
+			`"omp":{"extensions":["dist/legion.js"]}}`,
+		filepath.Join("dist", "legion.js"): "globalThis[Symbol.for(\"legion.pi-legion.loaded\")] = { from: import.meta.url, envoyInterface: 1, " +
+			"everyRowSkills: () => new URL(\"./skills\", import.meta.url).pathname };\n" +
 			"export default function () {}\n",
 	}
 	maps.Copy(all, files)
@@ -28,10 +27,6 @@ func testPlugin(t *testing.T, dir string, files map[string]string) string {
 	return root
 }
 
-// testEnvoyPlugin lays out a pi-envoy under dir as the image unpacks one: a manifest naming a
-// skills directory, empty until a test stages skills into it, an envoy.js that publishes the plugin
-// interface at version 1 as the Envoy entry does (get-or-create, then its own URL among the
-// publishers), and files, each named relative to the plugin's root.
 func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-envoy")
@@ -48,7 +43,6 @@ func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
 	return root
 }
 
-// writeTree writes each of files, named relative to root, under it.
 func writeTree(t *testing.T, root string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {
@@ -60,10 +54,6 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// referencePlugin is a testPlugin whose one skill loads itself and dispatches
-// thermonuclear-deep-review and the bundled scout. agent puts thermonuclear-deep-review's
-// definition, which loads its rubric skill, in the plugin's agents/ directory; rubric ships that
-// skill.
 func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
 	t.Helper()
 	files := map[string]string{
@@ -80,10 +70,6 @@ func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
 	return testPlugin(t, dir, files)
 }
 
-// The names the gate resolves are every task agent and skill a Legion prompt names: in the
-// plugin's shipped skills and agent definitions, and in the role prompts the daemon hands each pane
-// (prompts.RoleReferences, merged in), each named with the files that name it. Only Markdown
-// names anything, and a plugin directory that is a link is walked as the directory it names.
 func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -141,26 +127,21 @@ func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	}
 }
 
-// The manifest's `omp.skills` names the directories whose skills dispatch agents, so a manifest the
-// gate cannot read them from is refused rather than checked as shipping none; absent or null, it
-// ships none.
 func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
-		name, omp, want string
-		skills          []string
+		name, field, want string
+		skills            []string
 	}{
-		{name: "skills listed", omp: `,"omp":{"skills":["dist/skills"]}`, skills: []string{"dist/skills"}},
-		{name: "no omp", omp: ""},
-		{name: "a null omp", omp: `,"omp":null`},
-		{name: "null skills", omp: `,"omp":{"skills":null}`},
-		{name: "an omp that is not an object", omp: `,"omp":"dist/skills"`, want: "has an `omp` that is not an object"},
-		{name: "skills that are not a list", omp: `,"omp":{"skills":"dist/skills"}`, want: "has an `omp.skills` that is not a list of directories"},
-		{name: "an entry that is not a directory name", omp: `,"omp":{"skills":[3]}`, want: "lists a skills entry 3 that is not a directory name"},
+		{name: "skills listed", field: `,"skills":["dist/skills"]`, skills: []string{"dist/skills"}},
+		{name: "no skills", field: ""},
+		{name: "null skills", field: `,"skills":null`},
+		{name: "skills that are not a list", field: `,"skills":"dist/skills"`, want: "has a `legion.skills` that is not a list of directories"},
+		{name: "an entry that is not a directory name", field: `,"skills":[3]`, want: "lists a skills entry 3 that is not a directory name"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest := filepath.Join(t.TempDir(), "package.json")
-			if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","legion":{"daemonApiVersion":3}`+testCase.omp+`}`), 0o644); err != nil {
+			if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","legion":{"daemonApiVersion":3`+testCase.field+`}}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
@@ -179,10 +160,6 @@ func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
 	}
 }
 
-// The gate reads the load probe's answer on the agents' models line by line: resolved passes; each
-// unresolved agent is one JSON object, refused naming the agent, the files that dispatch it, its
-// model and why; a line it cannot read is refused as such; and no answer at all is refused naming
-// the likely cause.
 func TestAgentModelRefusalReadsTheProbesAnswer(t *testing.T) {
 	t.Parallel()
 	agents := map[string][]string{"oracle": {"dist/skills/legion-oracle/SKILL.md"}}
@@ -216,8 +193,6 @@ func TestAgentModelRefusalReadsTheProbesAnswer(t *testing.T) {
 	}
 }
 
-// A probe that could not discover the task agents registers no model check, so no answer on their
-// models can come: the refusal is the discovery's alone, and names no slow key as a cause.
 func TestAnAgentDiscoveryThatFailedIsTheWholeRefusal(t *testing.T) {
 	t.Parallel()
 	check := promptCheck{names: promptrefs.New()}

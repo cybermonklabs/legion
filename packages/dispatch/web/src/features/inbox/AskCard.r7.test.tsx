@@ -3,9 +3,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { disarm } from "../../__tests__/armed-press";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -14,24 +17,16 @@ import type {
   TextRewrite,
 } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
-
-// The ask card's controls and layout: one split button whose menu holds the card's other
-// actions in three groups with their keys, the rewrite's one badge, whose turn it is only where
-// it is not the reader's, the line that names who handed the question on, and no urgency or
-// Asked-of label.
+import { selectWordsOf } from "./inbox-fixture";
 
 installAskCardApiMocks();
-// The card draws a question's text and its options through the Markdown engine, a module loaded
-// on first use (`markdown-engine.ts`), and an option's name is empty until it has loaded. Rows
-// here wait for something else (a badge, a test id) and then read an option by its name, which
-// passes only where an earlier row of the file loaded the engine: alone, or first in the random
-// order, the read can come before the load. So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
 function openAsk(overrides: Partial<Ask> = {}): Ask {
@@ -74,13 +69,11 @@ function approvalAsk(): Ask {
 
 const rewrittenAt = "2026-10-08T00:05:00Z";
 
-/** The ask the agent wrote, as Dispatch keeps it beside the rewrite. */
 const agentWording: TextRewrite["original"] = {
   body: "R3 flip audit: go with B per the train?",
   options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
 };
 
-/** The card for `ask` under the keymap its keys register with, as the app draws it. */
 function keyedCard(ask: Ask) {
   return (
     <KeymapProvider>
@@ -89,12 +82,10 @@ function keyedCard(ask: Ask) {
   );
 }
 
-/** The card drawn for the ask `id`, `openAsk`'s by default. */
 function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
 }
 
-/** Opens the card's menu and answers its groups: each the labels and keys of its items. */
 async function menuGroups(user: UserEvent): Promise<{ key: string | null; label: string }[][]> {
   await user.click(screen.getByRole("button", { name: "More actions" }));
   const menu = await screen.findByRole("menu", { name: "More actions" });
@@ -106,11 +97,32 @@ async function menuGroups(user: UserEvent): Promise<{ key: string | null; label:
   );
 }
 
-test("an open question's menu holds its other actions in three groups, each with its key", async () => {
+test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the action reads Answer", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(openAsk()));
   try {
     await screen.findByRole("radio", { name: /^Ship/ });
+    expect(await menuGroups(user)).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "a", label: "Hand this question to…" },
+      ],
+      [{ key: "n", label: "Decline to answer" }],
+      [{ key: "d", label: "Define selected words" }],
+    ]);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("radio", { name: /^Ship/ }));
+    expect((await menuGroups(user)).flat()).toContainEqual({ key: "b", label: "Ask back" });
+    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+  const free = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    await screen.findByRole("button", { name: "Answer" });
     expect(await menuGroups(user)).toEqual([
       [
         { key: "r", label: "Rewrite" },
@@ -120,28 +132,145 @@ test("an open question's menu holds its other actions in three groups, each with
       [{ key: "n", label: "Decline to answer" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
-    // Define acts on words selected in the question, and none are.
-    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
+  } finally {
+    free.view.unmount();
+  }
+});
+
+test("`b` sends the box as a question back over a picked option, and leaves the action Answer", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const { view } = renderCard(keyedCard(openAsk()));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.click(ship);
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    const box = card().getByLabelText("Your answer");
+    await user.click(box);
+    await user.paste("Can we wait for the freeze?");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Can we wait for the freeze?",
+    });
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(card().queryByRole("button", { name: "Ask back" })).toBe(null);
   } finally {
     view.unmount();
   }
 });
 
-/** Selects every word under `element`, as a reader's drag over it would. */
-function selectWordsOf(element: Element): void {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(range);
+test("`b` over an empty box refuses and sends nothing", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments();
+  const { view } = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    const ship = await card().findByRole("button", { name: "Answer" });
+    act(() => ship.focus());
+    await user.keyboard("b");
+    expect(card().getByText("Write something first.")).toBeTruthy();
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+const QUESTION_BACK_WORDS = "Can we wait for the freeze?";
+
+const sentBack: Comment = {
+  anchor: null,
+  ask_id: "ask-1",
+  author: { id: "alice", kind: "user" },
+  body: QUESTION_BACK_WORDS,
+  created_at: "2026-10-08T04:00:00Z",
+  edited_at: null,
+  id: "question-back",
+  issue_key: "CORE-1",
+  reply_to: null,
+  resolved: false,
+  resolved_at: null,
+  resolved_by: null,
+  suggestion: null,
+  turn: null,
+  ...commentDeliveryFields(),
+};
+
+async function focusAnswerAnyway(user: UserEvent) {
+  const asked = openAsk({ options: [] });
+  const { view } = renderCard(
+    <KeymapProvider>
+      <main>
+        <AskCard
+          ask={asked}
+          getAskThread={async () => thread(asked)}
+          initialThread={thread(asked)}
+        />
+      </main>
+    </KeymapProvider>
+  );
+  const box = await card().findByLabelText("Your answer");
+  await user.click(box);
+  await user.paste(QUESTION_BACK_WORDS);
+  await user.click(card().getByRole("button", { name: "Answer" }));
+  await waitFor(() =>
+    expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
+  );
+  await user.tab();
+  const anyway = card().getByRole("button", { name: "Answer with it anyway" });
+  expect(anyway).toHaveFocus();
+  return { anyway, box, view };
 }
 
-// An anchored ask's quote and its document's name are the document's words, not the ask's: a
-// selection of them offers no Define - the menu's item is refused as with nothing selected, `d`
-// defines nothing and the selection bar offers Quote reply alone - and `q` still quotes them into
-// the answer box. Words of the question are defined as on any open ask.
+test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockImplementation(() => landing.promise);
+  const { anyway, view } = await focusAnswerAnyway(user);
+  try {
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+  } finally {
+    landing.resolve(sentBack);
+    view.unmount();
+  }
+});
+
+test("`b` again on Answer with it anyway after a refused question back hands the focus on once it lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockRejectedValueOnce(
+    new ApiError(400, { error: "Dispatch refused this comment." })
+  );
+  const { anyway, box, view } = await focusAnswerAnyway(user);
+  try {
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await card().findByRole("alert");
+    expect(anyway).toHaveAttribute("aria-disabled", "true");
+    await user.click(box);
+    act(() => anyway.focus());
+    posted.mockImplementation(() => landing.promise);
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+  } finally {
+    landing.resolve(sentBack);
+    view.unmount();
+  }
+});
+
 test("a selection of an anchored ask's quote offers no Define, and q still quotes it", async () => {
   const user = userEvent.setup();
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
@@ -187,15 +316,13 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
     expect(defineWords).not.toHaveBeenCalled();
     expect(document.querySelector("[data-define-popover]")).toBeNull();
 
-    // Quote reply takes the quote.
     act(() => chevron.focus());
     selectWordsOf(quote);
     await user.keyboard("q");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveValue(
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
       "> The chosen passage.\n\n"
     );
 
-    // The question's words are the ask's own: the menu, the bar and `d` define them.
     act(() => chevron.focus());
     selectWordsOf(screen.getByText(ask.question));
     await user.click(chevron);
@@ -270,16 +397,14 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined", async () => {
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and its action asks back", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
     await screen.findByRole("radio", { name: "Approve" });
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
     expect(await menuGroups(user)).toEqual([
-      [
-        { key: "b", label: "Ask back" },
-        { key: "a", label: "Hand this question to…" },
-      ],
+      [{ key: "a", label: "Hand this question to…" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
   } finally {
@@ -293,14 +418,10 @@ test("the card draws no urgency label, no Asked-of label and no Decline button o
   );
   try {
     await card().findByRole("radio", { name: /^Ship/ });
-    // The card's edge and its name keep the urgency (a decision block's header names it in
-    // words, `AskBlockCard.test.tsx`).
     expect(screen.getByRole("article", { name: "Urgency: Blocking" })).toBeTruthy();
     expect(card().queryByText(/^blocking$/i)).not.toBeInTheDocument();
     expect(card().queryByText(/Asked of/)).not.toBeInTheDocument();
     expect(card().queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
-    // The reader's own question is waiting on them wherever it is drawn, so the card says
-    // nothing of whose turn it is.
     expect(card().queryByText(/Waiting on/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -332,7 +453,6 @@ test("a question handed on names whose turn it is and who handed it on, and when
 test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w shows the original in place", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
-  // The press reads the ask's thread again once it settles.
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
   const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
     ask_id: ask.id,
@@ -352,7 +472,6 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
 
-    // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
     rerender(
       keyedCard({
         ...ask,
@@ -361,7 +480,6 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     );
     const badge = await card().findByRole("button", { name: "Rewritten" });
     expect(card().getByText(ask.question)).toBeTruthy();
-    // The card says nothing else of the rewrite: not who asked for it, nor why.
     expect(card().queryByText(/at your request|before it reached you/)).not.toBeInTheDocument();
 
     await user.click(badge);
@@ -371,11 +489,9 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     );
     expect(card().getByText(agentWording.body)).toBeTruthy();
     expect(card().queryByText(ask.question)).not.toBeInTheDocument();
-    // An option keeps its label and shows the description the agent wrote, or none.
     expect(card().getByRole("radio", { name: "Ship Per the train." })).toBeTruthy();
     expect(card().getByRole("radio", { name: "Hold" })).toBeTruthy();
 
-    // `w`, with the card in hand, shows the rewrite again.
     act(() => card().getByRole("radio", { name: "Ship Per the train." }).focus());
     await user.keyboard("w");
     expect(await card().findByRole("button", { name: "Rewritten" })).toBeTruthy();
@@ -387,9 +503,6 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
   }
 });
 
-// A page loaded while a rewrite runs: the ask's read carries it, so the card says so before any
-// press of its own, takes no second press, and follows the read as the rewrite's events refresh
-// it.
 test("a read that carries a running rewrite shows Rewriting…", async () => {
   const user = userEvent.setup();
   const ask = openAsk({
@@ -405,7 +518,6 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
     await user.click(rewrite);
     expect(rewriteAsk).not.toHaveBeenCalled();
 
-    // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
     rerender(
       keyedCard({
         ...ask,
@@ -459,9 +571,46 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   }
 });
 
-// A host draws one card for one ask after another (a decision block's, `AskBlockCard`, draws it
-// with no key). A Rewrite pressed on the first ask is that ask's: the card drawn for the next
-// shows no Rewriting… of it, and takes the next ask's own Rewrite.
+test("`r` on Rewrite failed hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      original: agentWording,
+      reason: "The rewrite changed an option's label.",
+      state: "failed",
+    },
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
+  const { view } = renderCard(
+    <KeymapProvider>
+      <main>
+        <AskCard ask={ask} initialThread={thread(ask)} />
+      </main>
+    </KeymapProvider>
+  );
+  try {
+    const badge = await card().findByRole("button", { name: "Rewrite failed" });
+    act(() => badge.focus());
+    await user.keyboard("r");
+    expect(badge).not.toBeInTheDocument();
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+    await afterFrameAndTasks();
+    expect(
+      card().getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+    ).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
 test("the card drawn for the next ask shows nothing of a Rewrite of the one before, and rewrites its own", async () => {
   const user = userEvent.setup();
   const first = openAsk();
@@ -513,10 +662,7 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
   try {
     await screen.findByTestId(`ask-${second.id}`);
     act(() => card(second.id).getByRole("radio", { name: /^Hold/ }).focus());
-    // In each scope no two bindings of one key act at once: each card registers the same keys,
-    // and only the card in hand's apply.
     expect(appKeymap.conflicts()).toEqual([]);
-    // The command bar lists the keys that act with no text field in focus, for the card in hand.
     const rows = appKeymap
       .actions()
       .filter((action) => action.scope === "ask")
@@ -531,7 +677,6 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
         "Rewrite",
       ])
     );
-    // Only the options the card has, and no original to show on a text nobody rewrote.
     expect(rows).not.toContain("Pick option 3");
     expect(rows).not.toContain("Show or hide the original wording");
   } finally {
@@ -539,9 +684,6 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
   }
 });
 
-// Off the Inbox the card's own Enter acts with the card itself in focus (`askCardLeadKeys`), so
-// the card's root takes the focus a press on its own text gives it - not a control's - and the
-// card is then in hand on every surface that draws it.
 test("a press on the card's own text puts the card in hand, and Enter then puts the cursor in the answer box", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
@@ -551,7 +693,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
     await user.click(screen.getByText(ask.question));
     expect(screen.getByTestId(`ask-${ask.id}`)).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -571,15 +713,12 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
     const body = view.container.querySelector("[data-ask-body]");
     expect(body).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
 });
 
-// The card's send key (`$mod+Enter`) acts from anywhere in the card, and like Answer it waits for
-// a picture pasted into the answer to finish uploading: an answer sent before the upload lands
-// goes without the picture, whose link then lands in the draft of an ask already answered.
 test("the card's send key sends nothing while a picture pasted into the answer uploads", async () => {
   const user = userEvent.setup();
   const sent: AnswerAskInput[] = [];
@@ -591,7 +730,6 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   const ask = openAsk();
   const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
     sent.push(input);
-    // Never answered: the row reads what was sent, not what the card does after.
     return Promise.withResolvers<Ask>().promise;
   });
   const { view } = renderCard(
@@ -600,7 +738,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     </KeymapProvider>
   );
   try {
-    const answer = (await card().findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const answer = (await card().findByLabelText("Ask a question back")) as HTMLTextAreaElement;
     // An answer this card sends: an option picked, and a note in the box.
     await user.click(await card().findByRole("radio", { name: /^Ship/ }));
     await user.click(answer);
@@ -611,9 +749,6 @@ test("the card's send key sends nothing while a picture pasted into the answer u
       },
     });
     await card().findByText("Uploading file…");
-    // The box sends nothing itself while the picture uploads, and keeps the press from the card's
-    // key (`submitOnModifiedEnter`). Pressed on the picked option, where the card's key alone takes
-    // it, the key sends nothing either while the picture uploads.
     await user.keyboard("{Control>}{Enter}{/Control}");
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -621,11 +756,6 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     land();
     const withPicture = "This one ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
     await waitFor(() => expect(answer.value).toBe(withPicture));
-    // The same key sends it once the picture is in, pressed on the picked option again. The row
-    // waits for that answer to arrive and then reads every answer sent, rather than reading none a
-    // count of turns after the presses above, which a send may outlast: an answer one of them
-    // sent, without the picture's link, arrives first, or keeps the form busy so that this press
-    // sends nothing.
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(sent).not.toHaveLength(0));
@@ -637,10 +767,54 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   }
 });
 
-// While the reader changes an answered ask's recorded answer, the card draws the ask's thread and
-// its reply box inside itself. A picture pasted into the reply box holds that box's send until
-// the picture lands, and the press that box refuses is the reply's: the card's own send key must
-// not take it and save the changed answer in its place.
+test("b and the menu's Ask back send nothing while a picture pasted into the box uploads", async () => {
+  const user = userEvent.setup();
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const ask = openAsk();
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(ship);
+    const box = card().getByLabelText("Your answer") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Which region?");
+    // user-event's paste carries text, never the file this row uploads.
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await card().findByText("Uploading file…");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await user.click(card().getByRole("button", { name: "More actions" }));
+    const item = await screen.findByRole("menuitem", { name: "Ask back" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("A picture is still uploading");
+    await user.click(item);
+    await user.keyboard("{Escape}");
+
+    land();
+    const withPicture = "Which region? ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    expect(posted).not.toHaveBeenCalled();
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: ask.id, body: withPicture });
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the changed answer while a picture pasted into the reply uploads", async () => {
   const user = userEvent.setup();
   const saved: AnswerAskInput[] = [];
@@ -653,7 +827,6 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
   const ask = answeredAsk();
   const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
     saved.push(input);
-    // Never answered: the row reads what was sent, not what the card does after.
     return Promise.withResolvers<Ask>().promise;
   });
   const createComment = answerIssueComments().mockImplementation((_issue, input) => {
@@ -667,7 +840,6 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
   );
   try {
     await user.click(await card().findByRole("button", { name: "Change answer" }));
-    // A changed answer the card would save: the other option picked.
     await user.click(await card().findByRole("radio", { name: "Hold" }));
     expect(card().getByRole("button", { name: "Save answer" })).toBeEnabled();
     const reply = card().getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
@@ -680,16 +852,12 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
       },
     });
     await card().findByText("Uploading file…");
-    // The reply box holds the focus, and sends nothing while its picture uploads.
     await user.keyboard("{Control>}{Enter}{/Control}");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
 
     land();
     const withPicture = "See the picture ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
     await waitFor(() => expect(reply.value).toBe(withPicture));
-    // The same key sends the reply once the picture is in. The row waits for that reply to
-    // arrive and then reads every write sent, rather than reading none a count of turns after the
-    // presses above, which a send may outlast.
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(replied).not.toHaveLength(0));
     expect(replied.map((input) => input.body)).toEqual([withPicture]);

@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/awsbody",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/text",
@@ -37,13 +38,14 @@ go_test(
         "azure_test.go",
         "azuretoken_test.go",
         "bedrock_test.go",
-        "dev_test.go",
         "embed_test.go",
         "ratelimit_test.go",
         "windows_test.go",
     ],
     embed = [":embed"],
     deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/retry",

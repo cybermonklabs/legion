@@ -13,10 +13,16 @@ export function configuredValue(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value : undefined
 }
 
-/** The session route Claude Code supplies, allowing a QA override, or undefined where it
- *  supplies none. The one place that spells the precedence: a caller that must have an id calls
- *  `claudeSessionId`, and one that acts as a session only where its shell names one — a
- *  command's broker trade, which writes under that session — reads it here. */
+export function pluginDataDirectory(
+  environment: Readonly<Record<string, string | undefined>>,
+  host: "claude" | "codex",
+): string | undefined {
+  return host === "codex"
+    ? (configuredValue(environment["PLUGIN_DATA"]) ??
+        configuredValue(environment["CLAUDE_PLUGIN_DATA"]))
+    : configuredValue(environment["CLAUDE_PLUGIN_DATA"])
+}
+
 export function configuredSessionId(environment: ClaudeSessionEnvironment): string | undefined {
   return (
     configuredValue(environment.ENVOY_SESSION_ID) ??
@@ -32,7 +38,6 @@ export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   )
 }
 
-/** The plugin process runs from its package root; Dispatch operations remain project-scoped. */
 export function claudeProjectDirectory(
   environment: ClaudeSessionEnvironment,
   fallback: string,
@@ -40,14 +45,10 @@ export function claudeProjectDirectory(
   return configuredValue(environment.CLAUDE_PROJECT_DIR) ?? fallback
 }
 
-/** A native session id is safe as a transcript filename, not necessarily an Envoy route. */
 export function isNativeClaudeSessionId(sessionId: string): boolean {
   return /^[\w-]+$/.test(sessionId)
 }
 
-/** Read a project directory or a path within it. Skip other entries, including symlinks
- *  confirmed to point to a regular file after ENOTDIR. A caller that ignores all read errors
- *  need not confirm the symlink's target. */
 export function readClaudeProject<T>(
   projects: string,
   entry: Dirent,
@@ -66,7 +67,6 @@ export function readClaudeProject<T>(
   })
 }
 
-/** Locate the native transcript. Strict readers distinguish a failed search from a fresh session. */
 export async function findClaudeTranscript(
   configDir: string,
   sessionId: string,

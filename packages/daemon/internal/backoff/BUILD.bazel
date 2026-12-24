@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "backoff_test",
+    size = "small",
     srcs = ["backoff_test.go"],
     embed = [":backoff"],
+    tags = ["x86_64"],
 )

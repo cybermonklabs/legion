@@ -37,8 +37,6 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			// last_seen is read on the server's clock, which is held, where writeSessionRecord's
-			// default reads the wall clock; the two agree until the test moves that clock.
 			writeSessionRecord(t, w, fmt.Sprintf(`[{%s,"last_seen":%d}]`, planner, clock.Now().UnixMilli()), "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
@@ -163,8 +161,6 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SIDE", "Comment mentions and attempts", "A spec")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check this."}, "alice")
 
-	// The stored rows include one mention with no attempts, one with two attempts,
-	// and an attempt with no mention. Insert them out of the order the list answers.
 	if _, err := database.Pool.Exec(t.Context(), `
 		with mentions as (
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -256,33 +252,51 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	root := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "resolve this", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "actor": sessionActor(),
 	}, "")
+	resolve := func(t *testing.T) {
+		t.Helper()
+		resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice")
+		if resolved.Code != http.StatusOK {
+			t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+		}
+		if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != true {
+			t.Fatalf("resolved mark projection = %#v, want resolved", projection)
+		}
+	}
+	requireReopened := func(t *testing.T, writer string) {
+		t.Helper()
+		stored := readThreadComment(t, handler, root.ID)
+		if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
+			t.Fatalf("reopened comment = %#v, want unresolved without resolution metadata", stored)
+		}
+		if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != false {
+			t.Fatalf("reopened mark projection = %#v, want unresolved", projection)
+		}
+		reopened := eventWriters(t, handler, issue.Key, "comment.reopened")
+		if len(reopened) == 0 || reopened[len(reopened)-1] != writer {
+			t.Fatalf("the comment.reopened events record %v, want the newest by %s", reopened, writer)
+		}
+	}
 
-	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice")
-	if resolved.Code != http.StatusOK {
-		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+	resolve(t)
+	unnamed := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{})
+	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
+		t.Fatalf("the shared token's reopen naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 	}
-	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != true {
-		t.Fatalf("resolved mark projection = %#v, want resolved", projection)
+	if stored := readThreadComment(t, handler, root.ID); !stored.Resolved {
+		t.Fatalf("the comment after the refused reopen = %#v, want it resolved still", stored)
 	}
+	shared := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{"actor": sessionActor()})
+	if shared.Code != http.StatusOK {
+		t.Fatalf("the shared token's reopen naming its session: status=%d body=%s", shared.Code, shared.Body.String())
+	}
+	requireReopened(t, "session/"+sessionActor()["id"].(string))
 
-	forbidden := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{"actor": sessionActor()})
-	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token's reopen: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), apicode.OAuthScopeRequired.V1Name())
-	}
+	resolve(t)
 	reopened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", nil, "bob")
 	if reopened.Code != http.StatusOK {
 		t.Fatalf("reopen comment: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	stored := readThreadComment(t, handler, root.ID)
-	if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
-		t.Fatalf("reopened comment = %#v, want unresolved without resolution metadata", stored)
-	}
-	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != false {
-		t.Fatalf("reopened mark projection = %#v, want unresolved", projection)
-	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.reopened") {
-		t.Fatalf("event log is missing comment.reopened")
-	}
+	requireReopened(t, "user/bob")
 
 	reply := createThreadComment(t, handler, issue.Key, map[string]any{"body": "reply", "reply_to": root.ID}, "alice")
 	invalid := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob")
@@ -316,8 +330,6 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	}
 }
 
-// Accepting or rejecting a suggestion takes its mark out of the document. A reply still joins
-// that thread, and it leaves the decision as it was: who decided it and when, with no reopen.
 func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"accept", "reject"} {
@@ -420,7 +432,6 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 	}
 }
 
-// resolveAskAs closes an open ask through the resolve route as an agent does, with the kind given.
 func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
 	return func(t *testing.T, handler http.Handler, _, askID string) {
 		t.Helper()
@@ -432,21 +443,13 @@ func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey
 	}
 }
 
-// The conversation under a question goes on however the question closed: answered, resolved,
-// retracted, declined by a person, or withdrawn by its issue's close. A reply naming the ask joins
-// its thread, a person's and an agent's alike, and records no turn even when the request asks for
-// one, since only an open ask has a turn to hand over (commentThreadTarget.replyTurn): the reply
-// carries none, its comment.created names the ask's state and no ask_waiting_on, and the ask's
-// WaitingOn stays empty. The ask stays closed as it was.
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// close takes the open ask askID on issueKey to the state and resolution kind below.
+		name  string
 		close func(t *testing.T, handler http.Handler, issueKey, askID string)
 		state string
-		// kind is the resolution's kind, "" for an ask that closed with no resolution.
-		kind string
+		kind  string
 	}{
 		{
 			name: "answered",
@@ -685,6 +688,15 @@ func TestCreateCommentRejectsReplySuggestions(t *testing.T) {
 	}
 }
 
+func requireNotAuthor(t *testing.T, what string, response *httptest.ResponseRecorder, post, verb, author, writer string) {
+	t.Helper()
+	want := "only the " + post + " author may " + verb + " it: Dispatch records " + author +
+		" as its author, and this request writes as " + writer
+	if code, text := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.NotAuthor.V1Name() || text != want {
+		t.Fatalf("%s: status=%d body=%s, want 403 %s %q", what, response.Code, response.Body.String(), apicode.NotAuthor.V1Name(), want)
+	}
+}
+
 func TestEditCommentIsAuthorOnly(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -709,24 +721,17 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	}
 
 	other := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("edit by another user: status=%d body=%s", other.Code, other.Body.String())
-	}
-	// The route names no person scope since INFRA-1523, so a session reaches it: one that is
-	// not the author is refused for that, and not for what its credential is.
+	requireNotAuthor(t, "edit by another user", other, "comment", "edit", "person alice", "person bob")
 	bearer := sessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
 		"body": "agent edit", "actor": sessionActor(),
 	})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.NotAuthor.V1Name()+`"`) {
-		t.Fatalf("a session edits a person's comment: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.NotAuthor.V1Name())
-	}
+	requireNotAuthor(t, "a session edits a person's comment", bearer, "comment", "edit",
+		"person alice", "session session-0123456789abcdef")
 	stored := readThreadComment(t, handler, comment.ID)
 	if stored.Body != "after edit" {
 		t.Fatalf("comment after rejected edits = %q, want %q", stored.Body, "after edit")
 	}
 
-	// The session arms: the authoring session edits its own comment, and a second session of
-	// the one shared credential is refused it.
 	agents := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "the session's first body", "actor": sessionActor(),
 	}, "")
@@ -742,19 +747,13 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	second := sessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+agents.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if second.Code != http.StatusForbidden || !strings.Contains(second.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a second session edits it: status=%d body=%s, want 403 NOT_AUTHOR", second.Code, second.Body.String())
-	}
+	requireNotAuthor(t, "a second session edits it", second, "comment", "edit",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 	if held := readThreadComment(t, handler, agents.ID); held.Body != "the session's second body" {
 		t.Fatalf("the session's comment after the refused edit = %q, want its own second body", held.Body)
 	}
 }
 
-// A comment an earlier build stored keeps its author's login in the case that build wrote it, and
-// no backfill rewrites it. The edit compares the stored author with the caller through
-// model.Actor.SameAs, which reads a person's id in its canonical form on both sides, so alice
-// edits the comment stored under "Alice" as her own. The comment is written by the route and its
-// author then restated under "Alice", in case only, as such a build stored it.
 func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -780,8 +779,6 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Resolution metadata", "before")
-	// resolved_at is the resolving transaction's now() (ledger.Now), so it is bracketed by two
-	// readings of the database's clock: one before the first resolve, one after each.
 	started := databaseNow(t, database.Pool)
 
 	assertResolution := func(name string, comment model.Comment, actor model.Actor) {
@@ -822,11 +819,6 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	assertResolution("reject", decodeBody[model.Comment](t, rejected), model.Actor{Kind: "user", ID: "bob", Proven: true})
 }
 
-// What the API writes for a stored instant is the same text whatever zone the host runs in. The
-// dashboard and the browser tests compare these as strings - two replies written in one second
-// are ordered by their text, and opening an agent row marks read through a reply's own
-// created_at - so a host in another zone answering "2026-10-01T17:00:01.12-07:00" where this one
-// answers "2026-10-02T00:00:01.12Z" is a different server to every one of those readers.
 func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -846,7 +838,6 @@ func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	if !strings.Contains(read.Body.String(), `"created_at":"`+written+`"`) {
 		t.Fatalf("the comment reads back as %s, want created_at %q", read.Body.String(), written)
 	}
-	// The zone the value carries, which is what decides the text above on a host in any zone.
 	if got := decodeBody[model.Comment](t, read).CreatedAt.Location(); got != time.UTC {
 		t.Fatalf("created_at carries %s, want %s", got, time.UTC)
 	}

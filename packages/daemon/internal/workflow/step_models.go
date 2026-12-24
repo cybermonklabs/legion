@@ -19,34 +19,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A step record names the model its agent's launches were set to. It also names each model that
-// answered the agent's own calls during the step, with its count. The agent's shim counts the
-// calls of its launch, and the daemon reads those totals before each fact (Config.ReadTotals). A
-// step's calls are what the shim counted between the read its start used and the read its end
-// used. A launch that started during the step counts from zero. The final totals of a launch that
-// ended during the step stand in for the read at its end. Where any of these is missing, the
-// record says that it does not know its counts.
-
-// FactReads is each read of a launch's totals that a fact made before its transaction and that
-// gave totals, by launch (Config.ReadTotals).
 type FactReads map[record.LaunchKey]record.LaunchRead
 
-// appliedFact is the fact a transaction applies, and the reads of its agents' totals that its
-// read made before the transaction (Engine.ReadFact).
+type FactPendingFinals map[record.LaunchKey]bool
+
 type appliedFact struct {
-	fact  intake.Fact
-	reads FactReads
+	fact    intake.Fact
+	reads   FactReads
+	pending FactPendingFinals
 }
 
-// appliedFactKey is the context key of the fact a transaction applies (withAppliedFact).
 type appliedFactKey struct{}
 
-// withAppliedFact is ctx carrying fact and the reads made for it.
-func withAppliedFact(ctx context.Context, fact intake.Fact, reads FactReads) context.Context {
-	return context.WithValue(ctx, appliedFactKey{}, appliedFact{fact: fact, reads: reads})
+func withAppliedFact(ctx context.Context, fact intake.Fact, reads FactReads, pending FactPendingFinals) context.Context {
+	return context.WithValue(ctx, appliedFactKey{}, appliedFact{fact: fact, reads: reads, pending: pending})
 }
 
-// appliedFactOf is the fact ctx carries, and false in a transaction no fact opened.
 func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 	applied, ok := ctx.Value(appliedFactKey{}).(appliedFact)
 	return applied, ok
@@ -54,16 +42,13 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 
 var _ intake.Reader = (*Engine)(nil)
 
-// ReadFact reads, before fact's transaction, the totals of each live launch of the agents whose
-// steps fact can start or end (intake.Reader). It answers ctx carrying fact and those reads.
-//
-// The agents are the claims of the issue fact names, and the architects of its tree
-// (record.Store.StepAgentClaims). A fact of a pull request or a branch names the issue of its
-// pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
-// read-only transaction on pool. That transaction ends before the totals are read, so a read that
-// waits holds no connection. Without Config.ReadTotals nothing is read.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	switch fact.(type) {
+	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
+		return withAppliedFact(ctx, fact, nil, nil)
+	}
 	var reads FactReads
+	var pending FactPendingFinals
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
 			issues, err := e.factIssues(ctx, tx, fact)
@@ -84,21 +69,16 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 			}
 			return all, nil
 		})
-		// The read-only transaction has ended here.
 		switch {
 		case err != nil:
 			e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
 		case len(agents) > 0:
-			reads = e.cfg.ReadTotals(ctx, agents)
+			reads, pending = e.cfg.ReadTotals(ctx, agents)
 		}
 	}
-	return withAppliedFact(ctx, fact, reads)
+	return withAppliedFact(ctx, fact, reads, pending)
 }
 
-// factIssues is each issue fact names: its own, or the issue of each pull request it names by
-// number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
-// repository's other name too, and only where its issue is on the fact's repository. It is nil for
-// a fact that names none, or a pull request the store does not hold.
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
@@ -126,7 +106,6 @@ func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([
 	return nil, nil
 }
 
-// pullRequestOf is the repository and number of the pull request fact is of, for a fact of one.
 func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	switch fact := fact.(type) {
 	case intake.PullRequestReview:
@@ -145,23 +124,24 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestOpened:
 		return fact.Repo, fact.Number, true
-	// It re-asks the review round, which can end the step (mergeStateUnread, settleRound).
 	case intake.PullRequestMergeStateUnread:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestDraft:
 		return fact.Repo, fact.Number, true
 	}
 	return "", 0, false
 }
 
-// factReads is the reads the fact of ctx made, nil in a transaction no fact opened.
 func factReads(ctx context.Context) FactReads {
 	applied, _ := appliedFactOf(ctx)
 	return applied.reads
 }
 
-// usedRead is the read a step uses of a live launch. It is the newer, by its read number, of the
-// fact's read of key and the newest read a committed fact kept (record.Launch.Newest). It is nil
-// where the fact did not read key. A read the fact did not make cannot show that the launch made
-// no call since the kept one.
+func factPending(ctx context.Context) FactPendingFinals {
+	applied, _ := appliedFactOf(ctx)
+	return applied.pending
+}
+
 func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *record.LaunchRead {
 	read, ok := reads[key]
 	if !ok {
@@ -174,13 +154,7 @@ func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *rec
 	return &read
 }
 
-// keepStartTotals keeps what the start of the step at place on issue read of its agent. start is
-// the record the start wrote: its id, its agent, and the moment it started. It reads the agent's
-// generation and liveness now, and its launch row of that generation alone
-// (record.Store.AgentLaunchNow), the one row the start reads. A live launch's read is the one
-// usedRead gives, which is kept and logged. A start with no agent, or an engine that reads no
-// totals, keeps nothing.
-func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start *record.StepRecord) error {
+func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
 	if agent == "" || e.cfg.ReadTotals == nil {
 		return nil
@@ -194,7 +168,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if launches.Live {
 		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
 	}
-	if err := e.store.KeepStartTotals(ctx, tx, issue, place, launches.StartTotals(used)); err != nil {
+	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
 		return err
 	}
 	if used == nil {
@@ -203,36 +177,22 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if err := e.store.KeepRead(ctx, tx, key, *used); err != nil {
 		return err
 	}
-	e.logUsedRead(ctx, stepRead{step: start.ID, issue: issue, place: place, startedAt: *start.StartedAt, side: "start", key: key, read: *used})
+	e.logUsedRead(ctx, stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key, read: *used})
 	return nil
 }
 
-// launchSpan is one launch of a step's agent during the step. setModel is its set model, "" where
-// it is not known. start and end are its totals at the step's start and at its end, nil where not
-// known.
 type launchSpan struct {
 	setModel   string
 	start, end *shimwire.Totals
 }
 
-// spanRead is a read a step's end used: of which launch, the read, and whether it is the launch's
-// final totals.
 type spanRead struct {
 	key   record.LaunchKey
 	read  record.LaunchRead
 	final bool
 }
 
-// stepSpans is each launch of agent during a step. began is what the step's start kept, and now is
-// the agent's launches from began's generation on. starting says the generation now is a launch
-// still starting (startingLaunch), and reads are the fact's reads. The launches are the start's
-// live launch, each launch from began.FromZero to the generation now, and the launch still
-// starting. A launch counts from zero where it started after the start. Its end is the read
-// usedRead gives where it is live now. Where it ended, or is live with no such read, its end is the
-// final totals its shim sent, if any. A launch is live a moment after its shim sent them and closed,
-// until its claim's locator is cleared, and its final totals cannot change. A launch still starting
-// has no end. used is each read the end used.
-func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead) {
+func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending FactPendingFinals) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
 	var generations []uint64
 	if began.Live {
 		generations = append(generations, began.Generation)
@@ -258,15 +218,21 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		}
 		var end *record.LaunchRead
 		final := false
-		if now.Live && generation == now.Generation {
+		liveNow := now.Live && generation == now.Generation
+		if liveNow {
 			end = usedRead(reads, key, launch)
 		}
 		if end == nil && launch != nil && launch.Final != nil {
 			end, final = launch.Final, true
 		}
+		if end == nil && !liveNow {
+			end = usedRead(reads, key, launch)
+		}
 		if end != nil {
 			span.end = &end.Totals
 			used = append(used, spanRead{key: key, read: *end, final: final})
+		} else if (!liveNow && !(starting && generation == now.Generation)) || (liveNow && pending[key]) {
+			awaits = append(awaits, record.AwaitedEnd{Span: len(spans), Generation: generation})
 		}
 		known := []*shimwire.Totals{span.end, span.start}
 		if launch != nil && launch.Newest != nil {
@@ -283,23 +249,76 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		}
 		spans = append(spans, span)
 	}
-	return spans, used
+	return spans, used, awaits
 }
 
-// countStep is a step's set model and its answers, from its launches. The set model is the one
-// model every launch names, and "" where they differ or one is not known. No launch is no set
-// model and no call.
-//
-// The answers are each model's calls summed over the launches, without zeros, most calls first,
-// then by model. They are nil, not known, where a launch's start or end is not known, or its end
-// overflowed. They are nil too where a count outside the form changed, or a count fell. They are
-// nil where they break a rule of a step record's answers (record.CheckAnswers): more than
-// steprecord.AnswersMax models remain, a name is outside the form of a step's agent text, or a
-// count is past the most an int64 holds.
-func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
+func runProfile(began record.StartTotals, now record.AgentLaunches) string {
+	if first := firstLaunch(began, now); first != nil {
+		return first.Profile
+	}
+	return ""
+}
+
+func firstLaunch(began record.StartTotals, now record.AgentLaunches) *record.Launch {
+	for i := range now.Launches {
+		launch := &now.Launches[i]
+		if launch.Generation <= now.Generation &&
+			((began.Live && launch.Generation == began.Generation) || launch.Generation >= began.FromZero) {
+			return launch
+		}
+	}
+	return nil
+}
+
+func switchedAt(began record.StartTotals, now record.AgentLaunches) uint64 {
+	first := firstLaunch(began, now)
+	if first == nil {
+		return 0
+	}
+	roles := profileRoles(first.Profile)
+	for _, launch := range now.Launches {
+		if launch.Generation > first.Generation && launch.Generation <= now.Generation && profileRoles(launch.Profile) != roles {
+			return launch.Generation
+		}
+	}
+	return 0
+}
+
+func (e *Engine) runLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, began record.StartTotals, before uint64) (record.AgentLaunches, bool, error) {
+	now, err := e.store.AgentLaunches(ctx, tx, agent, began.Generation)
+	if err != nil {
+		return record.AgentLaunches{}, false, err
+	}
+	if switched := switchedAt(began, now); switched != 0 && (before == 0 || switched < before) {
+		before = switched
+	}
+	if before != 0 {
+		now.Generation, now.Live = before-1, false
+		now.Launches = slices.DeleteFunc(now.Launches, func(launch record.Launch) bool { return launch.Generation >= before })
+		return now, false, nil
+	}
+	starting, err := e.startingLaunch(ctx, tx, agent, began, now)
+	return now, starting, err
+}
+
+func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token, before uint64) (string, error) {
+	launches, err := e.store.AgentLaunches(ctx, tx, agent, 0)
+	if err != nil {
+		return "", err
+	}
+	profile := ""
+	for _, launch := range launches.Launches {
+		if before == 0 || launch.Generation < before {
+			profile = launch.Profile
+		}
+	}
+	return profile, nil
+}
+
+func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	if len(spans) == 0 {
 		none := []record.ModelCalls{}
-		return "", &none
+		return "", &none, ""
 	}
 	setModel := spans[0].setModel
 	for _, span := range spans[1:] {
@@ -312,8 +331,15 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 	}
 	sums := map[string]uint64{}
 	for _, span := range spans {
-		if span.start == nil || span.end == nil || span.end.Overflowed || span.end.OutsideForm != span.start.OutsideForm {
-			return setModel, nil
+		switch {
+		case span.start == nil:
+			return setModel, nil, "start totals missing"
+		case span.end == nil:
+			return setModel, nil, "end totals missing"
+		case span.end.Overflowed:
+			return setModel, nil, "final totals overflowed"
+		case span.end.OutsideForm != span.start.OutsideForm:
+			return setModel, nil, "outside-form calls changed"
 		}
 		before := map[string]uint64{}
 		for _, count := range span.start.Counts {
@@ -322,7 +348,7 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		for _, count := range span.end.Counts {
 			earlier := before[count.Model]
 			if count.Calls < earlier {
-				return setModel, nil
+				return setModel, nil, "model call counts decreased"
 			}
 			delete(before, count.Model)
 			if count.Calls > earlier {
@@ -331,7 +357,7 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		}
 		for _, earlier := range before {
 			if earlier > 0 {
-				return setModel, nil
+				return setModel, nil, "model call counts decreased"
 			}
 		}
 	}
@@ -343,33 +369,50 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		return cmp.Or(cmp.Compare(b.Calls, a.Calls), cmp.Compare(a.Model, b.Model))
 	})
 	if fault, _ := record.CheckAnswers(answers); fault != steprecord.AnswersHold {
-		return setModel, nil
+		return setModel, nil, "answer list is invalid"
 	}
-	return setModel, &answers
+	return setModel, &answers, ""
 }
 
-// writeCounts gives write, the end of a step's run whose start is start, its set model and its
-// answers. It keeps and logs each read the end used. It writes neither where the run's start kept
-// no totals, its agent is none, or the engine reads no totals.
-func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, write *record.StepRecord) error {
-	agent := claim.Token(start.Agent)
-	if agent == "" || e.cfg.ReadTotals == nil || start.StartTotals == nil {
+func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, before uint64, write *record.StepRecord) error {
+	agent := run.Claim
+	if agent == "" {
 		return nil
 	}
-	now, err := e.store.AgentLaunches(ctx, tx, agent, start.StartTotals.Generation)
+	if run.StartTotals == nil {
+		profile, err := e.latestProfile(ctx, tx, agent, before)
+		if profile != "" {
+			write.Profile = &profile
+		}
+		return err
+	}
+	now, starting, err := e.runLaunches(ctx, tx, agent, *run.StartTotals, before)
 	if err != nil {
 		return err
 	}
-	starting, err := e.startingLaunch(ctx, tx, agent, *start.StartTotals, now)
-	if err != nil {
-		return err
+	if profile := runProfile(*run.StartTotals, now); profile != "" {
+		write.Profile = &profile
 	}
-	spans, used := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx))
-	setModel, answers := countStep(spans)
+	if e.cfg.ReadTotals == nil {
+		return nil
+	}
+	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), factPending(ctx))
+	setModel, answers, _ := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
 	}
 	write.Answers = answers
+	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits); ok {
+		if err := e.dropStaleLateCounts(ctx, tx); err != nil {
+			return err
+		}
+		count.Project = e.cfg.Project
+		count.StartedAt = run.StartedAt
+		count.EndedBy = endedBy(ctx, agent)
+		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
+			return err
+		}
+	}
 	ended := endedBy(ctx, agent)
 	for _, read := range used {
 		if !read.final {
@@ -377,17 +420,12 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 				return err
 			}
 		}
-		e.logUsedRead(ctx, stepRead{step: write.ID, issue: issue, place: place, startedAt: start.StartedAt, side: "end",
+		e.logUsedRead(ctx, stepRead{step: write.ID, issue: run.Ref.Issue(), place: run.Ref.Place(), startedAt: run.StartedAt, side: "end",
 			key: read.key, read: read.read, final: read.final, endedBy: ended})
 	}
 	return nil
 }
 
-// startingLaunch says whether the agent's generation now is a launch still starting at the end of a
-// step that began as began. Its claim records no process, and the store holds no row of that
-// launch. The claim is launching, or the boot found its launch unfinished (launch_uncertain). A try
-// of that launch was written, so its process may run before the store records it, and no read of it
-// exists. Only a generation at or past began.FromZero can be a launch of the step.
 func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Token, began record.StartTotals, now record.AgentLaunches) (bool, error) {
 	if now.Live || now.Generation == 0 || now.Generation < began.FromZero || now.At(now.Generation) != nil {
 		return false, nil
@@ -400,9 +438,6 @@ func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Toke
 	return ok && (held.State == supervise.StateLaunching || held.State == supervise.StateLaunchUncertain), nil
 }
 
-// endedBy is who ended a step whose agent is agent, as the end's log line says it. It is agent
-// where the fact that ended it is that agent's own completion or sign-off. Else it is the fact's Go
-// type name, and settle in a transaction no fact opened.
 func endedBy(ctx context.Context, agent claim.Token) string {
 	applied, ok := appliedFactOf(ctx)
 	if !ok || applied.fact == nil {
@@ -425,7 +460,6 @@ func endedBy(ctx context.Context, agent claim.Token) string {
 	return kind.Name()
 }
 
-// stepRead is one read a step's start or end used, with the step it was used for.
 type stepRead struct {
 	step      string
 	issue     string
@@ -438,11 +472,8 @@ type stepRead struct {
 	endedBy   string
 }
 
-// usedReadLine is the message of the log line of each read a step used.
 const usedReadLine = "workflow: a step used a read of its agent's calls"
 
-// logUsedRead writes the line of read once the fact's transaction commits. A count list the read
-// holds none of is written as an empty list.
 func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 	counts := read.read.Totals.Counts
 	if counts == nil {

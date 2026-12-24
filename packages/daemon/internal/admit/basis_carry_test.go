@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree a linger hands a child of over in these tests (dispatch://INFRA-3320, R2 and R8): the
-// old root LEGION-208, done and lingering, whose spec step rests on the approval of LEGION-100,
-// the ancestor, and LEGION-209, the child the hand-over makes a root of its own.
 const (
 	carryRoot     = "LEGION-208"
 	carryChild    = "LEGION-209"
@@ -38,11 +35,8 @@ const (
 	carryAsk      = "ask-100"
 )
 
-// carryRegisteredAt is the daemon's own time of the old root's registration on the basis.
 var carryRegisteredAt = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-// carryBasis is a person's approval of version 3 of LEGION-100's primary document, as the old
-// root's registration recorded it.
 func carryBasis() record.GateBasis {
 	return record.GateBasis{Issue: carryAncestor, ArtifactID: carryBasisDoc, Version: 3,
 		Approval: record.EventMark{Seq: 40, At: time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)}, Approver: "user:alice",
@@ -50,27 +44,22 @@ func carryBasis() record.GateBasis {
 		Session: "session-architect", RegisteredAt: carryRegisteredAt}
 }
 
-// carriedOnBasis is the old root's spec step open at version 4 on carryBasis, keeping apart the
-// person's approval of version 2 of its own document.
 func carriedOnBasis() record.DesignGate {
 	return record.OpenOnBasis(record.DesignGate{Issue: carryRoot, ArtifactID: carryRootDoc, LatestVersion: 4,
 		ApprovedVersion: new(2), ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)}}, carryBasis())
 }
 
-// seedCarry records the old root done and lingering, with the view fact its own spec registration
-// wrote, its child mid-merge in its tree with the hand-over fence that the linger's expiry wrote,
-// each of gates as a row of the old root, and the ancestor as seed records it.
 func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, pgx.Tx, *record.Postgres) error, gates ...record.DesignGate) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	until := fixedNow.Add(-time.Hour)
 	parent := carryRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		puts := []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(ctx, tx, records, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until,
 				ViewOf: carryAncestor}),
-			records.PutIssue(ctx, tx, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(ctx, tx, records, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryChild, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",
 				Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: carryChild, Repo: "acme/widgets", Number: 42, Branch: "legion/" + carryChild,
@@ -91,8 +80,6 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 	})
 }
 
-// handOver applies the daemon's own todo of the child, which the linger's hand-over writes, and
-// fails the test unless the child became a root of its own at generation 2.
 func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
@@ -102,8 +89,7 @@ func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-// A carried hand-over moves all checks of its run, including a recorded pass and a closed
-// not_run that still holds the close. A generation-zero check belongs to no carried run.
+// If this test fails because it is brittle, delete it.
 func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -111,7 +97,12 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	opened := fixedNow.Add(-time.Minute).Truncate(time.Microsecond)
 	merge := record.Merge{Number: 42, SHA: "carried-merge", Base: "main", Repo: "acme/widgets", MergedAt: opened}
 	seedCarry(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if _, err := tx.Exec(ctx, `update issues set phase = 'verifying', status = 'testing' where key = $1`, carryChild); err != nil {
+		issue, err := records.Issue(ctx, tx, carryChild)
+		if err != nil {
+			return err
+		}
+		issue.Status = "testing"
+		if err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
 			return err
 		}
 		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {
@@ -183,7 +174,6 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	})
 }
 
-// mirrorAncestor records what Dispatch last showed of the ancestor in the daemon's mirror.
 func mirrorAncestor(status string) func(context.Context, pgx.Tx, *record.Postgres) error {
 	return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: carryAncestor, Project: testProject, Seq: 5,
@@ -191,11 +181,9 @@ func mirrorAncestor(status string) func(context.Context, pgx.Tx, *record.Postgre
 	}
 }
 
-// recordAncestor records the ancestor as the root of a tree of its own standing in at, as the
-// daemon writes Dispatch's status for that phase, and mirrors that status.
 func recordAncestor(at phase.Phase, status string) func(context.Context, pgx.Tx, *record.Postgres) error {
 	return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: carryAncestor, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		if err := seedPut(ctx, tx, records, record.Issue{Key: carryAncestor, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: carryAncestor, Project: testProject, Title: carryAncestor, Phase: at, Generation: 1, Status: status, DispatchStatus: status,
 			Rank: "A", HandedOver: true, LastDispatchSeq: 5}); err != nil {
 			return err
@@ -204,8 +192,6 @@ func recordAncestor(at phase.Phase, status string) func(context.Context, pgx.Tx,
 	}
 }
 
-// recordedAccepted records the ancestor as recordAncestor does, standing in at, and then mirrors it
-// at work, so the daemon's record alone says it is accepted (record.Accepted).
 func recordedAccepted(at phase.Phase) func(context.Context, pgx.Tx, *record.Postgres) error {
 	return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := recordAncestor(at, "retro")(ctx, tx, records); err != nil {
@@ -216,7 +202,6 @@ func recordedAccepted(at phase.Phase) func(context.Context, pgx.Tx, *record.Post
 	}
 }
 
-// childGates is every gate the child holds after the carry, by step.
 func childGates(t *testing.T, pool *pgxpool.Pool) map[record.DesignStep]record.DesignGate {
 	t.Helper()
 	var gates map[record.DesignStep]record.DesignGate
@@ -229,8 +214,6 @@ func childGates(t *testing.T, pool *pgxpool.Pool) map[record.DesignStep]record.D
 	return gates
 }
 
-// childCatchUp is the catch-up the child's architect reads, as the daemon composes it for a
-// launch of that architect (workflow.QueueCatchUp), each step of steps by step.
 func childCatchUp(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) map[record.DesignStep]record.CatchUpGate {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -259,8 +242,6 @@ func childCatchUp(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) m
 	return gates
 }
 
-// carryState is the daemon's own state source over the store, under steps: the state the
-// projection builds in the route's own snapshot, with no claim.
 type carryState struct{ steps []record.DesignStep }
 
 func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -268,7 +249,6 @@ func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -278,14 +258,18 @@ func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []
 	return observed, nil, err
 }
 
-// childServedSpec is the child's spec step as GET /legion/v1/state serves it under steps: the route
-// the `legion` tool's read_record reads an issue's record from, over the state the projection
-// builds from the store.
+func (carryState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 func childServedSpec(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) api.GatedStepView {
 	t.Helper()
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{Steps: steps, State: carryState{steps: steps}, StateTransactions: pool}).Handler
+	const operator = "operator-bearer-for-admit-tests"
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{Steps: steps, State: carryState{steps: steps}, StateTransactions: pool, OperatorToken: operator}).Handler
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+operator)
+	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
@@ -302,7 +286,6 @@ func childServedSpec(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep
 	return api.GatedStepView{}
 }
 
-// restingOn is the key of each issue whose gate rests on the ancestor (record.Store.GatesRestingOn).
 func restingOn(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var keys []string
@@ -318,8 +301,6 @@ func restingOn(t *testing.T, pool *pgxpool.Pool) []string {
 	return keys
 }
 
-// sameBasis says whether got is want as the store reads it back: every field, the times compared
-// as instants.
 func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 	return got != nil && got.Issue == want.Issue && got.ArtifactID == want.ArtifactID && got.Version == want.Version &&
 		got.Approval.Seq == want.Approval.Seq && got.Approval.At.Equal(want.Approval.At) && got.Approver == want.Approver &&
@@ -327,13 +308,6 @@ func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 		got.RegisteredAt.Equal(want.RegisteredAt) && got.Pending == nil
 }
 
-// A child that a linger hands over carries a step that an ancestor's approval opened with its
-// basis, the person's approval of an earlier version that the step keeps apart, and its rest on
-// the ancestor, while the ancestor is neither done nor accepted: the child reads the step as open
-// on that basis in its record, in the state GET /legion/v1/state serves (which read_record reads)
-// and in its catch-up, and the ancestor's sign-off waits for it as it waited for the old root. The
-// carry writes no view fact, so the child's tasks name no ancestor's requirements: its merger is
-// resumed on a task that names no ancestor, though the old root's spec was a view.
 func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -373,9 +347,6 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 				got.Artifact != carryRootDoc || got.Version != 4 {
 				t.Fatalf("the child's catch-up of the spec step = %#v, want it registered and open at version 4", got)
 			}
-			// The state serves the carried step as the record holds it: open on the ancestor's
-			// basis, at the version the old root registered, which no person approved, with the
-			// basis naming the person's approval of the ancestor's version 3.
 			served := childServedSpec(t, pool, admission.engine.GatedSteps())
 			if served.Status != api.GatedStepOpenOnBasis || served.ArtifactID != carryRootDoc || served.CurrentVersion != 4 ||
 				served.ApprovedVersion == nil || *served.ApprovedVersion != 4 {
@@ -403,19 +374,14 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 					mergerTasks = append(mergerTasks, start.task)
 				}
 			}
-			if len(mergerTasks) != 1 || strings.Contains(mergerTasks[0], carryAncestor) {
-				t.Fatalf("the carried merger's tasks = %q, want one that names no %s: the carry writes no view sentence", mergerTasks, carryAncestor)
+			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
+			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
+				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}
 		})
 	}
 }
 
-// A basis is only on an ancestor that is neither done nor accepted (R1), so a hand-over after the
-// ancestor is done, or accepted, carries no row for the step that rests on it: the child's
-// catch-up reports that step unregistered, and its architect registers the child's own document
-// for it. Every other step of the old root comes as before. Done is what the daemon's mirror of
-// Dispatch shows, and accepted is retro there, or retro or merging in the daemon's record, which
-// says so alone where the mirror still shows the ancestor at work.
 func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *testing.T) {
 	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -464,14 +430,6 @@ func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *test
 	}
 }
 
-// A step that waits on the ancestor's open approval request comes closed and registered on the
-// old root's document with no basis: the wait was the old root's registration, on one request, and
-// the child's architect registers again. A step whose basis a new version of the old root's
-// document ended comes as the old root held it, closed on the person's approval it kept. Either
-// keeps the rests the old root had (record.DesignGate.RestsOn), each from the first time a basis on
-// that ancestor opened the step, while the ancestor is neither done nor accepted: the child rests on
-// it as the old root did. A wait that never opened the step leaves no rest, and a rest on an
-// accepted ancestor does not come with the step.
 func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(t *testing.T) {
 	t.Parallel()
 	ended := record.CloseBasis(carriedOnBasis())

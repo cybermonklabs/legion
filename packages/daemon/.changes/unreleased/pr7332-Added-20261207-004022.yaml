@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The worker image carries agent-browser 0.45.0 (`/usr/local/bin/agent-browser`), the browser
+  driver compound-engineering's ce-dogfood skill runs for the tester and the architect when the
+  session offers no built-in browser. The image installs the release's linux-x64 binary, checked
+  against the digest GitHub gives that asset (`ARG AGENT_BROWSER_SHA256`), at `/opt/agent-browser`
+  with the skill files of the npm package `agent-browser` at the same version, checked against
+  the registry's sha512 (`ARG AGENT_BROWSER_PACKAGE_SHA512`), so `agent-browser skills get core`
+  reads the pinned release's guide with nothing downloaded. Its wrapper,
+  `packages/daemon/docker/agent-browser/agent-browser`, sets no browser executable: agent-browser's
+  own discovery finds `chromium` on PATH, the image's pinned first-use launcher, and every engine
+  and config setting acts as upstream reads it. The wrapper sets
+  `AGENT_BROWSER_USE_SYSTEM_CA=1` when the variable is unset or empty, so the requests of `read`,
+  `install`, `upgrade` and `doctor`'s network checks trust Debian's root bundle as the image's
+  other clients do; `AGENT_BROWSER_USE_SYSTEM_CA=0` or `--use-system-ca false` keeps the release's
+  own roots. The build checks `agent-browser --version` and that `agent-browser skills path core`
+  names `/opt/agent-browser/skill-data/core`. `/usr/share/doc/legion/THIRD_PARTY_NOTICES` gains
+  agent-browser's license, the Rust crates it links, the axe-core and React DevTools code it
+  embeds and the npm packages of its embedded dashboard.
+time: 2026-12-07T00:40:22Z
+custom:
+  Issue: pr7332

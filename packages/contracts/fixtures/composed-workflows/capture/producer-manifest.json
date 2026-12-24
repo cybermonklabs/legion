@@ -1,0 +1,13 @@
+{
+  "production_source": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "previous_source": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "harness_revision": "75e3201026c501b67aa3480170921885a089dfe4",
+  "harness_file": "packages/daemon/internal/daemon/composed_workflows_capture_test.go",
+  "harness_file_sha256": "d79fe254b03fa20754efddbabfb8705e78e7e3dd685167cc4a3c7c1203f307cc",
+  "previous_readers_on_current_server": null,
+  "cases": "",
+  "forms": "ordinary-child,held-parent",
+  "capture_writer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "command": "bash scripts/e2e/composed-workflows.sh --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 --forms ordinary-child,held-parent --evidence-dir DIR",
+  "credentials": "isolated fixture credentials only; redacted from captures"
+}

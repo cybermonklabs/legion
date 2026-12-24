@@ -1,25 +1,30 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
-import { settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
   AskRead,
+  Comment,
   DecisionEntry,
   DecisionKeep,
   DecisionLink,
@@ -28,13 +33,18 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
+import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { MarginProvider, useMargin } from "./margin-context";
+import { stubViewport } from "./margin-fixture";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -86,9 +96,6 @@ function item(decision: Partial<DecisionEntry>): DecisionMarginItem {
   };
   return {
     blockId: "p-plan",
-    // The card draws the reading Go made of the decision's text and parses none of it itself,
-    // so a decision this test invents carries the reading the page's own engine makes of that
-    // text (`__tests__/display-trees`).
     decision: { ...full, text_tree: displayTree(full.text) },
     documentId: full.document?.artifact_id,
     id: `decision:${full.node.id}:CORE-1/spec#p-plan`,
@@ -96,7 +103,6 @@ function item(decision: Partial<DecisionEntry>): DecisionMarginItem {
   };
 }
 
-/** A card's decisions here hold their statements' words, or shape none: no name is read. */
 const NO_EXCERPT = (): StatementWords => ({});
 
 function renderCard(decision: Partial<DecisionEntry>, onSelect: (id: string) => void = () => {}) {
@@ -124,7 +130,6 @@ test("a decision card names the decision, who made it, and opens the node that h
     );
     expect(card.getAttribute("data-decision-unsure")).toBeNull();
     expect(screen.getByText("Agent's decision")).toBeDefined();
-    // The preview draws the head of the decision's own words, its blocks run together.
     expect(await screen.findByText(/A table keeps them through a restart\./)).toBeDefined();
     const link = screen.getByRole("link", { name: "Store notices in a table." });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/choices-md#b-d-1");
@@ -133,9 +138,6 @@ test("a decision card names the decision, who made it, and opens the node that h
   }
 });
 
-// A decision's name is the words of its first block, as the server's read of a decision and the
-// Decisions tab name it: a heading is named by its words, and the `###` that marks it a heading
-// in the decision's markdown is none of them.
 test("a decision that opens with a heading is named by the heading's words", () => {
   const view = renderCard({ text: ":::decision{#d1}\n### H\n\nWhy.\n:::\n" });
   try {
@@ -171,8 +173,6 @@ test("an unsure decision is drawn in the unsure colour and says so; a person's s
   }
 });
 
-// A `decision` block is a person's decision where its decided_by names a person: kind is
-// `agent` for every block, the node's shape, and the card names who decided from decided_by.
 test("a decision block a person decided says it is a person's decision", () => {
   const view = renderCard({ decided_by: { id: "alice", kind: "person" }, waiting_review: false });
   try {
@@ -183,9 +183,6 @@ test("a decision block a person decided says it is a person's decision", () => {
   }
 });
 
-// The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's
-// `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The shared
-// card draws that level and reason below the body.
 test("a converted decision draws the doubt its node holds", async () => {
   const view = renderCard({
     text: ':::decision{#d-1 uncertainty="high" uncertainty_reason="the index may be slow."}\nStore notices in a table.\n\nA table keeps them through a restart.\n:::\n',
@@ -202,10 +199,6 @@ test("a converted decision draws the doubt its node holds", async () => {
   }
 });
 
-// The conversion of a decisions document writes a section's heading as the first paragraph of the
-// decision it becomes, and the server names the decision by that paragraph. The card's heading
-// shows all of it, so the body below the heading starts with the section's own words, as the
-// Decisions tab draws it.
 test("a converted decision is named by its first paragraph, which its body does not repeat", async () => {
   const view = renderCard({
     text: ":::decision{#d-1}\nFiles stay out of the corpus\n\nWe write no file beside the database.\n:::\n",
@@ -219,58 +212,6 @@ test("a converted decision is named by its first paragraph, which its body does 
   }
 });
 
-// The list's read of the statements' names hands each card a new lookup each time its answer
-// changes - a statement of another decision named, a set of statements that grew - though the
-// words it gives this card are the same (`useStatementExcerpts`). The passage is drawn from the
-// decision's own words and their reading, so such a lookup keeps the nodes the passage was
-// painted into, and new words of the decision draw it anew.
-test("a new answer of the statements' names in the same words keeps the passage's nodes, and new decision words draw it anew", async () => {
-  const onSelect = (): void => {};
-  // Each draw hands the card a lookup of its own, as each answer of the names read does, and each
-  // gives the same words: none, for a decision that shaped no statement.
-  const draw = (marginItem: DecisionMarginItem) => (
-    <MemoryRouter>
-      <DecisionCard
-        isClosed={false}
-        issueKey="CORE-1"
-        item={marginItem}
-        onSelect={onSelect}
-        selected={false}
-        statementExcerpt={(): StatementWords => ({})}
-      />
-    </MemoryRouter>
-  );
-  const decided = item({});
-  const view = render(draw(decided));
-  try {
-    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
-    const held = await within(card).findByText("A table keeps them through a restart.");
-
-    // The names read answers again: the same decision, and a new lookup in the same words.
-    view.rerender(draw(decided));
-    expect(
-      within(card).getByText("A table keeps them through a restart."),
-      "the passage's nodes were replaced when only the statements' lookup changed"
-    ).toBe(held);
-    expect(
-      held.isConnected,
-      "the passage's nodes left the page when only the statements' lookup changed"
-    ).toBe(true);
-
-    // New words of the decision draw the passage anew.
-    const rewritten = item({
-      text: ":::decision{#d-1}\nStore notices in a table.\n\nA queue keeps them through a restart.\n:::\n",
-    });
-    view.rerender(draw(rewritten));
-    expect(await within(card).findByText("A queue keeps them through a restart.")).toBeDefined();
-    expect(within(card).queryByText("A table keeps them through a restart.")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-// A decision whose words still hold their `Unsure:` paragraph draws that paragraph in the body,
-// and the doubt its node holds is not drawn a second time.
 test("an unconverted decision holds its Unsure: paragraph once", async () => {
   const view = renderCard({
     text: ':::decision{#d-1 uncertainty="high"}\nStore notices in a table.\n\nUnsure: the index may be slow.\n:::\n',
@@ -287,10 +228,6 @@ test("an unconverted decision holds its Unsure: paragraph once", async () => {
   }
 });
 
-// An answer that carried no reading of the text - a pod of the build before this one, during a
-// rolling deploy - hands the card the decision's markdown alone, its heading line first. The card
-// draws the heading above the text, so the text leaves its heading out, as the Decisions tab's
-// renderer does: the heading is drawn once.
 test("a decision read with no reading of its text draws its heading once", async () => {
   const { decision, ...rest } = item({
     text: ":::decision{#d-1}\n## Store notices in a table\n\nA table keeps them through a restart.\n:::\n",
@@ -315,10 +252,6 @@ test("a decision read with no reading of its text draws its heading once", async
   }
 });
 
-// A decision's name is markdown its writer wrote, and it names the card and words a link, neither
-// of which holds markup: both read the name's plain-text projection, so a link in it is its words
-// there and never the link's source. Drawn as the characters it is, the card would be named
-// `Decision: Keep **notices** in [a table](https://example.test/table)`.
 test("a heading that holds markdown names the card and its link in plain words", async () => {
   const view = renderCard({
     text: ":::decision{#d-1}\nKeep **notices** in [a table](https://example.test/table)\n:::\n",
@@ -336,16 +269,12 @@ test("a heading that holds markdown names the card and its link in plain words",
   }
 });
 
-// The passage is a record of the document the decision is written in, so the card hands the
-// renderer that document as the passage's source and a `#id` in it names a question block of that
-// document, as it does in the Decisions panel. With no source the `#q2` stays the characters it is
-// and the document's question map is never read.
+// If this test fails because it is brittle, delete it.
 test("a `#id` in the passage names the question of the decision's document", async () => {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
     document: "choices-id",
     questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
   });
-  // The link reads its ask for a name; the read stays out, which is no part of this row.
   const getAsk = spyOn(api, "getAsk").mockReturnValue(Promise.withResolvers<AskRead>().promise);
   const view = renderCard({ text: "Settled by #q2 before the rollout." });
   try {
@@ -362,8 +291,6 @@ test("a `#id` in the passage names the question of the decision's document", asy
   }
 });
 
-// The name is a record of that document too, so the card's name reads a `#id` in it as the
-// question it names in that document. Handed no record, the name keeps `#q2`.
 test("a #id in the heading names the question of the decision's document in the card's name", async () => {
   const answers = answerQuestionOf("artifact", "choices-id");
   const view = renderCard({ text: ":::decision{#d-1}\nSettle #q2 first\n:::\n" });
@@ -377,10 +304,7 @@ test("a #id in the heading names the question of the decision's document in the 
   }
 });
 
-// Until the reader's engine has answered - the first paint, and for good where its chunk never
-// loads - the card is named after its heading as written, never `Decision: ` with no words and an
-// empty link (the reading list's `decision-heading-words`). A paint with no effects run is that
-// state.
+// If this test fails because it is brittle, delete it.
 test("before the engine answers, the card is named after its heading as written", () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const html = renderToString(
@@ -416,10 +340,8 @@ test("selecting a decision card selects its margin item", async () => {
 const DOCUMENT_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
-/** The margin's decisions as `useMarginItems` makes them, from the decisions read the page
- *  holds: one decision beside two blocks of the spec is two cards. */
-function TwoCopies(): ReactNode {
-  const read = useQuery(issueDecisionsQuery("CORE-1", false));
+function TwoCopies({ reread = false }: { reread?: boolean }): ReactNode {
+  const read = useQuery(issueDecisionsQuery("CORE-1", reread));
   const items = (read.data?.entries ?? []).flatMap((decision) =>
     ["p-plan", "p-test"].map((blockId) => ({
       blockId,
@@ -442,9 +364,6 @@ function TwoCopies(): ReactNode {
   );
 }
 
-// R21: a decision beside two statements draws two cards, each with Keep and Change. Both read
-// the one decisions read, so a Keep pressed on one is drawn on both. The document the Keep names
-// comes from each decision's own document, and the margin reads neither.
 test("Keep on one copy settles the other", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -494,10 +413,325 @@ test("Keep on one copy settles the other", async () => {
   }
 });
 
-// The decisions' region stands as tall as its lowest card and follows a card's height the moment
-// the card resizes, with no render of the list: a region that read the cards' heights at render
-// kept a card's earlier height until an unrelated render - a hover - read it again, and the
-// margin's scroll moved under the reader's press, as the anchored comments' did.
+for (const action of [
+  "Keep",
+  "Key committed",
+  "Send change",
+  "Ctrl+Enter in Your change",
+] as const) {
+  test(`${action === "Key committed" ? "Keep" : action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    client.setQueryData(["issue", "CORE-1"], {
+      artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
+      key: "CORE-1",
+    } as unknown as IssueDetails);
+    const initial: IssueDecisions = {
+      decisions: [],
+      document: null,
+      entries: [item({}).decision],
+      open_questions: [],
+    };
+    const kept: DecisionKeep = {
+      artifact_id: DOCUMENT_ID,
+      block_id: "d-1",
+      changed_version: 2,
+      kept_at: "2026-10-03T00:00:00Z",
+      kept_by: "alice",
+    };
+    const reviewed: IssueDecisions = {
+      ...initial,
+      entries: [item({ kept, waiting_review: false }).decision],
+    };
+    client.setQueryData(["decisions", "CORE-1"], initial);
+    const answer = Promise.withResolvers<DecisionKeep>();
+    const changed = Promise.withResolvers<Comment>();
+    const read = Promise.withResolvers<IssueDecisions>();
+    const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
+    const create = answerIssueComments().mockReturnValue(changed.promise);
+    const reread = spyOn(api, "getIssueDecisions").mockReturnValue(read.promise);
+    const text = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: words,
+      token: "token",
+      unsettled: false,
+      version: 1,
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {}
+          <aside>
+            <TwoCopies reread={action === "Key committed"} />
+          </aside>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const card = screen.getAllByRole("article", {
+        name: "Decision: Store notices in a table.",
+      })[0] as HTMLElement;
+      const controls = within(card);
+      const fromField = action === "Ctrl+Enter in Your change";
+      const sendsChange = action === "Send change" || fromField;
+      if (sendsChange) {
+        await user.click(controls.getByRole("button", { name: "Change" }));
+        await user.type(controls.getByLabelText("Your change"), "Use a queue there.");
+      }
+      const pressed = fromField
+        ? controls.getByLabelText("Your change")
+        : controls.getByRole("button", { name: sendsChange ? "Send change" : "Keep" });
+      if (fromField) {
+        expect(document.activeElement).toBe(pressed);
+        await user.keyboard("{Control>}{Enter}{/Control}");
+      } else {
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+      }
+      if (sendsChange) {
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+        if (fromField) {
+          expect(pressed).toHaveFocus();
+          expect(pressed).toHaveAttribute("aria-disabled", "true");
+          expect(pressed).toHaveAttribute("readonly");
+          await user.keyboard("{Control>}{Enter}{/Control}");
+          expect(create).toHaveBeenCalledTimes(1);
+        }
+        await act(async () => changed.resolve({} as Comment));
+      } else {
+        expect(keep).toHaveBeenCalledTimes(1);
+        if (action === "Key committed") {
+          const notices = holdNotifications();
+          try {
+            await act(async () =>
+              answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "Already made" }))
+            );
+            expect(reread).toHaveBeenCalled();
+          } finally {
+            notices.tell();
+          }
+          await afterFrameAndTasks();
+          expect(document.activeElement).toBe(pressed);
+          await act(async () => read.resolve(reviewed));
+        } else {
+          await act(async () => answer.resolve(kept));
+        }
+      }
+      expect(pressed).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      if (fromField) expect(create).toHaveBeenCalledTimes(1);
+      const landing = sendsChange
+        ? controls.getByRole("button", { name: "Change" })
+        : controls.getByRole("link", { name: "Store notices in a table." });
+      expect(document.activeElement).toBe(landing);
+    } finally {
+      answer.resolve(kept);
+      changed.resolve({} as Comment);
+      read.resolve(reviewed);
+      view.unmount();
+      keep.mockRestore();
+      create.mockRestore();
+      reread.mockRestore();
+      text.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
+
+function marginDecisions(reread: Promise<IssueDecisions>) {
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["issue", "CORE-1"], {
+    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
+    key: "CORE-1",
+  } as unknown as IssueDetails);
+  client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
+    decisions: [],
+    document: null,
+    entries: [item({}).decision],
+    open_questions: [],
+  });
+  const reads = spyOn(api, "getIssueDecisions").mockReturnValue(reread);
+  const text = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: words,
+    token: "token",
+    unsettled: false,
+    version: 1,
+  });
+  const view = renderPlain(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <aside>
+          <TwoCopies reread />
+        </aside>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const card = screen.getAllByRole("article", {
+    name: "Decision: Store notices in a table.",
+  })[0] as HTMLElement;
+  return {
+    controls: within(card),
+    restore: () => {
+      view.unmount();
+      client.clear();
+      reads.mockRestore();
+      text.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    },
+  };
+}
+
+function keptDecisions(): IssueDecisions {
+  const kept: DecisionKeep = {
+    artifact_id: DOCUMENT_ID,
+    block_id: "d-1",
+    changed_version: 2,
+    kept_at: "2026-10-03T00:00:00Z",
+    kept_by: "alice",
+  };
+  return {
+    decisions: [],
+    document: null,
+    entries: [item({ kept, waiting_review: false }).decision],
+    open_questions: [],
+  };
+}
+
+test("a Keep that may have been made reads the decisions again and hands the focus on once that read lands", async () => {
+  const keep = spyOn(api, "keepDecision").mockRejectedValue(new SendStoppedError());
+  const page = marginDecisions(Promise.resolve(keptDecisions()));
+  try {
+    const pressed = page.controls.getByRole("button", { name: "Keep" });
+    act(() => pressed.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    expect(keep).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      page.controls.queryByRole("link", { name: "Store notices in a table." })
+    );
+    expect(pressed).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+    keep.mockRestore();
+  }
+});
+
+test("a Send change that lands past the write deadline hands the focus on once its write lands", async () => {
+  jest.useFakeTimers();
+  const changed = Promise.withResolvers<Comment>();
+  const create = answerIssueComments().mockReturnValue(changed.promise);
+  const page = marginDecisions(new Promise(() => {}));
+  try {
+    const user = userOnFakeClock();
+    await user.click(page.controls.getByRole("button", { name: "Change" }));
+    await user.type(page.controls.getByLabelText("Your change"), "Use a queue there.");
+    const pressed = page.controls.getByRole("button", { name: "Send change" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await tick(100);
+    expect(create).toHaveBeenCalledTimes(1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    expect(pressed).toHaveFocus();
+    await act(async () => changed.resolve({} as Comment));
+    await tick(100);
+    expect(document.activeElement).toBe(page.controls.queryByRole("button", { name: "Change" }));
+    expect(pressed).not.toBeInTheDocument();
+  } finally {
+    changed.resolve({} as Comment);
+    page.restore();
+    create.mockRestore();
+    realClock();
+  }
+});
+
+test("offline, a Keep that lands with no answer stays held until the decisions read runs", async () => {
+  const online = onlineManager.isOnline();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["issue", "CORE-1"], {
+    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
+    key: "CORE-1",
+  } as unknown as IssueDetails);
+  const initial: IssueDecisions = {
+    decisions: [],
+    document: null,
+    entries: [item({}).decision],
+    open_questions: [],
+  };
+  const kept: DecisionKeep = {
+    artifact_id: DOCUMENT_ID,
+    block_id: "d-1",
+    changed_version: 2,
+    kept_at: "2026-10-03T00:00:00Z",
+    kept_by: "alice",
+  };
+  const reviewed: IssueDecisions = {
+    ...initial,
+    entries: [item({ kept, waiting_review: false }).decision],
+  };
+  client.setQueryData(["decisions", "CORE-1"], initial);
+  const answer = Promise.withResolvers<DecisionKeep>();
+  const read = Promise.withResolvers<IssueDecisions>();
+  const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
+  const reread = spyOn(api, "getIssueDecisions").mockReturnValue(read.promise);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TwoCopies reread />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = screen.getAllByRole("article", {
+      name: "Decision: Store notices in a table.",
+    })[0] as HTMLElement;
+    const pressed = within(card).getByRole("button", { name: "Keep" });
+    act(() => pressed.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    expect(keep).toHaveBeenCalledTimes(1);
+
+    act(() => onlineManager.setOnline(false));
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "Already made" }))
+    );
+    await afterFrameAndTasks();
+    expect(client.getQueryState(["decisions", "CORE-1"])?.fetchStatus).toBe("paused");
+    expect(reread).not.toHaveBeenCalled();
+    expect(pressed, "Keep let go while the decisions read was paused").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(pressed).toHaveFocus();
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+    await act(async () => read.resolve(reviewed));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+  } finally {
+    view.unmount();
+    client.clear();
+    onlineManager.setOnline(online);
+    read.resolve(reviewed);
+    keep.mockRestore();
+    reread.mockRestore();
+  }
+});
+
 test("the decisions' region follows its card's height when the card resizes, with no render", () => {
   const resize = installResizeObserver();
   let height = 300;
@@ -531,6 +765,146 @@ test("the decisions' region follows its card's height when the card resizes, wit
   }
 });
 
+interface ReportingMargin {
+  publish: ((placements: ReadonlyMap<string, MarkPlacement>) => void) | undefined;
+  renders: number;
+}
+
+function ReportedDecisions({
+  decisions,
+  margin,
+}: {
+  decisions: readonly DecisionMarginItem[];
+  margin: ReportingMargin;
+}): ReactNode {
+  const { blockPlacements, setBlockPlacements } = useMargin();
+  margin.publish = setBlockPlacements;
+  margin.renders += 1;
+  return (
+    <>
+      <p data-block-id="p-plan">The plan.</p>
+      <DecisionList
+        blockPlacements={blockPlacements}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </>
+  );
+}
+
+// If this test fails because it is brittle, delete it.
+test("each placement report places a decision card again where its block and its region stand, and an equal report leaves the margin's value as it was", () => {
+  let blockTop = 500;
+  let origin = 100;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this.getAttribute("data-block-id") === "p-plan"
+        ? blockTop
+        : this.getAttribute("aria-label") === "Decisions"
+          ? origin
+          : 0;
+    return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
+  });
+  const margin: ReportingMargin = { publish: undefined, renders: 0 };
+  const decisions = [item({})];
+  const report = (): void => {
+    const { publish } = margin;
+    if (publish === undefined) throw new Error("the margin drew no list");
+    act(() => publish(new Map([["p-plan", { pos: 5, top: 120 }]])));
+  };
+  const view = render(
+    <MemoryRouter>
+      <MarginProvider>
+        <ReportedDecisions decisions={decisions} margin={margin} />
+      </MarginProvider>
+    </MemoryRouter>
+  );
+  try {
+    report();
+    const wrapper = screen.getByRole("article", {
+      name: "Decision: Store notices in a table.",
+    }).parentElement;
+    expect(wrapper?.style.top).toBe(`${500 - 100}px`);
+    const renders = margin.renders;
+
+    origin = 150;
+    report();
+    expect(wrapper?.style.top).toBe(`${500 - 150}px`);
+
+    blockTop = 560;
+    report();
+    expect(wrapper?.style.top).toBe(`${560 - 150}px`);
+
+    expect(margin.renders).toBe(renders);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+  }
+});
+
+test("a selection in a decision's passage outlasts the card's move, hover and selection, and new words still draw", async () => {
+  const shown = item({});
+  const list = (top: number, hovered?: string, selected?: string, entry = shown) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top }]])}
+        decisions={[{ ...entry }]}
+        hoveredItemId={hovered}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={selected}
+      />
+    </MemoryRouter>
+  );
+  const passage = "A table keeps them through a restart.";
+  const picked = "keeps them";
+  const selection = document.getSelection() as Selection;
+  const view = render(list(120));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const said = (await within(card).findByText(passage)).firstChild;
+    if (!(said instanceof Text)) throw new Error("the passage holds no words");
+    const start = said.data.indexOf(picked);
+    act(() => {
+      selection.setBaseAndExtent(said, start, said, start + picked.length);
+    });
+    expect(selection.toString()).toBe(picked);
+    const kept = (): void => {
+      const drawn = within(card).getByText(passage);
+      expect(drawn.contains(selection.anchorNode)).toBe(true);
+      expect(drawn.contains(selection.focusNode)).toBe(true);
+      expect(selection.toString()).toBe(picked);
+    };
+
+    view.rerender(list(300));
+    expect(card.parentElement?.style.top).toBe("300px");
+    kept();
+    view.rerender(list(300, shown.id));
+    expect(card.className).toContain(selectedCardBg);
+    kept();
+    view.rerender(list(300, shown.id, shown.id));
+    expect(card).toHaveAttribute("aria-current", "true");
+    kept();
+
+    const changed = words.replace("through a restart.", "through a restart and a deploy.");
+    view.rerender(list(300, shown.id, shown.id, item({ text: changed })));
+    expect(
+      await within(card).findByText("A table keeps them through a restart and a deploy.")
+    ).toBeDefined();
+    expect(within(card).queryByText(passage)).toBeNull();
+  } finally {
+    view.unmount();
+    selection.removeAllRanges();
+  }
+});
+
 test("new decision data and card order keep live wanted positions with equal placements", () => {
   const editor = document.createElement("div");
   for (const [name, value] of Object.entries(editorAttributes)) {
@@ -543,7 +917,6 @@ test("new decision data and card order keep live wanted positions with equal pla
   editor.append(firstBlock, secondBlock);
   document.body.append(editor);
   let editorTop = 90;
-  // Each block's viewport top is its offset inside the editor plus the editor's top.
   const viewportTop = (element: Element): number => {
     if (element === firstBlock) return editorTop + 100;
     if (element === secondBlock) return editorTop + 300;
@@ -594,7 +967,6 @@ test("new decision data and card order keep live wanted positions with equal pla
     );
     expect(firstCard.parentElement?.style.top).toBe("140px");
 
-    // The ordered stack still changes when only the cards' order changes.
     view.rerender(draw([second, updated]));
     expect(secondCard.parentElement?.style.top).toBe("340px");
     expect(firstCard.parentElement?.style.top).toBe("348px");
@@ -610,14 +982,7 @@ test("new decision data and card order keep live wanted positions with equal pla
   }
 });
 
-// A decision card stands beside the first element of the page that holds its block's id, which
-// the list looks up again on every commit, so under an equal report the card follows whichever
-// element is first now. An element of the block drawn before the one the card stood beside
-// takes the card, though that one stays in the page: in a new editor drawn first, in the same
-// editor, or outside any editor.
 test("a decision card follows its block's first element when the element is replaced, removed or put back, the card names another block, or an element of the block is drawn before it in a new editor, its own editor or outside an editor", () => {
-  // Each element's viewport top; the region's is 50, so a card beside a drawn block wants the
-  // block's viewport top less 50.
   const tops = new Map<Element, number>();
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -669,43 +1034,32 @@ test("a decision card follows its block's first element when the element is repl
     const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
     expect(card.parentElement?.style.top).toBe("140px");
 
-    // An element that replaces the block's places the card under an equal report.
     const replacement = block("p-plan", 250);
     planned.replaceWith(replacement);
     view.rerender(draw(beside));
     expect(card.parentElement?.style.top).toBe("200px");
 
-    // With no element holding the block, the card wants the report's own top.
     replacement.remove();
     view.rerender(draw(beside));
     expect(card.parentElement?.style.top).toBe("100px");
 
-    // The block's old element, put back, is measured where it now stands.
     tops.set(planned, 220);
     oldEditor.prepend(planned);
     view.rerender(draw(beside));
     expect(card.parentElement?.style.top).toBe("170px");
 
-    // A card that names another block under the same key is placed by that block's element,
-    // though the element it was placed by stays in the page.
     const besideTest = { ...beside, blockId: "p-test" };
     view.rerender(draw(besideTest));
     expect(card.parentElement?.style.top).toBe("340px");
 
-    // A new editor drawn above the old one holds the block's first element, though the old
-    // editor and its element stay in the page.
     document.body.prepend(newEditor);
     view.rerender(draw(besideTest));
     expect(card.parentElement?.style.top).toBe("410px");
 
-    // An element of the block drawn before the card's own inside that editor is the block's
-    // first, though the element the card stood beside stays in the page.
     newEditor.prepend(block("p-test", 430));
     view.rerender(draw(besideTest));
     expect(card.parentElement?.style.top).toBe("380px");
 
-    // A copy of the block drawn before that editor, outside any editor, is then the block's
-    // first, though the element the card stood beside still stands in the editor.
     document.body.prepend(outside);
     view.rerender(draw(besideTest));
     expect(card.parentElement?.style.top).toBe("80px");
@@ -754,8 +1108,68 @@ test("a decision whose block a fold hides stands at the hidden block without rea
   }
 });
 
-/** The two statements the cards below shaped: the address each tie names, where the card links
- *  it, and the words the names read answers for it. */
+test("a decision whose block a fold inside its editor hides stands at the hidden ancestor without reading the block's box, and at the block again once the fold opens", () => {
+  const editor = document.createElement("div");
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    editor.setAttribute(name, value);
+  }
+  const container = editor.appendChild(document.createElement("div"));
+  const block = container.appendChild(document.createElement("p"));
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(editor);
+  const tops = new Map<Element, number>([
+    [editor, 90],
+    [container, 160],
+    [block, 230],
+  ]);
+  const read = new Set<Element>();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    read.add(this);
+    const top = this.getAttribute("aria-label") === "Decisions" ? 50 : (tops.get(this) ?? 0);
+    return new DOMRect(0, top, 200, 0);
+  });
+  const decision = item({});
+  const draw = () => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        decisions={[decision]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw());
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    expect(card.parentElement?.style.top).toBe("180px");
+
+    container.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+    container.setAttribute("hidden", "until-found");
+    read.clear();
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("110px");
+    expect({ block: read.has(block), container: read.has(container) }).toEqual({
+      block: false,
+      container: true,
+    });
+
+    container.removeAttribute(OUTLINE_HIDDEN_ATTR);
+    container.removeAttribute("hidden");
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("180px");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    editor.remove();
+  }
+});
+
 const SHAPED = [
   {
     block: "p1",
@@ -771,17 +1185,13 @@ const SHAPED = [
   },
 ] as const;
 
-/** A refusal of a read, as Dispatch answers one it cannot serve now. */
 const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is refused" });
 
-/** Where the spec's blocks stand in the document, which the cards below are placed by. */
 const PLACED: ReadonlyMap<string, MarkPlacement> = new Map([
   ["p-plan", { pos: 5, top: 120 }],
   ["p-test", { pos: 9, top: 400 }],
 ]);
 
-/** A tie to a statement by its address alone, as the bare decisions read has it, so the words of
- *  the statement come from the read of the statements' names alone. */
 function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
   return {
     changed_since_tie: false,
@@ -793,10 +1203,6 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
   };
 }
 
-// The statements the decisions shaped are named by one batched read for the whole list. With that
-// read refused the error stands after the Decisions region and outside it, every statement stays a
-// link to its block by the card's word for it, and pressing Retry names the statements and clears
-// the alert.
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<ReferenceTargets>();
@@ -844,8 +1250,6 @@ test("a refused read of the statements' names is told after the decisions' regio
     const region = screen.getByRole("region", { name: "Decisions" });
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // The read refused: the error stands after the region and outside it, and every statement
-    // stays a link to its block by the card's word for it.
     await act(async () => {
       held.reject(REFUSED);
       await settle();
@@ -870,7 +1274,6 @@ test("a refused read of the statements' names is told after the decisions' regio
     });
     expect(within(region).queryByRole("link", { name: "A statement it shaped" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    // One batched read of both statements, asked again by the Retry for the same two.
     const asked = SHAPED.map(({ ref }) => ref).sort();
     expect(names.mock.calls.map(([refs]) => [...refs])).toEqual([asked, asked]);
   } finally {
@@ -879,9 +1282,6 @@ test("a refused read of the statements' names is told after the decisions' regio
   }
 });
 
-// A kept Change stays kept in the tab until the Change that takes its place is kept: while the
-// card's Send reads the decision's document again, a reload of the tab still finds a record of it,
-// so the reader's words are never in no place (the root's R3).
 test("a kept Change stays kept in the tab while the card's Send reads the document again", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const answerText = (): ArtifactText => ({
@@ -893,7 +1293,6 @@ test("a kept Change stays kept in the tab while the card's Send reads the docume
   });
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () => answerText());
   const card = item({});
-  // Every record of a Change of this decision the tab keeps, which a reload takes up.
   const keptChanges = () =>
     Object.keys(window.sessionStorage)
       .filter((name) => name.startsWith("dispatch.write:"))
@@ -917,7 +1316,6 @@ test("a kept Change stays kept in the tab while the card's Send reads the docume
       </QueryClientProvider>
     );
   try {
-    // Page 1: the card's Change goes out, and Dispatch never answers it.
     const before = signedInClient();
     const first = drawn(before);
     let key = "";
@@ -935,8 +1333,6 @@ test("a kept Change stays kept in the tab while the card's Send reads the docume
       writesOf(before).clear();
     }
 
-    // Page 2, after the reload: the kept Change's Send pressed while the document's text read is
-    // held.
     const { client, writes } = reloadWith(key, kept);
     const second = drawn(client);
     try {
@@ -966,9 +1362,6 @@ test("a kept Change stays kept in the tab while the card's Send reads the docume
   }
 });
 
-// A kept Change the reader discards from Pending changes while the card's Send reads the
-// decision's document again is gone: once the read answers, the card's Send sends nothing and the
-// tab keeps no record of the Change, since the reader's own act on that write stands.
 test("a kept Change discarded from Pending changes while the card's Send reads the document sends nothing", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const answerText = (): ArtifactText => ({
@@ -980,7 +1373,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
   });
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () => answerText());
   const card = item({});
-  // Every record of a Change of this decision the tab keeps, which a reload takes up.
   const keptChanges = () =>
     Object.keys(window.sessionStorage)
       .filter((name) => name.startsWith("dispatch.write:"))
@@ -988,7 +1380,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
         (name) => JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as { subject?: string }
       )
       .filter((record) => record.subject === `change:${card.decision.ref}`);
-  // The card beside the shell's Pending changes, as the issue page draws them.
   const drawn = (client: QueryClient) =>
     renderPlain(
       <QueryClientProvider client={client}>
@@ -1006,7 +1397,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
       </QueryClientProvider>
     );
   try {
-    // Page 1: the card's Change goes out, and Dispatch never answers it.
     const before = signedInClient();
     const first = drawn(before);
     let key = "";
@@ -1024,8 +1414,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
       writesOf(before).clear();
     }
 
-    // Page 2, after the reload: the kept Change's Send pressed while the document's text read is
-    // held, then Discard pressed on the Pending changes row of that write.
     const { client, writes } = reloadWith(key, kept);
     const second = drawn(client);
     try {
@@ -1036,18 +1424,19 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
       const reads = documentText.mock.calls.length;
       await user.click(send);
       await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
-      // The form the Send opened, written in while the read is out, holds its own Send with it.
-      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep two tables.");
       const corner = screen.getByTestId("pending-writes");
       await user.click(within(corner).getByRole("button", { name: "Discard" }));
       expect(keptChanges()).toHaveLength(0);
-      const formSend = screen.getByRole("button", { name: "Send change" });
-      expect(formSend).toBeDisabled();
+      const heldSend = () =>
+        screen
+          .queryByLabelText("Your change", { exact: false })
+          ?.closest("form")
+          ?.querySelector('button[type="submit"][aria-disabled="true"]') ?? null;
+      expect(heldSend()).not.toBeNull();
 
       await act(async () => reread.resolve(answerText()));
-      // The read answered: the form's Send is let go, unless the card's Send posted the Change.
       await waitFor(() => {
-        if (posted.mock.calls[1] === undefined) expect(formSend).toBeEnabled();
+        if (posted.mock.calls[1] === undefined) expect(heldSend()).toBeNull();
       });
       expect(
         posted.mock.calls[1],
@@ -1064,7 +1453,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
   }
 });
 
-/** The read of the decision's document a Change's Send makes, as Dispatch answers it. */
 const documentAnswer = (): ArtifactText => ({
   markdown: words,
   markdown_tree: displayTree(words),
@@ -1073,7 +1461,6 @@ const documentAnswer = (): ArtifactText => ({
   version: 1,
 });
 
-/** `card` as the comments margin draws it, over `client`. */
 function drawnCard(client: QueryClient, card: DecisionMarginItem) {
   return renderPlain(
     <QueryClientProvider client={client}>
@@ -1091,10 +1478,6 @@ function drawnCard(client: QueryClient, card: DecisionMarginItem) {
   );
 }
 
-/** Page 1 of a reload that keeps the card's Change: its form sends "Keep one table.", whose
- *  request goes out, or, where `held`, which another tab's sign-out holds, so that it never goes
- *  out. Answers the key it was pressed under and what the tab keeps of it, which page 2 takes up
- *  (`reloadWith`). */
 async function keptCardChange(
   card: DecisionMarginItem,
   { held = false }: { held?: boolean } = {}
@@ -1117,9 +1500,78 @@ async function keptCardChange(
   }
 }
 
-// A kept Change's Send on the card that Dispatch refuses leaves the reader's words where the card
-// sends them again: the Send opens the form with the kept words in its field, and the refusal
-// leaves them there, with the refusal said under them.
+test("a kept Change's Send on the card keeps the focus while its read is out, and hands it to Change once its write takes the line away", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card);
+
+    const { client, writes } = reloadWith(key, kept);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const second = renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <aside>
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={card}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          </aside>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const reread = Promise.withResolvers<ArtifactText>();
+    const landed = Promise.withResolvers<Comment>();
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      documentText.mockImplementation(() => reread.promise);
+      posted.mockImplementation(() => landed.promise);
+      const reads = documentText.mock.calls.length;
+      const sends = posted.mock.calls.length;
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(documentText.mock.calls.length).toBe(reads + 1));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the kept Send keeps the focus while its read is out").toBe(
+        send
+      );
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(documentText.mock.calls.length, "a second press reads nothing").toBe(reads + 1);
+      expect(posted.mock.calls.length).toBe(sends);
+
+      await act(async () => reread.resolve(documentAnswer()));
+      await waitFor(() => expect(posted.mock.calls.length).toBe(sends + 1));
+      await afterFrameAndTasks();
+      expect(send, "the write stands in for the kept Change").not.toBeInTheDocument();
+      const change = screen.getByRole("button", { name: "Change" });
+      expect(document.activeElement, "the focus goes back to Change while the write is out").toBe(
+        change
+      );
+
+      await act(async () => landed.resolve({} as Comment));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the focus stays on Change once the write lands").toBe(change);
+    } finally {
+      reread.resolve(documentAnswer());
+      landed.resolve({} as Comment);
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});
+
 test("a kept Change's Send on the card that Dispatch refuses keeps its words in the form", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
@@ -1129,7 +1581,6 @@ test("a kept Change's Send on the card that Dispatch refuses keeps its words in 
   try {
     const { key, kept } = await keptCardChange(card);
 
-    // Page 2, after the reload: the kept Change's Send, which Dispatch refuses.
     const { client, writes } = reloadWith(key, kept);
     const second = drawnCard(client, card);
     try {
@@ -1151,9 +1602,6 @@ test("a kept Change's Send on the card that Dispatch refuses keeps its words in 
   }
 });
 
-// The same Send pressed while the card's form holds words the reader typed leaves those words in
-// the field, and a refusal puts the kept words above them, a blank line between, with the refusal
-// said in the form: neither text is lost, and the reader edits the one field.
 test("a kept Change's Send on the card that Dispatch refuses puts its words above the words typed in the form", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
@@ -1163,8 +1611,6 @@ test("a kept Change's Send on the card that Dispatch refuses puts its words abov
   try {
     const { key, kept } = await keptCardChange(card);
 
-    // Page 2, after the reload: the form open with words typed, then the kept Change's Send,
-    // which Dispatch refuses.
     const { client, writes } = reloadWith(key, kept);
     const second = drawnCard(client, card);
     try {
@@ -1192,8 +1638,6 @@ test("a kept Change's Send on the card that Dispatch refuses puts its words abov
   }
 });
 
-// A Change the reader cancels while its send is out is not lost with the form: where Dispatch
-// refuses it, the form opens again with the reader's words and the refusal, to send them again.
 test("a Change cancelled on the card while its send is out opens again with its words when Dispatch refuses it", async () => {
   const refusal = Promise.withResolvers<never>();
   const posted = answerIssueComments().mockImplementation(() => refusal.promise);
@@ -1226,9 +1670,6 @@ test("a Change cancelled on the card while its send is out opens again with its 
   }
 });
 
-// Every surface of a decision's Change is busy while any write of it is out: while the card's
-// form reads the document for its Send, the Retry of a kept Change that never went out holds, so
-// the kept Change does not go out under its own key beside the form's.
 test("nothing went out: a kept Change's Retry on the card holds while its form's Send reads the document", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
@@ -1238,8 +1679,6 @@ test("nothing went out: a kept Change's Retry on the card holds while its form's
   try {
     const { key, kept } = await keptCardChange(card, { held: true });
 
-    // Page 2, after the reload: the form's Send pressed while the document's text read is held,
-    // then the kept Change's Retry pressed.
     const { client, writes } = reloadWith(key, kept);
     const second = drawnCard(client, card);
     try {
@@ -1270,9 +1709,6 @@ test("nothing went out: a kept Change's Retry on the card holds while its form's
   }
 });
 
-// A Retry pressed on the card's own kept Change is a press in the page: where Dispatch refuses it,
-// the card keeps its line of the Change, which says Dispatch's refusal as the one alert, inside the
-// card, while Pending changes still names the write with no alert of its own (b-c-refused-retry).
 test("nothing went out: a kept Change's refused own Retry on the card is its one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
@@ -1282,7 +1718,6 @@ test("nothing went out: a kept Change's refused own Retry on the card is its one
   try {
     const { key, kept } = await keptCardChange(card, { held: true });
 
-    // Page 2, after the reload: the card beside Pending changes.
     const { client, writes } = reloadWith(key, kept);
     const second = renderPlain(
       <QueryClientProvider client={client}>

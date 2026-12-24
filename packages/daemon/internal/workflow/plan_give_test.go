@@ -12,31 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// settledRows is every table's rows (testdb.TableRows) after the boot's pass that comes before any
-// fact the daemon applies (bootBefore, which applyFacts runs too), so the rows a delivery writes,
-// deletes or changes in place are its own.
 func settledRows(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]string {
 	t.Helper()
 	bootBefore(t, pool, engine)
 	return testdb.TableRows(t, pool)
 }
 
-// A give of the version in force applies nothing whatever its id: under the id the release before
-// named it by (`plan:<issue>:<generation>:<document>:<version>`, api's registerPlan), which the
-// store marked when it took the version, and under an id the store never marked, one that also
-// names the giver, as a route that named a registration so would give it. Each is answered as
-// taken, with no refusal, and its id is marked: a daemon of the release before, after a way back,
-// reads each as a give already applied. The mark of the id never marked is the one change of every
-// table's rows (testdb.TableRows, testdb.ChangedTables), so no row is changed in place either.
-//
-// The faults it catches: the version in force judged as a later version, as main judged a give
-// under an id never marked (its control: versionRefusal's sameVersion false, under which each give
-// again is refused 409 PLAN_VERSION_OLD), and a give of it that writes its row again (its control:
-// record.Store.AddPlanGiver without its guard, under which the giver's give again rewrites the
-// version's givers and the time it was given, in place, which a count of rows does not see).
 func TestAGiveOfTheVersionInForceAppliesNothingWhateverItsID(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -54,26 +39,11 @@ func TestAGiveOfTheVersionInForceAppliesNothingWhateverItsID(t *testing.T) {
 			t.Errorf("the give %s is not marked, want it marked for a release before", id)
 		}
 	}
-	// The give under the id never marked marks it, and nothing else changes.
 	if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); !reflect.DeepEqual(changed, []string{"processed_events"}) {
 		t.Errorf("the gives again changed the rows of %q, want processed_events alone: the one mark", changed)
 	}
 }
 
-// A give of a plan is judged on the record its fact reads, whatever its id's mark: a give that
-// was taken, delivered again after its giver owns the issue no more, is refused ISSUE_OUTSIDE_TREE,
-// and one delivered again after the issue moved to a later generation is refused
-// PLAN_STALE_GENERATION, each changing no row of any table (testdb.TableRows, read before and
-// after it). The move comes between the two deliveries, applied in a transaction of its own before
-// the second, so the second reads it. Here the sub-architect of LEGION-209 gives version 1 for
-// LEGION-210, a member of the tree LEGION-208; then LEGION-209 is adopted into another tree, or
-// LEGION-210 starts its next run.
-//
-// The faults it catches: a give answered by its id's mark before the owner and the generation are
-// judged (its control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, as
-// a release before does, under which both deliveries answer as taken), and a refused delivery that
-// changes a row in place (its control: intake.ApplyFact writing the issue's record and its plan
-// rows again in place for every PlanGiven, which a count of rows does not see).
 func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -122,22 +92,6 @@ func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 	}
 }
 
-// A give of a plan delivered again writes nothing a second time and tells nobody a second time,
-// whatever its first delivery came to, and answers the same: a give refused for good (an issue that
-// started its work before Legion took plans), one an issue's group takes no plan for
-// (PLAN_NOT_TAKEN), one in a lingering tree, one whose first apply failed and rolled back, which
-// its second delivery takes and its third writes nothing of, one taken, and one taken before its
-// tree began to linger, which is refused TREE_LINGERING after that. Every table's rows, read before
-// and after each delivery (testdb.TableRows), hold it: no row written, deleted or changed in place,
-// so no plan row, no notice, no outbox row, no message on the issue, no mark of a refusal.
-//
-// The faults it catches: a delivery that writes again (its control: planGiven writing a give of the
-// version in force as a later version, under which the taken give's second delivery fails as a
-// version stored already), a refusal that keeps its mark (its control: planGiven answering its
-// refusals spent, under which the first delivery of each give refused at its first delivery marks
-// its id), and a delivery that changes a row in place (its control: record.Store.AddPlanGiver
-// without its guard, under which the taken give's later deliveries rewrite the version's givers and
-// the time it was given, which a count of rows does not see).
 func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 	t.Parallel()
 	widget := func(t *testing.T) plan.Task { return givenTask(t, "Build the widget.", "implementer", "reviewer") }
@@ -150,9 +104,10 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 		setup      func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven)
 		deliveries []delivery
 	}{
-		{"refused for good: the issue started its work before Legion took plans",
+		{"refused for good: an issue recorded past admitted with no plan rows",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
-				root := stepRoot(t, pool, phase.Planning)
+				root := stepRoot(t, pool, phase.Done)
+				seedAt(t, pool, root, phase.Done)
 				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 			},
 			[]delivery{{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})},
@@ -167,6 +122,7 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 		{"a plan given in a lingering tree",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
 				root := stepRoot(t, pool, phase.Implementing)
+				seedAt(t, pool, root, phase.Implementing)
 				member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 				leaveAs(t, pool, engine, root.Key, "done")
 				return planID(member.Key, member.Generation, 1), ownersPlan(t, member.Key, member.Generation, 1, widget(t))
@@ -177,7 +133,7 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 				root := stepRoot(t, pool, phase.Admitted)
 				id, given := planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 				before := settledRows(t, pool, engine)
-				if _, err := intake.ApplyFact(context.Background(), pool, "api", id, given, engine, laterHandlerFails{}); err == nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, given, engine, laterHandlerFails{}); err == nil {
 					t.Fatal("premise: the apply with a failing handler succeeded, want it failed")
 				}
 				if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); len(changed) != 0 {
@@ -221,8 +177,6 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 	}
 }
 
-// lingeringPlan is the refusal of version 1 of the plan of LEGION-209 while its tree LEGION-208
-// lingers.
 func lingeringPlan() *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
 		Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}

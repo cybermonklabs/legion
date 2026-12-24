@@ -4,13 +4,15 @@ import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider } from "./margin-context";
 import { anchoredAsk, issue } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -23,9 +25,19 @@ const unanchoredAsk: Ask = {
   question: "Approve the release?",
 };
 
-// An issue-level ask answered from the margin's Needs you leaves that list as the answer goes
-// out, before Dispatch answers, even with no RUM configured.
-test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
+const answeredAsk: Ask = {
+  ...unanchoredAsk,
+  answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+  state: "answered",
+};
+
+interface AnswerOut {
+  readonly needsYou: () => Element | null;
+  readonly land: () => Promise<void>;
+  readonly listedAgain: () => boolean;
+}
+
+async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -34,10 +46,9 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
-  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["asks", issue.key], [unanchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     answers: [],
     ask: unanchoredAsk,
@@ -51,8 +62,8 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     route_status_reason: null,
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const listed = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(listed.promise);
   const held = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
   const view = render(
@@ -77,18 +88,37 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalled());
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
-  } finally {
-    held.resolve({
-      ...unanchoredAsk,
-      answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
-      state: "answered",
+    await body({
+      land: async () => {
+        held.resolve(answeredAsk);
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      },
+      listedAgain: () => listIssueAsks.mock.calls.length > 0,
+      needsYou,
     });
+  } finally {
+    held.resolve(answeredAsk);
+    listed.resolve([{ ...answeredAsk, last_reply: null }]);
     view.unmount();
     answerAsk.mockRestore();
     listIssueAsks.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
   }
+}
+
+test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
+  await onAnswerOut(async ({ needsYou }) => {
+    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+  });
+});
+
+test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
+  await onAnswerOut(async ({ land, listedAgain, needsYou }) => {
+    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+    await land();
+    await waitFor(() => expect(listedAgain()).toBe(true));
+    for (const _ of [0, 1, 2, 3]) await nextFrame();
+    expect(needsYou()).toBeNull();
+  });
 });

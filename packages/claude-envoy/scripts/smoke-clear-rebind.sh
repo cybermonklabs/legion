@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# smoke-clear-rebind.sh — real Claude Code `/clear` handoff smoke: after `/clear`, the
-# registry entry of the new session id must list its own direct subject and never the old one.
-# The operator sets LEGION_PROOF_DEADLINE_MS, the deadline of the whole run in epoch milliseconds,
-# where the waits for Claude's prompt and for its registry entry end; the smoke refuses to start
-# without one still ahead:
-#   LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
-#     ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
-# See README.md "Manual smoke" for prerequisites; a manual smoke, never a CI step.
+
+
 set -euo pipefail
 
 readonly envoy_url="${ENVOY_URL:-http://127.0.0.1:9020}"
@@ -14,10 +8,6 @@ readonly nats_url="${ENVOY_NATS_URL:?set ENVOY_NATS_URL to the live Envoy NATS l
 readonly claude_bin="${CLAUDE_BIN:-claude}"
 readonly heartbeat_ms="${ENVOY_HEARTBEAT_MS:-5000}"
 
-# LEGION_PROOF_DEADLINE_MS is in epoch milliseconds, as a Bun driver reads it
-# (packages/test-fixtures/src/deadline.ts); every Bun process this script starts inherits it
-# unchanged. The time comes from bash's EPOCHREALTIME rather than `date +%s%3N`, which needs GNU
-# date: the smoke may run on macOS.
 [[ -n "${EPOCHREALTIME:-}" ]] || { echo "FAIL: bash 5 or later is required (EPOCHREALTIME)" >&2; exit 1; }
 [[ "${LEGION_PROOF_DEADLINE_MS:-}" =~ ^[1-9][0-9]*$ ]] || {
   echo "FAIL: set LEGION_PROOF_DEADLINE_MS to the run's deadline in epoch milliseconds," \
@@ -27,7 +17,6 @@ readonly heartbeat_ms="${ENVOY_HEARTBEAT_MS:-5000}"
 printf -v deadline_words 'the deadline %(%F %T %Z)T (LEGION_PROOF_DEADLINE_MS)' \
   "$((LEGION_PROOF_DEADLINE_MS / 1000))"
 readonly deadline_words
-# Returns 0 while the run's deadline is still ahead.
 before_deadline() {
   local now=${EPOCHREALTIME/[.,]/}
   (( 10#$now / 1000 < LEGION_PROOF_DEADLINE_MS ))
@@ -42,8 +31,6 @@ done
 
 workdir="$(mktemp -d /tmp/claude-clear-rebind.XXXXXX)"
 readonly workdir
-# The smoke runs its own tmux server on a socket in its scratch directory, so its cleanup can end
-# only the session it started: `tmux kill-session` on the shared default server could end anyone's.
 readonly tmux_socket="${workdir}/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 readonly claude_output="${workdir}/claude-output.txt"
@@ -64,33 +51,20 @@ fail() {
 
 cleanup() {
   [[ -n "$tmux_session" ]] && tmux kill-session -t "$tmux_session" 2>/dev/null || true
-  # The channel server deregisters as it exits, and can outlive Claude; a registration
-  # still in flight then must land before the entries are removed below.
   local deadline=$((SECONDS + 10)) pid
   for pid in "$claude_pid" "$server_pid"; do
     while [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
       sleep 0.2
     done
   done
-  # A deregistered session keeps its interest entry until the listener reaps it; the
-  # administrator's route removes the entry now. The empty-topics unsubscribe no longer serves a
-  # cleanup that names no process: it frees the role claims of the client instance its body
-  # states, and this script can state none — each channel server mints its own, no listener route
-  # reports it, and both processes have exited by the time this runs. DELETE
-  # /v1/interests/<session_id> removes a session's interests whoever holds them, which is what a
-  # cleanup wants.
   for id in "${session_ids[@]}"; do
     curl --connect-timeout 2 --max-time 5 -fsS -o /dev/null -X DELETE \
       "${envoy_url}/v1/interests/${id}" || true
   done
-  # Claude Code keeps a transcript directory per project path, named after it.
   rm -rf "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/${workdir//[^A-Za-z0-9]/-}" "$workdir"
 }
 trap cleanup EXIT INT TERM
 
-# The plugin under test: CLAUDE_PLUGIN_DIR when set, else a copy built from this tree into the
-# scratch directory (`scripts/build.ts --out`), since a pull request's tree carries no fresh
-# `dist/` or `legion/`.
 if [[ -n "${CLAUDE_PLUGIN_DIR:-}" ]]; then
   plugin_dir="$(CDPATH='' cd "$CLAUDE_PLUGIN_DIR" && pwd)"
 else
@@ -100,7 +74,6 @@ else
 fi
 readonly plugin_dir
 
-# The registry rows this Claude session owns: it registers with its project directory.
 entries() {
   local rows
   rows="$(curl --connect-timeout 2 --max-time 5 -fsS "${envoy_url}/v1/sessions")" \
@@ -108,8 +81,6 @@ entries() {
   jq -c --arg dir "$workdir" '[.[] | select(.dir == $dir) | {session_id, topics}]' <<<"$rows"
 }
 
-# Polls the entries until the jq filter prints something, and prints it; returns 1 when it has
-# printed nothing by the run's deadline.
 await_entries() {
   local out
   while :; do
@@ -120,8 +91,6 @@ await_entries() {
   done
 }
 
-# Answers Claude's startup dialogs until its prompt shows; returns 1 when it has not shown by the
-# run's deadline.
 answer_startup_dialogs() {
   local pane
   while :; do
@@ -138,9 +107,6 @@ answer_startup_dialogs() {
   done
 }
 
-# User settings stay out (`--setting-sources project,local`) so an installed copy of the
-# plugin does not start a second channel server in this session; `--plugin-dir` loads the
-# build under test with its SessionStart hook, which writes the handoff file `/clear` needs.
 printf 'starting Claude /clear rebind smoke %s; watch it with: tmux -S %s attach -t %s\n' \
   "$tmux_session" "$tmux_socket" "$tmux_session"
 tmux new-session -d -s "$tmux_session" -x 220 -y 50 -c "$workdir" \
@@ -169,7 +135,6 @@ session_ids+=("$after_id")
 moved=$((SECONDS - cleared_at))
 printf 'the entry moved %ss after /clear (heartbeat every %sms)\n' "$moved" "$heartbeat_ms"
 
-# Checked at once and again two heartbeats later: a later registration must not bring it back.
 check_entry() {
   local entry
   entry="$(entries | jq -c --arg id "$after_id" '.[] | select(.session_id == $id)')"
@@ -181,8 +146,6 @@ check_entry() {
   fi
 }
 check_entry "after /clear"
-# The server polls the handoff file; waiting for the heartbeat instead shows up here once the
-# heartbeat is long (ENVOY_HEARTBEAT_MS=60000 makes this a real check of the poll).
 move_limit=$((heartbeat_ms / 1000 - 1))
 (( move_limit > 10 )) && move_limit=10
 (( move_limit < 2 )) && move_limit=2

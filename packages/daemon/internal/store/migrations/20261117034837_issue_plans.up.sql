@@ -22,9 +22,7 @@
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
 -- database stopped, since it drops tables each WriteIssue of this release reads, before the
 -- earlier image is pinned, with <PROJECT> the key of the project whose daemon rolls back.
--- docs/kubernetes.md carries the same block under "Rolling back the release whose owner's plan
--- picks the steps": internal/textcheck's TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide
--- holds the two to one text, and internal/store's owner_steps_way_back_test.go runs this one.
+-- internal/store's owner_steps_way_back_test.go runs it.
 --
 -- The release before this one boots without the drops: its phases reads and writes name each
 -- column they touch, and it names none of the three tables. They are owed to the roll forward.
@@ -46,7 +44,7 @@
 -- escalated and refuses the whole state for another, so the update clears the reasons this release
 -- writes, task-stopped and children: each issue held for either is a plain hold after it, which a
 -- retry of either release releases, the stopped step started again and a parent's next phase
--- started while the issues beneath it may still run (docs/kubernetes.md says what to do of each).
+-- started while the issues beneath it may still run (docs/rollbacks/20261117034837_issue_plans.md says what to do of each).
 -- The outbox and the issue records are shared by every project's daemon on the database, so each
 -- delete and the update take the rows of the project that rolls back alone. The tables and the
 -- columns are the database's, so every project's daemon on it rolls back too, and the block runs

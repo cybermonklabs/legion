@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,7 +50,6 @@ func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
 }
 
 func minutesTestSchema(defaultValue any) BlockSchema {
-	// Nested default cases start from the embedded inventory, never the already-installed fixture.
 	base := embedded.schema
 	return BlockSchema{
 		Version: base.Version,
@@ -71,6 +71,8 @@ type minutesAttributeTestRow struct {
 
 type minutesAttributeTestCases struct {
 	Valid   []minutesAttributeTestRow `json:"valid"`
+	Held    []minutesAttributeTestRow `json:"held"`
+	Stored  []minutesAttributeTestRow `json:"stored"`
 	Invalid []string                  `json:"invalid"`
 }
 
@@ -88,23 +90,15 @@ func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
 }
 
 func TestMinutesAttributeValueRoundTrips(t *testing.T) {
-	useTestBlockSchema(t, minutesTestSchema(0))
+	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
-	// An omitted attribute reads the numeric zero default, not an empty value.
-	rows := append(minutesTestCorpus(t).Valid, minutesAttributeTestRow{})
-	for _, row := range rows {
+	for _, row := range minutesTestCorpus(t).Valid {
 		t.Run(row.Written, func(t *testing.T) {
-			if row.Written != "" {
-				value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
-				if err != nil || value != row.Minutes {
-					t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
-				}
+			value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
+			if err != nil || value != row.Minutes {
+				t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
 			}
-			attribute := ""
-			if row.Written != "" {
-				attribute = ` duration="` + row.Written + `"`
-			}
-			tree, err := Parse(":::timed{#timed-1" + attribute + "}\nBody.\n:::\n")
+			tree, err := Parse(":::timed{#timed-1 duration=\"" + row.Written + "\"}\nBody.\n:::\n")
 			if err != nil {
 				t.Fatalf("parse fixture markdown: %v", err)
 			}
@@ -118,6 +112,9 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				text, err := encodeTypedAttribute("timed", "duration", attr, value)
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
+				}
+				if want := fmt.Sprintf("%.0f", row.Minutes); text != want {
+					t.Fatalf("encode %v (%T) = %q, want the plain integer %q", value, value, text, want)
 				}
 				back, err := parseTypedAttributeValue("timed", "duration", attr, text)
 				if err != nil || back != row.Minutes {
@@ -151,7 +148,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render numeric attribute: %v", err)
 			}
-			want := fmt.Sprintf(":::timed{#timed-1 duration=\"%.0fm\"}\nBody.\n:::\n", row.Minutes)
+			want := fmt.Sprintf(":::timed{#timed-1 duration=\"%.0f\"}\nBody.\n:::\n", row.Minutes)
 			if rendered != want {
 				t.Fatalf("canonical minutes = %q, want %q", rendered, want)
 			}
@@ -159,10 +156,8 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || !tree.Equal(back) {
 				t.Fatalf("parse canonical minutes: %v", err)
 			}
-			// Edit a reloaded Yjs block through the production typed-attribute command, then
-			// send its update to a second reader. Zero must be written, not treated as absent.
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
-			for _, next := range []float64{90, 0} {
+			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
 				if err != nil {
 					t.Fatalf("edit minutes: %v", err)
@@ -185,7 +180,19 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []float64{0, 45, maxWholeMinutes} {
+	t.Run("omitted", func(t *testing.T) {
+		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, held := tree.Children[0].Attrs.Block["duration"]; held {
+			t.Fatalf("omitted duration with no default = %v (%T), want absent", got, got)
+		}
+		if rendered, err := Render(tree); err != nil || strings.Contains(rendered, "duration=") {
+			t.Fatalf("omitted duration rendered as %q: %v", rendered, err)
+		}
+	})
+	for _, value := range []float64{1, 45, contracts.MinutesAttributeMax} {
 		t.Run(fmt.Sprintf("default_%.0f", value), func(t *testing.T) {
 			useTestBlockSchema(t, minutesTestSchema(value))
 			tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
@@ -205,8 +212,8 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			}
 		})
 	}
-	t.Run("explicit_zero_replaces_nonzero_default", func(t *testing.T) {
-		useTestBlockSchema(t, minutesTestSchema(45))
+	t.Run("explicit_least_value_replaces_default", func(t *testing.T) {
+		useTestBlockSchema(t, minutesTestSchema(float64(45)))
 		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +221,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 		if got := tree.Children[0].Attrs.Block["duration"]; got != float64(45) {
 			t.Fatalf("initial duration = %v, want numeric default 45", got)
 		}
-		edited, err := SetBlockAttributes(tree, "timed-1", map[string]any{"duration": float64(0)})
+		edited, err := SetBlockAttributes(tree, "timed-1", map[string]any{"duration": float64(1)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,8 +233,8 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fromJSON.Children[0].Attrs.Block["duration"]; got != float64(0) {
-			t.Fatalf("JSON changed explicit zero to %v with default 45", got)
+		if got := fromJSON.Children[0].Attrs.Block["duration"]; got != float64(1) {
+			t.Fatalf("JSON changed explicit 1 to %v with default 45", got)
 		}
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -244,43 +251,42 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := coreNumber(read.Children[0].Attrs.Block["duration"]); !ok || got != 0 {
-			t.Fatalf("Yjs changed explicit zero to %v with default 45", got)
+		if got, ok := coreNumber(read.Children[0].Attrs.Block["duration"]); !ok || got != 1 {
+			t.Fatalf("Yjs changed explicit 1 to %v with default 45", got)
 		}
 		rendered, err := Render(read)
 		if err != nil {
 			t.Fatal(err)
 		}
-		const want = ":::timed{#timed-1 duration=\"0m\"}\nBody.\n:::\n"
+		const want = ":::timed{#timed-1 duration=\"1\"}\nBody.\n:::\n"
 		if rendered != want {
-			t.Fatalf("explicit zero rendered as %q, want %q", rendered, want)
+			t.Fatalf("explicit 1 rendered as %q, want %q", rendered, want)
 		}
 		back, err := Parse(rendered)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := back.Children[0].Attrs.Block["duration"]; got != float64(0) {
-			t.Fatalf("Markdown changed explicit zero to %v with default 45", got)
+		if got := back.Children[0].Attrs.Block["duration"]; got != float64(1) {
+			t.Fatalf("Markdown changed explicit 1 to %v with default 45", got)
 		}
 	})
 }
 
 func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
-	useTestBlockSchema(t, minutesTestSchema(0))
+	useTestBlockSchema(t, minutesTestSchema(float64(45)))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}
-		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("markdown duration %q = %v; want ErrSchema naming duration", raw, err)
 		}
 	}
 	for _, value := range []any{
-		-1.0, 1.5, math.NaN(), math.Inf(1), math.Inf(-1), float64(maxWholeMinutes + 1),
-		int64(maxWholeMinutes + 1), "45m", true, []string{"45m"}, nil,
+		-1.0, 1.5, math.NaN(), math.Inf(1), math.Inf(-1), float64(maxHeldMinutes + 1), int64(maxHeldMinutes + 1),
+		"90", "45m", true, []string{"45"}, nil,
 	} {
 		if err := validateAttributeValue("timed", "duration", attr, value); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("validate %v (%T) = %v; want a refusal naming duration", value, value, err)
@@ -302,19 +308,208 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 	}
+	for _, value := range []any{
+		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
+		int64(0), float64(maxHeldMinutes),
+	} {
+		count, _ := coreNumber(value)
+		if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
+			t.Errorf("validate the held count %v (%T): %v", value, value, err)
+		}
+		if text, err := encodeTypedAttribute("timed", "duration", attr, value); err != nil || text != fmt.Sprintf("%.0f", math.Abs(count)) {
+			t.Errorf("encode the held count %v (%T) = %q, %v; want the plain count", value, value, text, err)
+		}
+		if err := validateBlockSchema(minutesTestSchema(value)); err == nil || !strings.Contains(err.Error(), minutesAttributeRule) {
+			t.Errorf("default %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
+		}
+		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetBlockAttributes(tree, "timed-1", map[string]any{"duration": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `attribute "duration" `+minutesAttributeRule) {
+			t.Errorf("setting duration %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
+		}
+		tree.Children[0].Attrs.Block["duration"] = value
+		if err := tree.Validate(); err != nil {
+			t.Errorf("a tree holding the count %v (%T): %v", value, value, err)
+		}
+	}
 }
 
-// A typed block's id is written so that Go and the browser editor's engine both read it back as
-// the tree holds it, whatever a browser's update set it to (TypedBlockIDAttribute): `#id` when the
-// editor's parser reads all of it as that shortcut and it holds no `&`, else `id="…"` with `&`,
-// `"`, line feeds and carriage returns as character references. The cases are the one table
-// @legion/contracts holds, so a client finding a block's opener in a version's markdown
-// (typedBlockIdAttribute) looks for the spelling the renderer wrote:
-// `testdata/typed-block-id-spellings.json` is generated from DISPATCH_TYPED_BLOCK_ID_SPELLINGS,
-// which `packages/contracts/src/dispatch-block-ref.test.ts` holds this file to. A typed block always
-// has an id, so the table's empty one, which the renderer refuses, is checked against the writer
-// alone. One case is this test's own: U+0000 is written U+FFFD, as markdown reads it
-// (withNulsWritten), so the id reads back with each U+0000 as U+FFFD.
+func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
+	useTestBlockSchema(t, minutesTestSchema(nil))
+	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
+	corpus := minutesTestCorpus(t)
+	if len(corpus.Stored) == 0 || len(corpus.Held) == 0 {
+		t.Fatal("the corpus lists no stored form or no held count")
+	}
+	refusal := `attribute "duration" ` + minutesAttributeRule
+	refused := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), refusal) {
+			t.Errorf("%s = %v; want ErrSchema ending %q", what, err, refusal)
+		}
+	}
+	block := func(written, body string) string {
+		return ":::timed{#timed-1 duration=\"" + written + "\"}\n" + body + "\n:::\n"
+	}
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
+		t.Run(row.Written, func(t *testing.T) {
+			markdown := block(row.Written, "Body.")
+			count := fmt.Sprintf("%.0f", row.Minutes)
+			rendering := block(count, "Body.")
+			holds := func(what string, tree *Node, err error) {
+				t.Helper()
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				if got := tree.Children[0].Attrs.Block["duration"]; tree.Children[0].Type != "timed" || got != row.Minutes {
+					t.Errorf("%s holds a %s with duration %v (%T), want a timed block holding %v", what, tree.Children[0].Type, got, got, row.Minutes)
+				}
+			}
+			if value, err := parseStoredTypedAttributeValue("timed", "duration", attr, row.Written); err != nil || value != row.Minutes {
+				t.Errorf("the stored read of %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
+			}
+			minted := 0
+			for name, read := range map[string]func() (*Node, error){
+				"Parse":          func() (*Node, error) { return Parse(markdown) },
+				"ParseRendering": func() (*Node, error) { return ParseRendering(markdown) },
+				"ParseRenderingWithBlockIDs": func() (*Node, error) {
+					return ParseRenderingWithBlockIDs(markdown, func() string {
+						minted++
+						return fmt.Sprintf("minted-%d", minted)
+					})
+				},
+				"ParseWithSourceStarts": func() (*Node, error) {
+					tree, _, err := ParseWithSourceStarts(markdown)
+					return tree, err
+				},
+				"ReadForDisplay": func() (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil },
+			} {
+				tree, err := read()
+				holds(name+" of "+markdown, tree, err)
+			}
+			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
+				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
+			}
+			listed, err := VersionSource(markdown)
+			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
+				t.Fatalf("VersionSource of %q = %+v, %v; want the typed block and its one attribute", markdown, listed, err)
+			}
+			listedValue := listed[0].Typed.Attributes[0]
+			wire, err := json.Marshal(listedValue)
+			if want := `{"name":"duration","value":` + count + `,"kind":"minutes"}`; listedValue.Value != row.Written || err != nil || string(wire) != want {
+				t.Errorf("VersionSource lists %+v, travelling as %s (%v); want the value %q travelling as %s", listedValue, wire, err, row.Written, want)
+			}
+			again, read, err := RenderingOf(markdown)
+			if !read || err != nil || again != rendering {
+				t.Errorf("RenderingOf(%q) = %q, %t, %v; want %q", markdown, again, read, err, rendering)
+			}
+			if !readsAsRendering(markdown, rendering) || !FragmentReadsAs(markdown, rendering) {
+				t.Errorf("%q does not read as %q", markdown, rendering)
+			}
+
+			live, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, live, live) }); err != nil {
+				t.Errorf("write duration %q to Yjs: %v", row.Written, err)
+			}
+			fromYjs, err := Read(fragment)
+			holds("Yjs", fromYjs, err)
+			blank := crdt.New()
+			blankFragment := blank.GetXmlFragment("prosemirror")
+			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
+			if row.Minutes < 1 || row.Minutes > contracts.MinutesAttributeMax {
+				refused(t, "the Update of duration "+row.Written+" into a document holding none", err)
+			} else if err != nil {
+				t.Errorf("the Update of duration %q into a document holding none: %v", row.Written, err)
+			}
+
+			paragraph := cloneNode(live.Children[0].Children[0])
+			paragraph.Children[0].Text = "Body changed."
+			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
+			holds("the edit beside duration "+row.Written, after, err)
+			if err == nil {
+				if err := RefuseMisreadWrite(live, after); err != nil {
+					t.Errorf("the edit beside duration %q reads back otherwise: %v", row.Written, err)
+				}
+				if err := RefuseMisreadDocument(after); err != nil {
+					t.Errorf("the document the edit beside duration %q leaves reads back otherwise: %v", row.Written, err)
+				}
+				if rendered, err := Render(after); err != nil || rendered != block(count, "Body changed.") {
+					t.Errorf("the edit beside duration %q renders %q, %v; want the plain count", row.Written, rendered, err)
+				}
+			}
+			kept, err := ParseForWrite(rendering, live)
+			holds("the write of "+rendering+" over the document holding it", kept, err)
+			same, err := SetBlockAttributes(live, "timed-1", map[string]any{"duration": row.Minutes})
+			holds("setting duration to the count it holds", same, err)
+
+			if strings.HasSuffix(row.Written, "m") {
+				if _, err := parseTypedAttributeValue("timed", "duration", attr, row.Written); err == nil || err.Error() != refusal {
+					t.Errorf("the write's read of %q = %v; want the refusal %q", row.Written, err, refusal)
+				}
+				for name, write := range map[string]func() error{
+					"ParseForWrite": func() error { _, err := ParseForWrite(markdown, nil); return err },
+					"ParseForWrite over the document holding the count": func() error {
+						_, err := ParseForWrite(markdown, live)
+						return err
+					},
+					"ParseWritten": func() error { _, _, err := ParseWritten(markdown, nil); return err },
+					"ParseWrittenAsReplacement": func() error {
+						_, _, err := ParseWrittenAsReplacement(markdown)
+						return err
+					},
+					"ParseFragment": func() error { _, err := ParseFragment(markdown, true, NewWriteBudget()); return err },
+					"ParseFragmentHolding": func() error {
+						_, err := ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
+						return err
+					},
+					"ParseFragmentInto": func() error {
+						_, err := ParseFragmentInto(markdown, "callout", NewWriteBudget(), live)
+						return err
+					},
+				} {
+					refused(t, name+" of "+markdown, write())
+				}
+			}
+			if _, inBound := minutesAttributeValue(row.Minutes); inBound {
+				return
+			}
+			_, err = ParseForWrite(rendering, nil)
+			refused(t, "the write of "+rendering+" over no document", err)
+			_, err = ParseFragment(rendering, true, NewWriteBudget())
+			refused(t, "the fragment "+rendering, err)
+			other, err := Parse(block("45", "Body."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = SetBlockAttributes(other, "timed-1", map[string]any{"duration": row.Minutes})
+			refused(t, "setting duration "+count+" on a block holding 45", err)
+			_, err = ParseForWrite(rendering, other)
+			refused(t, "the write of "+rendering+" over a document holding 45", err)
+			changed := 0.0
+			if row.Minutes == 0 {
+				changed = float64(contracts.MinutesAttributeMax + 1)
+			}
+			_, err = SetBlockAttributes(live, "timed-1", map[string]any{"duration": changed})
+			refused(t, fmt.Sprintf("changing duration %s to %.0f", count, changed), err)
+		})
+	}
+	for _, raw := range corpus.Invalid {
+		if _, err := parseStoredTypedAttributeValue("timed", "duration", attr, raw); err == nil || err.Error() != refusal {
+			t.Errorf("the stored read of %q = %v; want the refusal %q", raw, err, refusal)
+		}
+		_, err := ParseForWrite(block(escapeDirectiveAttribute(raw), "Body."), nil)
+		refused(t, fmt.Sprintf("the write of duration %q", raw), err)
+	}
+}
+
 func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/typed-block-id-spellings.json")
@@ -377,12 +572,6 @@ func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 	}
 }
 
-// The reader takes a typed block's id as the browser editor's parser does - a `#` shortcut, or an
-// `id="…"` attribute with each character reference decoded and a backslash kept - and refuses what
-// that parser would read otherwise or not at all: a shortcut a quote, `<`, `=`, `>` or a backtick
-// voids, one holding `&`, which it decodes, one ending at `#`, `.` or `}`, an id written twice
-// (the editor keeps the last), an `id` with no value or an empty one (the editor mints one), and the
-// tree's own name for the id, `blockId`, which the editor refuses as undeclared.
 func TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses(t *testing.T) {
 	t.Parallel()
 	read := []struct{ attributes, id string }{
@@ -444,8 +633,6 @@ func TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses(t *testing.T) {
 	}
 }
 
-// A typed block's markdown reads `id="…"` as its block id and its tree holds that id as blockId,
-// so the schema refuses an attribute of either name.
 func TestABlockSchemaRefusesAnAttributeNamingTheBlockID(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"id", BlockIDAttr} {
@@ -459,10 +646,6 @@ func TestABlockSchemaRefusesAnAttributeNamingTheBlockID(t *testing.T) {
 	}
 }
 
-// A typed block is closed by a line of exactly its fence's colons here and, in the browser editor,
-// by a line of at least as many indented at most three columns, even inside fenced code, so its
-// fence outgrows every such line: a nested typed block's fence, or a line of code, measured with the
-// width of the list markers around it; a line in a blockquote closes nothing.
 func TestTypedBlockFenceOutgrowsTheColonLinesItHolds(t *testing.T) {
 	t.Parallel()
 	callout := func(id string, children ...*Node) *Node {
@@ -576,8 +759,6 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 	if ask.Type != "ask" {
 		t.Fatalf("retyped type = %q, want ask", ask.Type)
 	}
-	// A server attribute has no written default: the retyped ask holds no state until the server
-	// writes one (writtenDefault).
 	if got := ask.Attrs; !attrsEqual(got, Attrs{
 		BlockID: Some("question-id"),
 		Block:   BlockValues{"multiple": true, "urgency": "high"},
@@ -616,6 +797,61 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	}
 }
 
+func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("intro")}, Children: []*Node{{Type: "text", Text: "Before."}}},
+		{Type: "ask", Attrs: Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "med", "state": "open", "answer": "Old answer."}},
+			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Old question?"}}}}},
+	}}
+	for _, test := range []struct {
+		name string
+		doc  *Node
+		id   string
+		kind error
+		want string
+	}{
+		{"not a doc", doc.Children[0], "intro", ErrSchema, "outside Proof schema: SetBlockBody wants a doc"},
+		{"empty id", doc, "", ErrSchema, "outside Proof schema: block id is required"},
+		{"untyped block", doc, "intro", ErrTargetNotFound, ""},
+		{"unknown id", doc, "unknown", ErrTargetNotFound, ""},
+		{"nil children", doc, "ask-1", ErrSchema, `outside Proof schema: typed block "ask" requires block children`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := SetBlockBody(test.doc, test.id, nil, nil)
+			if out != nil || !errors.Is(err, test.kind) || (test.want != "" && err.Error() != test.want) {
+				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v) with text %q", test.id, out, err, test.kind, test.want)
+			}
+		})
+	}
+
+	before := cloneNode(doc)
+	children := []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New question?"}}},
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New context."}}},
+	}
+	updated, err := SetBlockBody(doc, "ask-1", children, map[string]any{
+		BlockIDAttr: "ignored", "urgency": "high", "answer": nil,
+	})
+	if err != nil {
+		t.Fatalf("replace the ask's body: %v", err)
+	}
+	want := cloneNode(before)
+	want.Children[1].Attrs = Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "high", "state": "open"}}
+	want.Children[1].Children = children
+	if !updated.EqualWithBlockIDs(want) {
+		t.Fatalf("updated doc = %#v, want %#v", updated, want)
+	}
+	for i, child := range updated.Children[1].Children {
+		if child == children[i] || child.Children[0] == children[i].Children[0] {
+			t.Fatalf("updated child %d aliases the supplied subtree", i)
+		}
+	}
+	if !doc.EqualWithBlockIDs(before) {
+		t.Fatal("SetBlockBody changed the input doc")
+	}
+}
+
 func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" selected=\"[&#x22;REST&#x22;]\"}\nQuestion?\n:::\n"
@@ -630,8 +866,6 @@ func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write ask to Yjs: %v", err)
 	}
-	// Encode and reload: attribute values only reach ygo's wire encoder when an update is
-	// produced, which is where a Go []string would panic mid-transaction.
 	reloaded := crdt.New()
 	if err := crdt.ApplyUpdateV1(reloaded, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		t.Fatalf("reload ask update: %v", err)
@@ -731,9 +965,6 @@ func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 	}
 }
 
-// A typed block's attributes are a map, so a refusal that named the first undeclared one it met
-// named a different one from run to run; it names every undeclared attribute, sorted, reading the
-// markdown or checking a tree.
 func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	t.Parallel()
 	const want = `outside Proof schema: typed block "callout" does not declare attributes "bar", "foo"`
@@ -743,7 +974,6 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
-	// Go starts each map range at a random entry, so a hundred runs meet both orders.
 	for run := 0; run < 100; run++ {
 		if _, err := Parse(markdown); err == nil || err.Error() != want {
 			t.Fatalf("Parse(%q) = %v, want %q", markdown, err, want)
@@ -754,10 +984,6 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	}
 }
 
-// Every attribute the block list carries (GET /api/v1/artifacts/{id}/blocks) says the kind its
-// type declares it, so a reader follows a block[] value as the pointers it holds and reads every
-// other kind as text: a check's run is a command, which may quote a dispatch:// reference, and
-// no reader may take it for a pointer because of that.
 func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::check{#k1 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"cli\" run=\"dispatch read --ref dispatch://CORE-1/spec#b-r1\" when=\"before_merge\"}\nThe spec is read.\n:::\n"
@@ -809,8 +1035,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `does not declare attribute "priority"`,
 		},
 		{
-			// The browser editor's parser reads a name up to a space, so `title\tkind` is one name,
-			// which the schema does not declare.
 			name:     "a tab after a bare attribute",
 			markdown: ":::callout{#block-1 title\tkind=\"warning\"}\nBody.\n:::\n",
 			want:     "malformed directives are not supported",
@@ -821,8 +1045,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser continues no paragraph in a typed block lazily: the line
-			// ends the typed block, where goldmark reads it as the paragraph's.
 			name:     "a line continuing a paragraph in a typed block in a list item",
 			markdown: "- :::callout{#block-1 kind=\"note\" title=\"T\"}\n  p\ntail\n",
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
@@ -833,15 +1055,11 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
 		},
 		{
-			// The browser editor's parser reads a label holding whitespace as no label.
 			name:     "a footnote definition whose label holds whitespace",
 			markdown: "[^x y]: note\n",
 			want:     "a footnote definition whose label holds whitespace",
 		},
 		{
-			// Goldmark reads a line continuing a quote, a list item or a footnote definition lazily
-			// after a table as the table's row; the browser editor's parser ends the table, and
-			// every container the line does not continue, there.
 			name:     "a lazy line after a table in a quote",
 			markdown: "> | a |\n> | - |\n> | b |\ntail\n",
 			want:     "a table a line continuing its container lazily would be a row of",
@@ -852,9 +1070,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Goldmark's table is a paragraph, so a line that cannot interrupt one - a list item
-			// numbered other than 1, an empty item, indented code - is its row; the browser editor's
-			// parser ends its table there and reads the line as that block.
 			name:     "an ordered item numbered 2 after a table",
 			markdown: "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
 			want:     "a table a line opening another block would be a row of",
@@ -870,8 +1085,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// A lone `-` under the rows is a setext underline to goldmark, which trims every line of
-			// the paragraph before its table transformer reads it, and then an empty list item.
 			name:     "indented code before a lone dash after a table",
 			markdown: "| a |\n| - |\n    code\n-\n",
 			want:     "a table a line opening another block would be a row of",
@@ -882,9 +1095,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// Where text stands before the table in its paragraph, goldmark makes that text a
-			// heading after the table, underlined by the dash; the browser editor's parser reads
-			// the paragraph, the table and an empty list item.
 			name:     "a lone dash under a table after text",
 			markdown: "text\n| a | b |\n| - | :-: |\n| 1 | 2 |\n-\n",
 			want:     "a lone - under a table that text stands before in its paragraph",
@@ -895,9 +1105,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a lone - under a table that text stands before in its paragraph",
 		},
 		{
-			// The browser editor's parser keeps a list whose item holds its content five or more
-			// columns in open across the code's first line, and so reads the code's later lines as
-			// a second code block.
 			name:     "an indented code block after a list whose item's content stands past it",
 			markdown: "100. a\n\n    x\n    y\n",
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
@@ -908,9 +1115,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
 		},
 		{
-			// A quote the next line does not continue stays open across the code's first line in
-			// the browser editor's parser, as a list does, so it reads each later line as a code
-			// block of its own.
 			name:     "an indented code block right after an empty quote",
 			markdown: ">\n    a\n    b\n",
 			want:     "an indented code block right after a quote, which the browser editor's parser splits after its first line",
@@ -931,23 +1135,16 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser takes each line of a paragraph's source with the
-			// whitespace it opens with trimmed, so a line continuing the paragraph four or more
-			// columns in refuses it too.
 			name:     "a Pandoc fence continuing a paragraph four columns in",
 			markdown: "x\n    ::::\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A paragraph's line passes that parser only as `:::` or a three-colon opening, so a
-			// four-colon one continuing a paragraph is refused where a block would open with it.
 			name:     "a four-colon typed block opening continuing a paragraph",
 			markdown: "x\n    ::::callout{#c1 kind=\"note\" title=\"\"}\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A three-colon opening continuing a paragraph passes the browser editor's parser as
-			// the paragraph's text, so its block would be lost without a word (LEGION-416).
 			name:     "a typed block opening continuing a paragraph four columns in",
 			markdown: "x\n    :::callout{#c1 kind=\"note\" title=\"\"}\nBody.\n",
 			want:     `line 2, ":::callout{#c1 kind=\"note\" title=\"\"}", continues a paragraph`,
@@ -963,8 +1160,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `line 2, ":::ask{urgency=\"med\"}", continues a paragraph`,
 		},
 		{
-			// The refusal numbers the line as the caller wrote it, front matter included, so of two
-			// identical openings it names the one that continues a paragraph.
 			name:     "an ask opening continuing a paragraph after front matter and an ask block",
 			markdown: "---\ntitle: x\n---\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nContext\n    :::ask{urgency=\"med\"}\nShip it?\n",
 			want:     `line 9, ":::ask{urgency=\"med\"}", continues a paragraph`,
@@ -980,8 +1175,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "text directives (:name{...}) are not supported",
 		},
 		{
-			// A list item numbered 10 cannot interrupt the paragraph, so the rest is the item's
-			// paragraph, its fence an inline code span over the line of colons.
 			name:     "the same in a paragraph an inline code span crosses",
 			markdown: "Para.\n1.\t10. ```\n          ::::\n        ```\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
@@ -1007,9 +1200,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 	}
 }
 
-// An insert of table rows is parsed under a header the parse writes for itself, and a refusal it
-// makes names the line in the fragment the caller wrote, not in the parse's own text, blank lines
-// ahead of the rows counted.
 func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 	t.Parallel()
 	const rows = "> | x |\n>     :::callout{kind=\"note\" title=\"a | b\"}\n"
@@ -1024,9 +1214,6 @@ func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 	}
 }
 
-// A typed block opening a writer keeps as text on purpose - escaped, standing inside a line, or
-// the whole of a replace's inline text - is stored as that text; only a line the writer broke to
-// open a block, which the parser reads as the paragraph's text anyway, is refused.
 func TestTypedBlockOpeningWrittenAsTextOnPurposeIsKept(t *testing.T) {
 	t.Parallel()
 	const opening = `:::ask{urgency="med"}`
@@ -1221,8 +1408,6 @@ func TestParseMintsAnOmittedTypedBlockID(t *testing.T) {
 	}
 }
 
-// A refused ask is named by the opening words of its question as well as its block id, which the
-// parser makes up when the markdown gives none.
 func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose to the partners first?\n\n```\ncode\n```\n:::\n")
@@ -1241,8 +1426,6 @@ func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	}
 }
 
-// An ask holding a block its content rule does not allow is refused naming that block as a
-// reader would, with its article.
 func TestAskContentErrorNamesTheBlockThatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	paragraph := func(text string) *Node {

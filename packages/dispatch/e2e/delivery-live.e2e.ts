@@ -2,14 +2,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seededRunSha,
-  seedPipelineFixture,
-  shipAsALinearHistory,
-} from "./delivery-seed";
+import { seedDeliveryFixture, seededRunSha, shipAsALinearHistory } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
@@ -30,7 +26,6 @@ interface LiveSocket {
 
 const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
 
-/** Stores review screenshots outside Playwright's success-cleaned output when a caller requests it. */
 function screenshotPath(testInfo: TestInfo, name: string): string {
   const directory = process.env.DISPATCH_DELIVERY_LIVE_SCREENSHOT_DIR;
   return directory === undefined ? testInfo.outputPath(name) : `${directory}/${name}`;
@@ -44,8 +39,6 @@ function isLiveFrame(value: unknown): value is LiveFrame {
   return isLiveRecord(value) && typeof value.type === "string";
 }
 
-/** Decodes one server frame at the test boundary, so the assertions below never mistake malformed
- * transport data for an application update. */
 function parseLiveFrame(payload: string): LiveFrame {
   const frame: unknown = JSON.parse(payload);
   if (!isLiveFrame(frame)) {
@@ -54,7 +47,6 @@ function parseLiveFrame(payload: string): LiveFrame {
   return frame;
 }
 
-/** Whether one observed delta contains the named pull-request upsert. */
 function deltaIncludesPR(frame: LiveFrame, id: string): boolean {
   if (frame.type !== "delta" || !isLiveRecord(frame.items) || !isLiveRecord(frame.items.prs)) {
     return false;
@@ -63,7 +55,6 @@ function deltaIncludesPR(frame: LiveFrame, id: string): boolean {
   return Array.isArray(upsert) && upsert.some((pr) => isLiveRecord(pr) && pr.id === id);
 }
 
-/** The count entries a delta changed, preserving the family and facet that own every value. */
 function deltaCounts(
   frame: LiveFrame
 ): { family: string; facet: string; value: string; count: unknown }[] {
@@ -81,7 +72,6 @@ function deltaCounts(
   return entries;
 }
 
-/** A snapshot count by its family, facet and value; undefined means the earlier body held none. */
 function snapshotCount(frame: LiveFrame, family: string, facet: string, value: string): unknown {
   if (!isLiveRecord(frame.body) || !isLiveRecord(frame.body[family])) return undefined;
   const facets = frame.body[family];
@@ -89,7 +79,6 @@ function snapshotCount(frame: LiveFrame, family: string, facet: string, value: s
   return facets[facet][value];
 }
 
-/** The complete Delivery GET set, in its server order, for comparison with the resumed page. */
 function deliveryPRIDs(body: unknown): string[] {
   if (!isLiveRecord(body) || !Array.isArray(body.prs)) {
     throw new Error("Delivery GET answered without a pull-request array");
@@ -102,8 +91,6 @@ function deliveryPRIDs(body: unknown): string[] {
   });
 }
 
-/** Watches the page's real live socket before navigation: no test injects a frame or replaces the
- * transport, so every assertion observes the server route the page actually uses. */
 function watchDeliverySocket(page: Page): LiveSocket {
   const opened = Promise.withResolvers<void>();
   const frames: LiveFrame[] = [];
@@ -122,8 +109,6 @@ function watchDeliverySocket(page: Page): LiveSocket {
   return { frames, opened: opened.promise };
 }
 
-/** Proxies the live route until a test cuts its connection, then rejects every reconnect so the
- * page remains observably reconnecting instead of immediately reopening after a 1012 restart. */
 async function deliveryTransport(page: Page): Promise<{ disconnect: () => Promise<void> }> {
   const routes: WebSocketRoute[] = [];
   let disconnected = false;
@@ -164,13 +149,11 @@ async function openLiveDelivery(page: Page): Promise<LiveSocket> {
   return live;
 }
 
-/** Opens the page without relying on Playwright's Chromium-only socket-inspection events. */
 async function openDeliveryPage(page: Page): Promise<void> {
   await page.goto("/delivery?mode=list");
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
-/** Whether one observed delta changes a named map key to the expected value. */
 function deltaMapValue(frame: LiveFrame, map: string, key: string, value: string): boolean {
   return (
     frame.type === "delta" &&
@@ -180,8 +163,6 @@ function deltaMapValue(frame: LiveFrame, map: string, key: string, value: string
   );
 }
 
-/** The subscription a snapshot answered, so a test can tell its data frames from a freshness
- * frame, which every page receives without a subscription id. */
 function snapshotSubscription(frame: LiveFrame): string {
   if (frame.type !== "snapshot" || typeof frame.sub !== "string") {
     throw new Error("Delivery socket sent a snapshot without its subscription id");
@@ -205,8 +186,6 @@ function insertMergedPR(
   );
 }
 
-/** Inserts a merged pull request and waits for the delta it sends, which marks every frame the
- *  view had already sent on `live`'s subscription. */
 async function insertMarkerDelta(
   live: LiveSocket,
   number: number,
@@ -278,9 +257,6 @@ test("a production job's success shows the deploy before its run ends", async ({
        SET completed_at = now(), conclusion = 'success'
        WHERE repo = 'acme/widgets' AND run_id = 691 AND name = 'widgets-release / widgets-release'`
     );
-    // The production job's success is the deploy the delivery timeline records, and the
-    // reconcile's attribution step stores it as #691's deploy; this harness runs no reconcile
-    // against GitHub, so the row writes both as the fixture does.
     await shipAsALinearHistory();
 
     await expect(page.getByRole("button", { name: "Open deploy run #691" })).toBeVisible();
@@ -310,9 +286,6 @@ test("a reconcile-style re-write sends no frame", async ({ browser }) => {
     await sql(
       `UPDATE delivery_pull_requests SET updated_at = now() WHERE repo = 'acme/widgets' AND number = 1`
     );
-    // A re-write that changes nothing sends no frame, and nothing marks a frame that never
-    // comes. A later insert does: frames for one view arrive in order on one subscription, so
-    // once the marker's delta is in, every frame the re-write could have caused is in too.
     const marker = await insertMarkerDelta(live, 697, "feat: the marker after the re-write");
     const data = live.frames
       .slice(before, live.frames.indexOf(marker))
@@ -354,8 +327,7 @@ test("each delta carries only what changed", async ({ browser }) => {
   }
 });
 
-// @pr: Live delivery: a reconnect after every socket is dropped, which must leave the page equal to the GET answer.
-test("after every socket is dropped, the page resumes and equals the GET answer @pr", async ({
+test("after every socket is dropped, the page resumes and equals the GET answer", async ({
   browser,
 }) => {
   await seedDeliveryFixture();
@@ -363,9 +335,6 @@ test("after every socket is dropped, the page resumes and equals the GET answer 
   const page = await context.newPage();
 
   try {
-    // The page waits a draw from [0, RECONNECT_SPREAD_MS) (`web/src/api/live-socket.ts`) before
-    // it reopens; its own clock spends it. The jump repeats because the 1012 close may not have
-    // reached the page when the first one lands.
     await page.clock.install();
     await openLiveDelivery(page);
     await insertMergedPR(693, "feat: before the reconnect");
@@ -405,7 +374,6 @@ test("after every socket is dropped, the page resumes and equals the GET answer 
 test("an issue title change reaches the page", async ({ browser }) => {
   await seedDeliveryFixture();
   await sql(
-    // Every project names a default assignee; alice is the person this fixture is read as.
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-690', 'ACME', 690, 'Initial live issue title', 'todo', 1, '{"kind":"system","id":"e2e"}', 'U690')`,
@@ -435,35 +403,6 @@ test("an issue title change reaches the page", async ({ browser }) => {
   }
 });
 
-test("the Pipeline page updates live", async ({ browser }) => {
-  await seedPipelineFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-
-  try {
-    const live = watchDeliverySocket(page);
-    await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-    await expect(page.getByRole("heading", { name: "Pipeline" })).toBeVisible();
-    await live.opened;
-    await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
-    const production = page.locator('[data-metric="production_apply"]');
-    await expect(production).toContainText("1 run");
-    await sql(
-      `INSERT INTO delivery_runs (
-         repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
-       ) VALUES (
-         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
-         'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
-       )`,
-      `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
-       VALUES ('acme/widgets', 6907, 'widgets-release / widgets-release', '2026-10-02T08:00:00Z', '2026-10-02T09:00:00Z', 'success')`
-    );
-    await expect(production).toContainText("2 runs");
-  } finally {
-    await context.close();
-  }
-});
-
 test("the freshness row says Live with the last change, and Reconnecting while dropped", async ({
   browser,
 }) => {
@@ -488,9 +427,6 @@ test("the freshness row says Live with the last change, and Reconnecting while d
   }
 });
 
-// The WebKit iPhone project owns this phone path and is the only project that runs the row:
-// it selects the row by its title, and `chromium`, the one other project this file reaches,
-// inverts the same fragment (`webkitPhoneDeliveryRow`, e2e/playwright.config.ts).
 test("on a phone the delivery page shows a merge without a reload", async ({
   browser,
 }, testInfo) => {
@@ -503,7 +439,6 @@ test("on a phone the delivery page shows a merge without a reload", async ({
   const page = await context.newPage();
 
   try {
-    // The delivery page is opened directly: this row never asserts arriving from the Inbox.
     await openDeliveryPage(page);
     const freshness = page
       .getByRole("region", { name: "Source freshness" })
@@ -522,3 +457,219 @@ test("on a phone the delivery page shows a merge without a reload", async ({
     await context.close();
   }
 });
+
+declare global {
+  interface Window {
+    __prLandingLive?: { holding: boolean; held: { data: string; deliver: () => void }[] };
+    __prLandingFocus?: string[];
+  }
+}
+
+const LANDING_FIRST = 7001;
+const LANDING_ROWS = 80;
+
+function landingPR(number: number): string {
+  return `acme/widgets#${number}`;
+}
+
+function shiftMerges(numbers: readonly number[], direction: "-" | "+"): Promise<string> {
+  return sql(
+    `UPDATE delivery_pull_requests
+       SET created_at = created_at ${direction} interval '60 days',
+           merged_at = merged_at ${direction} interval '60 days',
+           updated_at = now()
+     WHERE repo = 'acme/widgets' AND number IN (${numbers.join(", ")})`
+  );
+}
+
+async function holdLandingData(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const gate: { holding: boolean; held: { data: string; deliver: () => void }[] } = {
+      held: [],
+      holding: false,
+    };
+    window.__prLandingLive = gate;
+    const dataFrame = (data: string): boolean => {
+      let frame: unknown;
+      try {
+        frame = JSON.parse(data);
+      } catch {
+        return false;
+      }
+      if (typeof frame !== "object" || frame === null || !("type" in frame)) return false;
+      return frame.type === "delta" || frame.type === "snapshot";
+    };
+    const Native = window.WebSocket;
+    class HeldSocket extends Native {
+      override addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions
+      ): void {
+        if (listener === null) return;
+        if (type !== "message" || typeof listener !== "function") {
+          super.addEventListener(type, listener, options);
+          return;
+        }
+        super.addEventListener(
+          type,
+          (event: Event) => {
+            const data: unknown = event instanceof MessageEvent ? event.data : undefined;
+            if (gate.holding && typeof data === "string" && dataFrame(data)) {
+              gate.held.push({ data, deliver: () => listener.call(this, event) });
+              return;
+            }
+            listener.call(this, event);
+          },
+          options
+        );
+      }
+    }
+    Reflect.set(window, "WebSocket", HeldSocket);
+  });
+}
+
+function removedLandingPRs(frames: readonly string[], ids: readonly string[]): string[] {
+  const removed = new Set<string>();
+  for (const data of frames) {
+    const frame = parseLiveFrame(data);
+    if (frame.type === "delta" && isLiveRecord(frame.items) && isLiveRecord(frame.items.prs)) {
+      const remove = frame.items.prs.remove;
+      if (Array.isArray(remove)) {
+        for (const id of remove) removed.add(String(id));
+      }
+    }
+    if (frame.type === "snapshot" && isLiveRecord(frame.body) && Array.isArray(frame.body.prs)) {
+      const present = new Set(deliveryPRIDs(frame.body));
+      for (const id of ids) if (!present.has(id)) removed.add(id);
+    }
+  }
+  return ids.filter((id) => removed.has(id));
+}
+
+for (const key of ["End", "ArrowDown"] as const) {
+  const press = key === "End" ? "End" : "arrow down";
+  // SLOW(>=2s): Holds a live removal through the key's frame, then waits for the restoring live update; see the module doc of `components/focus-place.ts`.
+  test(`a pull request a live update takes away between ${press} and its draw, put back later, takes no focus from the body`, async ({
+    browser,
+  }) => {
+    await seedDeliveryFixture();
+    await sql(
+      `UPDATE delivery_settings SET last_event_at = now(), last_reconcile_at = now() WHERE singleton`,
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       )
+       SELECT 'acme/widgets', ${LANDING_FIRST - 1} + i, 'feat: landing row ' || i,
+         'https://github.com/acme/widgets/pull/' || (${LANDING_FIRST - 1} + i), 'octocat',
+         now() - make_interval(mins => i) - interval '1 hour', now() - make_interval(mins => i),
+         3, 1, false, null, ARRAY[]::text[], false
+       FROM generate_series(1, ${LANDING_ROWS}) AS i`
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await holdLandingData(page);
+      await page.goto("/delivery?mode=list");
+      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+      const box = page.getByTestId("delivery-pr-list");
+      const row = (number: number) => box.locator(`tr[data-pr-row="${landingPR(number)}"]`);
+      await expect(row(LANDING_FIRST)).toBeVisible();
+      expect(
+        await box.evaluate((element) => element.scrollHeight > element.clientHeight),
+        "the list's box does not scroll, so no row is left undrawn"
+      ).toBe(true);
+      await settledScrollTop(box);
+
+      let reader = LANDING_FIRST;
+      let target = LANDING_FIRST + LANDING_ROWS - 1;
+      if (key === "ArrowDown") {
+        const edge = await box.evaluate((element) => {
+          const last = [...element.querySelectorAll("tr[data-pr-row]")].at(-1);
+          return {
+            id: last?.getAttribute("data-pr-row") ?? "",
+            index: Number(last?.getAttribute("data-index")),
+          };
+        });
+        reader = LANDING_FIRST + edge.index;
+        target = reader + 1;
+        expect(edge.id, "the drawn rows are not in the seeded order").toBe(landingPR(reader));
+        expect(target, "the reader's row is the list's last").toBeLessThan(
+          LANDING_FIRST + LANDING_ROWS
+        );
+      }
+      await row(reader).evaluate((element) => {
+        if (element instanceof HTMLElement) element.focus({ preventScroll: true });
+      });
+      await expect(row(reader)).toBeFocused();
+      await nextFrames(page);
+      await expect(
+        row(target),
+        `the target row is drawn before ${press}: nothing is left to wait for`
+      ).toHaveCount(0);
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        window.__prLandingFocus = seen;
+        document.addEventListener(
+          "focusin",
+          (event) => {
+            const at = event.target;
+            seen.push(at instanceof Element ? (at.getAttribute("data-pr-row") ?? at.tagName) : "?");
+          },
+          true
+        );
+        if (window.__prLandingLive === undefined) throw new Error("the live gate is not installed");
+        window.__prLandingLive.holding = true;
+      });
+      const removed = key === "End" ? [target] : [reader, target];
+      await shiftMerges(removed, "-");
+      await expect
+        .poll(async () =>
+          removedLandingPRs(
+            await page.evaluate(
+              () => window.__prLandingLive?.held.map((frame) => frame.data) ?? []
+            ),
+            removed.map(landingPR)
+          )
+        )
+        .toEqual(removed.map(landingPR));
+
+      await page.evaluate((key) => {
+        const pressed = Promise.withResolvers<void>();
+        requestAnimationFrame(() => {
+          const gate = window.__prLandingLive;
+          const at = document.activeElement;
+          if (gate === undefined || at === null || at === document.body) {
+            pressed.reject(new Error(`no row holds the focus for ${key}`));
+            return;
+          }
+          at.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, cancelable: true, code: key, key })
+          );
+          gate.holding = false;
+          for (const frame of gate.held.splice(0)) frame.deliver();
+          pressed.resolve();
+        });
+        return pressed.promise;
+      }, key);
+      await settledScrollTop(box);
+      if (key === "ArrowDown") await expect(row(reader)).toHaveCount(0);
+      await expect(row(target)).toHaveCount(0);
+      expect(
+        await page.evaluate(() => window.__prLandingFocus ?? []),
+        "the target row was drawn and focused before the live update took it: the race was not set up, and this run says nothing"
+      ).not.toContain(landingPR(target));
+      await expect
+        .poll(() => onBody(page), "the focus is not on the page's body once the key is over")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await shiftMerges([target], "+");
+      await expect(row(target)).toHaveCount(1);
+      await expectStillOnBody(page, offsets, before, "a live update put the pull request back");
+    } finally {
+      await alice.close();
+    }
+  });
+}

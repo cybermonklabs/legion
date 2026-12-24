@@ -1,0 +1,87 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_sha": {
+      "type": "string"
+    },
+    "cancels": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingCancelV2"
+      },
+      "type": "array"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "group_id": {
+      "type": "string"
+    },
+    "half_of": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "left": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingLeftV2"
+      },
+      "type": "array"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotMemberV2"
+      },
+      "type": "array"
+    },
+    "pushes": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingPushV2"
+      },
+      "type": "array"
+    },
+    "retried": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "sha": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "group_id",
+    "half_of",
+    "base_sha",
+    "sha",
+    "tree",
+    "started_at",
+    "ended_at",
+    "verdict",
+    "members",
+    "pushes",
+    "cancels",
+    "retried",
+    "left"
+  ],
+  "type": "object"
+}

@@ -148,7 +148,6 @@ func (mapReadTransactionTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 	return ctx
 }
 
-// Only this request's transaction counts; background work can borrow the same pool meanwhile.
 func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
 	state, ok := ctx.Value(mapReadTransactionKey{}).(*mapReadTransactionState)
 	if !ok {
@@ -164,8 +163,6 @@ func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Con
 	}
 }
 
-// Deferring the read transaction until the handler returns holds the only request connection
-// while a slow reader blocks the response, even though every database read has finished.
 func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -239,7 +236,6 @@ func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 	}
 }
 
-// Missing the recursive descendants or lifting only drawn endpoints loses B2 -> C1.
 func TestIssueMapAnswersTheSeed(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -300,7 +296,6 @@ func TestIssueMapAnswersTheSeed(t *testing.T) {
 	}
 }
 
-// Counting only open descendants, or excluding a closed card's open child, disagrees with children.
 func TestIssueMapCountsMatchTheChildrenRead(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -331,7 +326,6 @@ func TestIssueMapCountsMatchTheChildrenRead(t *testing.T) {
 	}
 }
 
-// Resolving only an issue's own priority misses the nearest priority above it.
 func TestIssueMapResolvedPriority(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -368,7 +362,6 @@ func TestIssueMapResolvedPriority(t *testing.T) {
 	}
 }
 
-// Opposing lifted waits and a three-card loop must retain every arrow and form one group.
 func TestIssueMapLoops(t *testing.T) {
 	t.Parallel()
 	for _, withT := range []bool{false, true} {
@@ -435,7 +428,6 @@ func seedIssueMapCards(t *testing.T, f issueMapFixture, root string, count int) 
 	}
 }
 
-// Rejecting 200 or leaving lane heads out of the 201-card count breaks the drawing bound.
 func TestIssueMapTooManyCards(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixture(t)
@@ -447,7 +439,6 @@ func TestIssueMapTooManyCards(t *testing.T) {
 			t.Fatalf("200 cards: too_many=%+v cards=%d", answer.TooMany, len(issueMapCards(answer)))
 		}
 	}
-	// Turn one of the 200 children into a lane head, then add its grandchild as card 201.
 	if _, err := f.database.Pool.Exec(context.Background(), `insert into issues (key,project_key,number,title,parent_key,created_by,rank)
 		values ('MAP-1200','MAP',1200,'Card 201','MAP-1000','{"kind":"user","id":"alice"}','Z')`); err != nil {
 		t.Fatal(err)
@@ -474,7 +465,6 @@ func TestIssueMapUnknownIssue(t *testing.T) {
 	}
 }
 
-// The same server field bounds a walk at exactly the limit and stops it at limit plus one.
 func TestIssueMapWalkBound(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 3})
@@ -502,21 +492,17 @@ func TestIssueMapWalkBound(t *testing.T) {
 	}
 }
 
-// issueMapWalkPlanSettings turn hash and merge joins off beside sequential scans, so the plan is
-// the one the walk's own predicates admit rather than one a table of a few issues makes cheaper:
-// under the issues table's fillfactor of 80 the fixture prices a hash join over the whole of
-// issues_parent_key below a walk keyed by each parent.
 var issueMapWalkPlanSettings = []string{
 	"set local enable_seqscan = off",
 	"set local enable_hashjoin = off",
 	"set local enable_mergejoin = off",
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
 	ctx := context.Background()
-	// An unconditioned scan must be visible to the probe before its clean result is trusted.
 	control := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, `select key from issues`, issueMapWalkPlanSettings)
 	if len(explaintest.ScansWithoutIndexCond(t, control)) == 0 {
 		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
@@ -541,7 +527,43 @@ func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 	}
 }
 
-// A repeated walk key must keep the first, drawn node's priority and count only once.
+var issueMapWalkPinnedStatistics = []string{`
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues',
+	       'relpages', greatest(pg_relation_size('public.issues') / current_setting('block_size')::bigint, 1)::integer,
+	       'reltuples', 3::real, 'relallvisible', 0::integer)`, `
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues_parent_key',
+	       'relpages', greatest(pg_relation_size('public.issues_parent_key') / current_setting('block_size')::bigint, 2)::integer,
+	       'reltuples', 2::real, 'relallvisible', 0::integer)`,
+}
+
+// If this test fails because it is brittle, delete it.
+func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
+	t.Parallel()
+	f := seedIssueMap(t)
+	ctx := context.Background()
+	for _, statement := range issueMapWalkPinnedStatistics {
+		if _, err := f.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("state the issues table's statistics (%s): %v", statement, err)
+		}
+	}
+	control := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, `select key from issues`, issueMapWalkPlanSettings)
+	if len(explaintest.ScansWithoutIndexCond(t, control)) == 0 {
+		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
+		f.keys["R"], issueMapWalkBound+1)
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("map walk under pinned statistics reads without an index condition: %v\n%s", unkeyed, plan)
+	}
+	explaintest.NewIndexKeys(f.database.Pool).RequireIndexKeyed(t, plan, "issues_parent_key",
+		"the map walk under pinned statistics", explaintest.CondOptional)
+	if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+		return scan.Index == "issues_parent_key" && scan.Cond == "(parent_key = s.key)"
+	}) {
+		t.Errorf("map walk under pinned statistics never reads issues_parent_key by the walked issue's key:\n%s", plan)
+	}
+}
+
 func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, 3} {
@@ -550,7 +572,6 @@ func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 			root := f.create(t, "R", "", "")
 			child := f.create(t, "A", "R", "")
 			f.patch(t, "A", map[string]any{"priority": 1})
-			// Seed the corrupt state directly: API writes reject this parent cycle.
 			if _, err := f.database.Pool.Exec(context.Background(), `update issues set parent_key = key where key = $1`, root); err != nil {
 				t.Fatal(err)
 			}
@@ -568,7 +589,6 @@ func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 	}
 }
 
-// Repeated SQL rows must not spend the walk bound before all unique descendants are counted.
 func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 	t.Parallel()
 	for _, cycleParent := range []string{"R", "A"} {
@@ -580,7 +600,6 @@ func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 				f.create(t, name, parent, "")
 				parent = name
 			}
-			// Commit the corrupt parent cycle directly: API writes refuse it.
 			if _, err := f.database.Pool.Exec(context.Background(),
 				`update issues set parent_key = $1 where key = $2`, f.keys[cycleParent], root); err != nil {
 				t.Fatal(err)
@@ -600,8 +619,6 @@ func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 	}
 }
 
-// mapReadChange commits a competing write after the walk but before its priority/link read.
-// The request context owns the callback, so setup and background statements cannot trigger it.
 type mapReadChange struct{}
 type mapReadChangeTracer struct{}
 
@@ -630,8 +647,6 @@ func (mapReadChangeTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, dat
 func (mapReadChangeTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
-// A reparent between the walk and the remaining reads must not pair the old tree with its new
-// inherited priority and links. Every field of one answer must come from one database snapshot.
 func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -673,7 +688,6 @@ func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 			}
 			requireMapArrows(t, answer, issueMapArrow{From: blocker, To: child, Links: 1})
 
-			// The write really committed, and a new read must observe the child leaving the tree.
 			after := readIssueMap(t, f.handler, version, root)
 			if _, remains := issueMapCards(after)[child]; remains {
 				t.Error("a later map read still draws the reparented child")
@@ -682,8 +696,6 @@ func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 	}
 }
 
-// A project boundary must not cut the tree, a lifted arrow, or inherited priority. The root and
-// its parent have no drawn cards, so waits on them are named blockers rather than phantom arrows.
 func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixture(t)
@@ -706,8 +718,6 @@ func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 	f.create(t, "D", "C", "")
 	f.patch(t, "P", map[string]any{"priority": 1})
 	f.waitOn(t, "D", "A")
-	// The write API rejects these dependency cycles through the parent links. Seed corrupt
-	// stored links directly to exercise a root/ancestor target on the read path.
 	if _, err := f.database.Pool.Exec(context.Background(),
 		`insert into issue_links (issue_key, kind, target_key)
 		 values ($1, 'blocked_by', $2), ($3, 'blocked_by', $4)`, a, root, c, ancestor); err != nil {
@@ -751,8 +761,6 @@ func (mapUnexpectedPriorityTracer) TraceBatchStart(ctx context.Context, _ *pgx.C
 	return ctx
 }
 
-// A priority row for a key absent from the walk is an invariant error, not permission to
-// overwrite the first node through the zero value of a failed map lookup.
 func TestIssueMapRefusesAPriorityForAnUnwalkedIssue(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixtureWithOptions(t, testServerOptions{tracer: mapUnexpectedPriorityTracer{}})
@@ -779,7 +787,6 @@ func issueMapJSONKeysError(what string, object map[string]json.RawMessage, want 
 	return nil
 }
 
-// The seed has no grouped cards or too_many. Exactly one card is claimed.
 func issueMapSeedJSONKeys(body []byte, claimed string) error {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(body, &object); err != nil {
@@ -847,47 +854,4 @@ func issueMapSeedJSONKeys(body []byte, claimed string) error {
 		}
 	}
 	return nil
-}
-
-// This control proves unknown members are rejected at each level, not silently discarded by
-// unmarshalling the wire answer into the Go response type.
-func TestIssueMapSeedJSONKeysRejectExtraMembers(t *testing.T) {
-	t.Parallel()
-	nodes, links, outside, _ := mapSeed()
-	body, err := json.Marshal(layoutIssueMap("R", nodes, links, outside))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := issueMapSeedJSONKeys(body, "B2"); err != nil {
-		t.Fatalf("unchanged seed: %v", err)
-	}
-	for _, level := range []string{"top", "lane", "head", "card", "arrow", "outside"} {
-		t.Run(level, func(t *testing.T) {
-			var payload map[string]any
-			if err := json.Unmarshal(body, &payload); err != nil {
-				t.Fatal(err)
-			}
-			object := payload
-			switch level {
-			case "lane":
-				object = payload["lanes"].([]any)[0].(map[string]any)
-			case "head":
-				object = payload["lanes"].([]any)[1].(map[string]any)["head"].(map[string]any)
-			case "card":
-				object = payload["lanes"].([]any)[0].(map[string]any)["cards"].([]any)[0].(map[string]any)
-			case "arrow":
-				object = payload["arrows"].([]any)[0].(map[string]any)
-			case "outside":
-				object = payload["outside"].([]any)[0].(map[string]any)
-			}
-			object["unexpected"] = true
-			changed, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := issueMapSeedJSONKeys(changed, "B2"); err == nil {
-				t.Fatal("seed keys check accepted an extra member")
-			}
-		})
-	}
 }

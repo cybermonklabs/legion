@@ -1,0 +1,14 @@
+-- Mark each pull request row whose close or merge the workflow wrote on the row alone, while the
+-- row's issue worked on another repository: the end told nobody and moved nothing, so when a
+-- correction brings the issue back to the row's repository, or the issue links the pull request,
+-- the row stands open again and is read, and the end applies in full then. Rows already written
+-- carry no mark: none was written alone before this release.
+-- A rollback past this migration loses the marks: a row whose end was written alone stays closed
+-- or merged, and that end is not applied in full when its issue comes back.
+-- With every daemon sharing the database stopped, the way back is this transaction:
+--
+-- begin;
+-- alter table pull_requests drop column if exists ended_while_left;
+-- delete from schema_version where version = 20261221033209;
+-- commit;
+alter table pull_requests add column ended_while_left boolean not null default false;

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A document a caller writes is stored as its rendering, so one whose rendering does not read back
-// as the document is refused rather than stored: the next read of what was stored would give
-// another document, or refuse it. Each document here is read as the browser editor's engine reads
-// it; the first two read back as another document (ErrMisreadRendering) and the third's rendering
-// no reader of this package reads at all, which is refused by the shape's own name
-// (ErrRenderingRefused), since that is what its author can act on.
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{
@@ -38,10 +32,8 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 	}
 }
 
-// Read-back refusals keep the writer's quoted text but log only a block and difference kind
-// or a refusal class, never the document text.
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
@@ -88,20 +80,6 @@ func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
 	}
 }
 
-// A short table row is padded to the header's width, and a padded cell takes its column's
-// alignment: the rendering writes it as a cell of that column, which reads back with the column's
-// alignment, so a padded cell holding another would store a table that reads back otherwise.
-//
-// The padding is a normalisation the document write makes, not a reading of the markdown the
-// browser editor's parser shares: that parser reads a short row as the cells it writes, and
-// prosemirror-tables' fixTables pads it as this reader does at a reader's own edit of the table
-// in that editor (an edit, a paste, an undo or a redo), not at a load or at another writer's
-// change (packages/proof-editor/src/table-editing.ts; PadTables in blocks.go says how). What is
-// stored is what both read
-// alike, which is what this pins: the row is written out padded, and that markdown reads back as
-// the tree it was stored from. Measured against the engine over the 99 documents of this class
-// found in a 50,000-document sample: 99 of 99 of their stored renderings read alike in both
-// parsers (sjawhar/legion#2507).
 func TestParsePadsAShortRowAndStoresWhatReadsBackAlike(t *testing.T) {
 	t.Parallel()
 	markdown := "| a | b | c | d |\n| :--- | :---: | ---: | --- |\n| x |\n"
@@ -137,11 +115,6 @@ func TestParsePadsAShortRowAndStoresWhatReadsBackAlike(t *testing.T) {
 	}
 }
 
-// A backslash inside a bare URL is the URL's, as GFM and the browser editor's parser read it:
-// `https://x.com/a\_b` links `https://x.com/a\_b` whole. The renderer writes a bare URL's bytes as
-// they are, so the document is stored as written and reads back as it was read, in both parsers;
-// a URL holding a parenthesis, a backtick or `>`, which no bare URL is written with, is written as
-// a link both read back.
 func TestRenderKeepsABackslashInsideABareURL(t *testing.T) {
 	t.Parallel()
 	const chars = "!\"#$%&'()+,-./:;=>?@[]^_`{}~"
@@ -179,9 +152,6 @@ func TestRenderKeepsABackslashInsideABareURL(t *testing.T) {
 	}
 }
 
-// A fused delimiter run that reads back is written as the writer before sjawhar/legion#1464
-// writes it: the parser splits it as written, and the browser editor's parser reads the same
-// bytes as the same tree.
 func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
@@ -196,10 +166,6 @@ func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 	})
 }
 
-// A fused run that does not read back is written again in the plain respellings, as the writer
-// before sjawhar/legion#1464 writes it, before any spelling that keeps marks open: that writer's
-// escaped bytes read back in both parsers, so a keep-open spelling tried first changed a document
-// that writer stores correctly.
 func TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
@@ -211,9 +177,6 @@ func TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen(t *testing.T) {
 	})
 }
 
-// A fused run that does not read back is written with no mark the next text still carries closed
-// and opened again between them: open marks stay open, and a text opens first the marks the text
-// after it carries.
 func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
@@ -226,16 +189,8 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 	})
 }
 
-// unreadableRun is a paragraph's text that reads back in no spelling runSpellings lists and calls
-// for every family of them (runNeeds): a tilde, a bare URL, a scheme's colon, a `www.` and an `@` in
-// text, bold whose punctuation inside it stands beside a letter outside it, a delimiter run fused
-// between nested marks, and an email link.
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
 
-// A run that reads back in no spelling is written in every one, and many write the same bytes: a
-// flag can change nothing in the run, and a writing that fails under a reader fails under it at
-// each later step too. Each markdown is read back under each reader at most once, so a write that
-// fails every spelling costs a read for each distinct writing, not for each spelling and step.
 func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 	const markdown = unreadableRun + "lorem ipsum\n"
 	doc, err := Parse(markdown)
@@ -267,7 +222,6 @@ func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 	}
 }
 
-// assertRenders requires each markdown to render as want and to be stored by ParseForWrite.
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
@@ -288,13 +242,6 @@ func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	}
 }
 
-// A write into a document reads it back before and after with the tables' spans unwritten
-// (RefuseMisreadWrite), so a stored row whose cell spans columns is written short and padded on
-// each read-back. Those cells are the stored document's, not the write's, so each read-back has a
-// budget of its own: beside a stored table whose spans cover 5,940 cells a paragraph is stored and
-// a table whose body row is shorter than its header is still refused as reading back otherwise,
-// and beside one whose read-back would pad more than a read-back's budget the write is refused,
-// naming the limit, rather than stored without the check.
 func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
@@ -312,8 +259,6 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	}
 }
 
-// documentBesideSpannedTable is a paragraph and a table under a header of width cells, each of
-// its rows one cell spanning the header.
 func documentBesideSpannedTable(width, rows int) *Node {
 	header := make([][2]int, width)
 	for index := range header {
@@ -331,28 +276,10 @@ func documentBesideSpannedTable(width, rows int) *Node {
 	return doc
 }
 
-// documentAdding is doc with block written after its last.
 func documentAdding(doc, block *Node) *Node {
 	return &Node{Type: "doc", Children: append(slices.Clone(doc.Children), block)}
 }
 
-// A version's stored markdown keeps the spelling of the renderer that wrote it, so a stored text
-// reads as a rendering where this build reads it and renders it again as that rendering: renderer
-// version 1's loose list, two blank lines between its items, reads as the one blank line this build
-// writes. The line feeds either side ends in do not count, so a fragment cut from a document
-// compares with its own slice. Other text reads as another rendering, and a stored text this build
-// reads as no document reads as nothing, not even as its own bytes: nothing was rendered of it.
-// A slice keeps the marker its place in the document gave it - a list after a list of its kind is
-// written with that kind's other marker, `*` or `N)` - which the same list read alone does not, so
-// where the stored text renders otherwise the rendering is read alone and rendered again too: a
-// list stored with the other marker reads as its slice written with that marker, and as the same
-// list written with the first, but not as a list of other items.
-//
-// A fragment read alone (FragmentReadsAs) reads as readsAsRendering reads it, a loose list in
-// another spelling and a list written with the other marker among them, except where either side
-// holds `[^`: literal text shaped like a footnote reference, escaped because its document defines
-// the label, and a reference to that label read alone as one, though the two documents that hold
-// them read as two trees.
 func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 	const unclosed = ":::callout{#b7 kind=\"note\" title=\"T\"}\nBody.\n"
 	const unknown = ":::future_block{#b1}\nBody.\n:::\n"
@@ -393,5 +320,99 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		if rendering, read, err := RenderingOf(stored); read || err == nil || rendering != "" {
 			t.Errorf("RenderingOf(%q) = %q, read %t, %v; want nothing read and the refusal", stored, rendering, read, err)
 		}
+	}
+}
+
+func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
+	t.Parallel()
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	marked := func(kind string, marker Attr[string]) Mark {
+		var core CoreMarkAttrs = StrongAttrs{Marker: marker}
+		if kind == "emphasis" {
+			core = EmphasisAttrs{Marker: marker}
+		}
+		return Mark{Type: kind, Attrs: MarkAttrs{Core: core}}
+	}
+	for _, row := range []struct {
+		name  string
+		nodes []*Node
+		want  string
+	}{
+		{"bold control", []*Node{text("Theta "), text("beta", marked("strong", Some("*"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold without marker", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold underscore", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"italic without marker", []*Node{text("Theta "), text("beta", marked("emphasis", Attr[string]{})), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"italic underscore", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"unmarked bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore italic beside star", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text("iota", marked("emphasis", Some("*"))), text(" kappa.")}, "Theta *betaiota* kappa.\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.nodes}}}
+		marker := row.nodes[1].Marks[0]
+		rendered, err := Render(doc)
+		if err != nil || rendered != row.want {
+			t.Errorf("%s: Render = %q, %v, want %q", row.name, rendered, err, row.want)
+			continue
+		}
+		if err := RefuseMisreadDocument(doc); err != nil {
+			t.Errorf("%s: the rendering does not read back: %v", row.name, err)
+		}
+		if !sameMark(doc.Children[0].Children[1].Marks[0], marker) {
+			t.Errorf("%s: rendering changed the caller's marker", row.name)
+		}
+	}
+	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
+	}}}}
+	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
+	}
+}
+
+func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.T) {
+	t.Parallel()
+	cellIn := func(row *Node) *Node { return row.Children[0] }
+	before, err := Parse("| h |\n| :- |\n| old |\n| kept |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	table := before.Children[0]
+	browserAligned := cellIn(table.Children[2])
+	aligned := attrsOf[TableCellAttrs](browserAligned.Attrs.Core)
+	aligned.Alignment = Some("center")
+	browserAligned.Attrs.Core = aligned
+	previous, err := Render(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := cloneNode(before)
+	added := cloneNode(doc.Children[0].Children[1])
+	added.Attrs = Attrs{}
+	cellIn(added).Attrs = Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(1)), Rowspan: Some(float64(1)), Colwidth: Null[[]float64]()}}
+	cellIn(added).Children[0].Children = []*Node{{Type: "text", Text: "new"}}
+	doc.Children[0].Children = append(doc.Children[0].Children, added)
+	EnsureBlockIDs(doc)
+	settled := SettleDerived(before, doc, nil)
+	rows := settled.Children[0].Children
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[3]).Attrs.Core).Alignment.Value(); alignment != "left" {
+		t.Errorf("the new cell's alignment = %v, want left", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[2]).Attrs.Core).Alignment.Value(); alignment != "center" {
+		t.Errorf("the untouched cell's alignment = %v, want center", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(doc.Children[0].Children[3]).Attrs.Core).Alignment; alignment != Null[string]() {
+		t.Errorf("SettleDerived changed its input's new cell to %v", alignment)
+	}
+	rendered, err := Render(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	if err != nil || verdict.Refusal != nil {
+		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+	}
+	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
+		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
 }

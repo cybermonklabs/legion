@@ -1,0 +1,70 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	for _, target := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets"},
+		{http.MethodPost, "/api/v1/github/_test/age"},
+	} {
+		response := dispatchRequest(t, handler, target.method, target.path, nil, "alice")
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("disabled hook %s: %d", target.path, response.Code)
+		}
+	}
+}
+
+func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	seedExec(t, rig.database, "aged visibility", `update github_repository_visibility set validated_at = now() - interval '23 hours'`)
+	for _, version := range []string{"v1", "v2"} {
+		target := strings.Replace(snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), "v2", version, 1)
+		response := dispatchRequest(t, rig.handlers[1], http.MethodGet, target, nil, "alice")
+		answer, _ := snippetAnswer(t, response)
+		requireLines(t, answer, snippetCommit, 10, 12)
+		if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("X-Dispatch-Snippet-Repository-ID") != "3130" {
+			t.Fatalf("%s headers: %v", version, response.Header())
+		}
+		var valid int64
+		if _, err := fmt.Sscan(response.Header().Get("X-Dispatch-Snippet-Validity-Ms"), &valid); err != nil || valid <= 0 || valid > 3600000 {
+			t.Fatalf("%s remaining validity: %d %v", version, valid, err)
+		}
+		if response.Header().Get("ETag") != "" {
+			t.Fatal("snippet response permits conditional reuse")
+		}
+	}
+}
+
+func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document struct {
+			Paths map[string]map[string]struct {
+				Responses map[string]struct {
+					Headers map[string]any `json:"headers"`
+				} `json:"responses"`
+			} `json:"paths"`
+		}
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/api/v%d/repositories/{owner}/{repo}/snippet", version)
+		headers := document.Paths[path]["get"].Responses["200"].Headers
+		for _, name := range []string{"Cache-Control", "X-Dispatch-Snippet-Repository-ID", "X-Dispatch-Snippet-Validity-Ms"} {
+			if headers[name] == nil {
+				t.Fatalf("%s schema does not declare %s", path, name)
+			}
+		}
+	})
+}

@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "listenertest",
+    srcs = ["listenertest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/listenertest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

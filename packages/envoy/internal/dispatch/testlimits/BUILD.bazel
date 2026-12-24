@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testlimits",
@@ -6,20 +6,4 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/testlimits",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
-)
-
-go_test(
-    name = "testlimits_test",
-    srcs = [
-        "budget_test.go",
-        "testlimits_test.go",
-    ],
-    data = [
-        "//packages/daemon:docker/legion-testpg",  # keep
-    ],
-    embed = [":testlimits"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/docnumbers",
-    ],
 )

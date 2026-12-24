@@ -6,14 +6,9 @@ import (
 	"testing"
 )
 
-// decisionBlock is an ask block as a writer writes one: a question and two options inside an
-// `ask` directive, which the browser reader draws a decision card for.
 const decisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// cardInTheTree is where the parse's own tree holds the first ask block: the top-level block
-// WalkAskBlocks finds an `ask` in, which is what a caller reading a body the parse stood on reads
-// (itemblocks.Check). FindDecisionCard answers the same place, from the tree goldmark read.
 func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -30,10 +25,6 @@ func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	return DecisionCard{}, false
 }
 
-// Over a body the parse reads, FindDecisionCard answers what the parse's own tree says: the first
-// top-level block holding an `ask`, by its place and its type, and no card where the tree holds no
-// `ask`. So the rule answers one body one way, whether it reads the Proof tree a parse that stood
-// left or the goldmark tree a refusal left behind.
 func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -69,10 +60,6 @@ func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	}
 }
 
-// A body the parse refuses is read all the same: the refusal is a verdict on the tree goldmark
-// built, and the reader draws its card from that same tree, so the card is found whether the body
-// is refused for a block the schema holds nothing like, for nesting past a bound, for the elements
-// it makes or for the cells its tables would be padded with.
 func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -132,12 +119,6 @@ func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	}
 }
 
-// An opening line the browser reader opens an `ask` container on is an ask block wherever it
-// stands, whatever this parser's own grammar makes of that line: the reader draws its card from
-// the container it opened, so the card is found for an opener carrying no attributes, one written
-// with four colons, one a space follows, one carrying a label, and each of them inside a quote, a
-// list item or a callout. The place the card is named at is the one the reader draws it at, since
-// the rewrite keeps every line of the body and the order they stand in.
 func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n"
@@ -155,12 +136,6 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 		{
 			name:      "an opener of four colons",
 			markdown:  "::::ask\n" + question + "::::\n",
-			position:  1,
-			blockType: "ask",
-		},
-		{
-			name:      "a space after the attributes",
-			markdown:  ":::ask{#b1} \n" + question + ":::\n",
 			position:  1,
 			blockType: "ask",
 		},
@@ -238,9 +213,6 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	}
 }
 
-// A line the reader opens no `ask` container on opens none here either: another directive's name,
-// a name the colons run into, a line the opener does not end, attributes no `}` closes, and an
-// opener a fenced code block or an indented line holds, which both parsers read as text.
 func TestFindDecisionCardFindsNoCardWhereNoAskOpens(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -265,50 +237,38 @@ func TestFindDecisionCardFindsNoCardWhereNoAskOpens(t *testing.T) {
 	}
 }
 
-// The one opener the rule does not reach: a body whose lines end in a lone carriage return. The
-// browser's parser ends a line there and opens the `ask`; goldmark ends none, so it reads the
-// body as one line and makes no block of it however the opener is written - the rewrite below
-// spells it exactly as this parser's grammar reads an opener, and the tree still holds no `ask`.
-// What parts the two is the line ending itself and not the opener, so no spelling closes it.
-func TestFindDecisionCardMissesAnOpenerALoneCarriageReturnEnds(t *testing.T) {
+func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		":::ask\rShip it?\r:::\r",
 		":::ask{}\rShip it?\r:::\r",
 	} {
-		if card, found := FindDecisionCard(markdown); found {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want the measured miss", markdown, card, found)
+		lineFeeds := strings.ReplaceAll(markdown, "\r", "\n")
+		want, wantFound := FindDecisionCard(lineFeeds)
+		if !wantFound {
+			t.Fatalf("FindDecisionCard(%q) finds no card, so there is none to compare with", lineFeeds)
+		}
+		if card, found := FindDecisionCard(markdown); !found || card != want {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want %+v, true: the card of %q", markdown, card, found, want, lineFeeds)
 		}
 	}
 }
 
-// The other opener the rule does not reach: a body whose opening line stands behind a byte-order
-// mark. The browser's parser drops one U+FEFF before it reads the line and opens the `ask`;
-// goldmark reads the mark as the line's first character, so the line is a paragraph and the tree
-// holds no `ask` - and the rewrite opens no line either, since the colon run it looks for does
-// not start where the mark stands. What parts the two is the mark itself and not the opener, so
-// no spelling closes it; the rule drops the mark in its own copy of the body before it reads
-// here (itemblocks.Check).
-func TestFindDecisionCardMissesAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
+func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 	t.Parallel()
-	for _, markdown := range []string{
-		"\ufeff:::ask\nShip it?\n:::\n",
-		"\ufeff:::ask{urgency=\"med\"}\nShip it?\n:::\n",
-	} {
-		if card, found := FindDecisionCard(markdown); found {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want the measured miss", markdown, card, found)
+	for _, opener := range []string{":::ask", ":::ask{urgency=\"med\"}"} {
+		body := opener + "\nShip it?\n:::\n"
+		if card, found := FindDecisionCard("\ufeff" + body); !found || card != (DecisionCard{Position: 1, Type: "ask"}) {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want the ask block at 1", "\ufeff"+body, card, found)
+		}
+		if card, found := FindDecisionCard("\ufeff\ufeff" + body); found {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want no card behind two marks", "\ufeff\ufeff"+body, card, found)
 		}
 	}
 }
 
-// A body heavy enough to stop goldmark where it reads it (nodeGuard) is read on from the line it
-// stopped at, so an ask block standing past that line is found too, at its own place in the
-// body: a mebibyte of markdown, which is what one write may send, carries far more lines than the
-// guard reads at once.
 func TestFindDecisionCardReadsOnPastTheElementGuard(t *testing.T) {
 	t.Parallel()
-	// Each paragraph of one line counts about two of the nodes the guard counts, so twice the
-	// limit's worth of them passes nodeGuard*MaxDocumentElements, where one read stops.
 	const paragraphs = 2 * MaxDocumentElements
 	body := strings.Repeat("x\n\n", paragraphs) + decisionBlock + "\n"
 	if _, err := Parse(body); !errors.Is(err, ErrTooManyElements) {

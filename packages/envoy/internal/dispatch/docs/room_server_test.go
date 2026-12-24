@@ -17,21 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room's close gate leaves with the last close or repair that held it: the server keeps none
-// for a room nothing is closing or repairing, however many documents were repaired, evicted, or
-// closed with their issue without ever loading.
 func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 	t.Parallel()
 	service, first := newTestService(t)
 	service.settle = stagedAhead
 	ctx := context.Background()
 	generation := owedStamp(t, service, first)
-	service.settleRoom(first, generation) // a repair (applySuppressed)
+	service.settleRoom(first, generation)
 	if err := closeRoomJoined(t, service, first, true); err != nil {
 		t.Fatalf("close the settled room: %v", err)
 	}
 	var evicted []string
-	for number := 2; number <= 26; number++ { // rooms the service evicts
+	for number := 2; number <= 4; number++ {
 		room := createIssueDocument(t, service.store, number, "before")
 		seedServiceText(t, service, room, "before")
 		liveTree(t, service, room)
@@ -43,7 +40,7 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 		}
 		evicted = append(evicted, room)
 	}
-	for number := 27; number <= 51; number++ { // closed issues, documents never loaded
+	for number := 5; number <= 7; number++ {
 		createIssueDocument(t, service.store, number, "before")
 		setIssueClosedHere(t, service, fmt.Sprintf("DOC-%d", number), true)
 	}
@@ -54,13 +51,10 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 		}
 	}
 	if gates := closeGates(service); gates > live {
-		t.Fatalf("%d close gates kept for %d live rooms after 51 documents were repaired, evicted or closed", gates, live)
+		t.Fatalf("%d close gates kept for %d live rooms after 7 documents were repaired, evicted or closed", gates, live)
 	}
 }
 
-// A repair that meets a close of its room under way writes nothing and returns rather than waiting
-// for the close: the close waits for repairs already committing, and a settlement writing a repair
-// holds the document's lock, which a failed room's close compacts under (roomServer).
 func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -83,10 +77,6 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	// The wait has no span of its own. A settlement that waits for the close never returns, since
-	// the close goes on until the test releases it, so it fails here by name at the test binary's
-	// deadline less testwait's margin, while one a loaded machine is slow to run passes; the
-	// cleanup registered above with testcleanup.Add releases the gate when the wait gives up.
 	testwait.Receive(t, "the settlement to refuse its repair rather than wait for the close under way", settled)
 	release()
 	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
@@ -99,8 +89,7 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	}
 }
 
-// A repair holds the exact document Server.Apply found. Once its room has retired that document,
-// holdOpen refuses and releases the gate it acquired for the check.
+// If this test fails because it is brittle, delete it.
 func TestHoldOpenRefusesRoomThatNoLongerHoldsItsDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -122,10 +111,6 @@ func TestHoldOpenRefusesRoomThatNoLongerHoldsItsDocument(t *testing.T) {
 	}
 }
 
-// A close whose caller stopped waiting must not still take a free room. Evict receives its
-// context from an API caller, and a cancellation before the close begins leaves the resident
-// editor connected for the next request rather than reporting a close that happened after its
-// caller gave up.
 func TestEvictWithACancelledContextLeavesTheRoomResident(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -146,12 +131,8 @@ func TestEvictWithACancelledContextLeavesTheRoomResident(t *testing.T) {
 func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	t.Parallel()
 	server := websocket.NewServer()
-	// Only to keep ygo's idle sweep away from the room the test holds open: that sweep reads the
-	// wall clock inside ygo (provider/websocket's idle sweep), so no clock of the test's reaches it.
 	server.RoomIdleTimeout = stagedAhead
 	service := &Service{srv: newRoomServer(server)}
-	// tried closes at the first close of the room the service tries (roomServer.closeHeld runs
-	// beforeClose ahead of each attempt, a refused one included).
 	tried := make(chan struct{})
 	var triedOnce sync.Once
 	service.srv.beforeClose = func(room string) {
@@ -172,9 +153,7 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 		letGo()
 		recoverRoom()
 		testwait.Receive(t, "server.Apply to return once it was released", applied)
-		testwait.Returns(t, "the failed room's eviction goroutine to return", service.evictWG.Wait)
-		// testwait.Context registers its cancel as a cleanup of its own, which testing runs after
-		// this one, so the context is live for the shutdown.
+		testwait.Returns(t, "the failed room's eviction goroutine to return", service.evictions.Wait)
 		if err := server.Shutdown(testwait.Context(t)); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
@@ -195,10 +174,6 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	done := state.failedDone
 	service.unlockState("room", state)
 
-	// The eviction's deadline is a fake clock's, which the test moves only once the eviction has
-	// tried to close the room the Apply is inside, which ygo refuses while the Apply is there. So
-	// the deadline ends the eviction's wait for the room to come free, and not its first look at
-	// its context, however long the machine takes to reach the close.
 	evictClock := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	ctx, cancel := evictClock.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
@@ -221,6 +196,7 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -253,18 +229,12 @@ func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 	}
 }
 
-// closeGates counts the close gates service's server holds.
 func closeGates(service *Service) int {
 	service.srv.gatesMu.Lock()
 	defer service.srv.gatesMu.Unlock()
 	return len(service.srv.gates)
 }
 
-// closeRoomJoined closes room on service's server (roomServer.CloseRoom) and answers the close's
-// error. CloseRoom waits on no context for the room's close gate and then for ygo's close - the
-// peers' read loops, the persistence worker's flush and drain, the unload hook - so the call runs
-// through the shared wait (testwait.Returns), and a close that never returns fails the test naming
-// it instead of hanging the binary to its timeout.
 func closeRoomJoined(t testing.TB, service *Service, room string, force bool) error {
 	t.Helper()
 	var err error

@@ -1,0 +1,19 @@
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -236,12 +236,15 @@
+     for key in TOOL_INHERITED_SETTING_KEYS:
+         new_settings[key] = _setting_before_go_transition(settings, key)
+ 
++    # A target's -d=libfuzzer adds calls to hooks that only a fuzz test binary links.
++    # Inheriting it gives executables such as nogo undefined runtime symbols.
++    new_settings["//go/config:gc_goopts"] = []
+     # Keeps nogo from running on nogo's own dependencies, which would be a
+     # dependency cycle.
+     new_settings["//go/private:bootstrap_nogo"] = True
+     return new_settings
+ 
+ go_tool_transition = transition(
+     implementation = _go_tool_transition_impl,
+     inputs = _reset_transition_keys,
+-    outputs = _reset_transition_keys,
++    outputs = _reset_transition_keys + ["//go/config:gc_goopts"],

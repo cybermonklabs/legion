@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// buildBytecodeLauncher is a stand-in launcher whose --help names both shapes and --build-bytecode
-// and whose --build-bytecode runs buildBody with $here set to the launcher's own directory.
 func buildBytecodeLauncher(buildBody string) string {
 	const help = "# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.\n# --build-bytecode builds the bytecode.\n"
 	return "#!/bin/sh\n" +
@@ -36,14 +34,8 @@ func buildBytecodeLauncher(buildBody string) string {
 		"exit 0\n"
 }
 
-// TestBytecodePairInstallPaths covers buildServedBytecode's paths: a --build-bytecode run that
-// leaves no __pycache__ lands the install without a pair; one that exits non-zero, leaves anything
-// but a directory at __pycache__, or leaves one holding anything but one pair of the module beside
-// it fails the install and leaves the directory as it was, into an empty place and over an install
-// (refusedInstallLeavesTheDirectoryAsItWas); and ServedInstall.Start starts both the --help run
-// and the --build-bytecode run, each on the install's own copy under ServedInstall.BuildDir. No
-// install leaves anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
+	t.Parallel()
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
 	pycBytes := []byte("synthetic checked hash-based bytecode\n")
@@ -72,8 +64,6 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The shell a row's --build-bytecode runs to make __pycache__, and to put into it, as name, a
-	// copy of the file at from or a symbolic link to it.
 	const mkdir = `mkdir "$here/__pycache__"; `
 	copyIn := func(from, name string) string {
 		return "cp " + shQuote(from) + ` "$here/__pycache__/` + name + `"; `
@@ -233,22 +223,13 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 	})
 }
 
-// within is whether path is root or a path under it, by text.
 func within(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// Another role of the pod writes a forged pair into the install's staging copy as the check starts
-// building its bytecode, and again once the build has exited, before the install reads what it
-// built: a checked hash-based bytecode of this interpreter naming the real module's
-// source hash, of a module that clears every write, and the hash file of the module and of it, so
-// bytecodePair holds it to be of the module and the check's own launcher runs it. It is never the
-// pair the launcher tells: the install builds on a copy of its own under ServedInstall.BuildDir,
-// and writes the bytes it built over whatever the staging holds. So the install answers the
-// build's pair and lands it byte for byte, a role's shim holds the install to it (Installed), and
-// a guarded call runs it, never the forged module.
 func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -259,9 +240,6 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 	}
 	parent, build := t.TempDir(), t.TempDir()
 	dir := filepath.Join(parent, "leak-check")
-	// The other role's writes, made as the --build-bytecode run starts and again once its wait has
-	// read its exit, before the install reads what the run built, and the pair that run built, read
-	// at that same moment.
 	var buildRuns []*exec.Cmd
 	var builtPyc, builtSums []byte
 	var builtErr, forgedErr error
@@ -302,7 +280,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 	if err != nil || len(buildRuns) != 1 || builtErr != nil || forgedErr != nil {
 		t.Fatalf("install = %q, %v, after %d build runs (the build's pair read: %v; the forgery after the run: %v); want the install to land over the forged pair", told, err, len(buildRuns), builtErr, forgedErr)
 	}
-	manifest, check := sha256sumLineDigest(t, dir, ManifestFiles), filepath.Join(dir, checkName)
+	manifest, check := sha256sumLineDigest(t, dir, ManifestFiles(tag)), filepath.Join(dir, checkName)
 
 	t.Run("the pair told and landed is the build's, not the forged one", func(t *testing.T) {
 		if told == tag+":"+forgedDigest {
@@ -348,21 +326,14 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 	})
 }
 
-// Another role of the pod renames a launcher of its own over the staging copy's
-// public-leak-check.sh when the install asks to start its first run of the check, before --help
-// runs: a script that leaves a mark, prints a usage naming both shapes and --build-bytecode, and
-// exits 1. The install runs nothing from the staging copy, so that launcher never runs, and the
-// install answers the pair its own copy built, read beside the --build-bytecode run's launcher,
-// and lands it byte for byte. The swapped launcher lands with it, and a role's shim under the
-// served check's manifest digest refuses that install. TestBytecodePairInstallPaths holds both
-// runs to the install's own copy under ServedInstall.BuildDir.
 func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
 	body := bytecodeServed(t, python, program, filepath.Join(t.TempDir(), "builds"))
 	members := membersOf(t, body)
-	manifest, err := Manifest(func(name string) ([]byte, error) {
+	manifest, err := Manifest(tag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, fs.ErrNotExist
@@ -377,8 +348,6 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	swapped := "#!/bin/sh\n: >" + shQuote(mark) + "\n" +
 		"echo '# Usage: check-public-text FILE..., gh-guard ARGS, or REMOTE URL. --build-bytecode builds the bytecode.'\n" +
 		"exit 1\n"
-	// The other role's swap, made when the install asks to start its first run, and the pair the
-	// --build-bytecode run built, read once its wait has read its exit.
 	var runs []*exec.Cmd
 	var builtPyc, builtSums []byte
 	var swapErr, builtErr error
@@ -415,7 +384,7 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	if launcher, err := os.ReadFile(filepath.Join(dir, checkName)); err != nil || string(launcher) != swapped {
 		t.Fatalf("the install's %s is not the swapped launcher (%v), so the refusal below proves nothing", checkName, err)
 	}
-	landed := sha256sumLineDigest(t, dir, ManifestFiles)
+	landed := sha256sumLineDigest(t, dir, ManifestFiles(tag))
 	if landed == manifest {
 		t.Fatalf("the install with the swapped launcher has the served check's manifest digest %s", manifest)
 	}
@@ -425,18 +394,20 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	}
 }
 
-// stagingCopy is the path of the one staging copy beside the install under parent, as another role
-// of the pod finds it, or an error naming what it found instead.
 func stagingCopy(parent string) (string, error) {
-	staging, err := filepath.Glob(filepath.Join(parent, ".leak-check-install-*"))
+	entries, err := os.ReadDir(parent)
+	var staging []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".leak-check-install-") {
+			staging = append(staging, filepath.Join(parent, entry.Name()))
+		}
+	}
 	if err != nil || len(staging) != 1 {
 		return "", fmt.Errorf("the other role found the staging copies %q (%v), want one", staging, err)
 	}
 	return staging[0], nil
 }
 
-// builtPair is the bytecode and hash file of tag that a --build-bytecode run of cmd built beside
-// cmd.Path, or the error of the first read that failed.
 func builtPair(cmd *exec.Cmd, tag string) (pyc, sums []byte, err error) {
 	pycName, sumsName := bytecodeNames(tag)
 	pycache := filepath.Join(filepath.Dir(cmd.Path), bytecodeDir)
@@ -447,8 +418,6 @@ func builtPair(cmd *exec.Cmd, tag string) (pyc, sums []byte, err error) {
 	return pyc, sums, err
 }
 
-// swapStagedLauncher is another role of the pod renaming launcher over the launcher of the one
-// staging copy beside the install under parent.
 func swapStagedLauncher(parent, launcher string) error {
 	staging, err := stagingCopy(parent)
 	if err != nil {

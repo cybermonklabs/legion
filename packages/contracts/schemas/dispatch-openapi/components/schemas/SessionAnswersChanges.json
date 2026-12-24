@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/SessionAnswer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "cursor": {
+      "type": "string"
+    },
+    "removed": {
+      "items": {
+        "$ref": "#/components/schemas/SessionAnswerRef"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "cursor",
+    "changed",
+    "removed"
+  ],
+  "type": "object"
+}

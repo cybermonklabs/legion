@@ -25,7 +25,7 @@
 --
 -- There is no down file: migrations here are forward-only. The release before this one names each
 -- column of claims it reads and writes (the claim store's claimSelect and upsertClaim), so it boots
--- with held_for standing and leaves it as it is on every write; the database needs nothing taken
+-- with held_for standing and leaves it as it is on every write; the column needs nothing taken
 -- off for a rollback. That release reads a held claim as one failed under `provider_error` and
 -- does not hold it: its own starts relaunch the claim and its controller keeper retries such a
 -- controller. The claim's sentence still names `cyber_policy`. After the roll-forward the hold
@@ -33,6 +33,15 @@
 -- relaunched has a cleared cause, so its stale held_for reads as nothing. A claim it relaunched and
 -- then failed again under `provider_error` reads as held for `cyber_policy` until a decision
 -- relaunches it, and no read can tell.
+--
+-- The same release writes the outbox key decided on each supervise start a person, the controller
+-- or the issue's architect decided (record.SuperviseRequest.Decided), and an earlier release decodes
+-- outbox rows strictly, so a row that carries it fails there on every attempt. So the way back, the
+-- statement that closes this header (migrations.WayBack), run with every daemon of the database
+-- stopped before the earlier image boots, takes that key off each supervise row and leaves every
+-- other key, and every row of another kind, a catch-up notice's own decided among them.
+--
+-- update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';
 alter table claims add column held_for text not null default '';
 
 update claims set

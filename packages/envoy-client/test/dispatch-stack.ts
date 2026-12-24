@@ -1,13 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
-import { dispatchServerEnvironment } from "./dispatch-child-environment";
+import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
   awaitReady,
   buildGoBinaries,
+  checkoutBinaries,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -21,78 +22,42 @@ const {
   PATH: SHELL_PATH = "",
 } = process.env;
 
-/**
- * Whether the tests that run a real Dispatch server run: they build `./cmd/dispatch` with Go and
- * write to the Postgres `DISPATCH_TEST_DATABASE_URL` names, neither of which a Bun-only job has,
- * so they run only where `LEGION_E2E_DISPATCH_STACK=1` says both are there. With it set, a
- * missing `go`, a missing DSN, a failed build and a server that never answers each fail the test
- * instead of skipping it.
- */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
-/** A real Dispatch server, built from the selected checkout, on a database of its own. */
 export interface DispatchStack {
-  /** The server's base URL, `http://127.0.0.1:<port>`, as `DISPATCH_URL` takes it. */
   readonly url: string;
-  /** The bearer token the server accepts for an agent, as `DISPATCH_TOKEN` takes it. */
   readonly token: string;
-  /** Runs a read against this stack's database, then closes that connection. No DSN leaves here. */
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
-  /** Stops the server and drops its database. Its scratch directory is the caller's, and goes
-   *  with it. */
   stop(): Promise<void>;
 }
 
-/**
- * Reserves the directory one stack works in — its Go binary, the server's home and its log — and
- * returns its path.
- *
- * Every test file that starts a stack calls this once per stack, at its own module scope, as
- * `const stackDirectory = useDispatchStackDirectory()`, and hands the path to `startDispatchStack`.
- * The call cannot live in this module's body, and the `afterAll` hands the directory to a removal
- * it does not wait for, both for the reasons `useEnvoyStackDirectory` states.
- */
 export function useDispatchStackDirectory(): string {
-  return temporaryDirectory("dispatch-stack", { removeInBackground: true });
+  return temporaryDirectory("dispatch-stack");
 }
 
-/** What a caller may change about the stack it starts. */
+export function useDispatchServerBuild(): () => Promise<string> {
+  const bin = temporaryDirectory("dispatch-server");
+  let built: Promise<string> | undefined;
+  return () => {
+    built ??= buildDispatchServer({ bin });
+    return built;
+  };
+}
+
 export interface DispatchStackOptions {
-  /**
-   * The directory the stack works in, which the caller reserved with
-   * {@link useDispatchStackDirectory}, whose `afterAll` hands it to a removal of its own. It exists
-   * and is empty when `startDispatchStack` is called, and one stack has it to itself.
-   */
   readonly work: string;
-  /** The source checkout to build and run. Left out, this helper's own checkout. */
+  readonly identity?: DispatchIdentity;
+  readonly binary?: string;
   readonly checkout?: string;
-  /** An isolated build environment for a separately pinned candidate. */
+  readonly server?: string;
   readonly buildEnv?: Readonly<Record<string, string>>;
-  /** Aborts startup and stops waiting for its database or readiness when its caller stops. */
   readonly signal?: AbortSignal;
-  /**
-   * Settings the server is given beside the stack's own, for a row that needs a deployment the
-   * default stack is not: `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` make a server that
-   * verifies projected service-account tokens, and an issuer nothing serves makes every such
-   * verification answer `503 OIDC_ISSUER_UNAVAILABLE`
-   * (`src/__tests__/dispatch-keyed-resend-live.test.ts`); the CI results stack names its secrets
-   * broker and its stand-in of GitHub here. A name the stack sets itself is refused, so a row
-   * cannot quietly take the server's database, port or token away from it, but for
-   * `DISPATCH_SERVER_URL`: a stack whose callers reach the server by another name (the CI results
-   * stack's public URL, which only the airlock's proxy reaches) names the URL they reach it at.
-   */
   readonly env?: Readonly<Record<string, string>> | undefined;
-  /** Called with the port the stack chooses for the server, before the server starts. */
   readonly portChosen?: PortChosen;
 }
 
-// The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
-// comes first, so it is given twice the Envoy stack's budget; 20 lines of its log say why a boot
-// that never answered stopped.
 const DISPATCH_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 
-/** The test server's DSN, or the error that says the run has none: the CI results stack makes its
- *  secrets broker's database on the server the Dispatch stack makes its own on. */
 export function testDatabaseServer(): string {
   if (DISPATCH_TEST_DATABASE_URL === undefined || DISPATCH_TEST_DATABASE_URL === "") {
     throw new Error(
@@ -102,31 +67,58 @@ export function testDatabaseServer(): string {
   return DISPATCH_TEST_DATABASE_URL;
 }
 
-/**
- * Starts a real Dispatch server, built from the selected checkout, on a loopback port and a database of
- * its own: a copy of template1 that `@legion/test-fixtures/postgres` makes on the server
- * `DISPATCH_TEST_DATABASE_URL` names, which the server migrates itself as it boots. It resolves
- * once `GET /api/v1` answers 200, and throws, naming why, when `go` or the DSN is missing, the
- * build fails, or the server does not come up.
- *
- * The server runs with NATS off and with header identity on (`X-Dispatch-User`), as
- * `startScratchDispatchOn` runs it for the daemon's own tests: no event leaves the process, and a
- * person's write is the header alone. Nothing of the caller's Dispatch, Envoy or NATS environment
- * reaches it, since the child is given `dispatchServerEnvironment`, with `options.env` over it, and
- * nothing else. It serves on a
- * socket the stack holds from the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
- * so no other program can take the port before it serves.
- *
- * The stack works in `options.work`, which the caller reserved with
- * {@link useDispatchStackDirectory}: `stop` leaves it, and the fixture removes it once the file
- * that reserved it is done, whether or not the stack ever reached `stop`.
- */
+export interface DispatchServerBuild {
+  readonly bin: string;
+  readonly checkout?: string;
+  readonly buildEnv?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
+export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
+  const named = {
+    bin: build.bin,
+    packages: ["./cmd/dispatch"],
+    stack: "Dispatch",
+    binaries: "./cmd/dispatch",
+    ...(build.signal === undefined ? {} : { signal: build.signal }),
+  };
+  if (build.checkout === undefined && build.buildEnv === undefined) {
+    return path.join(await checkoutBinaries(named), "dispatch");
+  }
+  const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
+  await buildGoBinaries({
+    ...named,
+    module: path.join(root, "packages", "envoy"),
+    ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
+  });
+  return path.join(build.bin, "dispatch");
+}
+
+function prebuiltServer(server: string): string {
+  const named = `the Dispatch stack's prebuilt server ${JSON.stringify(server)}`;
+  if (!path.isAbsolute(server)) throw new Error(`${named} is no absolute path`);
+  if (statSync(server, { throwIfNoEntry: false })?.isFile() !== true) {
+    throw new Error(`${named} is no regular file`);
+  }
+  try {
+    accessSync(server, constants.X_OK);
+  } catch {
+    throw new Error(`${named} is not executable`);
+  }
+  return server;
+}
+
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
   const module = path.join(root, "packages", "envoy");
   const webDist = path.join(root, "packages", "dispatch", "web", "dist");
-  // The server applies its migrations into this database at boot.
+  if (options.server !== undefined && options.buildEnv !== undefined) {
+    throw new Error(
+      "the Dispatch stack builds nothing when it is given a prebuilt server, so it takes no buildEnv"
+    );
+  }
+  const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
   options.signal?.throwIfAborted();
   const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
   let database: Awaited<typeof acquiring>;
@@ -134,7 +126,6 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     database = await untilStopped(options.signal, () => acquiring);
   } catch (error) {
     if (options.signal?.aborted) {
-      // Acquisition still owns a database that arrives after cancellation.
       void acquiring.then((owned) => owned.drop()).catch(() => {});
     }
     throw error;
@@ -145,26 +136,22 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       if (child !== undefined) {
         const stopping = child;
         child = undefined;
-        // SIGINT is the stop the server takes: it closes its listener and its pool on it.
         await stopProcess(stopping, "SIGINT");
       }
     } finally {
-      // Force-drop even when process teardown failed: a connection the run left behind must not
-      // keep the database on the shared test server.
       await database.drop();
     }
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./cmd/dispatch"],
-      stack: "Dispatch",
-      binaries: "./cmd/dispatch",
-      module,
-      ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    const server =
+      prebuilt ??
+      options.binary ??
+      (await buildDispatchServer({
+        bin: path.join(work, "bin"),
+        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
+        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }));
     options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
@@ -182,6 +169,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           token,
           port,
           webDist,
+          identity: options.identity,
         });
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
@@ -192,7 +180,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          command: [path.join(bin, "dispatch")],
+          command: [server],
           cwd: module,
           env: settings,
           log,

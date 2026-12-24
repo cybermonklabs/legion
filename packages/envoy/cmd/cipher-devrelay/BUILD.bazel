@@ -19,8 +19,10 @@ go_binary(
 
 go_test(
     name = "cipher-devrelay_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":cipher-devrelay_lib"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",

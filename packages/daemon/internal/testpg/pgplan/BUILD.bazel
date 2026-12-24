@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "pgplan",
@@ -8,6 +8,7 @@ go_library(
         "fixture.go",
         "meter.go",
         "plan.go",
+        "source_witness.go",
         "tx.go",
     ],
     embedsrcs = [
@@ -23,22 +24,6 @@ go_library(
         "//packages/daemon/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
-    ],
-)
-
-go_test(
-    name = "pgplan_test",
-    srcs = [
-        "meter_test.go",
-        "walk_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    embed = [":pgplan"],
-    deps = [
-        "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

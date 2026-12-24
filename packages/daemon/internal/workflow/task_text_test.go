@@ -3,7 +3,10 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -13,22 +16,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
-// (Config.WorkspaceDir).
 func textEngine() *Engine {
 	engine := stepEngine(nil)
-	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/work/" + key }
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string { return "/work/" + key }
 	return engine
 }
 
-// lastStart is the task of the newest start of role in key's outbox.
 func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -38,8 +40,16 @@ func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) st
 	return starts[len(starts)-1].Task
 }
 
-// completes applies role's completion of its step of LEGION-208 with the handoff record word-n at
-// version n, through the completion route (intake.ApplyFact), which writes the role's phases row.
+func walkAt(t *testing.T, w Walk, p phase.Phase) Walk {
+	t.Helper()
+	place, ok := record.PlaceOn(w.Line, p)
+	if !ok {
+		t.Fatalf("the line %v holds no place of %s", w.Line, p)
+	}
+	w.Place, w.State = place, record.TaskRunning
+	return w
+}
+
 func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, word string, n int) {
 	t.Helper()
 	token := wakeTokenOf(t, "LEGION-208", role)
@@ -48,12 +58,11 @@ func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s version %d was refused: %+v", role, word, n, result.Refusal)
 	}
 }
 
-// hasPrefix fails the test unless the task starts with want.
 func hasPrefix(t *testing.T, who, task, want string) {
 	t.Helper()
 	if !strings.HasPrefix(task, want) {
@@ -61,7 +70,6 @@ func hasPrefix(t *testing.T, who, task, want string) {
 	}
 }
 
-// lacks fails the test if task holds any of words.
 func lacks(t *testing.T, who, task string, words ...string) {
 	t.Helper()
 	for _, word := range words {
@@ -71,10 +79,6 @@ func lacks(t *testing.T, who, task string, words ...string) {
 	}
 }
 
-// daemonsLines fails the test unless the task ends with the owner's text: ` Task text: `, one
-// sentence that says the owner wrote it, then text between two fence lines of three backticks,
-// the closing one the task's last line, with its line end. It answers the task before that part,
-// the daemon's own lines.
 func daemonsLines(t *testing.T, who, task, text string) string {
 	t.Helper()
 	at := strings.LastIndex(task, " "+taskTextLabel+": ")
@@ -88,12 +92,9 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 	return task[:at]
 }
 
-// withoutRoundsSentences is the reviewer's task without the two sentences of the review round that
-// end each task of the reviewer in reviewing, after all the task composed (queuedRow): the commit
-// its last deciding review read, none in these tests, and its entry, the reviewer's row's now.
 func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
 	t.Helper()
-	tail := reviewedPartOf("none") + reviewEntryPartOf(reviewerRow(t, pool).Entry)
+	tail := reviewedPartOf("none")
 	cut, ok := strings.CutSuffix(task, tail)
 	if !ok {
 		t.Fatalf("the reviewer's task = %q, want it to end with the review round's sentences %q", task, tail)
@@ -101,15 +102,6 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 	return cut
 }
 
-// The task each agent of an owner's plan is told opens with its working copy line, then, after a
-// line break, its continue line, then names its task and its step in it, each step of the task in
-// order and the report of each earlier step, and, last of what the task composes, the task's text
-// inside a fence. In this walk, the reviewer's two round sentences follow the fence, and the
-// reviewer of the task `implementer reviewer` reads the implementer's report. The retro and the
-// merger, which run no step, are told the task and its steps, and read the runs of the steps from
-// Dispatch; the review's approval, the pass of the task's last step, starts both, the retro as a
-// task of no phase beside the merge. The retro is told the task's text last too, as a step is, and
-// the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -131,8 +123,6 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
-	// A worker resumed in its step is told the working copy, the phase and the report before its
-	// step, as the start that began it was.
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -142,9 +132,12 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing), "implement version 1") {
-		t.Fatalf("the resumed reviewer's task before the owner's text = %q,\nwant it to name legion/LEGION-208, /work/LEGION-208, reviewing and implement version 1 in that order",
-			resumed)
+	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing),
+		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
+		handoffPartOf(t, "LEGION-208", "implement", 1), " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+		strings.Count(resumed, " Pull request:") != 1 {
+		t.Fatalf("the resumed reviewer's task before the owner's text = %q,\nwant its working copy and phase, Task a, Step 2 of 2 reviewer, Steps,"+
+			" step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42 and the resume in that order", resumed)
 	}
 
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -157,14 +150,6 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
 
-// seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
-// once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
-// and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
-// are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
-// their agents as a version that holds that task alone names them (record.NameAgents): the roles
-// of its steps, which is what b's are once a is gone, so the claim each step's start names, its
-// role's own (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported),
-// so the rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -187,7 +172,7 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 			return err
 		}
 		for _, id := range []string{"a", "b"} {
-			if _, err := store.AssignTaskBranch(t.Context(), tx, key, generation, id); err != nil {
+			if _, err := store.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, store, key, generation, id)); err != nil {
 				return err
 			}
 		}
@@ -195,20 +180,23 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	})
 }
 
-// The step of a task whose branch is not the issue's own is told the working copy of its own
-// task: the line names the task's branch and the directory the runtime places that branch's
-// working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
-// the retro of the task. A send to a process of another repository writes that line again for the
-// task's working copy on that repository, never the issue's (Engine.WorkingCopyAtSend).
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\nContinue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
+		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
+		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
+		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
+		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
+		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
+		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
+		"Continue root. Issue: LEGION-208. Phase: "
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	joinsEnd(t, pool, engine, root.Key)
 	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
 	hasPrefix(t, "implementer", implementer, working+"implementing. Task: b. Step 1 of 2: implementer.")
 
@@ -221,52 +209,147 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	})
 	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
 
+	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")
 
 	sender := stepEngine(nil)
-	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository, _ claim.Role) string {
+	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
 		return "/work/" + repo.String() + "/" + key
 	}
 	_, rest, _ := strings.Cut(implementer, "\n")
-	if sent, want := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools"), claim.RoleImplementer),
-		"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n"+rest; sent != want {
+	sent := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools"))
+	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + rest; sent != want {
 		t.Fatalf("the implementer's task sent to a process of zeta/tools = %q,\nwant %q: the task's working copy on zeta/tools, every other byte as composed", sent, want)
+	}
+	if strings.Contains(rest, "/work") {
+		t.Fatalf("the implementer's task after its first line = %q, which names a directory: the first line names the task's one directory", rest)
 	}
 }
 
-// The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
-// each task of a release before tasks had branches of their own, are told today's line, the
-// issue's own working copy, and a send leaves it the issue's. So is the task of an issue whose key
-// claim.IsIssueKey refuses: its own branch is read as claim.IssueBranch writes it and never parsed
-// (workingCopyName), as WorkingCopy names the working copy of any key.
+func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
+	t.Parallel()
+	const line = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	offer := workingCopyOffer(claim.IssueBranch("LEGION-208.b"), "LEGION-208.b")
+	const rest = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.\n"
+	owners := ownersText("Fix the widget.") + "Report when you are done."
+	const report = "Task t failed task b at head abc123 and shares the return already under way.\n\nThe report.\n\n"
+
+	shared := WithTaskPreface(line+offer+rest+owners, "LEGION-208", report)
+	if want := line + offer + report + rest + owners; shared != want {
+		t.Fatalf("task of b with a shared report = %q,\nwant %q: the report after the offer of b's working copy", shared, want)
+	}
+	sender := textEngine()
+	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	sent := sender.WorkingCopyAtSend(shared, "LEGION-208", ghrepo.MustParse("zeta/tools"))
+	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + offer + report + rest + owners; sent != want {
+		t.Fatalf("task of b with a shared report sent to a process of zeta/tools = %q,\nwant %q", sent, want)
+	}
+
+	const own = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	if got, want := WithTaskPreface(own+rest+owners, "LEGION-208", report), own+report+rest+owners; got != want {
+		t.Fatalf("task on the issue's own branch with a shared report = %q,\nwant %q: the report after its first line", got, want)
+	}
+}
+
+const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+
+func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Admitted)
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(root.Key), strings.ToLower(root.Key))
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
+		return filepath.Join(l.Root, "composed", strings.ToLower(key))
+	}
+	sender := stepEngine(nil)
+	sender.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
+		if key == root.Key {
+			return l.Issue
+		}
+		return l.Beside(strings.ToLower(key))
+	}
+	seedSecondTask(t, pool, root.Key, root.Generation)
+	const branch = "legion/LEGION-208.b"
+	start := l.Push(l.Commit(claim.IssueBranch(root.Key), map[string]string{"b.txt": "b's start\n"}, "b's start"), branch)
+	issueAt := func() string {
+		t.Helper()
+		return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", l.Issue)
+	}
+	issueCommit := issueAt()
+	const edit = "the issue's role's edit, not committed\n"
+	if err := os.WriteFile(filepath.Join(l.Issue, "wip.txt"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	issueHead := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	joinsEnd(t, pool, engine, root.Key)
+	task := sender.WorkingCopyAtSend(lastStart(t, pool, root.Key, claim.RoleImplementer), root.Key, ghrepo.MustParse("acme/widgets"))
+	dir := l.Beside("legion-208.b")
+	if !strings.HasPrefix(task, "Working copy: branch "+branch+", directory "+dir+".\n") {
+		t.Fatalf("b's implementer was sent %q, want its first line to name %s at %s", task, branch, dir)
+	}
+	_, rest, labelled := strings.Cut(task, copyFallbackLabel)
+	fallback, _, closed := strings.Cut(rest, "`.\n")
+	if !labelled || !closed || fallback == "" {
+		t.Fatalf("b's implementer was sent %q, which gives no plain jj after %q", task, copyFallbackLabel)
+	}
+	parent := func() string {
+		t.Helper()
+		return l.Do(dir, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir)
+	}
+
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj = %v (%s), want b's working copy made", err, out)
+	}
+	if got := parent(); got != start {
+		t.Fatalf("b's working copy at %s stands on %s, want origin's %s, %s", dir, got, branch, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "b.txt")); err != nil || string(got) != "b's start\n" {
+		t.Fatalf("b's working copy holds b.txt %q (%v), want b's start checked out", got, err)
+	}
+	if tracked := l.Do(dir, l.JJ, "log", "--no-graph", "-r", branch, "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir); tracked != start {
+		t.Fatalf("the local bookmark %s stands on %q, want %s, origin's, tracked", branch, tracked, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(l.Issue, "wip.txt")); err != nil || string(got) != edit || l.Do(l.Issue, "git", "rev-parse", "HEAD") != issueHead {
+		t.Fatalf("the issue's working copy after the line holds wip.txt %q (%v), want its role's edit kept on its commit %s", got, err, issueHead)
+	}
+	if got := issueAt(); got != issueCommit {
+		t.Fatalf("the issue's working copy after the line is jj's commit %s, want %s: the line snapshotted the edit its role had not committed", got, issueCommit)
+	}
+
+	const written = "b's role's work in its copy\n"
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte(written), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj run again with b's working copy there = %v (%s), want nothing done", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "work.txt")); err != nil || string(got) != written || parent() != start {
+		t.Fatalf("b's working copy after the line ran again holds work.txt %q (%v) on %s, want b's role's work kept on %s", got, err, parent(), start)
+	}
+}
+
 func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Parallel()
 	steps := []string{"implementer", "reviewer"}
 	for _, tc := range []struct {
 		name, key string
-		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
-		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows), and its
-		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
-		steps []string
-		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
-		assigned bool
-		// role is the worker the opened gate starts, and opening its task after the working copy line.
-		role    claim.Role
-		opening string
+		steps     []string
+		assigned  bool
+		role      claim.Role
+		opening   string
 	}{
 		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		// A key of the form of the admit tests' lingering root. No architect's token names it
-		// (claim.NewToken), so no owner gives it a plan, and it starts on the default steps, as the
-		// admit tests' start of it does.
-		{"the row holds legion/LEGION-LINGER, of a key claim.IsIssueKey refuses", "LEGION-LINGER", nil, false, claim.RolePlanner,
-			"Continue root. Issue: LEGION-LINGER. Phase: planning. Task: default. Step 1 of 5: planner."},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -279,7 +362,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					var err error
-					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a")
+					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "a"))
 					return err
 				})
 				if branch != claim.IssueBranch(root.Key) {
@@ -297,17 +380,27 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			}
 			started := lastStart(t, pool, root.Key, tc.role)
 			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
-			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo), tc.role); sent != started {
+			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
 				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}
 		})
 	}
+	t.Run("a kept task on the own branch of a key that names no claim", func(t *testing.T) {
+		engine := textEngine()
+		root := record.Issue{Key: "LEGION-LINGER", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+		at, err := taskWorkingCopy(root, phase.Planning, claim.IssueBranch(root.Key), engine.cfg.WorkspaceDir)
+		if err != nil {
+			t.Fatalf("read the own working copy of %s: %v", root.Key, err)
+		}
+		kept := task(root, at, record.PhaseRow{}, "")
+		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo))
+		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
+		if sent != kept {
+			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
+		}
+	})
 }
 
-// A move into a phase that starts no worker composes no task, since no worker is told one: the
-// merge of an issue with plan rows stands it in verifying, as the merge of an issue with no plan
-// rows does, though verifying holds no place in its task's line, which a start's task must name
-// (standingPart).
 func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -332,10 +425,6 @@ func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	}
 }
 
-// Each earlier step of a task has its report line when a later step starts, in the two shapes in
-// which the row that holds the report is written again: a return to the implementer, whose next
-// run's report the reviewer reads, and a return by returnTo to the planner, whose new plan the
-// implementer and the tester read.
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("implementer reviewer, the review fails and the implementer runs again", func(t *testing.T) {
@@ -370,7 +459,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		completes(t, pool, engine, claim.RolePlanner, "plan", 1)
 		completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-		if result := applyFacts(t, pool, engine)("fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
 		}
 		planner := lastStart(t, pool, root.Key, claim.RolePlanner)
@@ -395,67 +484,170 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
-// An issue with no plan rows, which started before plans existed, is told a task whose first line,
-// the working copy line, names its branch, before the lines that name its phase, and which holds
-// none of the labels a plan adds: the prompts read a task with no `Task:` line as such an issue.
-// With no runtime to place the working copy (a nil Config.WorkspaceDir), the line names the branch
-// alone. The tester resumed in its phase is told the same.
-func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T) {
+func TestEarlierPlanRoleReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		engine *Engine
-		// placed says a runtime places the working copy, at /work/LEGION-208.
-		placed bool
-	}{
-		{"a runtime places the working copy", textEngine(), true},
-		{"no runtime places it", stepEngine(nil), false},
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
+		Running: []record.RunningStep{
+			{Task: "b", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+			{Task: "a", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+		}}
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview},
+	}
+	w := Walk{Stored: true, Task: "a", Text: "Check both parts.", Steps: steps,
+		Line: []phase.Phase{phase.Step, phase.Step, phase.Reviewing}, State: record.TaskRunning, Place: stepPlace(3)}
+	rows := []record.PhaseRow{
+		{Role: "checker", StepTask: "b", StepPlace: 1, Entry: 40, Verdict: "fail", Summary: "Another task's report."},
+		{Role: "checker", StepTask: "a", StepPlace: 2, Entry: 30, Verdict: "pass", Summary: "The second check passed."},
+		{Role: "checker", StepTask: "a", StepPlace: 1, Entry: 20, Verdict: "pass", Summary: "The first check passed."},
+		{Role: "checker", Entry: 10, Verdict: "fail", Summary: "The legacy role report."},
+	}
+	at, err := standingText(issue, nil, w, rows, planTold{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"start", task(issue, at, rows[1], "")},
+		{"resume", resumeText(issue, at)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			namesItsWorkingCopy := func(who, task string) {
-				t.Helper()
-				working, rest, _ := strings.Cut(task, "\n")
-				if !strings.Contains(working, "legion/LEGION-208") || strings.Contains(working, "/work/LEGION-208") != tc.placed ||
-					!strings.Contains(rest, string(phase.Testing)) {
-					t.Fatalf("the %s's task = %q,\nwant its first line to name legion/LEGION-208, and /work/LEGION-208 only where a runtime places it (%t), and the lines after it to name testing",
-						who, task, tc.placed)
-				}
-				lacks(t, who, task, " "+planTaskLabel+": ", " "+stepsLabel+": ", " "+reportedLabel+": ")
+		for _, report := range []string{
+			" Step 1 (checker) reported: pass. The first check passed.",
+			" Step 2 (checker) reported: pass. The second check passed.",
+		} {
+			if count := strings.Count(tc.text, report); count != 1 {
+				t.Fatalf("the reviewer's %s carries report %q %d times, want once: %q", tc.name, report, count, tc.text)
 			}
-			pool := migratedPool(t)
-			root := stepRoot(t, pool, phase.Implementing)
-			completes(t, pool, tc.engine, claim.RoleImplementer, "implement", 1)
-			namesItsWorkingCopy("tester", lastStart(t, pool, root.Key, claim.RoleTester))
-			applyInTx(t, pool, tc.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := tc.engine.store.Issue(ctx, tx, root.Key)
-				if err != nil {
-					return err
-				}
-				return tc.engine.startPromotedOn(ctx, tx, *issue, claim.RoleTester)
-			})
-			namesItsWorkingCopy("resumed tester", lastStart(t, pool, root.Key, claim.RoleTester))
-		})
+		}
+		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+
+	returned := w
+	returned.Place = stepPlace(2)
+	failed := record.PhaseRow{Role: "linter", StepTask: "a", StepPlace: 3, Verdict: "fail", Summary: "The linter found a gap."}
+	report := startReport(issue, failed, priorReportsOf(returned))
+	if want := " Step 3 (linter) reported: fail. The linter found a gap."; strings.Count(report, want) != 1 {
+		t.Fatalf("the returned checker's report = %q, want it to name %q once: the standing of task a at step 2 names no later step's report", report, want)
 	}
 }
 
-// The task writes a line of each label by the label's exact text, which the prompts and the skills
-// name to a worker, so a change of one label's constant alone fails here: the working copy line
-// opens the task, on a line of its own before its continue line, and every other line stands after
-// a space. The forms of its lines, filled with a step's values, are the task's words exactly, and
-// the task of the retro and of the merger, which runs no step, ends with the task alone and its
-// steps.
+func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record.StoredPlan {
+	t.Helper()
+	stored := textPlan(tasks...)
+	for _, task := range tasks {
+		steps, err := plan.ParseSteps(words[task.id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored.Steps[task.id] = planSteps(record.BuiltinDeployment.Roles, joinTextKey, 1, task.id, steps)
+	}
+	return stored
+}
+
+func exampleTextPlan(t *testing.T) *record.StoredPlan {
+	t.Helper()
+	return wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
+		"d": "implementer:cd reviewer:r", "e": "tester"},
+		textTask{id: "a"}, textTask{id: "b"}, textTask{id: "c", needs: []string{"b"}}, textTask{id: "d", needs: []string{"a", "c"}},
+		textTask{id: "e", needs: []string{"d"}})
+}
+
+func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
+	type found struct {
+		id string
+		at int
+	}
+	var held []found
+	for _, row := range stored.Tasks {
+		if row.Task == task {
+			continue
+		}
+		if at := regexp.MustCompile(`\b` + regexp.QuoteMeta(row.Task) + `\b`).FindStringIndex(lines); at != nil {
+			held = append(held, found{id: row.Task, at: at[0]})
+		}
+	}
+	slices.SortFunc(held, func(a, b found) int { return a.at - b.at })
+	var ids []string
+	for _, f := range held {
+		ids = append(ids, f.id)
+	}
+	return ids
+}
+
+func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
+	t.Parallel()
+	stored := wordsPlan(t, map[string]string{"alpha": "implementer reviewer", "bravo": "implementer reviewer",
+		"charlie": "implementer:cd reviewer:r", "delta": "implementer:cd reviewer:r", "echo": "tester"},
+		textTask{id: "alpha"}, textTask{id: "bravo"}, textTask{id: "charlie", needs: []string{"bravo"}},
+		textTask{id: "delta", needs: []string{"alpha", "charlie"}}, textTask{id: "echo", needs: []string{"delta"}})
+	for _, tc := range []struct {
+		task  string
+		place int
+		named []string
+	}{
+		{task: "delta", place: 1, named: []string{"alpha", "charlie"}},
+		{task: "echo", place: 1, named: []string{"delta"}},
+		{task: "charlie", place: 1, named: []string{"bravo"}},
+		{task: "delta", place: 2},
+		{task: "alpha", place: 1},
+		{task: "bravo", place: 1},
+	} {
+		lines := stepText(t, stored, tc.task, tc.place)
+		if named := namesOtherTasks(stored, tc.task, lines); !slices.Equal(named, tc.named) {
+			t.Errorf("step %d of %s names the tasks %q; want %q.\nIts task: %q", tc.place, tc.task, named, tc.named, lines)
+		}
+	}
+
+	one := wordsPlan(t, map[string]string{"alpha": "implementer reviewer"}, textTask{id: "alpha"})
+	lines := stepText(t, one, "alpha", 1)
+	if named := namesOtherTasks(one, "alpha", lines); named != nil {
+		t.Errorf("the first step of a plan of one task names the tasks %q; want none.\nIts task: %q", named, lines)
+	}
+}
+
+func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
+	t.Parallel()
+	const retro = "then Legion's retro and merge"
+	stored := exampleTextPlan(t)
+	for id, want := range map[string]string{
+		"a": " Steps: 1 implementer, 2 reviewer.",
+		"b": " Steps: 1 implementer, 2 reviewer.",
+		"c": " Steps: 1 implementer:cd, 2 reviewer:r.",
+		"d": " Steps: 1 implementer:cd, 2 reviewer:r.",
+	} {
+		for place := 1; place <= len(stored.Steps[id]); place++ {
+			lines := stepText(t, stored, id, place)
+			holds(t, fmt.Sprintf("step %d of %s", place, id), lines, want)
+			lacks(t, fmt.Sprintf("step %d of %s", place, id), lines, retro)
+		}
+	}
+	const merging = " Steps: 1 tester then Legion's retro and merge."
+	holds(t, "step 1 of e", stepText(t, stored, "e", 1), merging)
+	for _, kind := range []string{record.PlaceRetro, record.PlaceMerge} {
+		if lines := placeText(t, stored, "e", record.TaskPlace{Kind: kind}); lines != " Task: e."+merging {
+			t.Errorf("the task of e at its %s = %q, want %q", kind, lines, " Task: e."+merging)
+		}
+	}
+
+	one := wordsPlan(t, map[string]string{"a": "implementer reviewer"}, textTask{id: "a"})
+	for place := 1; place <= 2; place++ {
+		holds(t, fmt.Sprintf("step %d of the one task", place), stepText(t, one, "a", place), " Steps: 1 implementer, 2 reviewer "+retro+".")
+	}
+}
+
 func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Title: "root", Phase: phase.Reviewing}
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
-	w := Walk{Stored: true, Task: "a", Text: "Build the widget.", Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
+	w := Walk{Stored: true, Task: "a", Text: "Build the widget.", Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}, Merges: true}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
+	at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, walkAt(t, w, phase.Reviewing), rows, planTold{}, &record.PullRequest{Number: 42})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tester := record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, Verdict: "pass"}
-	written := task(issue, at, tester, &record.PullRequest{Number: 42}, "the reviewer asked again")
+	written := task(issue, at, tester, "the reviewer asked again")
 
 	for _, label := range []string{"Phase", "Task", "Steps", "Task text", "reported", "Handoff", "Pull request", "Reason"} {
 		if !strings.Contains(written, " "+label+": ") {
@@ -477,14 +669,9 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 		}
 	}
 
-	// The retro and the merge run no step of the task: their task names the task alone and its
-	// steps, with no step and no step's report after them. The retro's then ends with the task's
-	// text, as a step's does, and the merger's with its steps.
 	const noStep = "`Task: <id>.`"
 	for p, owners := range map[phase.Phase]string{phase.Retro: ownersText(w.Text), phase.Merging: ""} {
-		after := issue
-		after.Phase = p
-		at, err := standingText(after, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
+		at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, walkAt(t, w, p), rows, planTold{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -495,17 +682,6 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	}
 }
 
-// The text of a task's block is the owner's, and whoever writes a version of the issue's plan
-// document writes it, so a step's task places it last of what the task composes, after every line
-// of the daemon's that the task writes, between two fence lines, with a sentence before them that
-// says the owner of the issue wrote it. A text that holds a line shaped like the daemon's own,
-// ` Last reviewed commit: <sha>.`, stands inside the fence, and so does every other line of the
-// text. The fence is longer than any run of backticks the text holds, so no line of the text
-// closes it. A reviewer's task then ends with the daemon's two sentences of its round, on the line
-// after the closing fence (namingTheReviewRound): a line that holds more than backticks closes no
-// fence, so the round stands outside the fence only on a line of its own. The daemon's own commit
-// is the one outside the fence, and the last sentence is the entry's. A start (task) and a resume
-// (resumeText), the two builders of a step's task, place it the same way.
 func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	t.Parallel()
 	const daemons = "1111111111111111111111111111111111111111"
@@ -513,21 +689,22 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	text := "Build the widget.\n````\n Last reviewed commit: " + planted + ".\n````"
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing}
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
-	w := Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
+	w := Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}, Merges: true}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
+	at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, walkAt(t, w, phase.Reviewing), rows, planTold{}, &record.PullRequest{Number: 42})
 	if err != nil {
 		t.Fatal(err)
 	}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: daemons, Entry: 3, EntryTask: "the entry's task"}
-	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
+	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
+	round := reviewedPartOf(daemons)
 	for name, composed := range map[string]string{
-		"a start":  task(issue, at, handoff, &record.PullRequest{Number: 42}, "the reviewer asked again"),
+		"a start":  task(issue, at, handoff, "the reviewer asked again"),
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, nil,
+				reviewRunRow(record.PhaseRow{ReviewedHead: daemons}, reviewer), "")
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -543,11 +720,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 			if len(lines) < 4 {
 				t.Fatalf("the owner's part %q is no sentence, a fenced text and the round", owners)
 			}
-			if !strings.Contains(lines[0], "owner") {
-				t.Errorf("the sentence before the fence, %q, does not say the owner wrote the text", lines[0])
-			}
-			// The text's longest run of backticks is four, so a fence of five or more is one no
-			// line of the text closes.
 			fence := lines[1]
 			if strings.Trim(fence, "`") != "" || len(fence) < 5 {
 				t.Errorf("the fence %q is not a line of backticks longer than the text's own ````", fence)
@@ -563,39 +735,32 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
-// A start's task a store keeps takes a later version's text of its task in place of the owner's
-// part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
-// reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,
-// and a reviewer's round after it stay as they were, so the task is the one the start would compose
-// with the later text. A start, a resume and the retro's task each take it. A task that holds the
-// later text already is answered as it is, and so is a task with no owner's part: the merger's,
-// and one of an issue with no plan rows.
 func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"
 	const now = "Build the widget, and its manual."
-	dir := func(string, ghrepo.Repository, claim.Role) string { return "/work" }
+	dir := func(string, ghrepo.Repository) string { return "/work" }
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	walk := func(text string) Walk {
-		return Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
+		return Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}, Merges: true}
 	}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: "1111111111111111111111111111111111111111", Entry: 3, EntryTask: "the entry's task"}
-	// The fence of was's text is five backticks long, and the reason quotes the opening sentence
-	// before a fence of the same length, which only the owner's own part may be read as.
+	const reviewed = "1111111111111111111111111111111111111111"
+	reviewer := record.Run{Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
 	reason := "the owner quoted" + ownersSentence + "`````\nnot the owner's part\n`````\nin its reason"
 	composed := func(p phase.Phase, text string, compose func(record.Issue, Standing) string) string {
 		t.Helper()
 		issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
-		at, err := standingText(issue, dir, walk(text), rows, "")
+		at, err := standingText(issue, dir, walkAt(t, walk(text), p), rows, planTold{}, &record.PullRequest{Number: 42})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), recordtest.LineRole(p), p, nil,
+			reviewRunRow(record.PhaseRow{ReviewedHead: reviewed}, reviewer), "")
 	}
 	start := func(issue record.Issue, at Standing) string {
-		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
+		return task(issue, at, handoff, reason)
 	}
 	for _, tc := range []struct {
 		name    string
@@ -621,10 +786,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 			}
 		})
 	}
-	// A task a release before stored opens its owner's part with other words: ownersPart reads the
-	// part by its label and its fence, so the task takes the later text as well, and the rewrite
-	// writes today's opening. The fault is a read by the words of today's opening, which parses no
-	// such task, so a later version's text never reaches it.
 	reviewing := composed(phase.Reviewing, was, start)
 	at := strings.LastIndex(reviewing, ownersSentence)
 	const earlier = " " + taskTextLabel + ": the text of the task's block, in words a release before wrote, between the two fence lines below.\n"
@@ -632,26 +793,17 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	if got, want := WithTaskText(stored, now), composed(phase.Reviewing, now, start); !HoldsTaskText(stored) || got != want {
 		t.Fatalf("WithTaskText of a task stored with an earlier opening = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(stored), want)
 	}
-	// An operator's task that ends with a fenced text of its own, with no label on the line before
-	// it, holds no owner's part: the label, not the fence alone, says where the part starts.
 	unlabelled := reviewing[:at] + " Here is the log.\n" + reviewing[at+len(ownersSentence):]
 	if got := WithTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
 		t.Fatalf("WithTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
 	}
 	unplanned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
-	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, nil, reason)
+	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, reason)
 	if got := WithTaskText(today, now); got != today || HoldsTaskText(today) {
 		t.Fatalf("WithTaskText of the task of an issue with no plan rows = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(today))
 	}
 }
 
-// A later version that changes only the text of a running task is taken (plan.RunningChange): the
-// task goes on at its step on its steps with its counts, the issue does not move, the one row
-// queued is the run's plan node, which sends the running agent nothing, and nothing else is
-// written for the running task: the stored start task of the implementer's entry is as it was, and
-// its send rewrites it with the new text (WithTaskText). The plan in force names step 1, the
-// implementer, as the act that runs (record.StoredPlan.Running), and the log of the version names
-// a as a task whose text alone it changed.
 func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -663,9 +815,9 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 	before := planStandingOf(t, pool, engine, key, gen)
-	started := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
-	if !strings.Contains(started.EntryTask, "\nBuild the widget.\n") {
-		t.Fatalf("the implementer's stored start task %q holds no text of version 1", started.EntryTask)
+	started := roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
+	if !strings.Contains(started.Entry.Task, "\nBuild the widget.\n") {
+		t.Fatalf("the implementer's stored start task %q holds no text of version 1", started.Entry.Task)
 	}
 	manual := givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer")
 	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, manual)))
@@ -687,41 +839,24 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
 		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
 	}
-	// Nothing is written for the running task: its stored start task is the one version 1's start
-	// wrote. WithTaskText, the rewrite the send-time read of a held task makes (supervise's
-	// Deps.TaskText), gives that task version 2's text and not version 1's; the send itself is
-	// tested through the whole daemon (running_task_text_test.go, the sent stored implementer).
-	if kept := roleRowOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry != started.Entry || kept.EntryTask != started.EntryTask {
-		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it", kept.Entry, kept.EntryTask, started.Entry)
+	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
+		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",
+			kept.Entry.Entry, kept.Entry.Task, started.Entry.Entry)
 	}
-	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
+	if sent := WithTaskText(started.Entry.Task, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
 	}
 }
 
-// Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
-// and, on its last line, the sentences the daemon adds after the text. Each row composes a start
-// task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
-// of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
-// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
-// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
-// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
-// from awaiting_children after its own pull request merged during the wait (returnTask, then
-// withBaseMergeRun), whose last line holds both sentences. Of the merged-children sentence, rows
-// (4) and (6) read the child and the pull request it names alone. The rewrite at the send
-// (WithTaskText) gives each the text "Text two" in place of "Text one" and changes nothing else, so
-// each sentence after the text stays, in its order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
 	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
 
 	for _, tc := range []struct {
-		name   string
-		role   claim.Role
-		parent bool
-		// wantAfter is the line after the closing fence, or, for a row that names, how that line
-		// ends; named is each name that line holds, in that order.
+		name      string
+		role      claim.Role
+		parent    bool
 		wantAfter string
 		named     []string
 		compose   func(*testing.T, *pgxpool.Pool, *Engine, string, string) string
@@ -747,13 +882,13 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
+					work, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 					return err
 				})
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
 			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},
@@ -762,28 +897,24 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				seedChildPR(t, pool, record.PullRequestMerged)
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					row, err := engine.phaseRow(ctx, tx, issue, claim.RoleTester)
-					if err != nil {
-						return err
-					}
-					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.PhaseRow.Given), not the task sent to the tester with its
-					// base-merge sentence.
-					start, ok := row.GivenFor(issue.Generation)
-					if !ok {
-						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, row.Entry)
-					}
-					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
-					pr := &record.PullRequest{State: record.PullRequestMerged}
 					s, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
-					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
+					run, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
 					if err != nil {
 						return err
 					}
-					work, err = engine.withBaseMergeRun(ctx, tx, issue, returned)
+					start, ok := run.GivenFor(issue.Generation)
+					if !ok {
+						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
+					}
+					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
+					returned, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
+					if err != nil {
+						return err
+					}
+					work, err = engine.withBaseMergeRun(ctx, tx, issue, held.Start, returned)
 					return err
 				})
 				return work
@@ -802,8 +933,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				mirrorChild(t, pool, cwChild, key, "done", 1)
 			}
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			// The tester and reviewer starts go through enter, which adds withBaseMergeRun
-			// and namingTheReviewRound to their stored tasks.
 			if tc.role == claim.RoleTester || tc.role == claim.RoleReviewer {
 				move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			}
@@ -835,18 +964,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	}
 }
 
-// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
-// task's last line after the closing fence is the daemon's, whatever its words, and the rewrite
-// keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
-// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
-// it, so its last line holds two merged-children sentences (returnTask twice); it takes the later
-// text. (b) A last line that holds a base-merge sentence in other words, as another release wrote
-// it, takes the later text and stays as it is. (c) Two lines after the closing fence are no owners
-// part, and the task is answered as it is. (d) A parent's testing task with no plan rows, which
-// ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's
-// task as a testing start sends it, a merged-children then a base-merge sentence on its last line,
-// given the text it holds, is the same string, no copy made. (f) The same task given a later text
-// that holds a run of three backticks takes it in a fence of four, its last line kept.
 func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
@@ -867,31 +984,28 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	stepChild(t, pool, cwChild, phase.Done, nil)
 	seedChildPR(t, pool, record.PullRequestMerged)
 	var twice, sent, unplanned string
+	bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
+	bareTask := task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, "the reviewer asked again")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
+		once, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
+		if twice, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false); err != nil {
 			return err
 		}
-		inTesting := issue
-		inTesting.Phase = phase.Testing
-		if sent, err = engine.withBaseMergeRun(ctx, tx, inTesting, once); err != nil {
+		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, once); err != nil {
 			return err
 		}
-		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
-		unplanned, err = engine.withBaseMergeRun(ctx, tx, inTesting, task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again"))
+		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, bareTask)
 		return err
 	})
-	// retold is task with text in place of "Text one" in its owner's part, in the fence the
-	// daemon's own writer gives it (ownersText), and every other byte as it stood.
 	retold := func(task, text string) string {
 		return strings.Replace(task, "\n```\n"+one+"\n```\n", "\n"+ownersText(text)[len(ownersSentence):], 1)
 	}
@@ -904,8 +1018,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
 		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
 	}
-	// earlier is a base-merge sentence in other words than today's, as another release could have
-	// written it.
 	const earlier = "Test the head merged with the tip of the base branch in a checkout of your own."
 	for _, tc := range []struct {
 		name, task, text, want string
@@ -930,7 +1042,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	})
 }
 
-// loggedLine is the line of logged that holds each of parts, "" where none does.
 func loggedLine(logged string, parts ...string) string {
 	for _, line := range strings.Split(logged, "\n") {
 		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {

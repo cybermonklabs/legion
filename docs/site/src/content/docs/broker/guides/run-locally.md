@@ -14,8 +14,9 @@ The broker runs on a free port, trusts that issuer for both uses, and serves its
 front the script binds first. It needs Go, `jq`, `curl` and a
 Postgres server: by default it
 starts one in Docker through `packages/envoy/scripts/dev-postgres.sh` (a container named
-`dispatch-pg`, reused when it is there; one made from another image than that script's is
-refused, with the commands that move its data onto the right one). Without Docker, run Postgres
+`dispatch-pg`, reused when it is there; one made from another image than that script's, or whose
+server runs, or would start, without that script's settings, is refused, with the commands that
+move its data onto the right one). Without Docker, run Postgres
 yourself and set `DEV_BROKER_POSTGRES_URL` to `postgres://<user>@<host>:<port>/<database>`, for a
 role that may create databases; the script then creates and drops its database there with `psql`.
 
@@ -36,6 +37,16 @@ Manager under the credential you choose for it
 secrets below is served, since they are the memory store's. Its profiles file names no profile,
 so the broker binds no proxy port and the banner's `proxy:` line says `none`.
 One of the two alone is refused (exit 2).
+
+Set `DEV_BROKER_ONEPASSWORD_VAULT` (a vault id, as `op vault list` prints it) and
+`DEV_BROKER_ONEPASSWORD_TOKEN_FILE` (a file holding the token of a service account with
+`read_items` on that vault) together to give the broker that 1Password vault as its store, under
+the title prefix `agent-secrets-`, at a daily budget of 900 requests or
+`DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS`, with no memory secrets file. `agent-secrets secret` then
+writes the vault under `OP_SERVICE_ACCOUNT_TOKEN`, or else as your own `op` is signed in, while the
+broker serves none of the demo secrets below, and the profiles file names no profile, as on GCP.
+One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
+refused (exit 2).
 
 ## Start the stack
 
@@ -70,7 +81,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -154,10 +165,10 @@ instead.
 
 The broker lists a second caller too, and a caller's name decides which of its named-caller routes
 that account reaches. `dispatch` reaches all of them: the approval, denial and listing routes
-Dispatch's server calls, the machine-login and grant revocations beside them, and the two OAuth
+Dispatch's server calls, the machine-login and grant revocations beside them, and the OAuth
 routes below. `listener`, whose token is `$DEV_BROKER_DIR/listener-token`, reaches
-`POST /v1/oauth/introspect` alone, since the Envoy listener reads a token back and relays nobody's
-decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
+`POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch` alone, since the Envoy listener
+reads tokens and relays nobody's decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
 standard input, so the token is in no command line another process can read:
 
 ```console
@@ -313,6 +324,8 @@ projects: -
 lease_expires_at: 2026-10-11T01:51:13Z
 source: the broker AGENT_SECRETS_URL names (memory)
 grant: f81251ab-6552-450c-9eca-12a793a29f4c (request 86237327-1f78-4c79-82a5-4f71174e71c5, expires 2026-10-11T01:38:14Z)
+  session: -
+  reason: -
 ```
 
 Two minutes later that grant releases nothing (`GRANT_NOT_LIVE`), `self` no longer lists it, and
@@ -344,10 +357,11 @@ standard output stays one row per login or grant for a script.
 `machine list` shows your own machines' logins and your pods' logins alone; Dispatch's
 machine-login page also lists every service's. `agent-secrets grant revoke <grant id>` ends a
 grant there, and `agent-secrets machine revoke <credential id>` one of your logins.
-`grant revoke` run in a session's shell is the session's own revoke, as `agent-secrets revoke`
-is: it ends only a grant given to the broker identity (enrollment) the session signs as. Run
-there, `machine list`, `machine revoke` and `grant list` are refused `IN_SESSION`, so the
-session's own commands cannot act as you:
+When a launcher key or the helper identifies a session, or `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty, `grant revoke` uses the same route as
+`agent-secrets revoke`. That route ends a grant only for the same enrollment and, when known, the
+same session. Inside the helper's registered process tree, `machine list`, `machine revoke`
+and `grant list` are refused `IN_SESSION`:
 
 ```console
 $ agent-secrets machine list
@@ -395,8 +409,9 @@ The path is this run's `$DEV_BROKER_DIR/memory-secrets.json`. This create ran in
 the session registered above, so its reread was not signed by a session of the stack and the line
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
-against a fresh stack of its own: `packages/envoy/scripts/store-forms-check.sh --store memory`
-([scripts/README.md](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#store-forms-checksh)).
+runs against a real broker on the memory, AWS, GCP and 1Password stores in `cmd/cipher`'s e2e tests:
+`go test -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
+naming a Postgres server.
 
 An edit of the file by hand is a write too. Add a secret of `ada@example.com`'s to it, here with
 `jq`:
@@ -500,12 +515,17 @@ trade again on, since a pod's trade can reach the broker before its registration
 {"error":"invalid_grant","error_description":"pod_session_not_registered: No registration says this pod may write under the session name 'other-session'. A pod writes under a session name its deployment registered for it.","answer_id":"ff2fd8523c22d74ed9dffcb333ea004a"}
 ```
 
-Either listed caller reads a minted token back (`POST /v1/oauth/introspect` with the token in the
-form, sent the same way). Here the `listener` token, which may do that and nothing else:
+Either listed caller reads a minted token back: `POST /v1/oauth/introspect` with the token in the
+form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `{"tokens": [...]}`
+naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
+`listener` token, which may use those two routes and nothing else. The answer below is an
+illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
+a reader may act on it, counted from its own send of the introspection, at most 8, and fewer when
+the token's `exp` or the person's `not_held_until` comes sooner:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an
@@ -586,9 +606,13 @@ ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 RE
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
 ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
+ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
 ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
@@ -602,7 +626,10 @@ token, then the account entry's token with `scope=read`, and sends each a read, 
 account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in, approved through
 this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
 the cut the golden answers name. It checks each answer of the broker's introspection against
-`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, sends the first token a read
+`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, with the run's own expiry,
+key, session and machine-login credential time put in. It holds the answer's `valid_for` apart:
+whole seconds, at most eight, no later than a second before the expiry or than a not-held
+deadline, and rounded down, on the script's clock. It sends the first token a read
 and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
 made the issue after the cut. The references hold no past answer. It prints one line for each

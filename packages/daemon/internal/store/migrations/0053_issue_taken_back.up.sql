@@ -29,6 +29,8 @@
 -- started, or one whose run ended before any worker reported — keeps the default and is checked.
 -- A child still under the tree it ran in is marked, which changes nothing while it is a child: a
 -- child is held by its own links whatever its mark, and its hand-over, if one comes, clears it.
+--
+-- It carries no way back.
 alter table issues add column taken_back boolean not null default false;
 
 update issues set taken_back = true

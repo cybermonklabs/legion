@@ -31,7 +31,7 @@
 -- cannot decode it owes, and this is that release: the boot applies every migration before the
 -- API serves and before any outbox lane claims a row (st.Migrate in daemon.Run), so the last
 -- statement below is the whole of the upgrade's side of it. The same delete stands in
--- docs/kubernetes.md as an operator step, to run with the daemon stopped, and it stays there as
+-- docs/rollbacks/sections/rolling-back-the-release-that-keeps-a-slot-to-the-merge.md as an operator step, to run with the daemon stopped, and it stays there as
 -- a precaution with no window behind it: a daemon of the earlier release cannot write such a row
 -- after this migration has run, since it names awaiting_slot_notice_at among the columns it
 -- reads an issue with and so fails every issue read before it reaches the code that would queue
@@ -54,8 +54,14 @@
 -- Rolling the image back is not free. Every release from legion-v19.45.0 on names
 -- awaiting_slot_notice_at in its PutIssue and scans it in scanIssue, so pinning one of them
 -- after this migration fails every issue read and every issue write until the column is back.
--- The statement that brings it back, and why nothing else of this migration need come with it,
--- are in docs/kubernetes.md under its own heading.
+-- The statement that brings it back is the way back that closes this header (migrations.WayBack),
+-- run with the daemon stopped, before that image is pinned. Nothing else of this migration need
+-- come with it: that daemon reads and writes the column and asks nothing else of the shape. A
+-- rollback to a release before legion-v19.45.0 needs no statement at all, since such a release
+-- names awaiting_slot_notice_at nowhere.
+--
+-- -- Only in a rollback to a release from legion-v19.45.0 on.
+-- alter table issues add column if not exists awaiting_slot_notice_at timestamptz;
 drop trigger issues_carried_slot_notice_cleared on issues;
 drop function issues_carried_slot_notice_cleared();
 alter table issues drop constraint issues_awaiting_shape;

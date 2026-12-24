@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -13,9 +14,6 @@ const (
 	googleTestAccount  = "example-sink@example-project.iam.gserviceaccount.com"
 )
 
-// googleIdentityClaims is the claim set of a machine's Google identity token minted with
-// format=full: Google's numeric subject, the audience it was asked for, and the account's
-// address, which Google verified.
 func googleIdentityClaims(issuer *oidctest.Issuer, audience string) map[string]any {
 	claims := issuer.Claims("118000000000000000001", audience)
 	claims["email"] = googleTestAccount
@@ -23,17 +21,15 @@ func googleIdentityClaims(issuer *oidctest.Issuer, audience string) map[string]a
 	return claims
 }
 
-// A Google identity token names its caller by the address in its email claim, which Verify leaves
-// unread. VerifyGoogleIdentity verifies the token as Verify does and reads that address and
-// whether Google verified it.
 func TestVerifyGoogleIdentityReadsTheAccount(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "google-signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), googleTestAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New(%s, %s): %v", issuer.URL(), googleTestAudience, err)
+		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}
+	verifier := NewWithKeys(issuer.URL(), googleTestAudience, keys)
 
 	claims, err := verifier.VerifyGoogleIdentity(context.Background(), issuer.Mint(t, signing, googleIdentityClaims(issuer, googleTestAudience)))
 	if err != nil {
@@ -56,18 +52,11 @@ func TestVerifyGoogleIdentityReadsTheAccount(t *testing.T) {
 	}
 }
 
-// Google writes its issuer two ways, and go-oidc accepts the scheme-less accounts.google.com for
-// a verifier of https://accounts.google.com. A token of either spelling that fails is refused
-// for what is wrong with it, not as another issuer's: the class is what an operator reads, and
-// what a caller that tries several verifiers takes "not mine" from (ErrIssuer). Both spellings
-// also pick Google's verifier (LazyVerifier.Issues), and no other issuer does. Issues reads a token
-// as Verify does, every space removed, so each white-spaced form of a token picks the verifier its
-// compact form picks.
 func TestGooglesSchemelessIssuerIsGooglesOwn(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "google-signing-key")
 	issuer.Publish(signing)
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}

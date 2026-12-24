@@ -18,7 +18,9 @@ go_library(
 
 go_test(
     name = "natshold_test",
+    size = "small",
     srcs = ["read_test.go"],
+    services = ["postgres"],
     deps = [
         ":natshold",
         "//packages/envoy/internal/cipher/store/storetest",

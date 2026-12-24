@@ -13,16 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// hookPublisher is the listener with one operation run inside the publish: while the listener has
-// the notice and has answered nothing, the hook runs to completion, which is where a lane meets
-// the daemon — the publish is outside every transaction of the row's run. The publish is then
-// given answer, nil for the delivery; a kept publish (PublishKept) is answered the same way and
-// never kept. Its role read is fakeRoleListener's.
 type hookPublisher struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -33,11 +29,11 @@ type hookPublisher struct {
 }
 
 func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload})
+	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: true})
+func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *hookPublisher) publish(published outboxPublish) error {
@@ -79,9 +75,6 @@ func (p *hookPublisher) ranHook(t *testing.T) {
 	}
 }
 
-// keptCatchUp is the catch-up of root a launch's ready writes, naming every decision nobody
-// claims and claiming them for its row (workflow.QueueCatchUp), for launch. No pacing holds it:
-// the launch took its turn at the machine's gate, so the row is due at now.
 func keptCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, launch uint64, now time.Time) {
 	t.Helper()
 	if err := queueKeptCatchUp(context.Background(), pool, records, root, launch, now); err != nil {
@@ -89,8 +82,6 @@ func keptCatchUp(t *testing.T, pool *store.Pool, records record.Store, root stri
 	}
 }
 
-// queueKeptCatchUp queues keptCatchUp's catch-up and answers its error rather than failing a test,
-// for a caller that runs inside a row's run (lapsingCatchUp.drop).
 func queueKeptCatchUp(ctx context.Context, pool *store.Pool, records record.Store, root string, launch uint64, now time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, root)
@@ -101,9 +92,6 @@ func queueKeptCatchUp(ctx context.Context, pool *store.Pool, records record.Stor
 	})
 }
 
-// leaseCatchUp leases the one catch-up of root the outbox holds, as a lane does before it runs it
-// (Store.ClaimRow, which writes the lease from the caller's clock), and returns it with its
-// payload.
 func leaseCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, now time.Time) (record.OutboxRow, record.Notice) {
 	t.Helper()
 	ctx := context.Background()
@@ -133,8 +121,6 @@ func leaseCatchUp(t *testing.T, pool *store.Pool, records record.Store, root str
 	return leased, notice
 }
 
-// catchUpRows is every catch-up notice of root the outbox holds, oldest first, read through db: a
-// pool, or a transaction that reads its own writes.
 func catchUpRows(t *testing.T, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, root string) []record.OutboxRow {
@@ -159,8 +145,6 @@ func catchUpRows(t *testing.T, db interface {
 	return held
 }
 
-// catchUpsNaming is, for each catch-up of root in the outbox other than row, whether its task
-// names ref, by row id.
 func catchUpsNaming(t *testing.T, pool *store.Pool, root string, row int64, ref string) map[int64]bool {
 	t.Helper()
 	naming := map[int64]bool{}
@@ -178,7 +162,6 @@ func catchUpsNaming(t *testing.T, pool *store.Pool, root string, row int64, ref 
 	return naming
 }
 
-// namingRef is how many of the catch-ups catchUpsNaming read name the decision.
 func namingRef(naming map[int64]bool) int {
 	var named int
 	for _, names := range naming {
@@ -189,8 +172,6 @@ func namingRef(naming map[int64]bool) int {
 	return named
 }
 
-// keepDecision keeps one person's decision on issue, as the one rule for a decision nobody in its
-// tree hears keeps it (record.RelayParkedDecision).
 func keepDecision(t *testing.T, pool *store.Pool, records record.Store, issue, ref string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -202,12 +183,6 @@ func keepDecision(t *testing.T, pool *store.Pool, records record.Store, issue, r
 	}
 }
 
-// A ready's drop of the root's queued catch-ups (Store.DropCatchUps) leaves the one catch-up that
-// is publishing what it named: the drop would release its decisions and the fresh catch-up, written
-// in the same transaction, would name them again, telling the architect that already has the
-// publish in its hands a person's decision twice. A catch-up carrying kept decisions while a row of
-// its telling holds a claim is left for its own ending to settle — here the publish, which forgets
-// exactly what it named — and the fresh catch-up names only what nobody claims.
 func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,8 +200,6 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 		t.Fatalf("the leased catch-up = %+v, want it to name %s", payload.CatchUp, ask)
 	}
 
-	// The architect's next ready, while that catch-up is publishing: it drops the root's queued
-	// catch-ups and writes a fresh one in the same transaction.
 	publisher := &hookPublisher{hook: func() error {
 		return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			stored, err := records.Issue(ctx, tx, "LEGION-1")
@@ -237,7 +210,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 		})
 	}}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the publishing catch-up: %v", err)
@@ -262,12 +235,6 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	}
 }
 
-// A catch-up whose receipt the architect's session never confirmed, and which a newer catch-up
-// superseded while it was publishing, is queued again by nothing (reholdNotice's superseded
-// branch): its copy would arrive after the fresh catch-up. What it named is handed over there, as a
-// superseded catch-up's own ending hands it over (supersededKept) — unclaimed, and named at once by
-// a fresh catch-up while the root has an architect to tell. Left to the row's deletion, those
-// decisions would wait unclaimed with nothing to name them while the architect worked the tree.
 func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -282,9 +249,6 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	keptCatchUp(t, pool, records, "LEGION-1", 1, now)
 	leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
 
-	// The root is re-admitted while the catch-up is publishing, which is what supersedes it
-	// (catchUpSuperseded reads the root's generation against the catch-up's), and the listener then
-	// reports that its architect's session never confirmed the receipt.
 	publisher := &hookPublisher{
 		answer: fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
 			notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-other"}),
@@ -295,19 +259,17 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 					return err
 				}
 				stored.Generation = 2
-				return records.PutIssue(ctx, tx, *stored)
+				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the catch-up whose receipt timed out: %v", err)
 	}
 	publisher.ranHook(t)
-	// The lane finishes the row its run returned nothing for, which releases whatever it still
-	// claims.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
 	}); err != nil {
@@ -325,13 +287,6 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	}
 }
 
-// A catch-up whose last copy's receipt the architect's session never confirmed has spent its
-// re-holds (noticeReholdDelays), so no copy carries its claims on. Its architect still holds the
-// launch the catch-up was written for, so no ready of a new launch is coming to name what the row's
-// deletion would release. What it named is handed to a fresh catch-up of that launch instead
-// (spentKept): the decision waits in the outbox, claimed, and reaches the architect once it
-// confirms a delivery. Left to the row's deletion, the decision would wait unclaimed with nothing
-// to name it while the architect worked the tree.
 func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -344,8 +299,6 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	now := time.Now()
 	keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
 	keptCatchUp(t, pool, records, "LEGION-1", 1, now)
-	// The catch-up is the last copy the re-hold queues: it has been queued again the most times a
-	// notice is.
 	if _, err := pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{resends}', to_jsonb($1::int))
 		where payload->>'kind' = 'catch-up'`, len(noticeReholdDelays)); err != nil {
 		t.Fatalf("make the catch-up its last copy: %v", err)
@@ -358,7 +311,7 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	publisher := &hookPublisher{answer: fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the catch-up whose last receipt timed out: %v", err)
 	}
@@ -379,11 +332,6 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	}
 }
 
-// An earlier listener reports the spent copy's failed forward after the row has finished: its
-// deletion released what it claimed, and no row is left to hand over from (spentKept's claims of
-// 0). What the tree is owed and nothing claims is named by a fresh catch-up while the root has an
-// architect to hear it, and waits KEPT, with nothing written, while it has none — a lingering
-// root's next start or ready names it.
 func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -406,8 +354,6 @@ func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 			keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
 			keptCatchUp(t, pool, records, "LEGION-1", 1, now)
 			leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
-			// The row's last copy finished on the listener's 202, and its deletion released what it
-			// claimed; the listener reports the failed forward only after that.
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
 			}); err != nil {
@@ -416,7 +362,7 @@ func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 			payload.Resends = len(noticeReholdDelays)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 				notices: &hookPublisher{}, supervisor: sup, project: "legion", now: func() time.Time { return now },
-				engine: wakeEngine(records, nil, func() time.Time { return now })}
+				engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 			reported := reportedNotice{issue: "LEGION-1", notice: payload, row: leased.ID, architect: token}
 			if err := runner.reholdNotice(ctx, reported, notify.ReasonReceiptTimeout, "ses-architect"); err != nil {
 				t.Fatalf("answer the late report of the spent copy: %v", err)

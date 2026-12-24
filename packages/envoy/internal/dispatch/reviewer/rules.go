@@ -111,9 +111,12 @@ func applies(rules []RuleSet, kind Kind, define bool) []RuleSet {
 	return on
 }
 
-// prepared is a call's system prompt and its user message.
+// prepared is a call's system prompt and its user message, with the cut of the message
+// (Record.input): the call sends the part before it as the history, which the prompt cache holds
+// for the next call about the record, and the rest as the new message.
 type prepared struct {
 	system, input string
+	cut           int
 }
 
 // systemPrompt is the data of the system prompt for a text of kind by rules, with the rule sets
@@ -141,7 +144,8 @@ func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, 
 	if err != nil {
 		return prepared{}, err
 	}
-	return prepared{system: system, input: record.input(x)}, nil
+	input, cut := record.input(x)
+	return prepared{system: system, input: input, cut: cut}, nil
 }
 
 // LeastSystemPromptRunes is how many characters the shortest system prompt has that a call of one
@@ -169,7 +173,7 @@ func LeastSystemPromptRunes(rules []RuleSet, purposes ...string) (int, error) {
 // OptionWords is options as a model call reads and writes them: each option's label and
 // description, with no id, and an empty list where there are none, so JSON shows [] and never
 // null. An option's id is the server's, not the text's: the ask's row holds none, the part index
-// gives each option one on a read (refs.AskPartIDs), and an edit that rewords an option in its
+// gives each option one on a read (refs.QueueAskPartIDs), and an edit that rewords an option in its
 // place keeps it (itemblocks.Align). So a rewrite keeps an ask's options by their labels, their
 // number and their order (Preserve), and no model reads or writes an id.
 func OptionWords(options []model.AskOption) []model.AskOption {

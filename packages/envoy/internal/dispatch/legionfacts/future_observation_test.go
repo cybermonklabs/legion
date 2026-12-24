@@ -9,20 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 )
 
-// TestAnObservationStampedAfterThePassHoldsNoOtherProjectsFeed: an observation's observed_at
-// comes from its daemon's clock, so a daemon whose clock leads Dispatch's writes rows stamped
-// after the moment a pass computes at. Such a row is no input of that pass, and it holds back
-// that row alone: the observations of every other project, written after it and stamped at the
-// pass's moment, move their rows in the same pass. The pass says it held an input back, so the
-// loop asks for another soon (runPass), and the board's header reads the held feed in the
-// cursors' age (CursorAge), which stands at the last pass that held nothing rather than at the
-// pass that held the row. The first pass whose moment is past the row's reads it and moves its
-// row, and the age is then 0 again.
-//
-// The history is two projects with Legion phase work. The first pass reads both whole, so every
-// stored row is right before the two observations: one of LEGION, stamped an hour after the
-// next pass's moment, as a daemon whose clock leads writes it, and then one of OTHER, stamped
-// at that moment, whose id is therefore above the held row's.
 func TestAnObservationStampedAfterThePassHoldsNoOtherProjectsFeed(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 2)
@@ -106,10 +92,6 @@ func TestAnObservationStampedAfterThePassHoldsNoOtherProjectsFeed(t *testing.T) 
 		ahead, held, stamped.UTC(), stamped.Add(-time.Hour).UTC(), changed, behind, read, heldAge, run.at.UTC(), later)
 }
 
-// passHolding is one pass as of the consumer's clock, with the safe horizon awaited first as the
-// rig's pass awaits it, and answers the keys whose stored rows it changed and whether it held an
-// input back: a check of a pass that ends holding an observation newer than the moment of the
-// page that read it reads the second.
 func passHolding(t *testing.T, run *consumer) ([]string, bool) {
 	t.Helper()
 	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
@@ -123,7 +105,6 @@ func passHolding(t *testing.T, run *consumer) ([]string, bool) {
 	return changed, heldBack
 }
 
-// observationID is the id of the newest observation of the key in the consumer's project.
 func observationID(t *testing.T, run *consumer, key string) int64 {
 	t.Helper()
 	var id int64
@@ -135,7 +116,6 @@ func observationID(t *testing.T, run *consumer, key string) int64 {
 	return id
 }
 
-// cursorAge is the cursors' age the board's header reads (CursorAge), at the consumer's clock.
 func cursorAge(t *testing.T, run *consumer) time.Duration {
 	t.Helper()
 	age, has, err := CursorAge(t.Context(), run.database.Pool, run.at)
