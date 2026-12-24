@@ -7,28 +7,12 @@ import (
 	"strings"
 )
 
-// nulEscape is the only way JSON carries U+0000: a decoder refuses the raw control character.
 var nulEscape = []byte(`\u0000`)
 
-// NulEscaped is a name a caller wrote, a JSON member's, a query parameter's or a multipart field's,
-// as a refusal names it: each U+0000 in it written as the six characters \u0000, so no refusal
-// sends the character back.
 func NulEscaped(name string) string {
 	return strings.ReplaceAll(name, "\x00", `\u0000`)
 }
 
-// NulInJSON is the first string of the JSON value data opens with - a member name or a value, in
-// the order data writes them - that holds U+0000, and its place: the path the caller wrote it at
-// under prefix, such as title, options[1].label or ops[0].attributes.title, each U+0000 of a
-// member's name written as the six characters \u0000 so the place carries none, or prefix itself
-// for the value data is, "body" when prefix is empty. found is false when no string holds one. It
-// answers the string, so each caller says where in it the U+0000 stands in its own count, and
-// never sends the string back. Data without the escape is passed over unread. Every string of the
-// value is read, each copy of a repeated member among them, because a decoder keeps strings of
-// more copies than the last: it merges a repeated object into its first copy, so a member the
-// later copy leaves out stays as the first copy set it, and a null leaves a string as it was. A
-// number is read as its text, so a number no decoder parses refuses nothing here. The read stops
-// where data stops being JSON, which the caller's own decoder refuses.
 func NulInJSON(prefix string, data []byte) (place, value string, found bool) {
 	if !bytes.Contains(data, nulEscape) {
 		return "", "", false

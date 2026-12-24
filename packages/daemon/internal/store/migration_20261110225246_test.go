@@ -6,15 +6,8 @@ import (
 	"testing"
 )
 
-// backwardMovesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const backwardMovesVersion = 20261110225246
 
-// The counts of the moves back a hook's prompt is fired by ride on the implementer's phase row. A
-// write naming a column that does not exist is refused, so before the migration neither count can
-// be written: that refusal is the negative control, read before it. The counts arrive empty on a
-// row recorded before the migration, which is the deploy's own reading: no count is filled in from
-// the past, and no row has told a cap.
 func TestThePhaseTakesItsCountsOfMovesBackWith20261110225246(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,9 +30,7 @@ func TestThePhaseTakesItsCountsOfMovesBackWith20261110225246(t *testing.T) {
 	}
 	t.Logf("before the migration the count is refused: %v", err)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the counts of moves back: %v", err)
-	}
+	migrateThrough(t, store, backwardMovesVersion)
 
 	var moves string
 	var capTold, rounds int

@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  `natsgrant.Host` and `core.HostPermissions`, the grant of the user a host's listener and every
+  session on the host share, hold no stream's create or update, so no session can give a stream a
+  republish into `notifications.ci.` or a subject transform into another lane. A host's listener
+  (`ENVOY_LISTENER_ROLE=host`) therefore owns no stream: its start reads `ENVOY_NOTIFICATIONS` and
+  ends naming it when the server holds none, and it opens only buckets it finds at
+  `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its own must make them first. It also
+  refuses `ENVOY_SESSION_MAX_AGE` at startup, naming both variables, and adopts the age the session
+  bucket carries. Every set built on the listener grant but `Edge` and `Dispatch` (`Listener`,
+  `ListenerHost`, `WebhookListener`, `WebhookListenerHost`; `Host` had it) denies a
+  subscription to `notifications.ci.>`, so no grant `natsgrant` builds can subscribe a lane subject
+  and give a push consumer aimed at the CI lane a subscriber; a hub's operator user, which
+  `envoy-infra buckets` runs as, still subscribes every subject. `Edge`'s and `Dispatch`'s
+  subscribe reach no lane subject; `Dispatch` takes no deny,
+  so the pin mover's grant-containment rule still moves the broker past this release. Upgrading a
+  VM hub with a `listener`, `machineId` or `listenerMachineId` user replaces its VM once; a
+  clustered hub reloads its users.
+time: 2026-12-19T09:47:39Z
+custom:
+  Issue: INFRA-3663

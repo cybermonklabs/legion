@@ -28,7 +28,7 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 
 func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: reviewBody("review "+state, head),
+		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 }
 
@@ -58,8 +58,6 @@ func namesBoth(t *testing.T, who, text string) {
 	}
 }
 
-// Every worker's task names each open pull request of the issue as owner/name#number, its own
-// first, and the architect's acceptance notice names each, in that order, with its head after it.
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -91,9 +89,10 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Run("the merger, started at the retro's completion", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t, phase.Retro)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		mustSpend(t, "retro completes", applyFacts(t, pool, engine)("retro-done", intake.HandoffComplete{
-			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+		implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
+			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer, Summary: "retro done", Commit: "head"}))
 		namesBoth(t, "started merger", lastStart(t, pool, root.Key, claim.RoleMerger))
 	})
 
@@ -183,8 +182,6 @@ func decisionOf(t *testing.T, pool *pgxpool.Pool, repo string, number int, state
 	}
 }
 
-// Each open pull request of a review round is reviewed at its own head, and the merger is asked to
-// merge each whose review allows it (dispatch://INFRA-5910 D6, Verification v16 c-roles).
 func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	t.Parallel()
 	approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
@@ -265,7 +262,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
 		namesBoth(t, "started merger", merger)
@@ -289,7 +286,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base", HeadSHA: "head-43", Failing: []string{}})
 		refused := func(repo string, number int, head string, id int64) intake.PullRequestReview {
 			return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: "approved", CommitID: head, Author: testReviewApp,
-				Body: reviewBody("ship it", headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+				Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 		}
 		mustSpend(t, "the refused review of sjawhar/legion#43", apply("refused-43", refused("sjawhar/legion", 43, "head-43", 5)))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.ReviewDecision != nil {
@@ -297,7 +294,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
 		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "footer names "+headTwo) {
+			!strings.Contains(pr.ReviewDecision.Refused, "it was submitted at "+headTwo) {
 			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
 		}
 	})
@@ -374,21 +371,6 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 	}
 }
 
-// Each merge of the issue's set, a linked one of a second repository included, opens its own
-// production check, which names its pull request's repository, its number and its merge commit,
-// and a later check replaces no earlier one. In one row the linked merge follows the task's own,
-// so GitHub made it last and it is the merge snapshot; in the other the task's own follows the
-// linked one and is the snapshot. Each merge here is made by GitHub at the moment the daemon hears
-// it. A merge that leaves the issue in merging opens no check, since no look runs while the issue
-// is in the workflow (record.WhyLookDoesNotHold), and the read of the checks after the close's
-// move into verifying opens both checks and queues the first look of each, one the outbox runs. A
-// person's done on such a root after both merges, before any read of its checks, is the root's
-// leave at done (leave), and that leave opens both checks as well.
-//
-// The faults it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
-// under which the merge GitHub made first, the task's own in one row and the linked one in the
-// other, is never checked; and a root's leave at done that opens the check of one merge of its run
-// alone, under which the other merge is never checked (the last row).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
@@ -458,7 +440,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				}
 				var runs []record.SuperviseRequest
 				for _, start := range all {
-					if record.WhyLookDoesNotHold(&done, &check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+					if record.LookHolds(&done, &check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 						runs = append(runs, start)
 					}
 				}

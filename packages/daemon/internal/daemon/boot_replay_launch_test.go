@@ -19,16 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// unappliedLaunchLine and unappliedLaunchAlert are the ERROR line and the alert kind of a claim's
-// launch fact that the daemon could not apply (fact_unapplied.go).
 const (
 	unappliedLaunchLine  = "legion daemon left a claim's launch fact unapplied"
 	unappliedLaunchAlert = "launch-fact-failed"
 )
 
-// failingLaunchHandler applies every claim's launch fact but those of the issue fails, or of the
-// generation failsAt where it is not 0, which it refuses as a defect of the workflow does, and
-// counts the launches it applied.
 type failingLaunchHandler struct {
 	mu      sync.Mutex
 	fails   string
@@ -50,7 +45,6 @@ func (h *failingLaunchHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fa
 	return intake.Result{}, nil
 }
 
-// generations is the generation of each launch the handler applied, in order.
 func (h *failingLaunchHandler) generations() []uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -61,11 +55,6 @@ func (h *failingLaunchHandler) generations() []uint64 {
 	return out
 }
 
-// launchUnappliedRig is a runtime over a store holding the planner claim of each of issues, at
-// generation latest, each with the launch row of every generation from 1 to latest and no applied
-// launch fact, as a stop between a launch row's insert and its fact leaves them (replayLaunches).
-// Its one handler refuses the launches of fails ("" for none); it logs to a buffer and alerts
-// through a route with no topic, whose alert line that buffer holds too.
 func launchUnappliedRig(t *testing.T, fails string, latest uint64, issues ...string) (*workflowRuntime, *failingLaunchHandler, *testlog.Buffer, []supervise.Claim) {
 	t.Helper()
 	s := newSeeding(t)

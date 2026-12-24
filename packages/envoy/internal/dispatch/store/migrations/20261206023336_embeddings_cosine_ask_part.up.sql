@@ -16,11 +16,12 @@
 -- embeddings_cosine's. The walk is approximate where the sort was exact, as the document and
 -- comment arms already are. An ask window's vector goes into this index beside embeddings_cosine.
 --
--- What it costs at boot, why it is exempt from the census's size limit, and what a failed build
--- leaves are 20261206023337's: two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
+-- Boot cost and failed-build recovery are 20261206023337's:
+-- two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
 -- graph of the kind's vectors built in pgmigrate.IndexBuildMaintenanceWorkMem, and an INVALID
 -- index that the next boot drops and builds again. While it is invalid the arm plans as it did
 -- before this index.
+-- replaces: 20261206023336_embeddings_cosine_ask_part.up.sql sha256:cb09871515243dce8cd23840869321cb217e818c39ec996760670e72c6293c6b
 create index concurrently if not exists embeddings_cosine_ask_part
     on embeddings using hnsw (embedding vector_cosine_ops)
     where kind = 'ask_part' and embedding is not null;

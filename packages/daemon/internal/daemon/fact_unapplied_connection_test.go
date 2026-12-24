@@ -22,19 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// refusedDialDSN names a Postgres nothing listens for: every dial to 127.0.0.1:1 is refused, as
-// while Postgres or its proxy restarts.
 const refusedDialDSN = "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=2"
 
-// attemptLine and storeRefusedText are the lines the daemon writes of a failed attempt of a live
-// apply and of a fact the store refused (fact_unapplied.go), spelled out so a test of them fails on
-// a release that writes other words.
 const (
 	attemptLine      = "legion daemon's attempt to apply a claim's fact failed"
 	storeRefusedText = "legion daemon could not apply a claim's fact: the store refused it, and the daemon stops"
 )
 
-// refusedDialPool is a store pool whose every dial is refused.
 func refusedDialPool(t *testing.T) *store.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(refusedDialDSN)
@@ -49,8 +43,6 @@ func refusedDialPool(t *testing.T) *store.Pool {
 	return store.NewPool(raw)
 }
 
-// refusedDialHandler answers every claim's ready with the error of a real dial the store refuses,
-// as a handler that opens a connection of its own while Postgres restarts would.
 type refusedDialHandler struct{}
 
 func (refusedDialHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -65,7 +57,6 @@ func (refusedDialHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	return intake.Result{}, err
 }
 
-// refusingHandler answers every claim's ready with refusal.
 type refusingHandler struct{ refusal error }
 
 func (h refusingHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -75,8 +66,6 @@ func (h refusingHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (i
 	return intake.Result{}, nil
 }
 
-// connectionRuntime is a runtime over pool with handler, logging to a buffer, alerting through a
-// route with no topic, and stopping after life (w.life), which ends a live apply's retries.
 func connectionRuntime(t *testing.T, pool *store.Pool, handler intake.Handler, life time.Duration) (*workflowRuntime, *testlog.Buffer) {
 	t.Helper()
 	logged := &testlog.Buffer{}

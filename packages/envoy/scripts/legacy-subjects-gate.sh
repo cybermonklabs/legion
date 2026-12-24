@@ -1,226 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record <file>
-#   [--since <earlier record>] [--listener <machine>=<url>]... [--insecure]
-#   [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>]
-#   [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]]
-#   [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]...
-#   [--broker <namespace>/<deployment>]
-#
-# Says whether any reader or writer of the bus still uses the old form of a name the rename moved
-# (an issue event named by its key alone, an agent's or a role's name with no project, a kept lane
-# with no project, and a failed-delivery report of one), the reading a pull request quotes before it
-# refuses the old form and deletes the code that reads it.
-# One reading cannot say that nothing moved, so the gate is read twice: the first reading is written
-# to --record, and the second names it with --since, no sooner than a listener's counter line may be
-# old (180 s, the judge's log_line_bound), so each listener's line at the second reading comes after
-# the one the first read. It prints GATE OPEN only at a second reading, when both readings read
-# every surface, no listener counted an old-form name in between, nothing still holds an old form,
-# and the five facts below read true.
-#
-# The five facts, read at a second reading alone, each printed on lines that name it first and kept
-# in the record's facts (true, false or unknown), which legacy-subjects-purge.sh reads:
-#
-#   (a1) The pins, for the clients that start later: daemon-release-gate.sh --deployment
-#        <owner/repo> --clients [--dotfiles <dir>] <commit>, run beside this script, where <commit>
-#        is --new-form-commit, the commit from which every client writes only new-form names. It
-#        is true when that gate opens having read at least one pin; its GATE SHUT lines make it
-#        false; anything else, a census that read no pin among it, is unknown.
-#   (a2) The running clients: every connection of every hub server, read by the census of
-#        connections, $SYS.REQ.SERVER.PING.CONNZ, which a Job of its own (lib/legacy-subjects-gate-
-#        census.sh) requests page by page as the legacy-cutover user (below); each server answers
-#        for the account that user sits in, the clients' own. Each server --hub-statefulset (its
-#        pods, <name>-<ordinal>, as the servers name themselves) and --hub-server name must answer
-#        every page, and no other may. Each connection but the census's own must end its name with
-#        its build, or with its build and then privacy-required, which a listener in required
-#        privacy mode keeps last (lib/legacy-subjects-gate-forms.jq, build_token): legion@<commit>,
-#        judged by GitHub's compare of --new-form-commit with that commit, or
-#        @sjawhar/<plugin>@<version>, judged by the commit of its release tag (pi-envoy-v<version>,
-#        claude-envoy-v<version> for claude-envoy and codex-envoy), as daemon-release-gate.sh judges
-#        a pin. A build behind or beside the commit makes it false; a connection that names no
-#        build, a server that does not answer, a census that moved between its pages and one that
-#        enumerates no connection make it unknown. The event store's reader, Redpanda Connect, is
-#        judged by its user, clickhouse/<user key>, which the auth callout gives no other client:
-#        it names no build, as no program but Legion's can, and builds no subject, reading only its
-#        durables, which (b) judges; a census of no connection but its own and the reader's is
-#        unknown.
-#   (a3) The publishers: every user of the hub that may publish a notification subject runs a
-#        listener pin at or after --new-form-commit. The users are read from the hub's auth.conf,
-#        the key of a ConfigMap the --hub-statefulset's pods mount, in the shape infra/core's
-#        Authorization.Render writes it (lib/legacy-subjects-gate-publishers.jq, auth_conf): each
-#        user, by the name its `# <name>` line gives it, whose publish allow list can match a
-#        notification subject (notifications.>, notifications.<x>.>, *.>, >) or that has none,
-#        which allows every subject, unless one deny entry matches every notification subject.
-#        Behind an auth callout, each entry of the auth service's BROKER_NATS_SERVICES, read from
-#        the Deployment --broker names, whose kind lib/legacy-subjects-gate-callout-publishers.json
-#        lists is one too, by the name the service's answer gives its user (<kind>/<machine id>);
-#        the natscallout test TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject
-#        holds that list to the grants the service answers. Nothing the gate reads links a user to
-#        the stack that runs it, so the operator maps each with --publisher <identity>=<pin key>,
-#        repeated for a user more than one process runs, to a pin key of daemon-release-gate.sh
-#        --listeners, run beside this script: envoy, envoy-cluster, dispatch or dispatch-server.
-#        It is true when every such user is mapped and every key it maps to passed; a key that
-#        census shut makes it false; a user no --publisher maps, a key it printed no PASS for, a
-#        server --hub-server names (whose users cannot be read), an auth.conf of another shape, a
-#        callout whose auth service is not named or cannot be read, and no such user at all make
-#        it unknown. The record keeps each --publisher as given, with its key's verdict.
-#   (b)  The consumers: each consumer of the stream has acknowledged (its ack floor's stream
-#        sequence) the newest message of the old-form subjects its filters match: a floor equal to
-#        that message's sequence holds, since the floor's own message is acknowledged, and a floor
-#        below it shuts. A stream that holds no old-form message hands none. A consumer list that
-#        lists none is unknown.
-#   (c)  The stream: it holds no old-form message. Once (a1), (a2), (a3) and (b) read true, the
-#        committed driver legacy-subjects-purge.sh, given that reading, purges each old-form subject
-#        and reads back that none is left, in place of waiting out the stream's retention.
-#
-# The legacy-cutover user: the one NATS user that reads the census and purges, a temporary static
-# user of the account the hub's clients connect in, the global account $G on a hub that renders no
-# accounts block (no private project), which the deployment adds for the cutover and removes
-# before any project is private. It publishes exactly $SYS.REQ.SERVER.PING.CONNZ,
-# $JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS,
-# $JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS and $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS, and
-# subscribes its own inbox prefix alone, _INBOX_legacy_cutover.>. Its Jobs, this gate's census and
-# legacy-subjects-purge.sh's purge, run in namespace envoy as the ServiceAccount legacy-cutover and
-# mount its nkey seed through the SecretProviderClass legacy-cutover-nats-seed, as the file
-# nats-seed; the deployment grants that ServiceAccount alone the read of that seed, which no
-# developer box's own identity reads, and no other workload names the class. Any principal that
-# may create pods in envoy can still start one as that ServiceAccount with that class mounted, as
-# these Jobs do, and read the seed (this gate's operator holds that role), so while the deployment
-# keeps the user the boundary around its grant is who may create pods in envoy, as it is for the
-# listener's own seed.
-#
-# What it reads, all of it read-only:
-#
-#   - Each listener's envoy_listener_legacy_subjects_total samples (every label set: an interest a
-#     registration named, a role a claim named, and a valid role a publish, the role lane or a
-#     holder lookup named) and its start-time gauge envoy_listener_start_time_seconds, whose one
-#     label, machine, is its ENVOY_MACHINE_ID. The listeners in the cluster are found by what they
-#     run, not by name: every container, in any namespace, of an image whose path ends legion/envoy
-#     that runs the image's own entrypoint (envoy-listener; a command of envoy-listener counts too,
-#     and any other command is the Dispatch server, the broker or a helper), on the bus the reading
-#     is about: the NATS_URLS of the envoy-listener Deployment, or another NATS_URLS the operator
-#     names with --bus-alias as an address of the same NATS servers (a hub in the cluster that the
-#     Service envoy-listener dials and a Service of the hub's own both select, so a listener that
-#     dials the second is on the bus). A listener container on another bus (a load-test stack's, on
-#     its own NATS) is named (SKIP), with its machine and its NATS_URLS, any credential in it
-#     masked, and not read. Each is read from its pod's log: the listener logs the two metrics, as
-#     /metrics serves them, on a line "listener legacy subjects" every minute (cmd/listener
-#     startLegacySubjectsLog), and the gate takes the newest from the last five minutes, which must
-#     be at most three minutes older than the
-#     reading. The log and not /metrics, because the operator may read every listener pod's log and
-#     may not reach Dispatch's listener's /metrics: the API server's pod proxy is refused in that
-#     namespace, and the listener's NetworkPolicy admits its port from Dispatch's own pods alone. A
-#     listener outside the cluster, such as the VM hub's, is named with --listener <machine>=<url>
-#     and read at <url>/metrics, over https unless --insecure is given. Each reading is held to the
-#     machine it was read as: the start-time gauge of a listener outside the cluster must name the
-#     machine the operator gave, and a pod's must name its container's ENVOY_MACHINE_ID when it names
-#     one, so a URL serving another listener is UNKNOWN, never that machine's count. Every listener
-#     with its durable on the bus (listener-<machine>, bus.ListenerDurable; in the fresh naming mode
-#     listener-<machine>~<random>, whose machine is read from its metadata envoy.logical, the
-#     durable's name, and never from the name past its ~), bound now or not, must be one of those:
-#     one that is not is UNKNOWN by name, so a listener nobody named, or one offline at the
-#     reading, is never left out of the count while its durable lasts. A fresh name whose
-#     envoy.logical does not name the durable before its last ~ is UNKNOWN by its name.
-#   - Over NATS, from a one-off Job in namespace envoy that connects as the in-cluster listener
-#     does (lib/legacy-subjects-gate-nats.sh): who the server says the connection is, the stream's
-#     info, every consumer of the stream, the stream's subjects under notifications.dispatch.issue.>,
-#     notifications.agent.>, notifications.envoy.exceptions.notifications.agent.> and
-#     notifications.envoy.kept.>, the last message (subject, stream sequence and time) of each of
-#     those subjects in an old form, and every record of the interest store envoy_interests.
-#
-# The first reading shuts on no old-form name: the stream still holds the old-form messages
-# published before every producer moved, and interest records and consumer filters may still be in
-# an old form. It names each one it finds (FOUND), and records the stream's last sequence, the
-# newest old-form message and every old-form counter. What holds the gate shut at the second
-# reading:
-#
-#   - any old-form message the stream still holds, fact (c); one published after the first
-#     reading's last stream sequence (its subject's last message, read by last_by_subj, is later)
-#     is named apart;
-#   - a listener whose count rose since the first reading, under any kind;
-#   - a consumer one of whose filters only an old-form name matches, and whose new form the same
-#     consumer does not also filter under every project its names carry (a session consumer filters
-#     both forms of each topic until the old form is refused, so its old filter loses nothing; a
-#     filter that is the old form alone, a Legion daemon's legion-go-<project>-<kind> or any other,
-#     would go deaf once publishers stop, and so would one beside a new form under one project of
-#     names that carry any); an issue filter is one that reaches the issue family, through a
-#     wildcard in the family's own tokens too (notifications.dispatch.*.*.comment.created);
-#   - an interest record holding an old-form topic other than its session's own agent subject,
-#     which the listener writes into every record itself until the old form is refused;
-#   - a reading named with --since that shut the gate, less than 180 s between the two readings,
-#     or a listener whose counter line is no later than the one the first reading read;
-#   - a fact read false: a pin, a running client or a publisher's listener pin behind the commit, a
-#     consumer that has not acknowledged an old-form message it takes.
-#
-# The old form is the gate's own rule (lib/legacy-subjects-gate-forms.jq, old_form), so the gate
-# stays right once the code that reads the old form is deleted.
-#
-# What it cannot see is UNKNOWN, by name, and UNKNOWN is never GATE OPEN: a surface it could not
-# read or that answered nothing (no listener, no Legion daemon consumer, no issue or agent subject
-# on the stream, no interest record: a production bus always holds them), a refused read named by
-# its request, a list that changed between the pages it was read in, an answer that is no JSON
-# object, a listener that is not running, a listener build that logs or serves no old-form counter,
-# a reading whose start-time gauge names another machine than the one read, or none for a listener
-# outside the cluster, a listener that restarted between the readings (its pod's restart count or
-# its start-time gauge moved, or it is a new pod), a listener of the first reading that is gone, a
-# listener on another bus that serves as the machine of a listener read (that machine's durable can
-# be either's) or whose ENVOY_MACHINE_ID is no literal value (set through valueFrom or envFrom,
-# holding a $(VAR) reference, or not set: its machine cannot be read; a literal one is read trimmed,
-# as the listener reads it), a listener container that lists ENVOY_MACHINE_ID or NATS_URLS more than
-# once (the kubelet takes the last entry, the gate would read the first), a start-time gauge served
-# at one reading only, a record that cannot be written, and at a second reading: a first reading
-# that did not read every surface, a stream that is not the first reading's (its envoy_stream_id
-# changed), readings further apart than a listener's durable outlives its listener, and a fact it
-# could not read (above).
-#
-# The Job: namespace envoy, the ServiceAccount, NATS URL and credential of the listener Deployment
-# envoy/envoy-listener as it is deployed (read at each run, so the Job connects with whatever
-# credential the listener holds): its NATS seed file (NATS_NKEY_SEED_FILE) and the volume holding
-# it, or, with --token-file <path>, the listener's projected NATS token at that path in the
-# Deployment and the volume holding it, which a hub that is not static takes in place of a seed;
-# with --inbox-prefix <prefix>, every nats call of the Job takes that inbox prefix, the only one
-# such a hub's grant lets the identity subscribe. It runs the nats-box image the deployment pins
-# for its own NATS Jobs, as nobody (65534) with every capability dropped, no Kubernetes API token
-# mounted, a scratch directory in memory, backoffLimit 0, activeDeadlineSeconds 300 and
-# ttlSecondsAfterFinished 600; labels app.kubernetes.io/name and created-by legacy-subjects-gate
-# and owner <your login> (unknown for a uid with no name). The gate waits for it to finish, reads
-# its log, deletes it and reads back that no Job or pod of its name is left; one it could not
-# delete is UNKNOWN and named with the command that deletes it, and one it could not create is
-# never deleted. The Job's log holds what the gate judges and no more: of an interest record, its
-# session id and its topics; of a stored message, its subject, stream sequence and time; of a seed
-# nsc could not read, a fixed line. The cluster keeps a container's log in its logging backend as
-# it keeps the listener's own, which logs every topic it delivers, so the Job adds no kind of text
-# the namespace does not already log.
-#
-# The census Job, at a second reading given --new-form-commit: one more Job of the same shape and
-# limits, labelled created-by legacy-subjects-gate-census, that runs lib/legacy-subjects-gate-
-# census.sh as the ServiceAccount legacy-cutover with the legacy-cutover user's seed mounted (above)
-# and nothing of the listener's, under a connection name this reading draws at random and leaves
-# out of the census. Its log holds, of each connection the census lists, its server, id, name,
-# account, client library and NATS user. It is created, read, deleted and read back as the
-# listener-identity Job is.
-#
-# It prints the identity the NATS reads ran as (`IDENTITY`), one line per surface, `READ`, `SKIP` (a
-# listener on another bus, with its machine), `PASS`, `FOUND` (an old-form name a first reading
-# found), `GATE SHUT` or `UNKNOWN`, the Job's creation and
-# deletion, and the verdict alone on the last line: `GATE OPEN` (exit 0) at a clean second reading,
-# `GATE SHUT` (exit 1) when anything shut it, `UNKNOWN` (exit 3) otherwise when anything was not
-# read, and at a first reading that read every surface `FIRST READING`, naming how many old-form
-# names it found, the stream sequence the second reading reads after, and when to read again (exit
-# 4). It writes the reading to --record in every case, as a new file in a directory that exists
-# when the gate starts: a file made at that path meanwhile is left as it is, and the reading is
-# UNKNOWN. A second reading that opened is a first reading for the next one. A usage error exits
-# 2 and reads nothing. No line of a reading prints a URL's user, password or token (user:***@,
-# ***@ in its place), whether a NATS_URLS or a nats error naming its server holds it.
-#
-# It needs bash, kubectl (a context for the cluster that runs the listeners and the hub bridge,
-# signed in as an account that may list pods in every namespace, read the logs of the listener
-# pods in each namespace that runs one, read the envoy-listener Deployment, and create, read, read
-# the logs of and delete Jobs and pods in envoy: a developer box's account holds list through its
-# container.viewer role, and the rest through its edit role in envoy and its pods/log read in
-# dispatch), jq, curl, base64 and date; at a second reading, gh too (signed in with read access to
-# cybermonklabs/legion, for each build a connection names), read of the hub StatefulSet and of the
-# ConfigMaps its pods mount in envoy, with --broker read of that Deployment in its namespace, and
-# what daemon-release-gate.sh needs.
 set -euo pipefail
 
 usage() {
@@ -319,33 +97,18 @@ readonly hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
 readonly job_script="$here/lib/legacy-subjects-gate-nats.sh"
 readonly census_script="$here/lib/legacy-subjects-gate-census.sh"
-# The legacy-cutover user's Jobs run as this ServiceAccount, mount its seed through this
-# SecretProviderClass as this file, and take this inbox prefix, the only one its grant subscribes.
-# The deployment declares all four for that user alone.
 readonly cutover_account=legacy-cutover
 readonly cutover_seed_class=legacy-cutover-nats-seed
 readonly cutover_seed_file=nats-seed
 readonly cutover_inbox=_INBOX_legacy_cutover
-# (a1)'s census of pinned builds, and (a3)'s of listener pins: the release gate beside this script,
-# in its --clients and its --listeners mode.
 readonly release_gate="$here/daemon-release-gate.sh"
-# (a3)'s list of the auth service's kinds of entry, each with whether its grant may publish a
-# notification subject, and whether a session's grant may, which the natscallout test
-# TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject holds to the kinds config
-# declares and the grants the auth service answers.
 readonly callout_publishers="$here/lib/legacy-subjects-gate-callout-publishers.json"
-# The nats-box image the deployment pins for its own NATS Jobs (envoy-cluster/Pulumi.prod.yaml
-# moveImage), by digest, so the Job runs the nats CLI the reads were measured with.
 readonly nats_box="mirror.gcr.io/natsio/nats-box:0.19.0@sha256:00f10dd4156f28ece84bb3a52cf356ef220ebaa0494310caa90dec184d9e2b89"
 readonly job_namespace=envoy
 readonly listener_deployment=envoy-listener
 readonly job_deadline=300
-# The listener logs its counter every minute; the gate reads this much of each listener's log.
 readonly log_window=5m
 
-# listener_container selects the containers that run the listener: an image whose path ends
-# legion/envoy, running the image's own entrypoint or a command of envoy-listener. The pods and the
-# listener Deployment are read by the one rule.
 readonly listener_container='def listener_container: select(.image | test("(^|/)legion/envoy([@:]|$)"))
   | select(.command // [] | length == 0 or (.[0] | split("/") | last) == "envoy-listener");'
 
@@ -362,8 +125,6 @@ fi
 
 work=$(mktemp -d)
 readonly work
-# Each Job the gate made, and what became of it: tried while its deletion runs, deleted once
-# envoy is read back holding neither it nor a pod of it, or kept when it is not shown deleted.
 jobs_made=()
 declare -A job_state=()
 
@@ -371,13 +132,10 @@ kc() {
   kubectl --context "$context" --request-timeout=60s "$@"
 }
 
-# first_line prints the first line of a file that is not blank, or nothing.
 first_line() {
   awk 'NF {print; exit}' "$1"
 }
 
-# delete_job NAME deletes the gate's Job NAME and its pod, once, and reads back that envoy holds
-# neither, and prints the line saying which.
 delete_job() {
   local name=$1 left_job="" left_pods=""
   [ "${job_state[$name]:-}" = made ] || return 0
@@ -394,10 +152,6 @@ delete_job() {
   fi
 }
 
-# run_job NAME SPEC LOG LINES creates the Job the file SPEC describes, named NAME, waits for it to
-# end, keeps its log in LOG and its lines, read as the Job scripts print them, in LINES, and
-# deletes it; it sets run_error to why the Job's reads are not whole, or "". A Job it could not
-# create is never reported deleted.
 run_job() {
   local name=$1 spec=$2 log=$3 lines=$4 deadline outcome=""
   run_error=""
@@ -433,7 +187,6 @@ run_job() {
   delete_job "$name"
 }
 
-# cleanup deletes each Job when the gate stops before its own deletion ran (an error, a signal).
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local name
@@ -444,8 +197,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Whose reading this is, for the Jobs' owner label: a uid with no passwd entry (a container run as
-# an arbitrary uid) has no name, and is `unknown` rather than the end of the reading.
 owner=$(id -un 2>/dev/null || echo unknown)
 owner=$(printf '%s' "$owner" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-63)
 owner=${owner%-}
@@ -454,7 +205,6 @@ readonly owner
 
 started_at=$(date -u +%s)
 
-# --- the listener Deployment, whose identity the Job takes and whose bus the reading is about -----
 deployment_error=""
 if ! kc -n "$job_namespace" get deployment "$listener_deployment" -o json >"$work/deployment.json" 2>"$work/deployment.err"; then
   deployment_error="the listener Deployment $job_namespace/$listener_deployment could not be read: $(first_line "$work/deployment.err")"
@@ -472,17 +222,10 @@ else
        credential: (if $token != "" then "token" else "seed" end), file: $file, mount: $mount, volume: $volume}' \
     "$work/deployment.json" >"$work/identity.json"
 fi
-# The bus the reading is about: the listener Deployment's NATS_URLS, and each NATS_URLS --bus-alias
-# names as another address of the same NATS servers. A listener container on another bus (a
-# load-test stack's listeners on their own NATS) is named and not read; one on this bus that is
-# missed, by an address no --bus-alias named, is named by its durable instead (the judge's census),
-# so nothing opens on it. With no --bus-alias the list is [], which is what jq's $ARGS.positional
-# gives for no argument, so no jq is started for it.
 bus_aliases='[]'
 bus_urls=$(jq -r '.urls // ""' "$work/identity.json")
 [ -z "${aliases[0]+set}" ] || bus_aliases=$(jq -cn '$ARGS.positional' --args ${aliases[@]+"${aliases[@]}"})
 
-# --- the listeners in the cluster -----------------------------------------------------------------
 pods_error=""
 if ! { kc get pods --all-namespaces -o json >"$work/pods.json" 2>"$work/pods.err" &&
   jq -c --arg urls "$bus_urls" --argjson aliases "$bus_aliases" "$listener_container"'
@@ -520,14 +263,9 @@ if ! { kc get pods --all-namespaces -o json >"$work/pods.json" 2>"$work/pods.err
     | {bus: map(select(on_bus)), other: map(select(on_bus | not))}' \
     "$work/pods.json" >"$work/listener-sets.json" 2>"$work/pods.err"; }; then
   pods_error="the cluster's pods could not be listed: $(first_line "$work/pods.err")"
-  # A failed listing leaves no listener on either side, never a partial classification.
   echo '{"bus":[],"other":[]}' >"$work/listener-sets.json"
 fi
 
-# Each running listener of the bus's set (listener-sets.json's .bus): its newest "listener legacy
-# subjects" log line, {ok, text, at}, the metrics text and the second it was read at, or {ok: false,
-# error}. One jq lists the listeners' fields and one joins every read to its listener, so a reading
-# starts one jq per running listener and not eight: a cluster runs a listener per machine.
 : >"$work/reads.jsonl"
 while IFS=$'\x1f' read -r ns pod container running; do
   read_json='{"ok": false, "error": "not running"}'
@@ -545,7 +283,6 @@ while IFS=$'\x1f' read -r ns pod container running; do
 done < <(jq -r '.bus[] | [.ns, .pod, .container, (.running | tostring)] | join("\u001f")' "$work/listener-sets.json")
 jq -c --slurpfile reads "$work/reads.jsonl" '.bus | to_entries[] | .value + {read: $reads[.key]}' "$work/listener-sets.json" >"$work/pod-reads.jsonl"
 
-# --- the listeners outside it ---------------------------------------------------------------------
 : >"$work/outside-reads.jsonl"
 for entry in ${outside[@]+"${outside[@]}"}; do
   name=${entry%%=*}
@@ -558,12 +295,6 @@ for entry in ${outside[@]+"${outside[@]}"}; do
   fi
 done
 
-# --- the five facts' reads, at a second reading -------------------------------------------------
-# (a1): the release gate's census of pinned builds, as it prints it. (a2): the hub servers that must
-# each answer the census, and the census connection's own name, drawn here so no client can name
-# itself to be left out. (a3): the release gate's census of listener pins, the hub's auth.conf and,
-# with --broker, the auth service's BROKER_NATS_SERVICES. A flag a fact needs and was not given is
-# named, and the fact is unknown.
 echo '{}' >"$work/facts.json"
 census_name=""
 if [ -n "$since" ]; then
@@ -589,9 +320,6 @@ if [ -n "$since" ]; then
   : >"$work/hub-servers"
   if [ -n "$hub_statefulset" ]; then
     if kc -n "$job_namespace" get statefulset "$hub_statefulset" -o json >"$work/hub.json" 2>"$work/hub.err"; then
-      # A StatefulSet's pods are <name>-<ordinal>, and each hub server is named after its pod
-      # (SERVER_NAME, the pod's name): every ordinal the StatefulSet wants is a server that must
-      # answer, and one that is coming or going makes the set no settled one.
       if ! jq -r -e '(.spec.replicas // 1) as $want | (.metadata.name // "") as $name
           | if (.status.replicas // -1) != $want or (.status.currentRevision // "") != (.status.updateRevision // "") or $name == "" then error("changing")
             else range(0; $want) | "\($name)-\(.)" end' "$work/hub.json" >"$work/hub-servers" 2>/dev/null; then
@@ -621,8 +349,6 @@ if [ -n "$since" ]; then
       a3_error="it refused its arguments (exit 2): $(first_line "$work/a3.err")"
     fi
   fi
-  # The hub's users: the auth.conf key of the one ConfigMap the StatefulSet's pods mount that holds
-  # one, read only from a StatefulSet that read settled.
   auth_error=""
   auth_configmap=""
   : >"$work/auth.conf"
@@ -633,7 +359,6 @@ if [ -n "$since" ]; then
       : >"$work/auth-holders"
       while IFS= read -r configmap; do
         if kc -n "$job_namespace" get configmap "$configmap" -o json >"$work/configmap.json" 2>"$work/configmap.err"; then
-          # 10 means a single document without auth.conf. Keep the original reads for other errors.
           if jq -js 'if length != 1 then halt_error(11)
             elif (.[0].data | type == "object" and has("auth.conf")) then .[0].data["auth.conf"]
             else halt_error(10) end' "$work/configmap.json" >"$work/auth.tmp" 2>/dev/null; then
@@ -649,7 +374,6 @@ if [ -n "$since" ]; then
         fi
       done < <(jq -r '[.spec.template.spec.volumes[]? | (.configMap.name // empty), (.projected.sources[]? | .configMap.name // empty)] | unique[]' "$work/hub.json" 2>/dev/null)
       if [ -z "$auth_error" ]; then
-        # BSD and macOS wc -l pad the count with spaces; $((holders)) reads it as the number alone.
         holders=$(wc -l <"$work/auth-holders")
         case "$((holders))" in
           1) auth_configmap=$(cat "$work/auth-holders") ;;
@@ -659,16 +383,6 @@ if [ -n "$since" ]; then
       fi
     fi
   fi
-  # The auth service's services, which a hub behind an auth callout admits: the one literal
-  # BROKER_NATS_SERVICES of the Deployment --broker names. The judge reads it only for a hub whose
-  # auth.conf holds the callout. Each replica admits by the list it read from its environment when
-  # it started (internal/cipher/config, natscallout's decide), and every replica answers the callout
-  # in one queue group, so the spec is what is admitted only once the Deployment has settled on it:
-  # its controller has seen this generation, every replica it runs is of this spec and available,
-  # and none is still terminating where the cluster counts those. A Deployment that is rolling out,
-  # stalled included, may still admit through an older pod an entry its spec no longer lists. An
-  # answer that is not exactly one JSON document (none, or more than one) is no Deployment either:
-  # it is read as one that is no JSON object, never passed on to the judge as no value at all.
   broker_read='{"given": false}'
   if [ -n "$broker" ]; then
     if kc -n "${broker%%/*}" get deployment "${broker#*/}" -o json >"$work/broker.json" 2>"$work/broker.err"; then
@@ -717,7 +431,6 @@ if [ -n "$since" ]; then
        map: [$map | lines | .[] | capture("^(?<identity>.+)=(?<key>[^=]+)$")]}}' >"$work/facts.json"
 fi
 
-# --- the NATS reads, from a Job that connects as the in-cluster listener --------------------------
 job_ok=0
 job_error=""
 : >"$work/job-lines.jsonl"
@@ -734,9 +447,6 @@ else
     job_error="the listener Deployment $job_namespace/$listener_deployment lacks $missing"
   else
     name="legacy-subjects-gate-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    # The pod mounts no Kubernetes API token: the NATS credential is the seed file's secret volume
-    # (its CSI driver takes the pod's token from the kubelet, tokenRequests) or a projected volume,
-    # and neither path needs the API.
     jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" \
       --arg image "$nats_box" --rawfile script "$job_script" --argjson deadline "$job_deadline" \
       --rawfile forms "$here/lib/legacy-subjects-gate-forms.jq" \
@@ -769,9 +479,6 @@ else
   fi
 fi
 
-# --- (a2)'s census of connections, from a Job of its own as the legacy-cutover user --------------
-# It dials the listener Deployment's NATS_URLS, the bus this reading is about, and mounts nothing
-# of the listener's.
 if [ -n "$census_name" ]; then
   census_urls=$(jq -r '.urls // ""' "$work/identity.json")
   census_error=""
@@ -812,10 +519,6 @@ if [ -n "$census_name" ]; then
     mv "$work/facts.tmp" "$work/facts.json"
 fi
 
-# --- (a2)'s builds: each build a connection of the census names, judged as daemon-release-gate.sh
-# judges a pin: GitHub's compare of --new-form-commit with the build's commit, or with its release
-# tag's, passes when the build is ahead of it or identical (behind_by 0). The builds are few (one per
-# release and image in use); a census naming more than max_builds is not judged, and is unknown.
 readonly max_builds=40
 if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
   jq -r -L "$here/lib" -s 'include "legacy-subjects-gate-forms";
@@ -847,10 +550,6 @@ if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
     else
       verdict=$(jq -cn --arg head "$head" --arg error "$(first_line "$work/compare.err")" '{verdict: "unknown", detail: "GitHub could not compare \($head): \($error)"}')
     fi
-    # Each verdict is one line of JSON that the jq below reads with --slurpfile: one value a jq
-    # printed, or one of the literals above. A build name of these plain characters needs no
-    # escape in JSON, so printf writes a line of the same value jq would build. Any other name, and
-    # a line too long to pass as one argument, still goes to jq as before.
     if [[ $build != *[!@/._0123456789abcdefghijklmnopqrstuvwxyz-]* && -n $verdict && $verdict != *$'\n'* ]] &&
       (( ${#build} + ${#verdict} <= 4096 )); then
       printf '{"key":"%s","value":%s}\n' "$build" "$verdict" >>"$work/build-verdicts.jsonl"
@@ -864,11 +563,8 @@ fi
 
 finished_at=$(date -u +%s)
 
-# The judgement reads the --since record from this file, never as one jq argument: its list of
-# old-form subjects grows with the stream, and Linux refuses one argument over 131,072 bytes.
 printf '%s\n' "$earlier" >"$work/earlier.json"
 
-# --- the judgement --------------------------------------------------------------------------------
 jq -n \
   --arg context "$context" \
   --argjson started "$started_at" \
@@ -889,8 +585,6 @@ jq -n \
     pods: $pods, other_bus: ($listener_sets[0].other // []), bus: $bus, bus_aliases: $bus_aliases, outside: $outside,
     job: {ok: ($job_ok == 1), error: (if $job_error == "" then null else $job_error end), lines: $lines},
     facts: $facts[0]}' >"$work/input.json"
-# A judgement that fails on what it was given (a fault in the judge itself) is a reading that could
-# not be judged: UNKNOWN, with a line and a record naming the failure, never a bare jq exit.
 if ! jq -L "$here/lib" -f "$judge" "$work/input.json" >"$work/judgement.json" 2>"$work/judge.err"; then
   jq -n --arg context "$context" --argjson started "$started_at" --argjson finished "$finished_at" \
     --slurpfile earlier "$work/earlier.json" --arg error "$(first_line "$work/judge.err")" '
@@ -911,16 +605,12 @@ for name in ${jobs_made[@]+"${jobs_made[@]}"}; do
   jq --arg name "$name" '.record.unknown += ["the Job \($name) was not shown deleted"] | (.record.verdict, .verdict) |= (if . == "shut" then . else "unknown" end)' \
     "$work/judgement.json" >"$work/judgement.tmp" && mv "$work/judgement.tmp" "$work/judgement.json"
 done
-# The record is written as a new file (noclobber): one made since the gate began is left as it is,
-# and a record not kept is a reading that cannot be compared.
 if ! (set -o noclobber && jq '.record' "$work/judgement.json" >"$record") 2>"$work/record.err"; then
   echo "UNKNOWN: the record $record could not be written, so this reading cannot be compared: $(first_line "$work/record.err")"
   echo "UNKNOWN"
   exit 3
 fi
 
-# Read only the fields used by this verdict. For an unexpected judge result, keep the
-# separate reads and their diagnostics. Only jq's shell-quoted assignments reach eval.
 if verdict_fields=$(jq -ers 'select(length == 1) | .[0]
     | if .verdict == "clean" and (.found | type == "number") and (.last_seq | type == "number" or . == null) then
         @sh "verdict=clean again=\(.again | todate) found=\(.found) last_seq=\(.last_seq)"

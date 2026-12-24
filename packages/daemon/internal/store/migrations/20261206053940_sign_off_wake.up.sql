@@ -48,7 +48,7 @@
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
 -- starts, in its place among the ways back the store's recorded application order determines, the
--- store's reverse application order ("The ways back a rollback runs" in docs/kubernetes.md). The
+-- store's reverse application order ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). The
 -- step-run way back restores sign_off_generation and sign_off_unproved before this reads them.
 --
 -- begin;

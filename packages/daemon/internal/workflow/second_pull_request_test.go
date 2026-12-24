@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"bytes"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -19,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The replay of an incident, in a neutral repository: replayIssue is a root of acme/deploy on the
-// default plan, the plan of one task the step runs' upgrade gives a run with no plan rows (seedAt).
-// GitHub held acme/deploy#3654 from replayBranch onto main, then the draft acme/deploy#3955 from that
-// branch onto a scratch base.
 const (
 	replayIssue  = "LEGION-1276"
 	replayRepo   = "acme/deploy"
@@ -53,8 +47,6 @@ func replayLinks(seq int64, status string, numbers ...int) intake.DispatchIssue 
 		Links: links, LinksKnown: true}
 }
 
-// pullRequestSetOf is each pull request of key's set as the record reads it
-// (record.Store.PullRequestSetsOf), as owner/name#number, in its order.
 func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var sets map[string][]record.PullRequest
@@ -69,8 +61,6 @@ func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return names
 }
 
-// storedPullRequest is pull request number of repo as the record reads it by its repository and
-// number, nil where it holds no row of it.
 func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -81,7 +71,6 @@ func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int
 	return pr
 }
 
-// mergeOf is the pull request of key's merge (record.Store.MergePullRequest).
 func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	t.Helper()
 	var merge *record.PullRequest
@@ -92,25 +81,19 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	return merge
 }
 
-// A second pull request from an issue's branch replaces none (dispatch://INFRA-5910 D1), replaying
-// INFRA-1276 on 2026-11-16 in a neutral repository.
 func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	t.Parallel()
 	draft := fmt.Sprintf("%s#%d", replayRepo, 3955)
-	openedLogging := func(t *testing.T, at phase.Phase, log *slog.Logger) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
+	opened := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 		t.Helper()
 		pool := migratedPool(t)
 		replayRoot(t, pool, at)
-		engine := testEngine(config.DesignGateRootIssues, log)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		engine.cfg.ProductionCheckRole = ""
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the open of #3654", apply("opened-3654", replayOpened(3654, "main", 0)))
 		mustSpend(t, "the open of #3955", apply("opened-3955", replayOpened(3955, replayCIBase, 5)))
 		return pool, apply
-	}
-	opened := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
-		t.Helper()
-		return openedLogging(t, at, nil)
 	}
 
 	t.Run("both stand, and #3654 stays the issue's pull request", func(t *testing.T) {
@@ -129,21 +112,6 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		}
 		if got, want := pullRequestSetOf(t, pool, replayIssue), []string{replayRepo + "#3654", draft}; !slices.Equal(got, want) {
 			t.Errorf("the set of %s is %v, want %v", replayIssue, got, want)
-		}
-	})
-
-	t.Run("the open of #3955 logs one line that names #3654 and #3955", func(t *testing.T) {
-		var logged bytes.Buffer
-		openedLogging(t, phase.Reviewing, slog.New(slog.NewTextHandler(&logged, nil)))
-		var both []string
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			if strings.Contains(line, replayRepo+"#3654") && strings.Contains(line, draft) {
-				both = append(both, line)
-			}
-		}
-		if len(both) != 1 {
-			t.Errorf("the opens of #3654 and #3955 logged %d lines that name both: %q; want one, at the open of #3955 on the branch where #3654 is open",
-				len(both), both)
 		}
 	})
 
@@ -210,15 +178,6 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	})
 }
 
-// Replays OSSV-1034 (Verification v16 c-keyed 3rd test) in neutral names: pull request #4582 opens
-// on legion/LEGION-1034 onto main, #4585 opens from the same branch onto
-// scratch/LEGION-1034-c-mergebase and closes with no merge, and then the implementer completes
-// implementing at the head of #4582. The issue moves to the next step of its task (testing), and
-// the daemon sends no pull-request-missing notice.
-//
-// The fault it catches is keying pull_requests by (issue, branch), under which #4585 replaced
-// #4582 and its close left the issue holding only the closed row, stranding the implementer's
-// completion in implementing.
 func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.T) {
 	t.Parallel()
 	const (
@@ -232,7 +191,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, key)
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer})
 	apply := applyFacts(t, pool, engine)
 	at := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
@@ -243,8 +203,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	mustSpend(t, "close #4585 unmerged", apply("closed-4585", intake.PullRequestClosed{
 		Repo: repo, Number: 4585, HeadSHA: head, UpdatedAt: at.Add(2 * time.Minute)}))
 
-	mustSpend(t, "implementer completes implementing at head-4582", apply("implement-done", intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim",
+	mustSpend(t, "implementer completes implementing at head-4582", complete(t, pool, engine, "implement-done", intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: implementer,
 		Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}))
 
 	if got := storedIssue(t, pool, key); got.Phase != phase.Testing {

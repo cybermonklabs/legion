@@ -1,0 +1,21 @@
+# proxy-node-id-any-type: a node id of any type is read as holding a repository, so a
+# ProjectV2's id, whose array holds an owner's or a project's number, names whatever repository has
+# that id, and the call goes under that repository's account: a guess.
+# must fail: TestANodeIDOfATypeHoldingNoRepositoryNamesNone
+# must fail: TestOnlyRepositoryScopedNodeIDsNameARepository
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 69b86e6a78e..080c134ca59 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -860,7 +860,8 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
+ // (repositoryIDOfNodeID), and false for any other text.
+ func currentRepositoryIDOfNodeID(id string) (int64, bool) {
+ 	kind, packed, current := strings.Cut(id, "_")
+-	if !current || kind != "R" && !repositoryScopedNodeTypes[kind] {
++	// MUTANT: every type's array of three is read as holding a repository.
++	if !current || kind == "" || strings.TrimLeft(kind, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+ 		return 0, false
+ 	}
+ 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))

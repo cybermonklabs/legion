@@ -21,17 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The ERROR lines and the alert kind the daemon writes of a claim's fact it could not apply
-// (fact_unapplied.go), spelled out so a test of them fails on a release that writes other words.
 const (
 	unappliedLine  = "legion daemon left a claim's terminal fact unapplied"
 	heldBackText   = "legion daemon held back a claim's fact behind an earlier one it left unapplied"
 	unappliedAlert = "terminal-fact-failed"
 )
 
-// failingTerminalHandler applies every claim's ready and failure but those of the issue fails,
-// which it refuses with refusal, the error INFRA's daemon met on 2026-12-19 where it is nil, as a
-// defect of the workflow does. It counts the facts it applied.
 type failingTerminalHandler struct {
 	mu      sync.Mutex
 	fails   string
@@ -65,7 +60,6 @@ func (h *failingTerminalHandler) count() int {
 	return len(h.applied)
 }
 
-// jsonLines is each JSON line of logged whose message is msg, decoded.
 func jsonLines(t *testing.T, logged *testlog.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -84,23 +78,17 @@ func jsonLines(t *testing.T, logged *testlog.Buffer, msg string) []map[string]an
 	return out
 }
 
-// alertsOnceThere is the alert lines of logged once there are at least want of them: the daemon
-// publishes each alert on a goroutine of its own (factUnapplied).
 func alertsOnceThere(t *testing.T, logged *testlog.Buffer, want int) []map[string]any {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("%d alert lines", want), func() bool { return len(jsonLines(t, logged, alertline.Message)) >= want })
 	return jsonLines(t, logged, alertline.Message)
 }
 
-// logText is a log field v as text, "" for one that is no string.
 func logText(v any) string {
 	s, _ := v.(string)
 	return s
 }
 
-// terminalUnappliedRuntime is a runtime over its own database whose one handler refuses the
-// terminal facts of fails ("" for none) with refusal, logging to a buffer and alerting through a
-// route with no topic, whose alert line that buffer holds too.
 func terminalUnappliedRuntime(t *testing.T, fails string, refusal error) (*workflowRuntime, *failingTerminalHandler, *testlog.Buffer) {
 	t.Helper()
 	logged := &testlog.Buffer{}
@@ -114,7 +102,6 @@ func terminalUnappliedRuntime(t *testing.T, fails string, refusal error) (*workf
 		dispatchProject: "LEGION", limits: replayLimits}, handler, logged
 }
 
-// appliedFacts is which of the facts of claims, each at its stored state, processed_events holds.
 func appliedFacts(t *testing.T, w *workflowRuntime, claims []supervise.Claim) map[string]bool {
 	t.Helper()
 	ids := make([]string, len(claims))
@@ -150,8 +137,6 @@ func TestABootReplayGoesOnPastATerminalFactThatFailsAndLeavesItUnapplied(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, handler, logged := terminalUnappliedRuntime(t, tc.fails, nil)
-			// LEGION-1 ready, LEGION-2 failed, LEGION-3 ready, LEGION-4 failed: the failing ready is
-			// not the last, so the fact after it shows the replay went on.
 			claims := terminalClaims(t, "legion", 4)
 			if err := w.replayTerminal(t.Context(), claims, bootTimeout); err != nil {
 				t.Fatalf("the replay = %v, want the boot to go on", err)
@@ -291,8 +276,6 @@ func TestABootReplayEndsTheBootOnAStoreFailure(t *testing.T) {
 	}
 }
 
-// waitingHandler refuses no fact: it waits until its context ends and answers its end, as a fact
-// queued on a lock that never frees does.
 type waitingHandler struct{ waiting chan struct{} }
 
 func (h waitingHandler) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {

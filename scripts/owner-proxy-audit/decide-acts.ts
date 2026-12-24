@@ -1,5 +1,3 @@
-// The checks of each act the kind made in decide: an ask is about one record and no other ask on
-// it was open, and a write has the commit that names its entry.
 import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
 import type { GraphAct, GraphEntry } from "../owner-proxy/graph/entry.ts";
 import { stringField } from "../owner-proxy/graph/json.ts";
@@ -7,12 +5,10 @@ import { type DispatchGet, listOk } from "../owner-proxy/graph/source.ts";
 import { attempt, type Findings } from "./findings.ts";
 import { inside } from "./window.ts";
 
-/** The acts that change the record: an ask writes only the reference it adds to `tracked_by`. */
 function writes(act: GraphAct): boolean {
   return act.type !== "ask" || act.tracked_by !== null;
 }
 
-/** A write that changed nothing sends no put, so it has no commit. */
 function unchanged(entry: GraphEntry): boolean {
   return entry.sha_after !== null && entry.sha_after === entry.revision;
 }
@@ -65,7 +61,6 @@ export async function checkAsk(
   const path = `/api/v1/asks/open?project=${encodeURIComponent(act.project)}&as_of=${encodeURIComponent(entry.at)}`;
   const open = await attempt(findings, () => listOk(get, path, "asks"));
   if (open === null) return;
-  // As of the entry's time its own ask is open, so a list without it was read wrong.
   if (act.ask_id !== null && !open.some((row) => stringField(row, "id") === act.ask_id)) {
     findings.unknown.push(
       `${about}: the asks open in ${act.project} as of ${entry.at} do not hold its own ask ${act.ask_id}, so another open ask on the record cannot be ruled out`
