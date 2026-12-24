@@ -133,12 +133,15 @@ stand_in_says() {
 
 stand_in_answer_args() {
   local -n into=$1
-  local key=$2 prefix=$3 local_file=$4 remote=$5
-  if [ "$(state ".$key.answer_time")" = sample ]; then
+  local key=$2 prefix=$3 local_file=$4 remote=$5 values v why
+  values=$(jq -r --arg k "$key" '.[$k] | .answer_time, .latency, .why' "$STATE") || values=""
+  mapfile -t v <<<"$values"
+  if [ "${v[0]}" = sample ]; then
     runner_put "$local_file" "$remote"
     into+=("-${prefix}sample" "$remote")
   else
-    into+=("-${prefix}no-record" "$(state ".$key.why")" "-${prefix}latency" "$(state ".$key.latency")")
+    printf -v why '%s\n' "${v[@]:2}"
+    into+=("-${prefix}no-record" "${why%$'\n'}" "-${prefix}latency" "${v[1]:-}")
   fi
 }
 
@@ -357,17 +360,21 @@ replay_stand_ins() {
 }
 
 stand_in_served_rows() {
+  local values v
   printf '%s %s\n' chat "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" \
     identity "https://${P}stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://${P}stub-broker.$NS.svc:$STUB_BROKER_PORT" \
     file_store "https://storage.$NS.svc.cluster.local"
-  [ "$(state '.github_fake.merge_window != null')" != true ] || printf 'merge_window http://%sstub-merge-window.%s.svc:%s\n' "$P" "$NS" "$STUB_MERGE_WINDOW_PORT"
-  [ -z "$(state '.stub_embed // empty | .answer_time')" ] ||
+  values=$(jq -r '(.github_fake.merge_window != null), (if .stub_embed then .stub_embed.answer_time else "" end),
+    (if .stub_legion then .stub_legion.answer_time else "" end)' "$STATE") || values=""
+  mapfile -t v <<<"$values"
+  [ "${v[0]}" != true ] || printf 'merge_window http://%sstub-merge-window.%s.svc:%s\n' "$P" "$NS" "$STUB_MERGE_WINDOW_PORT"
+  [ -z "${v[1]:-}" ] ||
     printf 'embed https://%sstub-embed.%s.svc:%s\nembed_documents https://%sstub-embed.%s.svc:%s\n' "$P" "$NS" "$STUB_EMBED_PORT" "$P" "$NS" "$STUB_EMBED_PORT"
-  [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://%sstub-legion.%s.svc:%s\n' "$P" "$NS" "$STUB_LEGION_PORT"
+  [ -z "${v[2]:-}" ] || printf 'legion http://%sstub-legion.%s.svc:%s\n' "$P" "$NS" "$STUB_LEGION_PORT"
 }
 
 stand_in_served() {
-  local name=$1 phase=$2 pod key url rows out='{}'
+  local name=$1 phase=$2 pod key url rows out n=0 filter='{}' args=()
   local -A answers=()
   rows=$(stand_in_served_rows) || {
     note "replay-mix $name: reading the run's stand-ins from $STATE failed, so what they served at the window's $phase is not read"
@@ -379,11 +386,15 @@ stand_in_served() {
       answers[$url]=""
       [ -z "$pod" ] || answers[$url]=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsSk --max-time 5 "$url$STAND_IN_SERVED_ROUTE" </dev/null 2>/dev/null) || answers[$url]=""
     fi
-    # shellcheck disable=SC2016 # $k and $a are jq's variables
-    out=$(jq -c --arg k "$key" --arg a "${answers[$url]}" '. + {($k): (($a | try fromjson catch null) as $s
-        | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
-          else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end)}' <<<"$out")
+    args+=(--arg "k$n" "$key" --arg "a$n" "${answers[$url]}")
+    # shellcheck disable=SC2016
+    filter+=' + {($k'"$n"'): served($k'"$n"'; $a'"$n"')}'
+    n=$((n + 1))
   done <<<"$rows"
+  # shellcheck disable=SC2016
+  out=$(jq -nc "${args[@]}" 'def served($k; $a): ($a | try fromjson catch null) as $s
+    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
+      else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end; '"$filter")
   printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
 }
 

@@ -3555,17 +3555,12 @@ dispatch_roll_order() { deployments_jq 'deployments | to_entries | sort_by(.valu
 apply_dispatch_one() {
   local i=$1 values=() text replicas name
   # shellcheck disable=SC2016 # $i is jq's variable
-  text=$(deployments_jq 'deployments[$i] | dispatch_values' --argjson i "$i") ||
+  text=$(deployments_jq 'deployments[$i] | (.name, .replicas, dispatch_values)' --argjson i "$i") ||
     die "reading the values of the run's Dispatch Deployment $i from state.json failed"
   mapfile -t values <<<"$text"
-  # shellcheck disable=SC2016
-  name=$(deployments_jq 'deployments[$i].name' --argjson i "$i") || die "reading the name of the run's Dispatch Deployment $i from state.json failed"
-  if [ "${2:-}" = current ]; then
-    # shellcheck disable=SC2016 # $i is jq's variable
-    replicas=$(deployments_jq 'deployments[$i].replicas' --argjson i "$i") ||
-      die "reading the replicas of the run's Dispatch Deployment $i from state.json failed"
-    values+=("DISPATCH_REPLICAS=$replicas")
-  fi
+  name=${values[0]} replicas=${values[1]}
+  values=("${values[@]:2}")
+  [ "${2:-}" != current ] || values+=("DISPATCH_REPLICAS=$replicas")
   MANIFEST_OVERRIDES=("${values[@]}")
   apply_manifest dispatch.yaml
   MANIFEST_OVERRIDES=()
@@ -4293,12 +4288,14 @@ PREFIX
 COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 
 copy_load_state() {
-  if [ "$(state '.database // "incluster"')" = cloudsql ]; then
-    CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
-    CS_INSTANCE_PREFIX=$(state .cloudsql.instance_prefix)
+  local values st
+  values=$(jq -r '(.database // "incluster"), .cloudsql.prod_address, .cloudsql.instance_prefix, .cloudsql.instance' "$STATE") || values=""
+  mapfile -t st <<<"$values"
+  if [ "${st[0]}" = cloudsql ]; then
+    CS_PROD_ADDRESS=${st[1]:-} CS_INSTANCE_PREFIX=${st[2]:-}
     # shellcheck disable=SC2016 # $f and $DSN_INSTANCE are the runner's sh variables
     COPY_TARGET='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE" -prod-address '"$CS_PROD_ADDRESS"' -instance-prefix '"$CS_INSTANCE_PREFIX"
-    COPY_TARGET_NOTE="-target cloudsql, instance $(state .cloudsql.instance), prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
+    COPY_TARGET_NOTE="-target cloudsql, instance ${st[3]:-}, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
   else
     local service_run lock lock_run v
     service_run=$(kube get service postgres -o 'jsonpath={.metadata.labels.dispatch-loadtest/run}') ||
@@ -7930,28 +7927,31 @@ replay_mix_run() {
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
   local schedule=${OPT[schedule]:-} schedule_path=""
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
-  local claim
-  claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
+  local claim claim_bytes fake_latency layout legion_answer values v
+  values=$(jq -r --argjson d "$HUB_CLAIM_DEFAULT_GI" '(.hub_claim_gi // $d), (.hub_claim_bytes // ""), (if .github_fake then .github_fake.latency else "" end),
+    (.layout // "all"), (if .stub_legion then .stub_legion.answer_time else "" end)' "$STATE") || die "replay-mix $name: reading the hub's claim from $STATE failed"
+  mapfile -t v <<<"$values"
+  claim=${v[0]} claim_bytes=${v[1]:-} fake_latency=${v[2]:-} layout=${v[3]:-} legion_answer=${v[4]:-}
   hub_claim_inputs
   hub_claim_size
-  [ -n "$(state '.hub_claim_bytes // empty')" ] || ((HUB_NEED_GI <= claim)) ||
+  [ -n "$claim_bytes" ] || ((HUB_NEED_GI <= claim)) ||
     die "replay-mix $name: run $RUN's hub claims are ${claim}Gi each, and $HUB_NEED_WORDS; nothing was started. Shorten --phase-duration or --duration, or bring the copy up with tenfold, which sizes the claims from them"
   ensure_daemons
   [ -n "$(find_pod dispatch || true)" ] ||
     die "replay-mix: no running Dispatch pod; cluster.sh copy (or start --reuse-copy) must bring the copy up first"
-  if [ -n "${OPT[merges-per-day]:-}" ] && [ -z "$(state '.github_fake // empty | .latency')" ]; then
+  if [ -n "${OPT[merges-per-day]:-}" ] && [ -z "$fake_latency" ]; then
     die "replay-mix: --merges-per-day merges the open heads the GitHub fake's run seeded (seeded-heads.json), and run $RUN names no --github-fake"
   fi
-  if [ "$(state '.layout // "all"')" != all ] && [ -n "${OPT[fleet]:-}${OPT[rollback-after-ddl]:-}" ]; then
-    die "replay-mix: --fleet and --rollback-after-ddl run a build as one Deployment of every role, and run $RUN has layout $(state .layout); bring the copy up with --layout all for them"
+  if [ "$layout" != all ] && [ -n "${OPT[fleet]:-}${OPT[rollback-after-ddl]:-}" ]; then
+    die "replay-mix: --fleet and --rollback-after-ddl run a build as one Deployment of every role, and run $RUN has layout $layout; bring the copy up with --layout all for them"
   fi
-  if [ -n "${OPT[background-multiple]:-}" ] && [ "$(state '.layout // "all"')" != split ]; then
-    die "replay-mix: --background-multiple runs the pre-window phase, whose step 2 stops the worker role alone, and run $RUN has layout $(state '.layout // "all"'); bring the copy up with --layout split"
+  if [ -n "${OPT[background-multiple]:-}" ] && [ "$layout" != split ]; then
+    die "replay-mix: --background-multiple runs the pre-window phase, whose step 2 stops the worker role alone, and run $RUN has layout $layout; bring the copy up with --layout split"
   fi
   local load=false copy_multiple copy_source
   [ -z "${OPT[background-multiple]:-}" ] || load=true
-  webhook_rates_needed replay-mix "$(state '.github_fake // empty | .latency')" "$load" "run $RUN"
-  [ -n "$(state '.stub_legion // empty | .answer_time')" ] ||
+  webhook_rates_needed replay-mix "$fake_latency" "$load" "run $RUN"
+  [ -n "$legion_answer" ] ||
     die "replay-mix: run $RUN was brought up with no --legion-sample, and a replay of production's day runs its Legion daemons' stand-in on it, since that day's whole reads and state events are in it; bring the copy up with up --legion-sample FILE"
   named_days_check "$mix"
   if [ -n "${OPT[background-multiple]:-}" ]; then
@@ -7961,7 +7961,7 @@ replay_mix_run() {
   fi
   copy_source=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') ||
     die "replay-mix: reading the copy's source from $COPY_DIR/copy.json in the runner failed; nothing was started"
-  if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$(state '.github_fake // empty | .latency')" ]; }; then
+  if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$fake_latency" ]; }; then
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
   ci_lane_run_check
@@ -8005,7 +8005,7 @@ replay_mix_run() {
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
-  [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
+  [ -z "$fake_latency" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
 
   replay_mix_hooks "$name"
@@ -8048,7 +8048,7 @@ replay_mix_run() {
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   [ -z "$REPLAY_WINDOW_END_FILE" ] || window_end=(-window-end-file "$REPLAY_WINDOW_END_FILE")
   [ -z "$probe" ] || probe_args=(-probe "$probe")
-  if [ -n "$(state '.github_fake // empty | .latency')" ]; then
+  if [ -n "$fake_latency" ]; then
     probe_args+=(-github-fake "http://${P}github-fake.$NS.svc:9022")
     step_parts+=,pr_subscribers
   fi
@@ -8128,7 +8128,7 @@ replay_mix_run() {
   replay_logs_stop
   runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
-  if [ -n "$(state '.github_fake // empty | .latency')" ]; then
+  if [ -n "$fake_latency" ]; then
     runner_stop "pr-subscribers-$name" TERM || note "replay-mix $name: stopping loadgen pr-subscribers returned non-zero"
     rc=$(runner_wait "pr-subscribers-$name" 60 "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: loadgen pr-subscribers ended with $rc; its record says what it held (see $dir/pr-subscribers-$name.log)"
