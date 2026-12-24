@@ -134,6 +134,27 @@ func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
 	})
 }
 
+// waitForTwinTextsRecorded waits until release 1's texts arm has recorded the block texts of the
+// comment twin of item, a message a build before release 1 wrote: no comment_block_texts_owed row
+// of the twin is left. The mirror only queues those texts, since SQL cannot split a body, and a
+// build before release 1 reads a comment block's text from comment_block_texts alone, so its block
+// card of the twin holds no text until the arm has run (docs' drainMovedBlockTexts).
+func waitForTwinTextsRecorded(t *testing.T, builds *twoBuilds, item markItem) {
+	t.Helper()
+	testwait.Until(t, item.label(builds)+": release 1 to record its comment twin's block texts", func() (withOutput[string], bool) {
+		var queued int
+		if err := builds.database.Pool.QueryRow(context.Background(),
+			`select count(*) from comment_block_texts_owed where comment_id = $1`, item.id).Scan(&queued); err != nil {
+			t.Fatalf("%s: read its comment twin's queued block texts: %v", item.label(builds), err)
+		}
+		if queued == 0 {
+			return withOutput[string]{}, true
+		}
+		return readWith(fmt.Sprintf("%d revisions of its comment twin's block texts still queued", queued),
+			processOutputs{builds.previous(), builds.current()}), false
+	})
+}
+
 // storedBlockRow is one current row of an item's block index, as the database both builds write
 // holds it.
 type storedBlockRow struct {
@@ -363,7 +384,9 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 // build of release 1 stores the message as an issue comment with no message side; a build before
 // it stores a message, and the migration's mirror writes the comment of the same id beside it in
 // the same transaction. The row waits until the block index of each item has settled at the body
-// it stores, where its writer stored it (waitForItemIndexed). Then:
+// it stores, where its writer stored it (waitForItemIndexed), and, for such a message, until
+// release 1 has recorded its comment twin's block texts (waitForTwinTextsRecorded), from which a
+// build before release 1 reads a comment block's text. Then:
 //   - the rows the two builds wrote for one body, each read once from where its writer stored it
 //     (comment_blocks, or message_blocks for a message of a build before release 1: position,
 //     block id, type, text hash and excerpt), are equal, and the comment twin of such a message
@@ -423,6 +446,9 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	for _, items := range written {
 		for _, item := range items {
 			waitForItemIndexed(t, builds, item)
+			if item.twin {
+				waitForTwinTextsRecorded(t, builds, item)
+			}
 		}
 	}
 
