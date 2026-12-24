@@ -203,8 +203,10 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 // A seed holds no pull request head, since no GitHub intake ran on it, so the copy of a seed gets
 // its clone heads before the replica seed: one for each clone issue, in the named repositories in
 // turn, six of each ten open, three merged and one closed, at no githubfake.HeadSHA, which would
-// mark the copy seeded already. The replica seed then holds them at the multiple, and a copy that
-// already holds heads gets none. A copy with no head at all lists [] rather than null.
+// mark the copy seeded already. Each is a head a read attributed by this build's rule, as one the
+// server stored, so the delivery reconcile owes none of them, the replicas included, a read or a
+// re-judge. The replica seed then holds them at the multiple, and a copy that already holds heads
+// gets none. A copy with no head at all lists [] rather than null.
 func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
@@ -286,6 +288,16 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	}
 	if got := readPRHeadShares(t, tx); got.issuesWithOpenOrMerged != 9*multiple {
 		t.Errorf("%d issues hold an open or merged head, want %d", got.issuesWithOpenOrMerged, 9*multiple)
+	}
+	var unread, below int64
+	if err := tx.QueryRow(ctx, `select count(*) from pull_request_heads where checked_at is null`).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, deliveryHeadsBelowTheRule).Scan(&below); err != nil {
+		t.Fatal(err)
+	}
+	if unread != 0 || below != 0 {
+		t.Errorf("the delivery reconcile owes %d unread clone heads and %d below this build's attribution rule, want none: each is a head a read attributed", unread, below)
 	}
 	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
 		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)

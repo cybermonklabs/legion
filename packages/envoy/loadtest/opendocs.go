@@ -69,7 +69,14 @@ type openDocsReportDocument struct {
 	TargetBytes int64  `json:"target_bytes"`
 	StoredBytes *int64 `json:"stored_bytes"`
 	Sockets     int    `json:"sockets"`
+	Pick        string `json:"pick"`
 }
+
+const (
+	openDocsPickSeed     = "seed"
+	openDocsPickSize     = "size"
+	openDocsPickFallback = "fallback"
+)
 
 type openDocsReportSocket struct {
 	Doc     string `json:"doc"`
@@ -94,6 +101,8 @@ type openDocsDrive struct {
 	api              *api
 	project, prefix  string
 	docsFile, out    string
+	fallbackFile     string
+	fallback         []string
 	multiple, dials  int
 	warmup, duration time.Duration
 	perMinute        float64
@@ -112,6 +121,7 @@ type openDocsDocument struct {
 	sockets int
 	id      string
 	stored  *int64
+	pick    string
 }
 
 type openDocsDriveSocket struct {
@@ -137,7 +147,7 @@ func openDocsDefaultPeak() string {
 }
 
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
-	fs := newCommandFlagSet("open-docs", "-url <Dispatch URL> -multiple <M> (-project <KEY> | -docs <file>) -token-file <file> -out <dir> [flags]",
+	fs := newCommandFlagSet("open-docs", "-url <Dispatch URL> -multiple <M> (-project <KEY> | -docs <file> [-fallback <file>]) -token-file <file> -out <dir> [flags]",
 		`Holds a whole-number multiple of a reading's concurrently open documents open on one Dispatch:
 each copy of a row of the reading has that row's size and that row's count of sockets, and every
 socket types -updates-per-minute updates, open-loop Poisson. The drive chose that rate, and its
@@ -153,7 +163,10 @@ each row whose document is outside max(64 bytes, 2%) of the row, before any sock
 -docs <file> takes the documents from a file of artifact ids, one a line: it reads each id's stored
 size once and gives each document an id within the same tolerance, each id once (the documents in
 order of their tolerance's upper end, each taking the smallest size not yet taken at or above its
-lower end), and refuses, naming each row short of documents, before any socket opens.
+lower end), and refuses, naming each row short of documents, before any socket opens. With
+-fallback <file>, a second file of artifact ids, the documents the size match leaves short take
+those ids in their order instead, each id once and none -docs gave a document, whatever their size,
+and the drive reads each one's stored size for the report; it refuses only when those run out too.
 
 Then it opens every socket, at most -dial-concurrency dials at a time. Socket k of document d is an
 editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k>: in the X-Dispatch-User header,
@@ -188,7 +201,8 @@ open-docs.json, times RFC 3339 in UTC with microseconds, null where the drive ne
   started, holding_at, ended            the first dial, the first time every socket was synced,
                                         and the time every socket had closed
   documents   each document held: id, row, target_bytes, stored_bytes (null when never read),
-              sockets
+              sockets, pick ("seed" for -docs seed, "size" for the size match of -docs <file>,
+              "fallback" for an id of -fallback)
   sockets     one record a connection: doc (the artifact id), caller, process (the
               X-Dispatch-Process header of the upgrade answer, "" for none), opened, closed
               ("" for one that never closed)
@@ -203,6 +217,7 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 		openDocsDefaultMixName+", which the binary carries")
 	docsFrom := fs.String("docs", "seed", `"seed" to create each document as an issue of -project, or a file of artifact ids, one a line, `+
 		"to pick each document from by its stored size")
+	fallbackFrom := fs.String("fallback", "", "with -docs <file>: a file of artifact ids, one a line, whose ids in order take the documents the size match leaves short, whatever their size")
 	project := fs.String("project", "", "the project the drive creates its issues in (required with -docs seed)")
 	tokenFile := fs.String("token-file", "", "file holding Dispatch's agent bearer, for the issue creates and size reads (required; never printed)")
 	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User, or signed in)")
@@ -237,6 +252,8 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 		return fmt.Errorf("-updates-per-minute must be a finite 0 or more")
 	case *dials < 1:
 		return fmt.Errorf("-dial-concurrency must be at least 1")
+	case *fallbackFrom != "" && *docsFrom == "seed":
+		return fmt.Errorf("-fallback takes the documents the size match of -docs <file> leaves short, and -docs is seed")
 	}
 	mixName, mixBytes := openDocsDefaultMixName+" (embedded)", openDocsDefaultMix
 	if *mixPath != "" {
@@ -254,10 +271,17 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}); err != nil {
 		return err
 	}
-	var ids []string
+	var ids, fallback []string
 	if *docsFrom != "seed" {
-		if ids, err = openDocsReadIDs(*docsFrom); err != nil {
+		if ids, err = openDocsReadIDs("-docs", *docsFrom); err != nil {
 			return err
+		}
+		if *fallbackFrom != "" {
+			if fallback, err = openDocsReadIDs("-fallback", *fallbackFrom); err != nil {
+				return err
+			}
+		} else if len(ids) == 0 {
+			return fmt.Errorf("-docs %s holds no artifact id", *docsFrom)
 		}
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -266,6 +290,7 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 	sum := sha256.Sum256(mixBytes)
 	dr := &openDocsDrive{
 		api: newAPI(*baseURL, token, openDocsSeedWorkers), project: *project, prefix: *prefix, docsFile: *docsFrom, out: *out,
+		fallbackFile: *fallbackFrom, fallback: fallback,
 		multiple: *multiple, dials: *dials, warmup: *warmup, duration: *duration, perMinute: *perMinute, rngSeed: *rngSeed,
 		rows: mix.Rows, stdout: deps.stdout, stderr: deps.stderr,
 		report: openDocsReport{
@@ -281,7 +306,7 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 		}
 	}
 	dr.report.SeedingStarted = openDocsStamp(time.Now())
-	if ids == nil {
+	if *docsFrom == "seed" {
 		err = dr.seed(ctx)
 	} else {
 		err = dr.pick(ctx, ids)
@@ -294,12 +319,12 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 	return dr.write()
 }
 
-func openDocsReadIDs(path string) ([]string, error) {
+func openDocsReadIDs(flag, path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read -docs: %w", err)
+		return nil, fmt.Errorf("read %s: %w", flag, err)
 	}
-	var ids []string
+	ids := []string{}
 	seen := map[string]bool{}
 	for line := range strings.Lines(string(b)) {
 		id := strings.TrimSpace(line)
@@ -307,9 +332,6 @@ func openDocsReadIDs(path string) ([]string, error) {
 			seen[id] = true
 			ids = append(ids, id)
 		}
-	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("-docs %s holds no artifact id", path)
 	}
 	return ids, nil
 }
@@ -386,7 +408,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	if err := json.Unmarshal(res.body, &created); err != nil || created.PrimaryArtifactID == "" {
 		return fmt.Errorf("decode document %d (row %d): %v %s", d, doc.row, err, trunc(res.body))
 	}
-	doc.id = created.PrimaryArtifactID
+	doc.id, doc.pick = created.PrimaryArtifactID, openDocsPickSeed
 	return nil
 }
 
@@ -423,18 +445,19 @@ func openDocsFit(r *rand.Rand, text string, n int) string {
 	return text
 }
 
+type openDocsListed struct {
+	id    string
+	size  int64
+	taken bool
+}
+
 func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	start := time.Now()
 	fmt.Fprintf(dr.stderr, "open-docs: picking %d documents (%d of each of %d rows) of the %d in %s by size\n",
 		len(dr.docs), dr.multiple, len(dr.rows), len(ids), dr.docsFile)
-	type listed struct {
-		id    string
-		size  int64
-		taken bool
-	}
-	files := make([]*listed, len(ids))
+	files := make([]*openDocsListed, len(ids))
 	for i, id := range ids {
-		files[i] = &listed{id: id}
+		files[i] = &openDocsListed{id: id}
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(openDocsSeedWorkers)
@@ -448,7 +471,7 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	if err := g.Wait(); err != nil {
 		return err
 	}
-	slices.SortStableFunc(files, func(a, b *listed) int { return cmp.Compare(a.size, b.size) })
+	slices.SortStableFunc(files, func(a, b *openDocsListed) int { return cmp.Compare(a.size, b.size) })
 	order := make([]int, len(dr.docs))
 	for d := range order {
 		order[d] = d
@@ -462,7 +485,7 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	for _, d := range order {
 		doc := dr.docs[d]
 		lo, hi := openDocsTolerance(doc.target)
-		i, _ := slices.BinarySearchFunc(files, lo, func(f *listed, lo int64) int { return cmp.Compare(f.size, lo) })
+		i, _ := slices.BinarySearchFunc(files, lo, func(f *openDocsListed, lo int64) int { return cmp.Compare(f.size, lo) })
 		for i < len(files) && files[i].taken {
 			i++
 		}
@@ -472,19 +495,68 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 		}
 		files[i].taken = true
 		size := files[i].size
-		doc.id, doc.stored = files[i].id, &size
+		doc.id, doc.stored, doc.pick = files[i].id, &size, openDocsPickSize
+	}
+	fellBack, err := dr.pickFallback(ctx, files, short)
+	if err != nil {
+		return err
 	}
 	if len(short) > 0 {
 		var rows []string
 		for _, row := range slices.Sorted(maps.Keys(short)) {
 			rows = append(rows, fmt.Sprintf("row %d (%d bytes): none for %d of %d copies", row, dr.rows[row].Bytes, short[row], dr.multiple))
 		}
-		return fmt.Errorf("refusing to drive: %s has too few documents within max(64 B, 2%%) of their row, each used once: %s",
-			dr.docsFile, strings.Join(rows, "; "))
+		also := ""
+		if dr.fallbackFile != "" {
+			also = fmt.Sprintf(", and -fallback %s has too few ids left for them", dr.fallbackFile)
+		}
+		return fmt.Errorf("refusing to drive: %s has too few documents within max(64 B, 2%%) of their row, each used once%s: %s",
+			dr.docsFile, also, strings.Join(rows, "; "))
 	}
-	fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s, each within max(64 B, 2%%) of its row\n",
-		len(dr.docs), time.Since(start).Round(time.Millisecond))
+	_, _ = fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s: %d within max(64 B, 2%%) of their row and %d from -fallback, whatever their size\n",
+		len(dr.docs), time.Since(start).Round(time.Millisecond), len(dr.docs)-fellBack, fellBack)
 	return nil
+}
+
+func (dr *openDocsDrive) pickFallback(ctx context.Context, sized []*openDocsListed, short map[int]int) (int, error) {
+	if len(short) == 0 || len(dr.fallback) == 0 {
+		return 0, nil
+	}
+	taken := map[string]bool{}
+	for _, f := range sized {
+		if f.taken {
+			taken[f.id] = true
+		}
+	}
+	var picked []*openDocsDocument
+	next := 0
+	for _, doc := range dr.docs {
+		if doc.id != "" {
+			continue
+		}
+		for next < len(dr.fallback) && taken[dr.fallback[next]] {
+			next++
+		}
+		if next == len(dr.fallback) {
+			break
+		}
+		doc.id, doc.pick = dr.fallback[next], openDocsPickFallback
+		taken[doc.id] = true
+		picked = append(picked, doc)
+		if short[doc.row]--; short[doc.row] == 0 {
+			delete(short, doc.row)
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(openDocsSeedWorkers)
+	for _, doc := range picked {
+		g.Go(func() error {
+			size, err := dr.storedSize(gctx, doc.id)
+			doc.stored = &size
+			return err
+		})
+	}
+	return len(picked), g.Wait()
 }
 
 func openDocsTypingSchedule(rngSeed uint64, i int, perMinute float64, from, to time.Time, fn func(at time.Time, word string) bool) {
@@ -648,7 +720,7 @@ func (dr *openDocsDrive) write() error {
 	for _, doc := range dr.docs {
 		if doc.id != "" {
 			dr.report.Documents = append(dr.report.Documents, openDocsReportDocument{
-				ID: doc.id, Row: doc.row, TargetBytes: doc.target, StoredBytes: doc.stored, Sockets: doc.sockets,
+				ID: doc.id, Row: doc.row, TargetBytes: doc.target, StoredBytes: doc.stored, Sockets: doc.sockets, Pick: doc.pick,
 			})
 		}
 	}

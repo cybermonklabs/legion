@@ -580,19 +580,35 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
 }
 
-// TestTheCopyLeavesTheOneSourceWorkOwed copies, at multiple 2, a source whose one source seed
-// committed its owed texts and moved its cursor before the forms duty drained them, with a text of
-// the live queue owed as well. Each queue's row stays owed, beside one for its source's replica, by
+// TestTheCopyLeavesTheOneSourceWorkOwed copies a source whose one source seed committed its owed
+// texts and moved its cursor before the forms duty drained them, with a text of the live queue
+// owed as well. Each queue's row stays owed, beside one for its source's replica at multiple 2, by
 // the replica's id, and names a comment the copy holds. With the seed finished, its cursor stays
-// finished. With the seed stopped inside the comments, at the id of the replica of a comment past
-// the cursor, the comment kind's cursor goes back to its start, so the seed run to its end on the
-// copy owes that replica, which a cursor kept as the clone held it skips, and owes what a seed of the
-// whole copy owes.
+// finished. With the seed stopped inside the comments, past a comment whose bootstrap row the live
+// drain then settled, the copy at multiple 1 keeps the cursor where the clone holds it, and the
+// copy at multiple 2 finishes the comments over the clone's sources before the first replica. Run
+// to its end on the copy, the seed owes what the clone's whole seed owed but the settled comment,
+// with replicas: the replica of a comment past the cursor that sorts behind it is owed, and the
+// settled comment's replica, which sorts past the cursor, is not; and that is what a seed of the
+// whole copy owes but the settled comment's rows. The copy.json the copy writes records where the
+// seed stood and how many sources of the comments' tail the copy read itself: none where the seed
+// had finished, and none at multiple 1, whose run reads the tail.
 func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 	t.Parallel()
-	const late = "ffffffff-ffff-4fff-bfff-fffffffffffe"
-	for _, finished := range []bool{true, false} {
-		t.Run(map[bool]string{true: "seed finished", false: "seed inside the comments"}[finished], func(t *testing.T) {
+	const (
+		late    = "ffffffff-ffff-4fff-bfff-fffffffffffe"
+		settled = "00000000-0000-4000-8000-000000000010"
+	)
+	for _, tc := range []struct {
+		name     string
+		multiple int
+		finished bool
+	}{
+		{"seed finished", 2, true},
+		{"seed inside the comments at multiple 1", 1, false},
+		{"seed inside the comments at multiple 2", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			ctx := context.Background()
@@ -626,9 +642,11 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			withReplicas := func(rows []string) []string {
 				t.Helper()
 				out := slices.Clone(rows)
-				for _, row := range rows {
-					kind, id, _ := strings.Cut(row, " ")
-					out = append(out, kind+" "+replicaID(id))
+				if tc.multiple > 1 {
+					for _, row := range rows {
+						kind, id, _ := strings.Cut(row, " ")
+						out = append(out, kind+" "+replicaID(id))
+					}
 				}
 				slices.Sort(out)
 				return out
@@ -647,27 +665,57 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			}
 			exec(`insert into comments (id, issue_key, author, body) values ($1, 'OSRC-1', '{"kind":"user","id":"alice"}', 'Run `+"`OSRC-2`"+` again.')`, late)
 			exec(`insert into comments (issue_key, author, body) values ('OSRC-2', '{"kind":"user","id":"alice"}', 'See ` + "`OSRC-1`" + ` first.')`)
+			exec(`insert into comments (id, issue_key, author, body) values ($1, 'OSRC-2', '{"kind":"user","id":"alice"}', 'Close `+"`OSRC-1`"+` too.')`, settled)
 			seed()
-			source := owed("refs_one_source_seed_owed")
-			if len(source) != 2 || !slices.Contains(source, "comment "+late) {
-				t.Fatalf("the source's seed owes %v, want the two comments that write a key in code, %s among them", source, late)
+			whole := owed("refs_one_source_seed_owed")
+			if len(whole) != 3 || !slices.Contains(whole, "comment "+late) || !slices.Contains(whole, "comment "+settled) {
+				t.Fatalf("the source's seed owes %v, want the three comments that write a key in code, %s and %s among them", whole, late, settled)
+			}
+			cursor := replicaID(late)
+			if !tc.finished {
+				if settledReplica := replicaID(settled); settled >= cursor || cursor >= late || settledReplica <= cursor {
+					t.Fatalf("the cursor %s, %s's replica, does not stand past the settled %s and behind both %s and the settled comment's replica %s", cursor, late, settled, late, settledReplica)
+				}
+				exec(`update refs_one_source_seed_cursor set after_id = case when kind = 'comment' then $1::uuid end, done_at = null where kind <> 'ask'`, cursor)
+				exec(`delete from refs_one_source_seed_owed where (kind = 'comment' and id > $1::uuid) or kind in ('message', 'artifact')`, cursor)
+				exec(`insert into refs_one_source_owed (kind, id) values ('comment', $1)`, settled)
+				drain, err := refs.ListOwed(ctx, database.Pool, refs.RefsOneSourceOwed, 10)
+				if err != nil || len(drain) != 1 {
+					t.Fatalf("the live queue holds %v (%v), want the settled comment alone", drain, err)
+				}
+				if indexed, err := refs.ReindexOwed(ctx, database.Pool, drain[0], text.Origins{}); err != nil || !indexed {
+					t.Fatalf("the live drain's index of %s: indexed %v, %v", settled, indexed, err)
+				}
+				if got := owed("refs_one_source_seed_owed"); slices.Contains(got, "comment "+settled) {
+					t.Fatalf("the live drain's index of %s leaves its bootstrap row: %v", settled, got)
+				}
 			}
 			exec(`insert into refs_one_source_owed (kind, id) select 'comment', min(id::text)::uuid from comments where issue_key = 'OSRC-1' and id <> $1`, late)
 			live := owed("refs_one_source_owed")
-			behind := replicaID(late)
-			if !finished {
-				if behind >= late {
-					t.Fatalf("the replica of %s is %s, which does not sort behind it", late, behind)
+			source := owed("refs_one_source_seed_owed")
+			want := copyOneSourceSeed{Multiple: tc.multiple}
+			if !tc.finished {
+				want.Inside, want.Kind = true, "comment"
+				if tc.multiple > 1 {
+					if err := database.Pool.QueryRow(ctx, `select count(*) from comments where id > $1::uuid`, cursor).Scan(&want.TailRead); err != nil {
+						t.Fatal(err)
+					}
 				}
-				exec(`update refs_one_source_seed_cursor set after_id = case when kind = 'comment' then $1::uuid end, done_at = null where kind <> 'ask'`, behind)
-				exec(`delete from refs_one_source_seed_owed where (kind = 'comment' and id > $1::uuid) or kind in ('message', 'artifact')`, behind)
-				source = owed("refs_one_source_seed_owed")
 			}
+			outDir := t.TempDir()
 
 			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-				Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+				Multiple: tc.multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: outDir,
 			}); err != nil {
 				t.Fatalf("copyDatabase: %v", err)
+			}
+			facts, err := readStepCopyFacts(outDir)
+			var recorded *copyOneSourceSeed
+			if facts != nil {
+				recorded = facts.OneSourceSeed
+			}
+			if err != nil || recorded == nil || *recorded != want {
+				t.Errorf("the copy's %s reads the one-source seed %+v (%v), want %+v", copyRecordFile, recorded, err, want)
 			}
 			for _, table := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
 				var gone int
@@ -678,7 +726,7 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			if got, want := owed("refs_one_source_owed"), withReplicas(live); !slices.Equal(got, want) {
 				t.Errorf("the copy's live one source queue holds %v, want the clone's rows and their replicas' %v", got, want)
 			}
-			if finished {
+			if tc.finished {
 				if got, want := owed("refs_one_source_seed_owed"), withReplicas(source); !slices.Equal(got, want) {
 					t.Errorf("the copy's seed queue holds %v, want the clone's rows and their replicas' %v", got, want)
 				}
@@ -688,23 +736,33 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 				}
 				return
 			}
-			if got, want := owed("refs_one_source_seed_owed"), withReplicas(source); !slices.Equal(got, want) {
-				t.Errorf("the copy's seed queue holds %v, want the clone's rows and their replicas' %v", got, want)
-			}
 			var after string
-			if err := database.Pool.QueryRow(ctx, `select coalesce(after_id::text, '') from refs_one_source_seed_cursor where kind = 'comment'`).Scan(&after); err != nil || after != "" {
-				t.Errorf("the copy's seed cursor stands at comment %q (%v), want the start of the unfinished kind", after, err)
+			var finished bool
+			if err := database.Pool.QueryRow(ctx, `select coalesce(after_id::text, ''), done_at is not null from refs_one_source_seed_cursor where kind = 'comment'`).Scan(&after, &finished); err != nil {
+				t.Fatal(err)
+			}
+			if tc.multiple == 1 {
+				if after != cursor || finished {
+					t.Errorf("the copy's seed cursor stands at comment %q, finished %v, want the clone's %s, unfinished", after, finished, cursor)
+				}
+				if got := owed("refs_one_source_seed_owed"); !slices.Equal(got, source) {
+					t.Errorf("the copy's seed queue holds %v, want the clone's rows %v", got, source)
+				}
+			} else if !finished {
+				t.Errorf("the copy leaves the comments, which the clone's seed stopped inside, unfinished at %q", after)
 			}
 			seed()
+			settledRows := withReplicas([]string{"comment " + settled})
 			finishedOnTheCopy := owed("refs_one_source_seed_owed")
-			if !slices.Contains(finishedOnTheCopy, "comment "+behind) {
-				t.Errorf("the seed finished on the copy owes %v, without %s, the replica of %s behind the clone's cursor", finishedOnTheCopy, behind, late)
+			if want := withReplicas(slices.DeleteFunc(slices.Clone(whole), func(row string) bool { return row == "comment "+settled })); !slices.Equal(finishedOnTheCopy, want) {
+				t.Errorf("the seed finished on the copy owes %v, want what the clone's whole seed owed but the settled %s, with replicas: %v", finishedOnTheCopy, settled, want)
 			}
 			exec(`truncate refs_one_source_seed_owed`)
 			exec(`update refs_one_source_seed_cursor set after_id = null, done_at = null`)
 			seed()
-			if whole := owed("refs_one_source_seed_owed"); !slices.Equal(finishedOnTheCopy, whole) {
-				t.Errorf("the seed finished on the copy owes %v, and a seed of the whole copy %v", finishedOnTheCopy, whole)
+			wholeCopy := slices.DeleteFunc(owed("refs_one_source_seed_owed"), func(row string) bool { return slices.Contains(settledRows, row) })
+			if !slices.Equal(finishedOnTheCopy, wholeCopy) {
+				t.Errorf("the seed finished on the copy owes %v, and a seed of the whole copy, but the settled comment's rows %v, owes %v", finishedOnTheCopy, settledRows, wholeCopy)
 			}
 		})
 	}

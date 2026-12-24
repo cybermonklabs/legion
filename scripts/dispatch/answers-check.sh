@@ -26,11 +26,14 @@
 # waits for a run is not answered; its fault is `pending: ` and the first 80 characters of its
 # evidence); a rejected answer (its `answer` or `parent_answer` begins "reject") must carry
 # `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link. Each Go test name the evidence holds
-# (`Test`, an upper-case letter, then letters, digits and `_`) must be declared, as `func <Name>(`,
-# by a `_test.go` file of the working copy of the current directory's git repository that git does
-# not ignore, so run it at the head; a name that no such file declares is the fault
-# `evidence names <Name>, which no test of the tree declares`. The repository is read once, by
-# `git grep --untracked` from its root, and only when a row names a test.
+# (`Test`, an upper-case letter, then letters, digits and `_`) must be declared as a top-level
+# function by a `_test.go` file of the working copy of the current directory's git repository that
+# git does not ignore, so run it at the head: a line of that file begins `func <Name>(` outside a
+# comment and a string literal, raw strings included. A name that no such file declares is the
+# fault `evidence names <Name>, which no test of the tree declares`. The repository is read once,
+# and only when a row names a test: `git grep --untracked -z` lists each such file that has a line
+# beginning `func <Name>(` for a named test, its names delimited by NUL, so a name may hold a
+# newline, and awk reads those files.
 # Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
 # with no version is wrong. A holder has one of two forms:
 #   dispatch://<KEY>/spec#b-<block>@v<n>
@@ -40,15 +43,17 @@
 #     version n when the row read it. With no such line, any version that holds the block passes.
 #   dispatch://<KEY>/artifact/<slug>#<id>@v<n>
 #     Version n of KEY's artifact SLUG (`dispatch doc-read --issue <KEY> --artifact <slug>
-#     --version <n>`) must hold a heading `### <id>: ...`.
+#     --version <n>`) must hold a heading line `### <id>: ...` whose id, the longest run of
+#     letters, digits, `_` and `-` after `### `, is the fragment character for character: a
+#     fragment that carries the heading's delimiter, as `#F-1:`, names no entry.
 # Each read is made once per key, artifact and version.
 #
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
 # `answers-check: <n> ids, <m> wrong`. It exits 0 only when nothing is wrong, 1 when a row is
 # wrong, and 2 on a usage error or a failed read (which it names), such as a run outside a git
 # repository when a row names a test. It reads Dispatch only through the `dispatch` command and the
-# repository only through `git grep`, writes nothing, and puts nothing a credential holds on a
-# command line.
+# repository only through `git grep` and awk, writes nothing, and puts nothing a credential holds on
+# a command line.
 set -uo pipefail
 
 prog=answers-check
@@ -191,6 +196,12 @@ approved_version() {
   approved_cache[$key]=$APPROVED
 }
 
+# doc_has_heading ID: succeed when the id of a heading line of DOC, the longest run of letters,
+# digits, `_` and `-` after `### `, is ID character for character.
+doc_has_heading() {
+  grep -qxF -e "### $1" <<<"$(grep -oE '^### [A-Za-z0-9_-]+' <<<"$DOC")"
+}
+
 # check_holder HOLDER: set REASON empty when the holder names its version and that version holds
 # the block or entry it names (for a spec, a version no newer than the approved one), else to the
 # reason.
@@ -219,7 +230,7 @@ check_holder() {
     key=${BASH_REMATCH[1]}; slug=${BASH_REMATCH[2]}; entry=${BASH_REMATCH[3]}
     [ -n "$ver" ] || { REASON="holder $holder names no version"; return 0; }
     doc_at "$key" "$slug" "$ver"
-    if grep -qE "^### ${entry}([^A-Za-z0-9_-]|\$)" <<<"$DOC"; then
+    if doc_has_heading "$entry"; then
       return 0
     fi
     REASON="holder $holder names no entry that v$ver of the $key/$slug document holds"
@@ -230,33 +241,105 @@ check_holder() {
 
 # ---- the tree's Go tests --------------------------------------------------------------------
 
+test_re='(^|[^A-Za-z0-9_])(Test[A-Z][A-Za-z0-9_]*)(.*)$'
 declare -A tree_test=()
-tree_read=false
 
-# read_tree_tests: fill tree_test with the name of each `func Test<X>(` of a `_test.go` file of the
-# working copy of the current directory's repository that git does not ignore, once. The read is
-# at the top level, so a failed one (as outside a repository) exits 2.
-read_tree_tests() {
-  "$tree_read" && return 0
-  local out line rc=0
-  out=$(git grep --untracked --no-color --no-line-number --no-column -h \
-    -oE '^func[[:space:]]+Test[A-Z][A-Za-z0-9_]*[[:space:]]*\(' -- ':(top)*_test.go' 2>&1) || rc=$?
-  [ "$rc" -le 1 ] || die_read "git grep for the Go tests of the repository at $PWD failed: $out"
-  while IFS= read -r line; do
-    [[ $line =~ ^func[[:space:]]+(Test[A-Z][A-Za-z0-9_]*) ]] && tree_test[${BASH_REMATCH[1]}]=1
-  done <<<"$out"
-  tree_read=true
+# evidence_tests TEXT: set TESTS to the distinct Go test names TEXT holds, in order.
+evidence_tests() {
+  local rest=$1 name
+  local -A seen=()
+  TESTS=()
+  while [[ $rest =~ $test_re ]]; do
+    name=${BASH_REMATCH[2]}
+    rest=${BASH_REMATCH[3]}
+    [ -z "${seen[$name]+set}" ] || continue
+    seen[$name]=1
+    TESTS+=("$name")
+  done
 }
+
+# go_test_decls FILE...: print the name of each Go test FILE declares: each line that begins
+# `func Test<X>(` outside a comment and a string literal, raw strings included.
+go_test_decls() {
+  awk -v sq="'" '
+    FNR == 1 { state = "code" }
+    state == "code" && match($0, /^func[[:space:]]+Test[A-Z][A-Za-z0-9_]*[[:space:]]*\(/) {
+      name = substr($0, 1, RLENGTH - 1)
+      sub(/^func[[:space:]]+/, "", name)
+      sub(/[[:space:]]+$/, "", name)
+      print name
+    }
+    {
+      rest = $0
+      while (rest != "") {
+        if (state == "raw") {
+          if (!(i = index(rest, "`"))) next
+          rest = substr(rest, i + 1)
+          state = "code"
+        } else if (state == "comment") {
+          if (!(i = index(rest, "*/"))) next
+          rest = substr(rest, i + 2)
+          state = "code"
+        } else if (!match(rest, "[`\"/" sq "]")) {
+          next
+        } else {
+          c = substr(rest, RSTART, 1)
+          rest = substr(rest, RSTART + 1)
+          if (c == "`") {
+            state = "raw"
+          } else if (c != "/") {
+            rest = after_quote(rest, c)
+          } else if (substr(rest, 1, 1) == "/") {
+            next
+          } else if (substr(rest, 1, 1) == "*") {
+            state = "comment"
+            rest = substr(rest, 2)
+          }
+        }
+      }
+    }
+    function after_quote(s, q,    i, c) {
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") i++
+        else if (c == q) return substr(s, i + 1)
+      }
+      return ""
+    }
+  ' "$@"
+}
+
+# read_tree_tests NAME...: fill tree_test with each Go test that a `_test.go` file of the working
+# copy of the current directory's repository, one git does not ignore, declares (go_test_decls),
+# reading only the files that have a line beginning `func <NAME>(` for a NAME. A failed read (as
+# outside a repository) exits 2.
+read_tree_tests() {
+  local names out name rc
+  local -a files=()
+  printf -v names '%s|' "$@"
+  mapfile -d '' -t files < <(git grep --untracked --no-color --no-full-name -l -z \
+    -E "^func[[:space:]]+(${names%|})[[:space:]]*\\(" -- ':(top)*_test.go')
+  wait "$!"
+  rc=$?
+  [ "$rc" -le 1 ] || die_read "git grep for the Go tests of the repository at $PWD failed (exit $rc)"
+  [ "${#files[@]}" -gt 0 ] || return 0
+  out=$(go_test_decls "${files[@]/#/./}" 2>&1) ||
+    die_read "awk could not read the Go tests of the repository at $PWD: $out"
+  while IFS= read -r name; do
+    [ -z "$name" ] || tree_test[$name]=1
+  done <<<"$out"
+}
+
+evidence_tests "$(jq -r '.[] | .evidence // ""' <<<"$table_json")"
+[ "${#TESTS[@]}" -eq 0 ] || read_tree_tests "${TESTS[@]}"
 
 # ---- per-id checks --------------------------------------------------------------------------
 
 # row_problems ID: append the faults of the single row of ID to the global problems array (none
 # means the row is good).
 row_problems() {
-  local idx=${row_index[$1]} answer evidence parent rejected_by holder name flat rest
+  local idx=${row_index[$1]} answer evidence parent rejected_by holder name flat
   local pending_re='(^|[^A-Za-z0-9_])PENDING([^A-Za-z0-9_]|$)'
-  local test_re='(^|[^A-Za-z0-9_])(Test[A-Z][A-Za-z0-9_]*)(.*)$'
-  local -A named=()
   answer=$(jq -r ".[$idx].answer // \"\"" <<<"$table_json")
   evidence=$(jq -r ".[$idx].evidence // \"\"" <<<"$table_json")
   parent=$(jq -r ".[$idx].parent_answer // \"\"" <<<"$table_json")
@@ -267,13 +350,8 @@ row_problems() {
   fi
   [ -n "${answer//[[:space:]]/}" ] || problems+=("answer is empty")
   [ -n "${evidence//[[:space:]]/}" ] || problems+=("evidence is empty")
-  rest=$evidence
-  while [[ $rest =~ $test_re ]]; do
-    name=${BASH_REMATCH[2]}
-    rest=${BASH_REMATCH[3]}
-    [ -z "${named[$name]+set}" ] || continue
-    named[$name]=1
-    read_tree_tests
+  evidence_tests "$evidence"
+  for name in "${TESTS[@]}"; do
     [ -n "${tree_test[$name]+set}" ] || problems+=("evidence names $name, which no test of the tree declares")
   done
   case ${answer,,}$'\n'${parent,,} in

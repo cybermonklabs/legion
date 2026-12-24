@@ -126,10 +126,10 @@ const attributionStageLastNumber = `
 
 const attributionStageInsert = `
 	insert into delivery_pull_requests (repo, number, title, url, author, created_at, issue_key,
-		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+		attribution_title_keys, attribution_title_only_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 		attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
 	select $1::text, n, $3::text, 'https://github.com/' || $1::text || '/pull/' || n, 'loadgen', now(), $2::text,
-		'{}', '{}', '{}', '{}', array[$2::text], '{}', $1::text
+		'{}', '{}', '{}', '{}', '{}', array[$2::text], '{}', $1::text
 	from generate_series($4::int, $5::int) n`
 
 func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows int) (string, error) {

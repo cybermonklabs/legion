@@ -116,10 +116,10 @@ Run it from a checkout of the head. `polls-limits.sh --help` lists its steps, fi
 
 ### Open documents
 
-`loadgen open-docs` holds a whole-number multiple of a reading of production's peak of open documents open on a Dispatch, each document at its row's size with its row's sockets, every socket typing.
+`loadgen open-docs` holds a whole multiple of a reading of production's peak of open documents on a Dispatch, each with its row's size and sockets, every socket typing.
 The binary carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs)), which `loadgen open-docs-day` wrote from a day's access lines.
-`loadgen open-docs-series` turns a run of the drive into a series of each Dispatch process's memory and the documents open, and `loadgen open-docs-judge` judges it: every process below 80% of its memory limit, the documents at 95% of the target within the warm-up and through the window, no reading missing.
-On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job of its own, and `--open-docs M` runs it beside a step or a replay.
+`loadgen open-docs-series` turns a drive's run into a series of each Dispatch process's memory and the documents open, and `loadgen open-docs-judge` judges it: each process below 80% of its memory limit, the documents at 95% of the target within the warm-up and through the window, no reading missing.
+On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job, `--open-docs M` beside a step or a replay, and the pre-window phase on `loadgen open-docs-lists`' documents.
 Each command's `-h` gives its rules, files and fields.
 
 ## Replay
@@ -243,7 +243,7 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h` give the flags.
 
 **Where each run goes.** A run is a Job, never a developer's or an issue's pod.
-It runs `cluster.sh` in the namespace `dispatch-scratch` as the ServiceAccount `dispatch-scratch-runner`, which holds the copy's rights and no Google identity; only the restore Job reads the dump's bucket.
+It runs `cluster.sh` in the namespace `dispatch-scratch` as the ServiceAccount `dispatch-scratch-runner`, which holds the copy's rights (`cluster.sh --help`, EndpointSlices too) and no Google identity; only the restore Job reads the dump's bucket.
 A run holds production's data, so it never runs in a shared build namespace, and nothing of it goes to a shared build bucket.
 The deployment's controller submits each run from the manifest `cluster.sh run-job` prints.
 A check that runs on one machine and reads no copy of production, such as a `stack.sh` step, runs as a Job in the deployment's build namespace.
@@ -276,6 +276,7 @@ A check that runs on one machine and reads no copy of production, such as a `sta
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
+     --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
    ```
 
@@ -291,10 +292,10 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    Agent requests present the copy's credential of each mix line's caller kind, from `loadgen mix-credentials` (its `-h` names the files), and a mix needing one the run lacks is refused before it starts.
    `cluster.sh replay-mix --help` gives each flag and, under "Output files", each file a step writes.
    The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
-   **The CI lane** (`cluster/cilane.sh`). The copy keeps production's `ci_lane_controls`, no CI record; results routes read it only where `ci_lane_serving` is true, else the fake.
-   `--ci-lane serve` (needs `--github-fake`, the Postgres pod) and a copy serving as restored switch it as production is: CI streams on the copy's NATS, listener `ENVOY_GITHUB_CI_COPIES=on`, `ci-lane activate`, full `ci-backfill`, `ENVOY_CI_VERIFY=off`, `ci-lane serve`.
-   Where the measured build's backfill lacks the spacing hook (run 1), `--ci-backfill-commit <head>` runs the head's in its own pod once a check (`run-job`'s in-cluster) finds no migration change and only the hook.
-   It stops before load on a window mode other than the setup's or a serving lane with no `ci_check_runs` row; outside the pod `loadgen ci-lane` reads it via the copy guard.
+   **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) where `ci_lane_serving` is true, else the fake.
+   `--ci-lane serve` (`--github-fake`, Postgres pod) or a copy serving as restored switches it as production does (`replay-mix --help`), if Dispatch's `/healthz` names the measured commit.
+   A main lacking the spacing hook needs the example's `--ci-backfill-*`: one parent, the `main` parent of the head's last merge, plus the head's hook files; `run-job` (with `git`) checks it for a Job of the head's loadtest image.
+   A failed switch (until `--ci-lane serve`), a window mode other than the setup's, or serving with no `ci_check_runs` row stops before load.
 
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
 
@@ -389,7 +390,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run that declares `hub_store`. |
 | `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 uses the window histogram. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; incomplete evidence is unmeasured. Reported. |
 | `bus.stream` | The bus stream's `allow_batched` (set by `up --bus-allow-batched` or as made), `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
-| `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
+| `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build, head and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
 | `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |
@@ -476,7 +477,7 @@ For the generator examples, run the local setup first to build its binary.
 
 Run the tests from `packages/envoy`, as CI does.
 The cluster and VM tests run one part at a time; `--parts` lists them.
-Each `cluster_test_parts_<group>` list in `cluster.test.sh` is one Bazel target, `cluster_copy_test`, `cluster_run_test`, `cluster_cloudsql_test` or `cluster_shape_test`, which runs each part in a shard of its own.
+Each part of a `cluster_parts*.bzl` list, which `cluster_part_lists.bzl` registers, is a one-shard Bazel target, `cluster_<part>_test`.
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash

@@ -1,6 +1,8 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:exports.bzl", "go_exports")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load(":cluster_part_lists.bzl", "CLUSTER_PART_LISTS")  # keep
 
 # gazelle:build_tags bazel
 # gazelle:exclude loopseed_db_test.go
@@ -28,6 +30,7 @@ go_library(
         "api.go",
         "attribution_pass.go",
         "background.go",
+        "background_held.go",
         "background_judge.go",
         "background_loops.go",
         "background_phase.go",
@@ -113,6 +116,7 @@ go_library(
         "mix_credentials.go",
         "mix_credentials_mint.go",
         "mix_draws.go",
+        "mix_edits.go",
         "mix_fetch.go",
         "mix_line.go",
         "mix_logging.go",
@@ -124,6 +128,7 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_targets.go",
         "neighbour.go",
         "neighbour_compare.go",
         "neighbour_cpu.go",
@@ -142,6 +147,7 @@ go_library(
         "opendocs_day.go",
         "opendocs_judge.go",
         "opendocs_lines.go",
+        "opendocs_lists.go",
         "opendocs_mix.go",
         "opendocs_monitoring.go",
         "opendocs_series.go",
@@ -262,11 +268,13 @@ go_library(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -369,6 +377,11 @@ go_test(
     deps = ["//packages/envoy/internal/dispatch/model"],
 )
 
+go_exports(
+    name = "loadtest_exports",
+    deps = [":loadtest_lib"],
+)
+
 go_test(
     name = "loadtest_test",
     size = "small",
@@ -376,7 +389,6 @@ go_test(
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
-        "background_report_test.go",
         "cloudsql_fixture_test.go",
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
@@ -426,6 +438,7 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_pick_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",
@@ -453,7 +466,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],  # keep
     data = glob([
         "testdata/**",
@@ -467,6 +480,7 @@ go_test(
         "open-docs-2026-11-30.json",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        ":loadtest_exports",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/listener",  # keep
@@ -484,6 +498,7 @@ go_test(
                 }],
             },
         ]),
+        "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
     },  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
@@ -804,6 +819,7 @@ go_test(
     # The restore runs pg_restore and psql, and its tests make their dumps with pg_dump.
     tools = ["postgresql"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
@@ -812,10 +828,12 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
@@ -884,6 +902,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
@@ -894,9 +913,11 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -953,10 +974,13 @@ go_test(
 # gazelle:exclude locked_buffer_test.go
 # gazelle:exclude merges_tell_test.go
 # gazelle:exclude merges_test.go
+# gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
+# gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_targets_test.go
 # gazelle:exclude server_routes_test.go
 # keep
 go_test(
@@ -974,11 +998,14 @@ go_test(
         "locked_buffer_test.go",
         "merges_tell_test.go",
         "merges_test.go",
+        "mix_creates_test.go",
         "mix_credentials_test.go",
+        "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
         "mix_plan_test.go",
         "mix_replay_test.go",
+        "mix_targets_test.go",
         "oidc_subjects_test.go",
         "server_routes_test.go",
         "testmain_test.go",
@@ -1028,15 +1055,19 @@ go_test(
 )
 
 # gazelle:exclude attribution_pass_test.go
+# gazelle:exclude background_held_test.go
 # gazelle:exclude background_phase_order_test.go
 # gazelle:exclude background_phase_setup_test.go
 # gazelle:exclude background_phase_test.go
+# gazelle:exclude background_reconcile_test.go
+# gazelle:exclude background_report_test.go
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
 # gazelle:exclude cilane_read_test.go
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
 # gazelle:exclude mix_credentials_mint_test.go
+# gazelle:exclude opendocs_lists_test.go
 # gazelle:exclude prheads_test.go
 # gazelle:exclude replay_seed_creator_test.go
 # keep
@@ -1045,9 +1076,12 @@ go_test(
     size = "small",
     srcs = [
         "attribution_pass_test.go",
+        "background_held_test.go",
         "background_phase_order_test.go",
         "background_phase_setup_test.go",
         "background_phase_test.go",
+        "background_reconcile_test.go",
+        "background_report_test.go",
         "background_test.go",
         "background_workflow_test.go",
         "cilane_read_test.go",
@@ -1060,6 +1094,7 @@ go_test(
         "locksampler_test.go",
         "merge_state_github_test.go",
         "mix_credentials_mint_test.go",
+        "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
         "testmain_test.go",
@@ -1068,12 +1103,14 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
@@ -1081,12 +1118,17 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1221,7 +1263,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
@@ -1426,9 +1468,13 @@ go_test(
 filegroup(
     name = "cluster_harness_data",
     srcs = glob(
-        ["cluster/**"],
+        [
+            "cluster/**",
+            "cluster_parts*.bzl",
+        ],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "cluster_part_lists.bzl",
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
@@ -1436,77 +1482,26 @@ filegroup(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
+# If one of these tests fails because it is brittle, delete it.
 # keep
-tool_harness_test(
-    name = "cluster_copy_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=copy",
-    shard_count = 38,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "cluster_run_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=run",
-    shard_count = 35,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "cluster_cloudsql_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=cloudsql",
-    shard_count = 33,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "cluster_shape_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=shape",
-    shard_count = 26,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
+[
+    tool_harness_test(
+        name = "cluster_%s_test" % part.replace("-", "_"),
+        size = "small",
+        src = "cluster/cluster.test.sh",
+        data = [":cluster_harness_data"],
+        deadline = 60,
+        deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        parts = "--parts=" + part,
+        tags = ["x86_64"],
+        tools = [
+            "helm",
+            "tar",
+        ],
+    )
+    for parts in CLUSTER_PART_LISTS
+    for part in parts
+]
 
 # gazelle:exclude xactsampler_test.go
 # keep

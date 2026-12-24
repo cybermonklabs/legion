@@ -5,6 +5,9 @@ go_library(
     srcs = [
         "module.go",
         "program.go",
+        "program_calls.go",
+        "program_statements.go",
+        "program_values.go",
         "source.go",
         "starts.go",
     ],

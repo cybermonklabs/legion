@@ -129,6 +129,16 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		load = append(load, dumpLoadStep{Part: part, Table: table, Columns: cols})
 	}
 	load = append(load, dumpLoadStep{Part: "masked-post-data.sql"}, dumpLoadStep{Part: "dispatch.pgdump", Section: "post-data"})
+	var lastMigration string
+	if err := source.Pool.QueryRow(ctx, `select max(version)::text from schema_migrations`).Scan(&lastMigration); err != nil {
+		t.Fatal(err)
+	}
+	writeRestoreTestPartsManifest(t, dir, snapshot, lastMigration, load)
+	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
+}
+
+func writeRestoreTestPartsManifest(t *testing.T, dir string, snapshot time.Time, lastMigration string, load []dumpLoadStep) {
+	t.Helper()
 	var parts []map[string]any
 	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -145,10 +155,6 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var lastMigration string
-	if err := source.Pool.QueryRow(ctx, `select max(version)::text from schema_migrations`).Scan(&lastMigration); err != nil {
-		t.Fatal(err)
-	}
 	manifest := map[string]any{
 		"format":         1,
 		"snapshot_time":  snapshot.UTC().Format(time.RFC3339Nano),
@@ -161,7 +167,6 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		"load":           load,
 	}
 	writeRestoreTestManifest(t, dir, manifest)
-	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
 }
 
 func restoreTestMaskedSelect(t *testing.T, source *store.Store, table string) (cols, exprs []string) {
@@ -376,6 +381,99 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 			t.Errorf("table %s: restored %q, want the source's (masked) %q", table, got[table], w)
 		}
 	}
+}
+
+// TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch restores, with --jobs 2, the dump of
+// a table of 100,000 rows with a bm25 index into a database whose max_parallel_workers is 0, where
+// no parallel worker can launch. The table's parallel_workers storage parameter makes the planner
+// give each build of its indexes parallel workers, and pg_textsearch builds a bm25 index with them
+// where the table's reltuples is 100,000 or more, as the statistics the dump carries (pg_dump
+// --statistics) set it before the index builds. The restore builds the index; the same restore
+// without restorePGOptions fails, pg_textsearch answering "parallel index build: could not launch
+// any workers".
+//
+//nolint:paralleltest // it replaces the package variable restorePGOptions.
+func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) {
+	admin, _ := restoreTestServer(t)
+	ctx := context.Background()
+	srcDSN := testdb.DatabaseOn(t, admin, "", "restore_test")
+	src, err := pgx.Connect(ctx, srcDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`create extension if not exists pg_textsearch`,
+		`create table bm25_items (id integer, body text) with (parallel_workers = 2)`,
+		`insert into bm25_items select g, 'word' || (g % 97) from generate_series(1, 100000) g`,
+		`analyze bm25_items`,
+		`set max_parallel_maintenance_workers = 0`,
+		`create index bm25_items_body on bm25_items using bm25 (body) with (text_config = 'english')`,
+	} {
+		if _, err := src.Exec(ctx, stmt); err != nil {
+			_ = src.Close(ctx)
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := src.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dumper, err := newRestoreTarget(srcDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := dumper.run(ctx, newLogger("restore-test"), "pg_dump", "--format=custom", "--statistics", "--file="+filepath.Join(dir, "bm25.pgdump")); err != nil {
+		t.Fatal(err)
+	}
+	writeRestoreTestPartsManifest(t, dir, restoreRecentSnapshot(), "0", []dumpLoadStep{
+		{Part: "bm25.pgdump", Section: "pre-data"}, {Part: "bm25.pgdump", Section: "data"}, {Part: "bm25.pgdump", Section: "post-data"},
+	})
+	restore := func(t *testing.T) (string, string, error) {
+		t.Helper()
+		target := restoreTestTarget(t)
+		conn, err := pgx.Connect(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = conn.Exec(ctx, "alter database "+pgx.Identifier{conn.Config().Database}.Sanitize()+" set max_parallel_workers = 0")
+		_ = conn.Close(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		_, err = restoreDump(ctx, target, restoreOptions{Dir: dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: 2}, newLogger("restore", &out))
+		return target, out.String(), err
+	}
+	t.Run("restorePGOptions", func(t *testing.T) {
+		target, logged, err := restore(t)
+		if err != nil {
+			t.Fatalf("restoreDump: %v; it logged:\n%s", err, logged)
+		}
+		conn, err := pgx.Connect(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var rows int64
+		var valid bool
+		if err := conn.QueryRow(ctx, `select (select count(*) from bm25_items),
+			(select indisvalid from pg_index where indexrelid = 'bm25_items_body'::regclass)`).Scan(&rows, &valid); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 100000 || !valid {
+			t.Errorf("the restored table holds %d rows, and its bm25 index is valid: %t; want 100000 rows and a valid index", rows, valid)
+		}
+	})
+	t.Run("no restorePGOptions", func(t *testing.T) {
+		was := restorePGOptions
+		restorePGOptions = ""
+		t.Cleanup(func() { restorePGOptions = was })
+		_, logged, err := restore(t)
+		const step, refusal = "load step 2 (bm25.pgdump --section=post-data)", "parallel index build: could not launch any workers"
+		if err == nil || !strings.Contains(err.Error(), step) || !strings.Contains(logged, refusal) {
+			t.Errorf("without restorePGOptions the restore answered %v, logging:\n%s\nwant a failure of %s, pg_restore logging %q", err, logged, step, refusal)
+		}
+	})
 }
 
 // missingExtensions, which the restore reads before it creates or loads anything, names the

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -63,11 +64,11 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&complete); err != nil {
 		return 0, fmt.Errorf("read pull_request_heads' columns: %w", err)
 	}
-	insert := `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at)
-		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now())`
+	insert := `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule)
+		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion) + `)`
 	if complete {
-		insert = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_complete)
-		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), true)`
+		insert = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule, attribution_complete)
+		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion) + `, true)`
 	}
 	numbers := make(map[string]int, len(repos))
 	written := 0

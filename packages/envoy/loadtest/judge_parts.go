@@ -255,6 +255,7 @@ type ciLaneBackfill struct {
 	Image              string    `json:"image"`
 	Pod                string    `json:"pod"`
 	MeasuredCommit     string    `json:"measured_commit"`
+	Head               string    `json:"head"`
 }
 
 type ciLaneWindow struct {
@@ -279,6 +280,8 @@ func readStepCILane(step string) (*ciLaneRecord, error) {
 		return nil, fmt.Errorf("%s says the run switched the lane and holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it", ciLaneFile)
 	case r.Switched && (r.Backfill.Commit == "" || r.Backfill.Image == "" || r.Backfill.Pod == "" || r.Backfill.MeasuredCommit == ""):
 		return nil, fmt.Errorf("%s says the run switched the lane and names no commit, image or pod of the backfill's envoy-dispatch, or no commit of the measured build", ciLaneFile)
+	case r.Switched && r.Backfill.Commit != r.Backfill.MeasuredCommit && r.Backfill.Head == "":
+		return nil, fmt.Errorf("%s says the backfill ran from commit %s, not the measured build's, and names no head whose spacing hook that commit carries", ciLaneFile, r.Backfill.Commit)
 	}
 	return &r, nil
 }
@@ -304,7 +307,7 @@ func ciLaneMeasure(r ciLaneRecord) measure {
 		}
 		build := fmt.Sprintf("the measured build's own envoy-dispatch (commit %s, image %s) in its pod %s", b.Commit, b.Image, b.Pod)
 		if b.Commit != b.MeasuredCommit {
-			build = fmt.Sprintf("envoy-dispatch of commit %s (image %s) in a pod of its own, %s, beside the measured build of commit %s", b.Commit, b.Image, b.Pod, b.MeasuredCommit)
+			build = fmt.Sprintf("envoy-dispatch of backfill commit %s (image %s), the measured build's commit %s plus head %s's spacing hook, in a pod of its own, %s", b.Commit, b.Image, b.MeasuredCommit, b.Head, b.Pod)
 		}
 		written := float64(b.HeadsWritten)
 		m.Value, m.Unit = &written, unitCount

@@ -332,10 +332,14 @@ var copyRules = map[string]copyTableRule{
 	"refs_one_source_seed_cursor": {
 		Table: copyRuleGlobal,
 		Why: "the one source seed's cursor (migration 20261224033130): four rows, one a kind, which only that migration inserts and the forms duty's " +
-			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, since an emptied cursor leaves the seed no kind to read, but for the " +
-			"after_id of a kind not finished, which the numbers step clears: a replica's id does not sort beside its source's, so the cursor cannot say " +
-			"which replicas it has passed; read again from its start, the kind owes again, for the sources the seed had read, the rows " +
-			"refs_one_source_seed_owed still holds, since that queue's drain begins only once the seed is finished (docs.Service.oneSourcePass)",
+			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, since an emptied cursor leaves the seed no kind to read, and a cursor " +
+			"moved back reads again the sources whose rows of refs_one_source_seed_owed a complete index has since cleared " +
+			"(refs.settleRelayedFormsStatement), and owes them again. At a multiple above one, a replica's id does not sort beside its source's, so " +
+			"no cursor of a kind the seed stopped inside stands at one place for the sources and their replicas: before the first replica, the copy " +
+			"runs the seed over the clone's sources to that kind's end (copyMultiplier.finishSeededKind), reading with no dashboard origin, as the run's " +
+			"server reads production's texts, since its one origin is the copy's Service and no text of production links to it. The run's seed then " +
+			"starts at the next kind, which it reads whole, replicas included, and each replica of the finished kinds owes what its source owes " +
+			"(refs_one_source_seed_owed)",
 	},
 	"suggestion_outcome_cursor": {
 		Table: copyRuleGlobal,
@@ -594,8 +598,8 @@ var copyRules = map[string]copyTableRule{
 			"boots. Both read each item's current row from the multiplied live tables, which the copy has " +
 			"already scrubbed of private and author-visibility text, so no stale or private text is carried " +
 			"here; the copy writes no row of it and keeps none. Its fill cursor (search_items_fill) must be " +
-			"set to run a pass again so the fill walks every multiplied item, and the copy's own replica " +
-			"inserts, made with triggers on, also queue every copied item in search_items_queue",
+			"set to run a pass again so the fill walks every multiplied item, since the copy's truncate after the " +
+			"multiply (truncateNonKeptTables) also empties search_items_queue of the items the replicas' inserts queued",
 	},
 	"search_items_queue": {
 		Table: copyRuleOmit,
@@ -745,7 +749,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"merge_window_dispatch_changes": {
 		Table: copyRuleOmit,
-		Why:   "a queue of Dispatch changes that merge_window_journal_dispatch_changes empties into merge_window_events; the copy's writes, with the triggers on, queue the copy's own",
+		Why: "each change Dispatch made of an issue or of a pull request's issue link, which the triggers of Dispatch's writes record and each " +
+			"pass of the merge window's evaluator journals into merge_window_events and deletes (merge_window_journal_dispatch_changes); the copy " +
+			"keeps none: its truncate after the multiply (truncateNonKeptTables) drops production's rows and those the replicas' inserts recorded, so " +
+			"the evaluator owes the copy no Dispatch change until the run's writes record their own",
 	},
 	"merge_window_code_owners": {
 		Table: copyRuleGlobal,
@@ -945,11 +952,18 @@ var copyRules = map[string]copyTableRule{
 	},
 	"delivery_changes_pending": {
 		Table: copyRuleOmit,
-		Why:   "per-process queue: the outbox of delivery change notices the eval and Legion tables' triggers write, which the copy's own writes fill again",
+		Why: "the outbox of the delivery change notices the Legion and eval tables' triggers write (delivery_change_log_pending), which " +
+			"delivery.DrainPending moves into delivery_changes; the copy keeps none: its truncate after the multiply (truncateNonKeptTables) drops " +
+			"production's notices and those the replicas' inserts wrote, so the drain owes the copy nothing until the run's writes queue their own",
 	},
 	"delivery_intents": {
 		Table: copyRuleOmit,
-		Why:   "the relay's queue of each comment mention, direct message and broadcast copy to its addressee, which the copy's own writes fill again for the copy's listener",
+		Why: "the relay's queue of each comment mention, direct message and broadcast copy to its addressee, which only the API's writes insert " +
+			"(api/delivery_intents.go), so the copy's inserts make none; the copy keeps none of production's: its truncate after the multiply " +
+			"(truncateNonKeptTables) empties it. The outbox's intent pass then gives an intent of its own to each pending mention or message attempt " +
+			"the copy keeps with none, where a build before the intents would have sent it: its claim lapsed, opened more than a lease and less than " +
+			"the duplicate window ago, and no later attempt standing in its place (internal/dispatch/outbox/intents_adoption.go's Outbox.adoptOldBuildAttempts). " +
+			"So the relay owes the copy's listener the sends of those adopted attempts, and beyond them only what the run's posts write",
 	},
 	"github_read_attempts": {
 		Table: copyRuleGlobal,
@@ -2131,7 +2145,8 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOwed,
 		Why: "the one source seed's queue (migration 20261224033128): each text stored before the one source rule whose edges the rule moves, which only the forms " +
 			"duty's seed writes (refs.SeedOneSourceBatch) and its drain takes only once the seed is finished (docs.Service.oneSourcePass); the seed reads no " +
-			"source behind its cursor again (refs_one_source_seed_cursor)" + copyOwedWhy,
+			"source behind its cursor again (refs_one_source_seed_cursor). At a multiple above one, the copy's run of the seed to the end of a kind it " +
+			"stopped inside saves the rows it owes beside the snapshot's, owed at the clone's recovery point (copyMultiplier.finishSeededKind)" + copyOwedWhy,
 	},
 	"file_text": {
 		Table: copyRuleOmit,
@@ -2234,7 +2249,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"check_states_owed": {
 		Table: copyRuleOmit,
-		Why:   "the check-state settler's queue of marks; the copy writes with its triggers on, so check_states_owe marks each replica's issues again",
+		Why: "the check-state settler's queue of marks, which the check_states_owe triggers write and every process's settler drains " +
+			"(api.Background.RunCheckStates); the copy keeps none: its truncate after the multiply (truncateNonKeptTables) drops production's marks " +
+			"and those the replicas' inserts made, and each replica keeps its source issue's check_states, so the settler owes the copy nothing until " +
+			"the run's writes mark an issue",
 	},
 	"ci_merged_head_runs": {
 		Table: copyRuleGlobal,
@@ -2335,7 +2353,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"meaning_vectors_owner_repairs": {
 		Table: copyRuleOmit,
-		Why:   "a queue of meaning-vector owners to repair; the copy's writes, with the triggers on, queue the copy's own",
+		Why: "a queue of meaning-vector owners to repair, which the owners' writes queue through their triggers (meaning_vectors_sync_owner) and the " +
+			"maintenance sweep drains (store.RepairMeaningVectorOwners); the copy keeps none: its truncate after the multiply (truncateNonKeptTables) " +
+			"drops production's owners and those the replicas' inserts queued, and each replica's meaning_vectors rows come from the embeddings " +
+			"triggers as the copy writes them (meaning_vectors_fill), so the sweep owes the copy no repair until the run's writes queue one",
 	},
 	"merge_bot_staging_cancels": {
 		Table: copyRuleGlobal,

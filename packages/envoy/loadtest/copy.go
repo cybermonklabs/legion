@@ -42,27 +42,35 @@ const (
 )
 
 type copyRecord struct {
-	Schema           int               `json:"schema"`
-	CopyID           string            `json:"copy_id"`
-	StartedAt        time.Time         `json:"started_at"`
-	FinishedAt       time.Time         `json:"finished_at"`
-	Clone            copyClone         `json:"clone"`
-	Multiple         int               `json:"multiple"`
-	KeyRule          string            `json:"key_rule"`
-	IDRule           string            `json:"id_rule"`
-	TimeShiftSeconds float64           `json:"time_shift_seconds"`
-	Kinds            []copyKindCount   `json:"kinds"`
-	Census           copyCensus        `json:"census"`
-	PrivateProjects  []string          `json:"private_projects"`
-	Probe            copyProbe         `json:"probe"`
-	Largest          copyLargest       `json:"largest"`
-	ProjectSpans     []copyProjectSpan `json:"project_spans"`
-	WriteTargets     copyWriteTargets  `json:"write_targets"`
-	Disk             copyDisk          `json:"disk"`
-	Checks           *copyChecks       `json:"checks,omitempty"`
-	Source           copySource        `json:"source"`
-	MultipleRule     copyMultipleRule  `json:"multiple_rule"`
-	ReadyAt          *time.Time        `json:"ready_at,omitempty"`
+	Schema           int                `json:"schema"`
+	CopyID           string             `json:"copy_id"`
+	StartedAt        time.Time          `json:"started_at"`
+	FinishedAt       time.Time          `json:"finished_at"`
+	Clone            copyClone          `json:"clone"`
+	Multiple         int                `json:"multiple"`
+	KeyRule          string             `json:"key_rule"`
+	IDRule           string             `json:"id_rule"`
+	TimeShiftSeconds float64            `json:"time_shift_seconds"`
+	Kinds            []copyKindCount    `json:"kinds"`
+	Census           copyCensus         `json:"census"`
+	PrivateProjects  []string           `json:"private_projects"`
+	Probe            copyProbe          `json:"probe"`
+	Largest          copyLargest        `json:"largest"`
+	ProjectSpans     []copyProjectSpan  `json:"project_spans"`
+	WriteTargets     copyWriteTargets   `json:"write_targets"`
+	Disk             copyDisk           `json:"disk"`
+	Checks           *copyChecks        `json:"checks,omitempty"`
+	Source           copySource         `json:"source"`
+	MultipleRule     copyMultipleRule   `json:"multiple_rule"`
+	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
+	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
+}
+
+type copyOneSourceSeed struct {
+	Inside   bool   `json:"inside"`
+	Kind     string `json:"kind,omitempty"`
+	TailRead int64  `json:"tail_read"`
+	Multiple int    `json:"multiple"`
 }
 
 func (r *copyRecord) markReady(at time.Time) {

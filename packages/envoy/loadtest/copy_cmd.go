@@ -240,7 +240,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
-var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_event_commits"}
+var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits"}
 
 func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `
@@ -486,6 +486,21 @@ type copyCLIConfig struct {
 	serviceUser       string
 }
 
+func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
+	required := ""
+	if target == "" {
+		required = " (required)"
+	}
+	fs.StringVar(&cfg.target, "target", target, "guarded copy target: cloudsql or incluster"+required)
+	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL instance name (required for -target cloudsql)")
+	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
+	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
+	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
+	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
+	fs.StringVar(&cfg.serviceRun, "service-run", "", "the dispatch-loadtest/run label of -pg-service, as the caller read it from Kubernetes, with -lock-run (for -target incluster from a pod that mounts no ServiceAccount token; with neither, the guard reads both through the pod's own token)")
+	fs.StringVar(&cfg.lockRun, "lock-run", "", "the run id of ConfigMap dispatch-loadtest-lock in -namespace, as the caller read it from Kubernetes, with -service-run")
+}
+
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
@@ -521,19 +536,12 @@ token, as the run's runner pod does.
 copy.json records the copy's identity, source, multiple and its rule, size and preparation results.
 `)
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
-	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
+	copyTargetFlags(fs, cfg, "cloudsql")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
-	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL instance name (required for -target cloudsql)")
-	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
-	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
-	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
-	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
-	fs.StringVar(&cfg.serviceRun, "service-run", "", "the dispatch-loadtest/run label of -pg-service, as the caller read it from Kubernetes, with -lock-run (for -target incluster from a pod that mounts no ServiceAccount token; with neither, the guard reads both through the pod's own token)")
-	fs.StringVar(&cfg.lockRun, "lock-run", "", "the run id of ConfigMap dispatch-loadtest-lock in -namespace, as the caller read it from Kubernetes, with -service-run")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")

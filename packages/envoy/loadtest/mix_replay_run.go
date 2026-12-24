@@ -141,6 +141,7 @@ func (st *step) prepareMix(ctx context.Context) error {
 		return err
 	}
 	planned.credentials = s.credentials
+	planned.edits = newMixEditWalks(st.cfg.ep.pg)
 	st.mix = newMixRun(planned, st.lg)
 	st.mix.deadline = st.cfg.receiptDeadline
 	of, _, _ := planned.uploadWindow()
@@ -171,6 +172,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
+		defer mr.setup.edits.close()
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		st.openLoop(ctx, p.requestStream, mr.setup.drawnPerSecond(), st.mixPlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
@@ -222,11 +224,21 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
 	}
+	edit, _ := req.body.(*mixEdit)
+	if edit != nil {
+		edit.hold(ctx)
+	}
 	var res callResult
 	if contentType, payload, err := requestPayload(req.body); err != nil {
 		res = callResult{err: err}
 	} else {
 		res = a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
+	}
+	if edit != nil {
+		edit.answered(res)
+	}
+	if req.landed != nil && res.err == nil && res.status/100 == 2 {
+		req.landed()
 	}
 	if req.scheduleMinute != nil && res.wrote != 0 {
 		req.scheduleMinute.sent.Add(1)
@@ -670,6 +682,7 @@ type mixRecord struct {
 	Remapped          int64              `json:"remapped"`
 	Presented         map[string]int64   `json:"presented"`
 	Uploads           mixUploadCounts    `json:"uploads"`
+	Edits             mixEditCounts      `json:"edits"`
 	Sessions          int                `json:"sessions"`
 	PollsPerSecond    float64            `json:"polls_per_second"`
 	LiveSockets       mixSocketCounts    `json:"live_sockets"`
@@ -724,6 +737,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
+		Edits:       s.edits.counts(),
 		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},

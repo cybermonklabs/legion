@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,18 +52,26 @@ var drivenQueries = map[string]string{
 }
 
 // Each GraphQL query the server sends is one the fake answers: each query the server's code makes,
-// the ones it makes at run time among them, is sent through the server's own client and read by
-// the server's own decoder, or, where no decoder is reachable from here, read for the fields its
-// decoder reads, which finds in the answer what the fake holds: the copy's open heads as open pull
-// requests at their seeded heads, with the reviews each head draws and the merge-bot check the REST
-// read of each head finds, a head's rollup by its check runs, each head's merge state, a
-// repository's main and id as its REST reads answer them, an empty file at each path, and no merge
-// queue, queue event, removal or commit status.
-// The merge window's and the CI reconcile's passes write what they decoded to a Dispatch
-// database, so those two skip without DISPATCH_TEST_DATABASE_URL.
+// the ones it makes at run time among them, is sent by the server's own function through the
+// server's own client and read by the server's own reader, which finds in the answer what the fake
+// holds: the copy's open heads as open pull requests at their seeded heads, with the reviews each
+// head draws and the merge-bot check the REST read of each head finds, a head's rollup by its check
+// runs, each head's merge state, a repository's main and id as its REST reads answer them, an empty
+// file at each path, each pull request's newest move into and out of the merge queue, at its head
+// and at the fake's clock, and no merge queue entry or commit status. A query that only package
+// main sends (the merge states), whose function no test outside it calls, is sent as the server's
+// builder makes it and read by the server's decoder.
+// Each subtest records the server functions that sent its queries, read from the stack of each
+// request; a query the subtest sends itself is recorded as the package main function's whose text
+// it holds, unless it is the whole text of a function the test can call. drivenQueries names the
+// subtest that drives each function, and the test fails where that subtest did not drive it.
+// The fake answers every branch's rules with none, so the test answers one repository's itself,
+// with a rule that requires code owners' review, for the merge window's pass to read its CODEOWNERS
+// file. The subtests whose server code writes what it read to a Dispatch database skip without
+// DISPATCH_TEST_DATABASE_URL.
 func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	t.Parallel()
-	const owner, name, repository = "acme", "widgets", "acme/widgets"
+	const owner, name, repository, owned = "acme", "widgets", "acme/widgets", "acme/gadgets"
 	sample := sampleOf(nil, 0, 3)
 	paged, reviewed := 0, 0
 	for number := 10; paged == 0 || reviewed == 0; number++ {
@@ -79,8 +90,21 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		{Repository: repository, Number: 20001, State: "merged"}, {Repository: repository, Number: 20002, State: "merged"},
 		{Repository: repository, Number: 9, State: "closed"},
 	}
-	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample, Heads: heads})
-	client := appClient(t, base)
+	fake, err := githubfake.New(githubfake.Options{Repositories: repositories, Latency: githubfake.LatencyNone, Sample: sample, Heads: heads})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	github := http.NewServeMux()
+	github.Handle("/", fake)
+	github.HandleFunc("GET /repos/"+owned+"/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]`))
+	})
+	server := httptest.NewServer(github)
+	t.Cleanup(server.Close)
+	base := server.URL
+	sent := newSentQueries(readingOf(t))
+	client := appClient(t, base, githubapp.WithHTTPClient(&http.Client{Transport: sent}))
 	token, err := client.RepositoryToken(t.Context(), owner, name)
 	if err != nil {
 		t.Fatalf("mint a token of %s through the server's client: %v", repository, err)
@@ -90,18 +114,26 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	repositoryID := decode[struct {
 		ID int64 `json:"id"`
 	}](t, body).ID
-	answeredAll := func(t *testing.T) func() {
-		t.Helper()
-		before := countsOf(t, base)
-		return func() {
-			after := countsOf(t, base)
-			if after.Unhandled != before.Unhandled {
-				t.Errorf("the fake counted %d requests unhandled; want none", after.Unhandled-before.Unhandled)
-			}
-			if sum(after.Requests["POST /graphql"]) == sum(before.Requests["POST /graphql"]) {
-				t.Error("the fake answered no GraphQL query")
-			}
-		}
+	drove, skipped := map[string][]string{}, map[string]bool{}
+	run := func(subtest string, test func(t *testing.T)) {
+		t.Run(subtest, func(t *testing.T) {
+			before, from := countsOf(t, base), sent.count()
+			defer func() {
+				if t.Skipped() {
+					skipped[subtest] = true
+					return
+				}
+				drove[subtest] = sent.driversSince(from)
+				after := countsOf(t, base)
+				if after.Unhandled != before.Unhandled {
+					t.Errorf("the fake counted %d requests unhandled; want none", after.Unhandled-before.Unhandled)
+				}
+				if sum(after.Requests["POST /graphql"]) == sum(before.Requests["POST /graphql"]) {
+					t.Error("the fake answered no GraphQL query")
+				}
+			}()
+			test(t)
+		})
 	}
 
 	t.Run("each query the server's code makes", func(t *testing.T) {
@@ -119,8 +151,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("a file at refs", func(t *testing.T) {
-		defer answeredAll(t)()
+	run("a file at refs", func(t *testing.T) {
 		at, err := client.FileAtRefs(t.Context(), githubapp.InstallationCredential(token), owner, name,
 			[]githubapp.RefFile{{Ref: "release/v1", Path: "docs/missing.md"}, {Ref: "main", Path: "docs/notes/a.md"}})
 		if err != nil {
@@ -132,8 +163,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("a repository's authority", func(t *testing.T) {
-		defer answeredAll(t)()
+	run("a repository's authority", func(t *testing.T) {
 		authority, err := client.RepositoryAuthority(t.Context(), githubapp.InstallationCredential(token), owner, name)
 		if err != nil {
 			t.Fatalf("RepositoryAuthority over the fake: %v", err)
@@ -143,16 +173,21 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("a merge-queue removal", func(t *testing.T) {
-		defer answeredAll(t)()
-		event, found, err := mergebotgithub.New(client).RemovalEvent(t.Context(), repository, 7, githubfake.HeadSHA(repository, 7))
-		if err != nil || found {
-			t.Errorf("RemovalEvent over the fake read %+v, found %t, %v; want the whole timeline read, with no removal", event, found, err)
+	run("a merge-queue removal", func(t *testing.T) {
+		reads := mergebotgithub.New(client)
+		head := githubfake.HeadSHA(repository, 7)
+		before := time.Now().Truncate(time.Second)
+		event, found, err := reads.RemovalEvent(t.Context(), repository, 7, head)
+		if after := time.Now(); err != nil || !found || event.At.Before(before) || event.At.After(after) || event.Reason != "" {
+			t.Errorf("RemovalEvent of #7 at its head %s over the fake read %+v, found %t, %v; want the whole timeline read, with #7's one removal at its head, at the fake's clock (%s to %s), with no reason",
+				head, event, found, err, before.Format(time.RFC3339), after.Format(time.RFC3339))
+		}
+		if event, found, err := reads.RemovalEvent(t.Context(), repository, 7, mainSHA); err != nil || found {
+			t.Errorf("RemovalEvent of #7 from a merge group at %s over the fake read %+v, found %t, %v; want the whole timeline read, with no removal of that group", mainSHA, event, found, err)
 		}
 	})
 
-	t.Run("the merge bot's open pull requests", func(t *testing.T) {
-		defer answeredAll(t)()
+	run("the merge bot's open pull requests", func(t *testing.T) {
 		reads := mergebotgithub.New(client)
 		open, err := reads.OpenPullRequests(t.Context(), repository)
 		if err != nil {
@@ -174,8 +209,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("a status context", func(t *testing.T) {
-		defer answeredAll(t)()
+	run("a status context", func(t *testing.T) {
 		const fn, statusContext = "internal/dispatch/githubapp.Client.StatusContextJSON", "ci"
 		head := githubfake.HeadSHA(repository, reviewed)
 		body, status, err := client.StatusContextJSON(t.Context(), token, owner, name, head, statusContext)
@@ -203,78 +237,53 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("a merge-queue event's time", func(t *testing.T) {
-		defer answeredAll(t)()
-		const fn = "internal/dispatch/delivery.windowQueueEventAt"
-		text := queryOf(t, fn)
-		for _, item := range []string{"ADDED_TO_MERGE_QUEUE_EVENT", "REMOVED_FROM_MERGE_QUEUE_EVENT"} {
-			body, status, _, err := client.GraphQL(t.Context(), token, text, map[string]any{"owner": owner, "repo": name, "number": paged, "type": item})
-			if err != nil || status != http.StatusOK {
-				t.Fatalf("%s's query over the fake answered %d %s, %v; want 200", fn, status, body, err)
+	run("a merge-queue event's time", func(t *testing.T) {
+		database := storetest.Open(t)
+		ctx := t.Context()
+		head := githubfake.HeadSHA(repository, paged)
+		for _, move := range []struct{ action, kind string }{{"enqueued", "added_to_merge_queue"}, {"dequeued", "removed_from_merge_queue"}} {
+			before := time.Now().Truncate(time.Second)
+			if err := delivery.RecordWindowEvents(ctx, database.Pool, client, []string{repository}, map[string]string{
+				"kind": "pr", "action": move.action, "repo": repository, "number": strconv.Itoa(paged), "head_sha": head,
+				"base_ref": "main", "updated_at": "2026-01-01T00:00:00Z",
+			}, nil, ""); err != nil {
+				t.Fatalf("journal #%d's %s event: %v", paged, move.action, err)
 			}
-			data := decode[struct {
-				Data *struct {
-					Repository *struct {
-						PullRequest *struct {
-							Timeline *struct {
-								Nodes []struct {
-									Type      string    `json:"__typename"`
-									CreatedAt time.Time `json:"createdAt"`
-								} `json:"nodes"`
-							} `json:"timelineItems"`
-						} `json:"pullRequest"`
-					} `json:"repository"`
-				} `json:"data"`
-			}](t, body).Data
-			if data == nil || data.Repository == nil || data.Repository.PullRequest == nil || data.Repository.PullRequest.Timeline == nil ||
-				data.Repository.PullRequest.Timeline.Nodes == nil || len(data.Repository.PullRequest.Timeline.Nodes) != 0 {
-				t.Errorf("%s's query of #%d's last %s read %s; want #%d's timeline, which holds no merge-queue event", fn, paged, item, body, paged)
+			after := time.Now()
+			var journalled int
+			var at *time.Time
+			if err := database.Pool.QueryRow(ctx, `select count(*), max(event_at) from merge_window_events
+				where repo = $1 and number = $2 and kind = $3 and head = $4 and source = 'github'`, repository, paged, move.kind, head).Scan(&journalled, &at); err != nil {
+				t.Fatalf("read the journal of #%d's %s event: %v", paged, move.action, err)
+			}
+			if journalled != 1 || at == nil || at.Before(before) || at.After(after) {
+				t.Errorf("the merge window journalled %d %s events of #%d's %s event, the last at %v; want one, at the time windowQueueEventAt reads from the fake's merge-queue event (%s to %s)",
+					journalled, move.kind, paged, move.action, at, before.Format(time.RFC3339), after.Format(time.RFC3339))
 			}
 		}
 	})
 
-	t.Run("a CODEOWNERS file", func(t *testing.T) {
-		defer answeredAll(t)()
-		const fn = "internal/dispatch/delivery.WindowReconcile.readCodeOwnersFile"
-		paths := []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}
-		variables := map[string]any{"owner": owner, "name": name, "root": mainSHA}
-		for i, path := range paths {
-			variables[string(rune('a'+i))] = mainSHA + ":" + path
+	run("a CODEOWNERS file", func(t *testing.T) {
+		database := storetest.Open(t)
+		ctx := t.Context()
+		ownedMain := branchSHA(t, base, token, owned, "main")
+		reconcile := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, []string{owned}, slog.New(slog.DiscardHandler)).
+			WithHeads(delivery.NewAttributor(), nil)
+		if err := reconcile.Pass(ctx); err != nil {
+			t.Fatalf("the merge window's pass of %s over the fake: %v", owned, err)
 		}
-		body, status, _, err := client.GraphQL(t.Context(), token, queryOf(t, fn), variables)
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("%s's query over the fake answered %d %s, %v; want 200", fn, status, body, err)
+		var path, content, unread, read string
+		if err := database.Pool.QueryRow(ctx, `select path, content, unread, base_sha from merge_window_code_owners where repo = $1`, owned).
+			Scan(&path, &content, &unread, &read); err != nil {
+			t.Fatalf("read the CODEOWNERS file the pass recorded of %s, whose branch rules require code owners' review: %v", owned, err)
 		}
-		type blob struct {
-			Typename    string  `json:"__typename"`
-			Text        *string `json:"text"`
-			IsTruncated bool    `json:"isTruncated"`
-			IsBinary    bool    `json:"isBinary"`
-		}
-		data := decode[struct {
-			Data *struct {
-				Repository *struct {
-					Root *struct {
-						OID string `json:"oid"`
-					} `json:"root"`
-					A *blob `json:"a"`
-					B *blob `json:"b"`
-					C *blob `json:"c"`
-				} `json:"repository"`
-			} `json:"data"`
-		}](t, body).Data
-		if data == nil || data.Repository == nil || data.Repository.Root == nil || data.Repository.Root.OID != mainSHA {
-			t.Fatalf("%s's query read %s; want the root commit %s, main as its REST read answers it", fn, body, mainSHA)
-		}
-		for i, file := range []*blob{data.Repository.A, data.Repository.B, data.Repository.C} {
-			if file == nil || file.Typename != "Blob" || file.Text == nil || *file.Text != "" || file.IsTruncated || file.IsBinary {
-				t.Errorf("%s's query read %s at %s as %+v; want the fake's empty file there", fn, paths[i], mainSHA, file)
-			}
+		if path != ".github/CODEOWNERS" || content != "" || unread != "" || read != ownedMain {
+			t.Errorf("readCodeOwnersFile recorded %q at %s with the content %q, unread %q; want the fake's empty file at .github/CODEOWNERS, the first path it reads, at main %s, as the REST read of main answers it",
+				path, read, content, unread, ownedMain)
 		}
 	})
 
-	t.Run("the merge states", func(t *testing.T) {
-		defer answeredAll(t)()
+	run("the merge states", func(t *testing.T) {
 		want := map[string]string{strconv.Itoa(paged): "OPEN", strconv.Itoa(reviewed): "OPEN", "20001": "MERGED"}
 		numbers := slices.Sorted(maps.Keys(want))
 		if err := mergestate.CheckNumbers(numbers); err != nil {
@@ -297,9 +306,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("the merge window", func(t *testing.T) {
+	run("the merge window", func(t *testing.T) {
 		database := storetest.Open(t)
-		defer answeredAll(t)()
 		ctx := t.Context()
 		const approved, unread = 7, 8
 		unreadHead := githubfake.HeadSHA(repository, unread)
@@ -364,9 +372,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 
-	t.Run("the CI rollups", func(t *testing.T) {
+	run("the CI rollups", func(t *testing.T) {
 		database := storetest.Open(t)
-		defer answeredAll(t)()
 		ctx := t.Context()
 		eventAt := time.Now().Add(-time.Hour)
 		concluded, none := 0, 0
@@ -408,27 +415,162 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			t.Errorf("the pass read the rollups %v; want the 6 heads, %d concluded and %d with none, as their check runs say, none unread and no error", read, concluded, none)
 		}
 	})
+
+	t.Run("each subtest drives the queries drivenQueries names for it", func(t *testing.T) {
+		for _, fn := range slices.Sorted(maps.Keys(drivenQueries)) {
+			subtest := drivenQueries[fn]
+			switch drivers, ran := drove[subtest]; {
+			case skipped[subtest]:
+			case !ran:
+				t.Errorf("drivenQueries names %q as the subtest that drives %s; this test runs no such subtest", subtest, fn)
+			case !slices.Contains(drivers, fn):
+				t.Errorf("drivenQueries names %q as the subtest that drives %s, but the server's functions that sent its GraphQL queries are %v: drive %s in that subtest, or name the subtest that does", subtest, fn, drivers, fn)
+			}
+		}
+	})
 }
 
-func appClient(t *testing.T, base string) *githubapp.Client {
+func appClient(t *testing.T, base string, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.githubfake", PEM: pemText}, base)
+	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.githubfake", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("githubapp.New: %v", err)
 	}
 	return client
 }
 
-func queryOf(t *testing.T, fn string) string {
-	t.Helper()
-	for _, q := range readingOf(t).queries {
-		if q.fn == fn && len(q.texts) == 1 && !strings.Contains(q.texts[0], hole) {
-			return q.texts[0]
+type sentQueries struct {
+	module   string
+	senders  map[string]bool
+	callable map[string]bool
+	mains    map[string][]*regexp.Regexp
+	mu       sync.Mutex
+	sent     [][]string
+}
+
+func newSentQueries(reading serverReading) *sentQueries {
+	s := &sentQueries{module: reading.code.module, senders: map[string]bool{}, callable: map[string]bool{}, mains: map[string][]*regexp.Regexp{}}
+	inMain := map[string]bool{}
+	for _, fn := range reading.code.funcs {
+		inMain[fn.key] = fn.pkg.name == "main"
+	}
+	for _, q := range reading.queries {
+		if !inMain[q.fn] {
+			s.senders[q.fn] = true
+			for _, text := range q.texts {
+				if !strings.Contains(text, hole) {
+					s.callable[text] = true
+				}
+			}
+			continue
+		}
+		for _, text := range q.texts {
+			parts := strings.Split(text, hole)
+			for i, part := range parts {
+				parts[i] = regexp.QuoteMeta(part)
+			}
+			s.mains[q.fn] = append(s.mains[q.fn], regexp.MustCompile(`^(?s:`+strings.Join(parts, `.*`)+`)$`))
 		}
 	}
-	t.Fatalf("UNKNOWN: the reading finds no one whole query text of %s", fn)
-	return ""
+	return s
+}
+
+func (s *sentQueries) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+		drivers := s.sender()
+		if drivers == nil && r.GetBody != nil {
+			drivers = s.mainSenders(r)
+		}
+		s.mu.Lock()
+		s.sent = append(s.sent, drivers)
+		s.mu.Unlock()
+	}
+	return testTransport.RoundTrip(r)
+}
+
+func (s *sentQueries) sender() []string {
+	pcs := make([]uintptr, 64)
+	for {
+		n := runtime.Callers(3, pcs)
+		if n < len(pcs) {
+			pcs = pcs[:n]
+			break
+		}
+		pcs = make([]uintptr, 2*len(pcs))
+	}
+	frames := runtime.CallersFrames(pcs)
+	for {
+		frame, more := frames.Next()
+		if key := frameKey(s.module, frame.Function); s.senders[key] {
+			return []string{key}
+		}
+		if !more {
+			return nil
+		}
+	}
+}
+
+func (s *sentQueries) mainSenders(r *http.Request) []string {
+	body, err := r.GetBody()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = body.Close() }()
+	var request struct {
+		Query string `json:"query"`
+	}
+	if json.NewDecoder(body).Decode(&request) != nil || s.callable[request.Query] {
+		return nil
+	}
+	var drivers []string
+	for fn, texts := range s.mains {
+		if slices.ContainsFunc(texts, func(text *regexp.Regexp) bool { return text.MatchString(request.Query) }) {
+			drivers = append(drivers, fn)
+		}
+	}
+	return drivers
+}
+
+func (s *sentQueries) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sent)
+}
+
+func (s *sentQueries) driversSince(from int) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var drivers []string
+	for _, by := range s.sent[from:] {
+		for _, fn := range by {
+			if !slices.Contains(drivers, fn) {
+				drivers = append(drivers, fn)
+			}
+		}
+	}
+	slices.Sort(drivers)
+	return drivers
+}
+
+var closureName = regexp.MustCompile(`^(func|gowrap|deferwrap)?[0-9]+$`)
+
+func frameKey(module, function string) string {
+	rel, ok := strings.CutPrefix(function, module+"/")
+	if !ok {
+		return ""
+	}
+	at := strings.LastIndex(rel, "/") + 1
+	dot := strings.IndexByte(rel[at:], '.')
+	if dot < 0 {
+		return ""
+	}
+	pkg, name := rel[:at+dot], strings.TrimSuffix(rel[at+dot+1:], "-fm")
+	parts := strings.Split(strings.NewReplacer("(*", "", ")", "").Replace(name), ".")
+	for len(parts) > 1 && closureName.MatchString(parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
+	return pkg + "." + strings.Join(parts, ".")
 }
 
 func branchSHA(t *testing.T, base, token, repository, branch string) string {

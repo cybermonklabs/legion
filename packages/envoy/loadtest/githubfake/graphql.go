@@ -456,6 +456,16 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 			"commit": object(func() *graphQLObject { return f.commitObject(full, head) }),
 		})
 	}
+	movedAt := func() time.Time { return time.Now().UTC().Truncate(time.Second) }
+	added := func() *graphQLObject {
+		return objectOf("AddedToMergeQueueEvent", fields{"id": scalar("event"), "createdAt": scalar(movedAt())})
+	}
+	removed := func() *graphQLObject {
+		return objectOf("RemovedFromMergeQueueEvent", fields{
+			"id": scalar("event"), "createdAt": scalar(movedAt()), "reason": scalar(nil),
+			"beforeCommit": object(func() *graphQLObject { return f.commitObject(full, head) }),
+		})
+	}
 	return objectOf("PullRequest", fields{
 		"number":            scalar(number),
 		"state":             scalar(state),
@@ -483,14 +493,19 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 			}
 			return reviews
 		}, func() *graphQLObject { return review(1) }, nil),
-		"timelineItems": connection("PullRequestTimelineItemsConnection", none, func() *graphQLObject {
-			return objectOf("RemovedFromMergeQueueEvent", fields{
-				"id": scalar("event"), "createdAt": scalar(recorded), "reason": scalar(nil),
-				"beforeCommit": object(func() *graphQLObject { return f.commitObject(full, head) }),
-			})
-		}, nil, func() *graphQLObject {
-			return objectOf("AddedToMergeQueueEvent", fields{"id": scalar("event"), "createdAt": scalar(recorded)})
-		}),
+		"timelineItems": func(arguments map[string]any) any {
+			asked, filtered := arguments["itemTypes"].([]any)
+			var moves []*graphQLObject
+			for _, move := range []struct {
+				item string
+				of   func() *graphQLObject
+			}{{"ADDED_TO_MERGE_QUEUE_EVENT", added}, {"REMOVED_FROM_MERGE_QUEUE_EVENT", removed}} {
+				if !filtered || slices.Contains(asked, any(move.item)) {
+					moves = append(moves, move.of())
+				}
+			}
+			return connection("PullRequestTimelineItemsConnection", func() []*graphQLObject { return moves }, removed, nil, added)(arguments)
+		},
 		"commits": connection("PullRequestCommitConnection", func() []*graphQLObject { return []*graphQLObject{f.pullRequestCommitObject(full, head)} },
 			func() *graphQLObject { return f.pullRequestCommitObject(full, head) }, nil),
 	})

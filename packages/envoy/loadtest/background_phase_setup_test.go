@@ -20,16 +20,17 @@ import (
 // read Dispatch refused, a 404 in a project the reader sees among them, and a copy owing nothing
 // waits for nothing. An owed document deleted or with no document row is counted apart, read by
 // none and waited for by none; one whose read answers 410, or 404 in a project the reader does not
-// see, is set apart by its read and waited for by none; and a wait that cannot read which projects
-// the reader sees stops, saying so.
+// see, is set apart by its read and waited for by none; a wait that cannot read which projects
+// the reader sees stops, saying so; and a loop the copy's CI lane mode stops, the CI intake while
+// no control serves the lane, is recorded not drained, owing 0 and saying why, and waited for by none.
 func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
+	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
 	settle := func(ctx context.Context) error {
-		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null),
-			counted as (delete from task_progress_owed)
+		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null)
 			insert into issue_facts_cursor (name, position) values ('events', (select coalesce(max(id), 0) from events))
 			on conflict (name) do update set position = excluded.position`)
 		return err
@@ -66,6 +67,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		return debts
 	}
 	drains := drainDefs(2 * time.Minute)
+	inactive := backgroundDebt{Loop: "CI intake", Unit: "messages", Skipped: loopDef(t, "CI intake").lane.why}
 	sleeps := 0
 	clocked := func(work func(ctx context.Context, poll int) error) (func() time.Time, func(context.Context, time.Duration) bool) {
 		at, poll := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC), 0
@@ -102,11 +104,11 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	}
 	one, none := int64(1), int64(0)
 	want := []backgroundDebt{
+		inactive,
 		{Loop: "outbox publisher", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 12, Read: 12, OwedDeleted: &one, OwedNoRow: &one, SetApartCount: 2,
 			SetApart:          sortedSetApart([]setApartRead{{ID: hidden, Answer: http.StatusNotFound, Project: "HID"}, {ID: gone, Answer: http.StatusGone, Project: "CMP"}}),
 			DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
-		{Loop: "task progress reconciliation", Unit: "issues", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 		{Loop: "Legion facts", Unit: "input debts", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 	}
 	if debts = sortSetApart(debts); !reflect.DeepEqual(debts, want) || reads.Load() != 12 || listed.Load() != 1 {
@@ -122,7 +124,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		return nil
 	})
 	debts, err = drainSetupDebts(ctx, conn, c.js, slow, reader, seen, 5*time.Second, now, sleep)
-	if want := []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, OwedDeleted: &none, OwedNoRow: &none, DrainStartSeconds: 5, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 300, WaitedSeconds: 240}}; err != nil || !reflect.DeepEqual(debts, want) {
+	if want := []backgroundDebt{inactive, {Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, OwedDeleted: &none, OwedNoRow: &none, DrainStartSeconds: 5, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 300, WaitedSeconds: 240}}; err != nil || !reflect.DeepEqual(debts, want) {
 		t.Errorf("a loop that drains within its step 1 bound, past the time its rate gives, answered %+v, %v; want %+v", debts, err, want)
 	}
 
@@ -146,7 +148,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		return nil
 	})
 	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, seen, 5*time.Second, now, sleep); err != nil ||
-		len(debts) != 1 || debts[0].DrainStartSeconds != 600 || debts[0].Left != 0 {
+		len(debts) != 2 || !reflect.DeepEqual(debts[0], inactive) || debts[1].DrainStartSeconds != 600 || debts[1].Left != 0 {
 		t.Errorf("documents first due 10 minutes in answered %+v, %v; want them drained, beginning 600 s in", debts, err)
 	}
 
@@ -169,13 +171,13 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	sleeps = 0
 	reads.Store(0)
 	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, seen, 5*time.Second, now, sleep); err != nil || sleeps != 0 || reads.Load() != 0 ||
-		!reflect.DeepEqual(debts, []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedDeleted: &one, OwedNoRow: &one}}) {
+		!reflect.DeepEqual(debts, []backgroundDebt{inactive, {Loop: "compaction sweep", Unit: "documents", OwedDeleted: &one, OwedNoRow: &one}}) {
 		t.Errorf("a copy owing only a deleted document and an id with no row answered %+v, %v after %d polls and %d reads; want them counted apart and no wait", debts, err, sleeps, reads.Load())
 	}
 
 	owe(0)
-	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, seen, 5*time.Second, now, sleep); err != nil || len(debts) != 0 || sleeps != 0 {
-		t.Errorf("a copy owing nothing answered %+v, %v after %d polls; want nothing owed and no wait", debts, err, sleeps)
+	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, seen, 5*time.Second, now, sleep); err != nil || !reflect.DeepEqual(debts, []backgroundDebt{inactive}) || sleeps != 0 {
+		t.Errorf("a copy owing nothing answered %+v, %v after %d polls; want only the CI intake recorded not drained, and no wait", debts, err, sleeps)
 	}
 }
 

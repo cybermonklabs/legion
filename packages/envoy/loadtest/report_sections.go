@@ -184,6 +184,7 @@ type reportBackground struct {
 	Prewindow       *reportPrewindow        `json:"prewindow,omitempty"`
 	Webhooks        *webhooksSummary        `json:"webhooks,omitempty"`
 	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
+	OneSourceSeed   *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
@@ -224,6 +225,7 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
 		fmt.Fprintf(b, "Skipped: the step holds neither %s nor %s, so the run counted no background work.\n", backgroundStartFile, backgroundEndFile)
+		fmt.Fprintf(b, "\n%s\n", oneSourceSeedSentence(bg.OneSourceSeed))
 		return
 	}
 	defer renderPrewindowMarkdown(b, bg)
@@ -243,17 +245,15 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 				rows[l.Loop] = r
 				order = append(order, l.Loop)
 			}
-			cell := fmt.Sprint(l.Owed)
-			if l.Unmeasured != "" {
-				cell = "unmeasured"
-			}
+			cell := countOf(f, l.Loop)
 			if !end {
 				r.start, r.how = cell, l.How
 				continue
 			}
 			r.end = cell
-			if l.Unmeasured != "" && !strings.Contains(r.how, l.Unmeasured) {
-				ended := "at the window's end, unmeasured: " + l.Unmeasured
+			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
+			if why != "" && !strings.Contains(r.how, why) {
+				ended := "at the window's end, " + cell + ": " + why
 				if r.how == "" {
 					r.how = ended
 				} else {
@@ -280,6 +280,7 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", name, r.unit, r.start, r.end, strings.ReplaceAll(r.how, "|", "\\|"))
 	}
 	fmt.Fprintf(b, "\n%s\n", compactionSweepSentence(bg.CompactionSweep))
+	fmt.Fprintf(b, "\n%s\n", oneSourceSeedSentence(bg.OneSourceSeed))
 	out := bg.End
 	if bg.Start != nil {
 		out = bg.Start
@@ -293,6 +294,21 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	for _, o := range out.Out {
 		fmt.Fprintf(b, "| %s | %s |\n", o.Loop, strings.ReplaceAll(o.Reason, "|", "\\|"))
 	}
+}
+
+func oneSourceSeedSentence(s *copyOneSourceSeed) string {
+	switch {
+	case s == nil:
+		return fmt.Sprintf("One-source seed at the copy's snapshot: unknown, since the step's %s records no reading of it.", copyRecordFile)
+	case s.Kind == "":
+		return "One-source seed: finished at the copy's snapshot."
+	case !s.Inside:
+		return fmt.Sprintf("One-source seed: at the start of %s at the copy's snapshot; the run's seed reads it and each kind after it whole, replicas included.", s.Kind)
+	case s.Multiple < 2:
+		return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; at multiple %d the copy keeps its cursor, and the run's seed reads its tail.", s.Kind, s.Multiple)
+	}
+	return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; the copy read %d sources of its tail at multiple %d, reading work the run's seed did not do.",
+		s.Kind, s.TailRead, s.Multiple)
 }
 
 func compactionSweepSentence(s *compactionSweepReading) string {

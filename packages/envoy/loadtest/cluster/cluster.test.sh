@@ -2,172 +2,44 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-# Each cluster_test_parts_<group> list is the parts of the Bazel target whose parts flag is
-# --parts=<group> (BUILD.bazel), one shard for each, in the list's order. Bazel refuses a target
-# of more than 50 shards, so a group that would pass 50 parts is split into a new list and a new
-# target.
-# shellcheck disable=SC2034 # read by name, in group_parts
-readonly -a cluster_test_parts_copy=(
-  refusals
-  path
-  units
-  daemons
-  waits
-  rollout
-  runner-job
-  cloudsql-up
-  github-fake-up
-  cloudsql-broker
-  cloudsql-no-dispatch
-  copy
-  copy-broker
-  copy-resumes
-  restore
-  copy-pod
-  incluster-up
-  reuse
-  reuse-foreign
-  migrate-order
-  migrate-failed
-  migrate-absent
-  start-sites
-  layout-split
-  layout-samples
-  stand-ins
-  stand-ins-days
-  stand-ins-refusals
-  stand-ins-legion-file-store
-  sign-in
-  merge-group-cancel
-  copy-rank-migrate
-  rolling-updates
-  errexit-gaps
-  all-flags
-  hub-store
-  hub-claims
-  bus-allow-batched
-)
-# shellcheck disable=SC2034 # read by name, in group_parts
-readonly -a cluster_test_parts_run=(
-  typing
-  open-docs
-  replay-mix
-  replay-mix-pod
-  replay-mix-fault-delay
-  replay-mix-fault-plant
-  replay-mix-kill
-  replay-mix-kill-outbox-holder
-  replay-mix-rollout
-  replay-mix-fleet
-  replay-mix-rollback-after-ddl
-  replay-mix-creds
-  run-job
-  incluster-replay-mix-fleet
-  tenfold
-  tenfold-reuse
-  tenfold-github-fake
-  github-fake-heads
-  tenfold-seed
-  layout-json
-  background
-  prewindow
-  rollout-split
-  replay-prepare-migrate
-  render-refusals
-  run-job-files-sum
-  replay-mix-window-pods
-  disturbed-pods
-  apply-render-refusals
-  apply-render-refusal-fleet
-  render
-  ci-lane
-  ci-lane-backfill-pod
-  ci-lane-incluster-check
-  ci-lane-outside
-)
-# shellcheck disable=SC2034
-readonly -a cluster_test_parts_cloudsql=(
-  scratch-sql
-  restore-cloudsql
-  restore-cloudsql-held
-  restore-cloudsql-tenfold
-  prepare-refusals
-  prepare
-  prepare-graph-stops
-  prepare-fill-paused
-  prepare-m1-failed
-  prepare-copy-stops
-  prepare-mark-stops
-  prepare-sql-stops
-  prepare-instance-checks
-  prepare-track-stops
-  prepare-no-build
-  prepare-seed-refusals
-  prepare-seed
-  prepare-seed-old-ids
-  prepare-seed-stops
-  prepare-seed-part-stops
-  prepare-seed-fixture-stops
-  seed-fetch
-  seed-carry
-  derive
-  calibrate
-  calibrate-profile-stops
-  calibrate-run-stops
-  embed-query-delays
-  run-job-shape
-  own-names
-  catalog
-  recall
-  recall-variants
-)
-# shellcheck disable=SC2034
-readonly -a cluster_test_parts_shape=(
-  shape-refusals
-  shape-prewarm-headroom
-  shape-prewarm-order
-  shape-prewarm-restarts
-  shape-prewarm-stop
-  shape-neighbour-minutes
-  shape-neighbour-hour
-  shape-schedule
-  shape-past-60-yield
-  shape-prewarm-yield
-  shape-void
-  shape-late
-  shape-graph-stops
-  shape-unbound-kind
-  shape-replay-stopped
-  shape-kept-instance
-  shape-instance-checks
-  shape-data-cache
-  shape-base-build
-  shape-start-by
-  shape-start-by-passed
-  shape-start-by-walkable
-  shape-start-by-deadline
-  shape-window
-  shape-past-60
-  shape-past-60-cuts
-)
-cluster_test_groups=("${!cluster_test_parts_@}")
-readonly -a cluster_test_groups=("${cluster_test_groups[@]#cluster_test_parts_}")
-
-group_parts() {
-  local group list
-  for group; do
-    list="cluster_test_parts_${group}[@]"
-    printf '%s\n' "${!list}"
-  done
-}
+# The parts are the lists of ../cluster_parts*.bzl, one list a file, each of which
+# ../cluster_part_lists.bzl registers; BUILD.bazel gives each part a test target of its own, since
+# Bazel holds each new test to one shard (CONTRIBUTING.md).
+cluster_test_lists_dir=$(dirname -- "${BASH_SOURCE[0]}")/..
+declare -A cluster_test_list_of=()
+cluster_test_parts=()
+cluster_test_list_problems=()
+for cluster_test_file in "$cluster_test_lists_dir"/cluster_parts*.bzl; do
+  [ -f "$cluster_test_file" ] || continue
+  cluster_test_name=${cluster_test_file##*/}
+  mapfile -t cluster_test_vars < <(sed -n 's/^\([A-Z][A-Z0-9_]*\) = \[$/\1/p' "$cluster_test_file")
+  if [ "${#cluster_test_vars[@]}" -ne 1 ]; then
+    cluster_test_list_problems+=("$cluster_test_name defines ${#cluster_test_vars[@]} lists of parts: define one")
+    continue
+  fi
+  grep -qxF "load(\":$cluster_test_name\", \"${cluster_test_vars[0]}\")" "$cluster_test_lists_dir/cluster_part_lists.bzl" &&
+    grep -qxF "    ${cluster_test_vars[0]}," "$cluster_test_lists_dir/cluster_part_lists.bzl" ||
+    cluster_test_list_problems+=("$cluster_test_name's ${cluster_test_vars[0]} is not in CLUSTER_PART_LISTS: load it and list it in cluster_part_lists.bzl")
+  while IFS= read -r cluster_test_name_part; do
+    if [ -n "${cluster_test_list_of[$cluster_test_name_part]-}" ]; then
+      cluster_test_list_problems+=("part $cluster_test_name_part is in ${cluster_test_list_of[$cluster_test_name_part]} and in $cluster_test_name: list it once, in one list")
+      continue
+    fi
+    cluster_test_list_of[$cluster_test_name_part]=$cluster_test_name
+    cluster_test_parts+=("$cluster_test_name_part")
+  done < <(sed -n 's/^    "\([a-z0-9-]*\)",$/\1/p' "$cluster_test_file")
+done
+readonly -a cluster_test_parts
 
 # The part functions are read from the source, not from bash, so that a listing, which every
 # shard runs before its part and which ends before any part is defined, checks them too.
 membership_problems() {
-  local self=${BASH_SOURCE[0]} dir file name group part
-  local -a files=("$self") in=()
-  local -A defined=() groups_of=()
+  local self=${BASH_SOURCE[0]} dir file name part
+  local -a files=("$self")
+  local -A defined=()
   dir=$(dirname -- "$self")
+  ((${#cluster_test_list_problems[@]} == 0)) || printf '%s\n' "${cluster_test_list_problems[@]}"
+  ((${#cluster_test_parts[@]} > 0)) || printf 'no cluster_parts*.bzl lists a part\n'
   # shellcheck disable=SC2016 # this file's source lines, matched as written
   while IFS= read -r file; do
     files+=("$dir/$file")
@@ -175,21 +47,13 @@ membership_problems() {
   while IFS= read -r name; do
     defined[${name//_/-}]=1
   done < <(sed -n 's/^part_\([[:alnum:]_]*\)[[:space:]]*().*/\1/p' "${files[@]}")
-  for group in "${cluster_test_groups[@]}"; do
-    while IFS= read -r part; do
-      groups_of[$part]+=" $group"
-    done < <(group_parts "$group")
+  for part in "${cluster_test_parts[@]}"; do
+    [ -n "${defined[$part]-}" ] ||
+      printf 'part %s is in %s, but no part_%s() is defined\n' "$part" "${cluster_test_list_of[$part]}" "${part//-/_}"
   done
   for part in "${!defined[@]}"; do
-    [ -n "${groups_of[$part]-}" ] ||
-      printf 'part %s (part_%s) is in no group: list it in one cluster_test_parts_<group>\n' "$part" "${part//-/_}"
-  done
-  for part in "${!groups_of[@]}"; do
-    read -ra in <<<"${groups_of[$part]}"
-    ((${#in[@]} == 1)) ||
-      printf 'part %s is listed %s times, in groups %s: list it once, in one group\n' "$part" "${#in[@]}" "${in[*]}"
-    [ -n "${defined[$part]-}" ] ||
-      printf 'part %s is in group %s, but no part_%s() is defined\n' "$part" "${in[*]}" "${part//-/_}"
+    [ -n "${cluster_test_list_of[$part]-}" ] ||
+      printf 'part %s (part_%s) is in no list: list it in one cluster_parts*.bzl\n' "$part" "${part//-/_}"
   done
 }
 mapfile -t cluster_test_problems < <(membership_problems | sort)
@@ -199,42 +63,29 @@ if [ "${#cluster_test_problems[@]}" -gt 0 ]; then
 fi
 
 readonly cluster_test_part=${1-}
-if [ "$#" -eq 1 ] && [[ $cluster_test_part == --parts || $cluster_test_part == --parts=* ]]; then
-  listed_groups=("${cluster_test_groups[@]}")
-  if [ "$cluster_test_part" != --parts ]; then
-    listed_groups=()
-    for group in "${cluster_test_groups[@]}"; do
-      [ "--parts=$group" != "$cluster_test_part" ] || listed_groups=("$group")
-    done
-    if [ "${#listed_groups[@]}" -eq 0 ]; then
-      printf 'cluster.test.sh: %s names no group; the groups: %s\n' "$cluster_test_part" "${cluster_test_groups[*]}" >&2
-      exit 2
-    fi
-  fi
-  mapfile -t listed_parts < <(group_parts "${listed_groups[@]}")
-  # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, and a wait
-  # still polling past it gives up: a part that follows another in its shard can fail for time
-  # alone, so each part runs in a shard of its own.
-  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != "${#listed_parts[@]}" ]; then
-    printf 'cluster.test.sh: %s lists %s parts in %s shards: give the target of parts = "%s" (BUILD.bazel) a shard_count of %s, one shard for each part\n' \
-      "$cluster_test_part" "${#listed_parts[@]}" "$TEST_TOTAL_SHARDS" "$cluster_test_part" "${#listed_parts[@]}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${listed_parts[@]}"
+part_known=false
+for part_name in "${cluster_test_parts[@]}"; do
+  [ "$part_name" != "$cluster_test_part" ] && [ "--parts=$part_name" != "$cluster_test_part" ] || part_known=true
+done
+if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
+  printf '%s\n' "${cluster_test_parts[@]}"
   exit 0
 fi
-mapfile -t all_parts < <(group_parts "${cluster_test_groups[@]}")
-part_known=false
-for part_name in "${all_parts[@]}"; do
-  [ "$part_name" != "$cluster_test_part" ] || part_known=true
-done
-if [ "$#" -ne 1 ] || ! "$part_known"; then
+if [ "$#" -eq 1 ] && [[ $cluster_test_part == --parts=* ]] && "$part_known"; then
+  # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, so a part
+  # that followed another in its shard could fail for time alone: each target runs one part.
+  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != 1 ]; then
+    printf 'cluster.test.sh: %s runs in %s shards: its target (BUILD.bazel) runs one part in one shard\n' "$cluster_test_part" "$TEST_TOTAL_SHARDS" >&2
+    exit 1
+  fi
+  printf '%s\n' "${cluster_test_part#--parts=}"
+  exit 0
+fi
+if [ "$#" -ne 1 ] || [[ $cluster_test_part == --parts=* ]] || ! "$part_known"; then
   {
-    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\n'
-    for group in "${cluster_test_groups[@]}"; do
-      printf 'Parts of group %s, which --parts=%s lists:\n' "$group" "$group"
-      group_parts "$group"
-    done
+    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>, or --parts=<part> to list one part\n'
+    printf 'Parts, which --parts lists:\n'
+    printf '%s\n' "${cluster_test_parts[@]}"
     printf '%s\n' 'Run all parts, each in its own process:' \
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2
@@ -251,7 +102,7 @@ part_render() (
   cluster=$repo/packages/envoy/loadtest/cluster
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$tools" "$repo/.github/scripts"
+  mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
   cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   chart=("$cluster"/nats-*.tgz)
@@ -263,14 +114,14 @@ part_render() (
     ln -s "$(command -v "$tool")" "$tools/$tool"
   done
   export RENDER_FETCH_LOG=$repo/fetch.log RENDER_HELM=$helm
-  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<'EOF'
+  cat >"$repo/scripts/fetch-ci-tool.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "$#" = 2 ] && [ "$1" = helm ]
 printf '%s\n' "$1" >>"$RENDER_FETCH_LOG"
 cp -- "$RENDER_HELM" "$2"
 EOF
-  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  chmod +x "$repo/scripts/fetch-ci-tool.sh"
 
   render() {
     PATH=$tools "$BASH" "$cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$out"
@@ -793,6 +644,13 @@ case $verb in
         fi
         if [ -f "$FAKE_DIR/events.json" ]; then print_json_file "$FAKE_DIR/events.json"; else echo '{"items": []}'; fi
         ;;
+      # The CI lane's read of the listener's two CI settings before its switch: ENVOY_CI_VERIFY as
+      # FAKE_DIR/listener-verify holds it (on, as up applies it, where there is no such file) and
+      # ENVOY_GITHUB_CI_COPIES=on where FAKE_DIR/listener-copies is, as the fake's set env leaves them.
+      *'get deployment listener -o jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}')
+        jq -cn --arg v "$(cat "$FAKE_DIR/listener-verify" 2>/dev/null || echo on)" --argjson c "$([ -f "$FAKE_DIR/listener-copies" ] && echo true || echo false)" \
+          '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
+        ;;
       *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         # The listener principal up applied in manifests/listener.yaml.
         awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
@@ -1169,6 +1027,7 @@ case $verb in
         case ${cmd[2]} in
           suspend | activate)
             printf 'f|%s|%s|%s\n' "${cmd[4]}" "${cmd[2]}" "$lane_runs" >"$FAKE_DIR/ci-lane"
+            printf '%s\n' "${cmd[6]}" >"$FAKE_DIR/ci-lane-id"
             echo "ci-lane: ${cmd[2]} generation ${cmd[4]} id \"${cmd[6]}\" digest 0a1b: applied"
             ;;
           serve)
@@ -1443,11 +1302,10 @@ case $verb in
       *"/work/loadgen fleet-peers"*)
         printf '%s\n' "$c" >>"$FAKE_DIR/fleet-peers-runs"
         ;;
-      # The CI lane's read of a database outside the pod (cilane.sh ci_lane_read_guarded): loadgen
-      # ci-lane through the copy target guard, answered from FAKE_DIR/ci-lane as the Postgres pod's
-      # read is, each read recorded in ci-lane-reads and ci-lane-guarded. FAKE_CI_LANE_VIEW=f answers
-      # a build with no ci_lane_serving; FAKE_CI_LANE_GUARD=production refuses, as the guard refuses
-      # production's instance.
+      # The CI lane's read (cilane.sh ci_lane_read): loadgen ci-lane through the copy target guard,
+      # answered from FAKE_DIR/ci-lane, each read recorded in ci-lane-reads and ci-lane-guarded.
+      # FAKE_CI_LANE_VIEW=f answers a build with no ci_lane_serving; FAKE_CI_LANE_GUARD=production
+      # refuses, as the guard refuses production's instance.
       *"/work/loadgen ci-lane "*)
         lane_flags=${cmd[2]##*/work/loadgen ci-lane }
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${lane_flags%$'\n'}" >>"$FAKE_DIR/ci-lane-guarded"
@@ -1462,8 +1320,14 @@ case $verb in
         [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$(cat "$FAKE_DIR/ci-lane")" >>"$FAKE_DIR/ci-lane-reads"
         IFS='|' read -r lane_serving lane_gen lane_op lane_runs <"$FAKE_DIR/ci-lane"
-        jq -cn --arg s "$lane_serving" --argjson g "$lane_gen" --arg o "$lane_op" --arg r "$lane_runs" \
-          '{view: true, serving: ($s == "t"), generation: $g, op: $o, check_runs: (if $r == "t" then 3 else 0 end)}'
+        lane_id=""
+        if [ -f "$FAKE_DIR/ci-lane-id" ]; then
+          lane_id=$(cat "$FAKE_DIR/ci-lane-id")
+        elif ((lane_gen > 0)); then
+          lane_id=ops-$lane_gen
+        fi
+        jq -cn --arg s "$lane_serving" --argjson g "$lane_gen" --arg o "$lane_op" --arg r "$lane_runs" --arg id "$lane_id" \
+          '{view: true, serving: ($s == "t"), generation: $g, op: $o, id: $id, check_runs: (if $r == "t" then 3 else 0 end)}'
         ;;
       # replay-mix on a seed's copy: loadgen attribution-passes reads the window's attribution
       # passes into the step. The fake records its flags.
@@ -1633,7 +1497,7 @@ case $verb in
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
-      pg_restore*)
+      "env PGOPTIONS=-c max_parallel_maintenance_workers=0 pg_restore --no-owner --no-privileges "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/restores"
         rm -f "$FAKE_DIR/seed-migrated"
         ;;
@@ -1680,9 +1544,16 @@ case $verb in
       *"/healthz")
         # outbox_publisher is true only for FAKE_OUTBOX_HOLDER's pod (the exec names the pod right
         # after "exec "), so replay-mix --kill outbox-holder finds the lease holder by its /healthz.
+        # commit is the run's dispatch_commit, or FAKE_HEALTHZ_COMMIT's JSON value where that is set.
         oh_pub=false
         [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
-        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s}\n' "$oh_pub"
+        hz_commit=null
+        if [ -n "${FAKE_HEALTHZ_COMMIT:-}" ]; then
+          hz_commit=$FAKE_HEALTHZ_COMMIT
+        elif [ -f "$FAKE_DIR/lock.json" ]; then
+          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
+        fi
+        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$lockf" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -1713,6 +1584,19 @@ case $verb in
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
+      # The listener's repairs durable: bound and folded, or with FAKE_CI_REPAIRS=absent none, and
+      # with FAKE_CI_REPAIRS=pending answers it has not folded.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 consumer info ENVOY_NOTIFICATIONS listener-ci-repairs --json")
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${FAKE_CI_REPAIRS:-folded}" >>"$FAKE_DIR/ci-repairs-reads"
+        case ${FAKE_CI_REPAIRS:-} in
+          absent)
+            echo 'nats: error: could not load Consumer ENVOY_NOTIFICATIONS > listener-ci-repairs: consumer not found' >&2
+            exit 1
+            ;;
+          pending) echo '{"stream_name":"ENVOY_NOTIFICATIONS","name":"listener-ci-repairs","num_pending":12,"num_ack_pending":3}' ;;
+          *) echo '{"stream_name":"ENVOY_NOTIFICATIONS","name":"listener-ci-repairs","num_pending":0,"num_ack_pending":0}' ;;
+        esac
+        ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
       # The store watch's read of each stream's stored bytes (hub_stream_poll): ENVOY_NOTIFICATIONS
       # (discard old at 128,590 MiB) and KV_interests (discard new at 48,424 MiB), each on 3
@@ -1730,12 +1614,6 @@ case $verb in
         ;;
       # A hub pod's monitoring endpoint (hub_max_file_store): JetStream's max_storage, 192 GiB.
       "wget -qO- http://127.0.0.1:8222/varz") printf '{"jetstream": {"config": {"max_memory": 0, "max_storage": 206158430208}}}\n' ;;
-      *"to_regclass('public.ci_lane_serving')"*) echo "${FAKE_CI_LANE_VIEW:-t}" ;;
-      *"from ci_lane_serving s left join lateral"*)
-        [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
-        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$(cat "$FAKE_DIR/ci-lane")" >>"$FAKE_DIR/ci-lane-reads"
-        cat "$FAKE_DIR/ci-lane"
-        ;;
       *"from pull_request_heads where state in ('open', 'merged')"*) echo "${FAKE_CI_LANE_OWNERS-acme cybermonklabs}" ;;
       *"interval '10 minutes'"*) echo 30 ;;
       # A restored seed with no older id map to move.
@@ -1847,6 +1725,9 @@ case $verb in
         printf 'artifact=a peer=0 sent=40 skipped=1 errors=0 error=""\nartifact=a peer=1 sent=38 skipped=0 errors=0 error=""\n'
         [ "${FAKE_TYPING_RC:-0}" = 0 ] || printf 'artifact=b peer=0 sent=0 skipped=0 errors=1 error="websocket: bad handshake"\n'
         ;;
+      # The pre-window phase's lists of the copy's documents (loadgen open-docs-lists -out), one
+      # artifact id a line.
+      "cat /work/steps/"*"/phase-rooms/"*.txt) printf '%s\n' 00000000-0000-4000-a000-000000000001 00000000-0000-4000-a000-000000000002 ;;
       # The stub embedder's, the answerer's and the sign-in's stand-ins' certificates, which each
       # writes once it holds its port, and the secrets broker's stand-in's log line that it serves,
       # which it writes then too. FAKE_STAND_IN_DOWN names a stand-in that never takes its port, so
@@ -2218,7 +2099,17 @@ case $verb in
       printf 'deployment.apps/%s\nREVISION  CHANGE-CAUSE\n1         <none>\n2         <none>\n' "${args##*deployment/}"
     fi
     ;;
-  set) [[ " $* " != *" set env deployment/listener ENVOY_GITHUB_CI_COPIES=on "* ]] || : >"$FAKE_DIR/listener-copies" ;;
+  set)
+    if [[ " $* " == *" set env deployment/listener "* ]]; then
+      for setting in "$@"; do
+        case $setting in
+          ENVOY_GITHUB_CI_COPIES=on) : >"$FAKE_DIR/listener-copies" ;;
+          ENVOY_GITHUB_CI_COPIES-) rm -f "$FAKE_DIR/listener-copies" ;;
+          ENVOY_CI_VERIFY=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-verify" ;;
+        esac
+      done
+    fi
+    ;;
   scale | wait | patch) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
@@ -2597,6 +2488,7 @@ case $1 in
   # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line,
   # writes open-docs.json from the -mix rows, -multiple times, and exits 0.
   # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, at most 60 s.
+  # FAKE_DRIVE_UNTIL_TERM holds until the drive's SIGTERM, at most 60 s.
   open-docs)
     mix="" token_file="" multiple=1 prev=""
     for a in "$@"; do
@@ -2616,10 +2508,13 @@ case $1 in
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
     printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
     # Keep the drive alive on TERM until it writes open-docs.json.
-    trap ':' TERM
+    termed=""
+    trap 'termed=1' TERM
     for ((naps = 0; naps < 1200; naps++)); do
       if [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
         ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
+      elif [ -n "${FAKE_DRIVE_UNTIL_TERM:-}" ]; then
+        [ -z "$termed" ] || break
       else
         break
       fi
@@ -2677,12 +2572,70 @@ cat >"$bin/git" <<'EOF'
 # The fake git: the git store holds a commit SHA when FAKE_DIR/git-trees/SHA lists its tree's files,
 # and its tree holds each listed file and each directory above one, each file empty unless
 # FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file, and
-# `archive SHA PATH...` writes a tar of those files under the PATHs. `diff A B -- PATH...` prints
+# `archive SHA PATH...` writes a tar of those files under the PATHs. `diff A B [-- PATH...]` prints
 # FAKE_DIR/git-diffs/A..B, the whole patch, or none where there is no such file; with --name-only,
-# the name of each of its files that a PATH names or holds.
+# the name of each of its files, or of each that a PATH names or holds. The checkout's head is
+# FAKE_DIR/git-head's commit (`rev-parse HEAD^{commit}`), a commit's parents are FAKE_DIR/git-parents/SHA's
+# words, `rev-list --parents -n 1 SHA` adds them to SHA, `rev-list --first-parent --min-parents=2 -n 1 SHA`
+# prints the first commit with two or more parents on SHA's first-parent line, `merge-base --is-ancestor A B`
+# exits 0 where A is B or one of its ancestors, 1 where not, and 128 where B is refs/remotes/origin/main and
+# FAKE_DIR/git-main-ref, the commit it names, is missing, and `rev-parse SHA:PATH` gives a file its tree
+# holds a blob id, its content's sha256.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
+  rev-parse)
+    obj=${!#}
+    case $obj in
+      'HEAD^{commit}') cat -- "$FAKE_DIR/git-head" 2>/dev/null ;;
+      *:*)
+        tree=$FAKE_DIR/git-trees/${obj%%:*} path=${obj#*:}
+        [ -f "$tree" ] && grep -qxF -- "$path" "$tree" || exit 1
+        content=$FAKE_DIR/git-files/${obj%%:*}/$path
+        if [ -f "$content" ]; then sha256sum <"$content" | cut -d' ' -f1; else printf '' | sha256sum | cut -d' ' -f1; fi
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  merge-base)
+    [ "$2" = --is-ancestor ] || {
+      echo "fake git: unexpected call: $*" >&2
+      exit 1
+    }
+    from=$4
+    if [ "$from" = refs/remotes/origin/main ]; then
+      from=$(cat -- "$FAKE_DIR/git-main-ref" 2>/dev/null) || {
+        echo "fatal: Not a valid object name $4" >&2
+        exit 128
+      }
+    fi
+    todo=("$from")
+    while ((${#todo[@]} > 0)); do
+      c=${todo[0]}
+      todo=("${todo[@]:1}")
+      [ "$c" != "$3" ] || exit 0
+      if [ -f "$FAKE_DIR/git-parents/$c" ]; then
+        read -r -a more <"$FAKE_DIR/git-parents/$c"
+        todo+=("${more[@]}")
+      fi
+    done
+    exit 1
+    ;;
+  rev-list)
+    if [ "$2" = --first-parent ]; then
+      c=${!#}
+      while [ -f "$FAKE_DIR/git-parents/$c" ]; do
+        read -r -a more <"$FAKE_DIR/git-parents/$c"
+        ((${#more[@]} < 2)) || break
+        c=${more[0]}
+      done
+      ((${#more[@]} < 2)) || printf '%s\n' "$c"
+      exit 0
+    fi
+    printf '%s' "${!#}"
+    [ ! -f "$FAKE_DIR/git-parents/${!#}" ] || printf ' %s' "$(cat -- "$FAKE_DIR/git-parents/${!#}")"
+    printf '\n'
+    ;;
   cat-file)
     obj=$3
     case $2:$obj in
@@ -2737,6 +2690,7 @@ case ${1:-} in
       exit 0
     fi
     sed -n 's|^diff --git a/\([^ ]*\) b/.*$|\1|p' "$patch" | while IFS= read -r p; do
+      ((${#paths[@]} > 0)) || { printf '%s\n' "$p"; continue; }
       for want in "${paths[@]}"; do
         [[ $p != "$want"* ]] || { printf '%s\n' "$p"; break; }
       done
@@ -3054,7 +3008,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
+  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
@@ -3064,7 +3018,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_NEIGHBOUR_DBS FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
-  FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL
+  FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3181,8 +3136,9 @@ reset_fake() {
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
-    "$fake/github-fake-admin" "$fake/listener-copies" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
-    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json"
+    "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
+    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -7120,7 +7076,9 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare on a build that carries migrate exited $RC: $(cat "$tmp/out")"
-restore=$(kube_after "$mark" 'pg_restore --no-owner')
+restore=$(kube_after "$mark" '-- env PGOPTIONS=-c max_parallel_maintenance_workers=0 pg_restore --no-owner --no-privileges ')
+[ -n "$restore" ] ||
+  fail "replay-prepare's restore did not run pg_restore with PGOPTIONS='-c max_parallel_maintenance_workers=0', --no-owner and --no-privileges: $(grep -F pg_restore "$fake/kubectl.log" | tail -n 1)"
 prepare=$(kube_after "$mark" '-- replay fixture preparation ')
 creates=$(job_creates migrate-dispatch "$mark")
 create=$(head -n1 <<<"$creates")
@@ -7130,7 +7088,7 @@ scale=$(kube_after "$mark" 'scale deployment dispatch --replicas 1')
   ((restore < prepare && prepare < create && create < complete && complete < scale)); } ||
   fail "replay-prepare order was not restore, fixture preparation, one migrate Job, completion, scale"
 [ "$(wc -l <<<"$creates")" = 1 ] || fail "replay-prepare ran the migrate Job $(wc -l <<<"$creates") times on a seed it migrates in one step"
-pass "replay-prepare runs the migrate Job of the run's build on the restored seed and sees it complete before it scales Dispatch on the seed"
+pass "replay-prepare restores the seed with pg_restore --no-owner --no-privileges under PGOPTIONS='-c max_parallel_maintenance_workers=0', then runs the migrate Job of the run's build on the restored seed and sees it complete before it scales Dispatch on the seed"
 
 for err in "$refusal" "$other"; do
   rm -f -- "$fake/replay-template"

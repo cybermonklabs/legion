@@ -131,7 +131,7 @@ func inventoryClasses() map[string][]string {
 	for _, def := range backgroundLoops {
 		class := def.class.String()
 		switch {
-		case (def.class == classReMark) != (def.raise != nil):
+		case (def.class == classReMark) != def.raises():
 			class = ""
 		case def.class != classReMark && strings.TrimSpace(def.why) == "":
 			class = ""

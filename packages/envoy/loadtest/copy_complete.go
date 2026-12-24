@@ -86,6 +86,9 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	need(copyStepScrub, "", 0)
 	need(copyStepMaps, "", 0)
 	need(copyStepDropIndex, "", 0)
+	if multiple >= 2 {
+		need(copyStepSeed, "", 0)
+	}
 	for r := 1; r < multiple; r++ {
 		for _, table := range replicaTables {
 			need(copyStepReplicate, table, r)

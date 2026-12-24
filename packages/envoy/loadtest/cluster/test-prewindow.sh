@@ -76,7 +76,8 @@ pass "replay-mix counts each loop's owed work at the window's start and end (loa
 
 part_prewindow() {
 
-local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second
+local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second cancels
+export FAKE_DRIVE_UNTIL_TERM=1
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
 jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
@@ -87,6 +88,8 @@ replay_mix_setup "$tmp/root-prewindow" --layout split --api-replicas 2 --github-
   --merge-window-no-record "the test's merge window worker has no record of the day"
 split_pods
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
+{ jq '.github_fake.merge_group_cancels = "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >"$tmp/prewindow-state.json" &&
+  mv "$tmp/prewindow-state.json" "$run_dir/state.json"; } || fail "could not name the copy's merge-group cancel in state.json"
 FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
@@ -102,11 +105,15 @@ steps=(
   "step 2's hold of the Legion stand-in's publishing|$(rline "/loadgen/publishing?mode=hold")"
   "step 2's stop of the worker|$(rline 'scale deployment dispatch-worker --replicas 0')"
   "step 2's count|$(rline2 "secrets='/work/secrets/background-held-pw." 'sh -c name=')"
+  "step 3's lists of the copy's documents|$(rline2 "secrets='/work/secrets/phase-rooms-pw." 'sh -c name=')"
+  "step 3's open-documents drive|$(rline2 ' exec -i drive-x7k2p -c drive -- sh -c ' '/work/loadgen open-docs ')"
   "step 3's Legion copies|$(rline "/loadgen/publishing?mode=phase&copies=10&for=5m")"
   "step 3's writes|$(rline2 "secrets='/work/secrets/phase-pw." 'sh -c name=')"
   "step 3's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-phase-pw." 'sh -c name=')"
   "step 4's stop of the api and rooms pods|$(rline 'scale deployment dispatch --replicas 0')"
   "step 4's start of them|$(awk -v b="$base" 'NR > b && index($0, "scale deployment dispatch --replicas 0") { s = 1 } s && index($0, "scale deployment dispatch --replicas 2") { print NR; exit }' "$fake/kubectl.log")"
+  "the drive's stop, its rooms settled by step 4|$(rline2 'exec drive-x7k2p -c drive -- sh -c ' 'cat /work/logs/drive.pid')"
+  "the drive's report into the runner|$(rline ':/work/steps/pw/phase-rooms.json')"
   "phase.json into the runner|$(rline ':/work/steps/pw/phase.json')"
   "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
   "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
@@ -121,6 +128,18 @@ for at in "${steps[@]}"; do
   { [ -n "${at#*|}" ] && ((${at#*|} > prev)); } || fail "the pre-window phase's ${at%%|*} is not after what comes before it (kubectl.log lines: ${steps[*]})"
   prev=${at#*|}
 done
+got=$(awk -v b="$base" 'NR > b && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log")
+[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -mix /work/open-docs-2026-11-30.json -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out"* ]] ||
+  fail "step 3's drive is not loadgen open-docs at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
+got=$(grep '^phase-rooms-pw ' "$fake/runner-starts") || fail "the phase listed no documents of the copy for its drive"
+[[ $got == "phase-rooms-pw /work/loadgen open-docs-lists -multiple 10 -pg-file /work/secrets/phase-rooms-pw."*"/pg-url -out /work/steps/pw/phase-rooms" ]] ||
+  fail "the drive's documents are not loadgen open-docs-lists at -multiple 10 on the copy's database: $got"
+for want in docs fallback; do
+  [ "$(cat "$run_dir/steps/pw/phase-rooms/$want.txt")" = $'00000000-0000-4000-a000-000000000001\n00000000-0000-4000-a000-000000000002' ] ||
+    fail "the copy's $want list is not the one loadgen open-docs-lists wrote in the runner: $(cat "$run_dir/steps/pw/phase-rooms/$want.txt" 2>/dev/null)"
+  grep -qF -- "cp $run_dir/steps/pw/phase-rooms/$want.txt drive-x7k2p:/work/phase-rooms-$want.txt -c drive" "$fake/kubectl.log" ||
+    fail "the drive's pod was not given the copy's $want list"
+done
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
 [[ $got == *" -attribution-stage 120 -attribution-repos cybermonklabs/legion,theorem-labs/agent-infra "* ]] ||
   fail "the window's run on a seed's copy does not stage 120 stored pull requests in the merge window repositories as its window opens: $got"
@@ -132,12 +151,15 @@ grep -qxF -- '-pg-file "$f" -step /work/steps/pw sh' "$fake/attribution-passes-r
   fail "the window's attribution passes were not read into the step on the copy's DSN: $(cat "$fake/attribution-passes-runs" 2>/dev/null)"
 [ "$(grep -c '^background-start-pw ' "$fake/runner-starts")" = 1 ] || fail "the window's start was counted again after the phase counted it: $(grep '^background-start-pw ' "$fake/runner-starts")"
 
+cancels=$(jq -r '.github_fake.merge_group_cancels // ""' "$run_dir/state.json")
+[ -n "$cancels" ] || fail "the run's copy names no merge-group cancel, so its counts carry none to test: $(jq -c .github_fake "$run_dir/state.json")"
 for want in "-phase before -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-before-pw." \
   "-phase drain -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-drain-pw." \
   "-phase held -multiple 10 -out /work/steps/pw/background-held.json -pg-file /work/secrets/background-held-pw." \
   "-phase start -multiple 10 -before /work/steps/pw/background-before.json -held /work/steps/pw/background-held.json -phase-record /work/steps/pw/phase.json -out /work/steps/pw/background-start.json -pg-file /work/secrets/background-start-pw."; do
   got=$(grep -F -- "/work/loadgen background $want" "$fake/runner-starts") || fail "the phase ran no loadgen background $want: $(grep '^background-' "$fake/runner-starts")"
-  [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222" ]] || fail "the phase's count does not read the copy's NATS: $got"
+  [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222 -merge-group-cancels $cancels" ]] ||
+    fail "the phase's count does not read the copy's NATS with the merge-group cancels its Dispatch runs ($cancels): $got"
 done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
 grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
@@ -232,11 +254,16 @@ FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$r
 { ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
   fail "subscribers that registered no session did not stop the run naming them: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(background-before-pd|replay-mix-pd) ' "$fake/runner-starts" || fail "the run went on past subscribers that registered no session"
+mark=$(wc -l <"$fake/kubectl.log")
 FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
 { ((RC != 0)) && grep -qF "replay-mix pl: the Legion daemons' stand-in did not take publishing mode phase&copies=10&for=5m" "$tmp/out"; } ||
   fail "a Legion stand-in that refused the phase's copies did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
+at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c ") && index($0, "cat /work/logs/drive.pid") { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
+  [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
+  fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
 run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "replay-mix --webhook-no-record exited $RC: $(tail -n 3 "$tmp/out")"
@@ -297,6 +324,14 @@ for bad in "--background-multiple 2 --phase-duration 1m --embed-pending 1500|who
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
+cp -- "$run_dir/state.json" "$tmp/prewindow-all-state.json" || fail "could not keep the run's state.json"
+jq '.layout = "split"' "$tmp/prewindow-all-state.json" >"$run_dir/state.json" || fail "could not mark the run's layout split in state.json"
+run_cluster replay-mix --namespace "$ns" nofake --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \
+  --background-multiple 2 --phase-duration 1m --embed-pending 1500
+{ ((RC != 0)) && grep -qF -- "and run $run names no --github-fake: with no GitHub App Dispatch binds neither (delivery.StartIntakes)" "$tmp/out"; } ||
+  fail "a pre-window phase on a split copy with no GitHub fake was not refused naming why its delivery intakes could not be counted: exit $RC: $(tail -n 3 "$tmp/out")"
+{ [ ! -d "$run_dir/steps/nofake" ] && ! grep -qE '^background-before-nofake ' "$fake/runner-starts"; } || fail "replay-mix started something of a pre-window phase with no GitHub fake"
+mv -- "$tmp/prewindow-all-state.json" "$run_dir/state.json" || fail "could not put the run's state.json back"
 FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "replay-mix: run $run's copy is of a seed" "$tmp/out" && grep -qF -- "give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake" "$tmp/out"; } ||
   fail "a run on a seed's copy with no GitHub fake was not refused naming --merges-per-day and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"

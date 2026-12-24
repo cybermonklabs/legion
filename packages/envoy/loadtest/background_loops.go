@@ -1,10 +1,14 @@
 package main
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
@@ -14,6 +18,55 @@ const backgroundFactsEvents = `select count(*) from events where id > coalesce((
 var backgroundFactsWorkflow = `select count(*) from issue_facts fact
 	where fact.plan_tuples <> ` + workflowstore.PlanTuplesOf("fact.issue_key") + `
 	   or fact.run_tuples <> ` + workflowstore.RunTuplesOf("fact.issue_key")
+
+var referenceExcerptsOwing = `select owing.from_id from (
+		select r.from_id from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
+		union
+		select o.artifact_id::text from reference_excerpt_owed o
+		where o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0)
+		  and exists (select 1 from refs m where m.from_kind = 'artifact' and m.from_id = o.artifact_id::text)
+	) owing
+	where not ` + refs.DocumentRetired("owing.from_id::uuid")
+
+var blockIndexWindowsOwed = `(select count(*) from document_block_versions v
+		where v.windows_owed_at is not null and (v.version is not null
+			or exists (select 1 from document_blocks b where b.artifact_id = v.artifact_id)
+			or exists (select 1 from artifact_retirements r where r.artifact_id = v.artifact_id)))` +
+	itemWindowsOwed("comment_block_state", "comment_blocks", "comment_id") +
+	itemWindowsOwed("message_block_state", "message_blocks", "message_id") +
+	itemWindowsOwed("ask_block_state", "ask_blocks", "ask_id")
+
+func itemWindowsOwed(state, blocks, item string) string {
+	return ` + (select count(*) from ` + state + ` s where s.windows_owed_at is not null
+		and (s.body_sha256 is not null or exists (select 1 from ` + blocks + ` b where b.` + item + ` = s.` + item + ` and b.position is not null)))`
+}
+
+var blockIndexOwed = `(select count(*) from document_block_versions n where n.version is null and not ` + refs.DocumentRetired("n.artifact_id") + `)
+	+ (select count(*) from document_block_versions b where b.version is not null
+		and ` + refs.OwedMarkListed("b", strconv.Itoa(refs.BlockIndexMarkingRule)) + ` and not ` + refs.DocumentRetired("b.artifact_id") + `)
+	+ (select count(*) from block_grammar_owed) + (select count(*) from refs_grammar_owed)
+	+ (select count(*) from comment_block_state where owed_at is not null)
+	+ (select count(*) from message_block_state where owed_at is not null)
+	+ (select count(*) from ask_block_state where owed_at is not null)`
+
+var blockIndexRule = strconv.Itoa(refs.BlockIndexMarkingRule)
+
+var blockIndexEventsOwed = `(select count(*) from events where id > coalesce(
+		(select min(c.event_id) from block_index_event_cursors c where c.build_commit in (
+			select p.commit from server_processes p where p.heartbeat_at > now() - make_interval(secs => ` +
+	strconv.FormatFloat(processes.LiveWindow.Seconds(), 'f', -1, 64) + `))),
+		(select max(c.event_id) from block_index_event_cursors c where c.marking_rule = ` + blockIndexRule + `),
+		(select max(h.event_id) from graph_backfill_horizon h where h.marking_rule = ` + blockIndexRule + `),
+		(select max(id) from events), 0))`
+
+var deliveryRule = strconv.Itoa(delivery.AttributionRuleVersion)
+
+var deliveryHeadsBelowTheRule = `select count(*) from pull_request_heads where ` + delivery.StaleHeadBelowRule(deliveryRule)
+
+var deliveryHeadsRead = `read_via is null and state in ('open', 'merged') and not (` + delivery.StaleHeadUnread + `)
+	and not (` + delivery.StaleHeadBelowRule(deliveryRule) + `)`
+
+var deliveryInputsRead = `not partial and unfetchable_at is null and not (` + delivery.AttributionInputsOwed + `)`
 
 var backgroundLoops = []backgroundLoopDef{
 	{
@@ -32,9 +85,8 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classReMark, raise: raiseSearchItems,
 	},
 	{
-		name: "reference excerpt reconciliation", unit: "mentions", tables: []string{"refs", "artifact_retirements"},
-		count: `select count(*) from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
-			and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)`,
+		name: "reference excerpt reconciliation", unit: "documents", tables: []string{"refs", "reference_excerpt_owed", "reference_excerpt_freshness", "artifact_retirements"},
+		count: `select count(*) from (` + referenceExcerptsOwing + `) owed`,
 		class: classReMark, raise: raiseReferenceExcerpts,
 	},
 	{
@@ -110,18 +162,10 @@ var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "task progress reconciliation", unit: "issues", tables: []string{"task_progress_owed"},
 		count: `select count(distinct issue_key) from task_progress_owed`,
-		class: classUngated, why: "an issue is owed its count where a write left its stored count behind its primary document's " +
-			"latest version or with no stamp of this build's rule (internal/dispatch/docs/task_progress.go's TaskProgressDrift), and every version " +
-			"writer of this build records the count and its stamp in the transaction that writes the version " +
-			"(internal/dispatch/docs/task_progress.go's RecordTaskProgress), so what the loop owes at a start is what a write that records no count " +
-			"or another build's stamps left, near 0 and not M times anything: the report gives its count in both runs with this reason, " +
-			"and no run of c-copy-background shows R20's \"at a chosen multiple of today's\" for it. The copy's rebuild owes each " +
-			"copied issue whose count is drift (copyMultiplier.rebuild), which step 0's setup wait drains; step 1 drains it as a phase " +
-			"loop, step 3's versions owe it only where they record no count, and step 4's stop of the pods changes the registry's " +
-			"members, after which the loop owes each issue another build's stamp vouches for",
-		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/docs.taskProgressRetryCeiling",
-			how: "the loop counts the owed issues in batches at each commit that owed one (docs.TaskProgressOwedChannel), and passes " +
-				"again over an issue it could not lock a second later, doubling to a minute (docs.taskProgressRetryCeiling)"},
+		class: classOut, why: "every version writer of this build records its issue's task count and its stamp in the transaction that writes the version " +
+			"(internal/dispatch/docs/task_progress.go's RecordTaskProgress), so the loop owes an issue its count only where the stored count drifted " +
+			"from its primary document's latest version or no stamp of this build's rule vouches for it (internal/dispatch/docs/task_progress.go's TaskProgressDrift): " +
+			"at a start it owes that drift alone, near 0, which does not grow with the data or the load; the report gives its count in both runs",
 	},
 	{
 		name: "term statistics refresh", unit: "queued changes", tables: []string{"search_term_queue"},
@@ -158,12 +202,15 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "merge-group cancel", unit: "events", tables: []string{"merge_group_cancel_events"},
-		count: `select count(*) from merge_group_cancel_events where decided_at is null`,
+		count: mergeGroupCancelOpen,
+		held:  heldMergeGroupEvents,
 		class: classPhase, why: "step 1 waits for every open event to be decided; step 3's merge_group deliveries from the webhook " +
-			"sender (loadgen webhooks) open them in each repository the copy's DISPATCH_MERGE_GROUP_CANCELS names " +
-			"(mergewindow/cancel's RecordEvent), and an event opened again would call GitHub's cancel again",
+			"sender (loadgen webhooks) reach the delivery intake, which opens them in each repository the copy's DISPATCH_MERGE_GROUP_CANCELS names " +
+			"(internal/dispatch/mergewindow/cancel/events.go's RecordEvent) once step 7 starts the worker, so the count adds to the open events those " +
+			"its consumer holds would open, by the intake's own rule (internal/dispatch/delivery/intake_merge_group_cancel.go's MergeGroupCancelEvents), " +
+			"and an event opened again would call GitHub's cancel again",
 		drain: &phaseDrain{bound: 5 * time.Minute,
-			how: "the worker, woken by each event, decides each open event (mergewindow/cancel's worker)"},
+			how: "the worker, woken by each event, decides each open event (mergewindow/cancel's worker); the delivery intakes' drain takes what their consumer holds"},
 	},
 	{
 		name: "merge window reconcile", unit: "owed reads", tables: []string{"pull_request_link_reads", "pull_request_window_facts"},
@@ -248,7 +295,7 @@ var backgroundLoops = []backgroundLoopDef{
 		consumers: []backgroundConsumer{{cievidence.CopiesStream, bus.DispatchCIDurable}, {cievidence.ReceiptsStream, cievidence.ReceiptsDurable},
 			{bus.Stream, bus.DispatchCINotificationsDurable}},
 		lane: &backgroundLane{serving: true, why: "the CI lane serves no event evidence (ci_lane_serving false), and the copy's listener runs without " +
-			"ENVOY_GITHUB_CI_COPIES, which only the CI lane's step of a run it switches to serving sets (loadtest/cluster/cluster.sh), so no CI " +
+			"ENVOY_GITHUB_CI_COPIES, which only the CI lane's step of a run it switches to serving sets (loadtest/cluster/cilane.sh's ci_lane_setup), so no CI " +
 			"copy or receipt reaches the intake's streams, and the repairs it applies read only the gaps in those copies (internal/dispatch/cievents/repair_loss.go's RepairStep.recoverLoss)"},
 		class: classPhase, why: "step 1 waits for its three consumers to hold no message; step 3's CI deliveries from the webhook sender " +
 			"(loadgen webhooks) reach the listener, which the CI lane's step leaves at ENVOY_GITHUB_CI_COPIES=on, so it publishes each " +
@@ -281,17 +328,63 @@ var backgroundLoops = []backgroundLoopDef{
 				"a topic's discovery owes its pull request's read at the next pass"},
 	},
 	{
-		name: "refs forms reconciliation", unit: "texts",
+		name: "refs forms reconciliation", unit: "queue rows",
 		tables: []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 			"refs_one_source_owed", "refs_one_source_seed_owed"},
 		count: `select (select count(*) from refs_forms_owed) + (select count(*) from refs_decisions_forms_owed)
 			+ (select count(*) from refs_decisions_forms_seed_owed) + (select count(*) from refs_store_forms_owed)
 			+ (select count(*) from refs_result_forms_owed) + (select count(*) from refs_one_source_owed)
 			+ (select count(*) from refs_one_source_seed_owed)`,
-		class: classOut, why: "only an older build's index writes the forms queues and refs_one_source_owed, of texts it indexed without the forms this " +
-			"build reads, and only a seed writes refs_decisions_forms_seed_owed and refs_one_source_seed_owed, of texts stored before this build " +
-			"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/docs/refs_forms.go's newFormsDuty): the copy's load adds none, and the copy " +
-			"runs no older build; what the snapshot owed, the copy owes at the multiple (copyRules' owed queues), and seed-finish waits for it as boot work (bootwork.Works)",
+		class: classPhase, why: "step 1 waits for the reconciliation to take every queue's rows; step 3's versions owe refs_forms_owed the ask of each " +
+			"ask block their block index adds or drops (migration 20261224033131's triggers on document_blocks) and the document of each version whose " +
+			"blocks the write leaves to the block index, one past the blocks a write indexes in its request or one it cannot render " +
+			"(internal/dispatch/docs/reference_excerpts.go's Service.indexDocument), and a row it settles is relayed to the live queues it drains " +
+			"too (internal/dispatch/docs/refs_forms.go's newFormsDuty); the seed queues, refs_decisions_forms_seed_owed " +
+			"and refs_one_source_seed_owed, hold texts stored before this build, which the copy owes at the multiple (copyRules' owed queues) and seed-finish " +
+			"waits for as boot work (bootwork.Works). The count is each queue's rows, a text two queues hold counted in each",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/docs.BlockIndexReconcileInterval",
+			how: "the leased tick takes each queue's rows in batches every 30 s (docs.BlockIndexReconcileInterval), and 2 s on while a batch comes back full"},
+	},
+	{
+		name: "block index reconciliation", unit: "owed rows",
+		tables: []string{"document_block_versions", "document_blocks", "artifact_retirements", "comment_block_state", "comment_blocks", "message_block_state",
+			"message_blocks", "ask_block_state", "ask_blocks", "block_grammar_owed", "refs_grammar_owed", "events", "block_index_event_cursors",
+			"server_processes", "graph_backfill_horizon"},
+		count: `select (` + blockIndexWindowsOwed + `), (` + blockIndexOwed + `), ` + blockIndexEventsOwed,
+		parts: []backgroundCountDef{
+			{name: "windows", unit: "documents and items"},
+			{name: "index", unit: "documents, texts and items"},
+			{name: "events", unit: "events"},
+		},
+		class: classPhase, why: "step 1 waits for the reconciliation to write every owed window, index every owed document and text and read every event " +
+			"after its cursor; step 3's writes owe it windows in their own transactions, each comment, message and ask its item's " +
+			"(internal/dispatch/refs/item_blocks.go's ItemIndexing.queueRecordIndexed) and each version its document's " +
+			"(internal/dispatch/refs/block_stand.go's RevisionFenceStatement), which the tick's window arm writes apart " +
+			"(internal/dispatch/docs/block_index.go's Service.windowDrift); a version whose blocks the write leaves to it owes it its document " +
+			"(internal/dispatch/docs/reference_excerpts.go's Service.indexDeferredVersion), and a comment, ask or message whose text holds a block mention " +
+			"owes block_grammar_owed its text through its trigger (migrations 0123 to 0125). The windows part is what the arm lists " +
+			"(internal/dispatch/refs/blocks.go's DocumentsOwedWindows, internal/dispatch/refs/item_blocks.go's ItemsOwedWindows), the index part what the " +
+			"tick counts owed (internal/dispatch/docs/block_index.go's Service.ReconcileBlockIndex), and the events part every event each write appends past " +
+			"the cursor of the build the live processes serve, which each tick reads a page of 1,000 at a time and marks the documents they name " +
+			"(internal/dispatch/docs/block_index_roll.go's Service.readEventsAfterCursor), counted from where a build with no cursor of its own starts " +
+			"where none of theirs stands",
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/docs.BlockIndexReconcileInterval",
+			how: "the leased tick reads a page of the events after its cursor, writes the owed windows and indexes the owed documents and texts in batches " +
+				"every 30 s (docs.BlockIndexReconcileInterval), and 2 s on while a page or a batch comes back full"},
+	},
+	{
+		name: "delivery reconcile", unit: "owed rows", tables: []string{"pull_request_heads", "delivery_owed_envelopes", "delivery_pull_requests"},
+		count: `select (select count(*) from pull_request_heads where ` + delivery.StaleHeadUnread + `),
+			(` + deliveryHeadsBelowTheRule + `),
+			(select count(*) from delivery_owed_envelopes),
+			(select count(*) from delivery_pull_requests where ` + delivery.AttributionInputsOwed + `)`,
+		parts: []backgroundCountDef{
+			{name: "unread heads", unit: "pull requests", raise: raiseUnreadHeads},
+			{name: "heads below the rule", unit: "pull requests", raise: raiseHeadsBelowTheRule},
+			{name: "owed deliveries", unit: "deliveries", raise: raiseOwedDeliveries},
+			{name: "stale attribution inputs", unit: "pull requests", raise: raiseStaleAttributionInputs},
+		},
+		class: classReMark,
 	},
 }
 
@@ -341,9 +434,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go's startTextTreeFill); a write of this build stores its tree"},
-	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks, and drains the grammar queues, " +
-		"whose snapshot rows the copy owes at the multiple (copyRules' owed queues) (cmd/dispatch/startup_store_loops.go's startStoreLoops, " +
-		"which a test's DISPATCH_TEST_BLOCK_INDEX_WAKE also wakes); this build's version write indexes in its own transaction (migration 0122)"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go's startStoreLoops); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
@@ -354,7 +444,6 @@ var backgroundOutLoops = []backgroundOut{
 		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},
 	{"webhook redelivery sweep", "asks GitHub to redeliver the App webhook's failed deliveries each interval (cmd/dispatch/startup_github_loops.go's startGitHubLoops); GitHub's list of failures owes it work, not the data or the load"},
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go's startGitHubLoops); no owed work stands between passes"},
-	{"delivery reconcile", "a leased pass every 5 minutes over GitHub's pull requests (cmd/dispatch/startup_delivery.go's startDelivery); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go's startGitHubLoops), a fixed count of reads"},
 	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state, which no write owes work"},
 }

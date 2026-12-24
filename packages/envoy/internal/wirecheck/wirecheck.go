@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,14 +51,17 @@ var requestBuilders = map[string]bool{
 	"net/http.NewRequestWithContext": true,
 }
 
+const exportsVariable = "WIRECHECK_EXPORTS"
+
+// Check type-checks pkgs, under dir, and answers each value whose type is no named type of wirePkg
+// that a function sending a request or reading an answer encodes or decodes as JSON, or passes to a
+// helper that does. Such a function takes an *http.Request or *http.Response, calls one that
+// returns an *http.Response, builds a request, decodes a body such a function passes it, or calls
+// a transport function: one of transport, or one that returns what a transport function's call
+// answered, as a wrapper that returns the answer's body does.
 func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
 	t.Helper()
-	dir, err := testcheckout.Path(dir)
-	if err != nil {
-		t.Fatalf("wirecheck: %v", err)
-		return nil
-	}
-	listed, err := goList(dir, pkgs)
+	dir, listed, err := list(t, dir, pkgs)
 	if err != nil {
 		t.Fatalf("wirecheck: %v", err)
 		return nil
@@ -76,7 +82,7 @@ func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []
 	compiled := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		file := exports[path]
 		if file == "" {
-			return nil, fmt.Errorf("go list gave no export data for %s", path)
+			return nil, fmt.Errorf("no export data for %s", path)
 		}
 		return os.Open(file)
 	})
@@ -132,6 +138,134 @@ type listedPackage struct {
 	Error      *struct{ Err string }
 }
 
+func list(t testing.TB, dir string, pkgs []string) (string, []listedPackage, error) {
+	t.Helper()
+	if manifest := os.Getenv(exportsVariable); manifest != "" {
+		t.Logf("wirecheck: export data from %s=%s", exportsVariable, manifest)
+		listed, err := readManifest(manifest, dir, pkgs)
+		return dir, listed, err
+	}
+	dir, err := testcheckout.Path(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	t.Logf("wirecheck: export data from go list -deps -export in %s", dir)
+	listed, err := goList(dir, pkgs)
+	return dir, listed, err
+}
+
+type exportManifest struct {
+	Packages []struct {
+		ImportPath string   `json:"import_path"`
+		GoFiles    []string `json:"go_files"`
+	} `json:"packages"`
+	Exports map[string]string `json:"exports"`
+	Stdlib  string            `json:"stdlib"`
+}
+
+func readManifest(manifest, dir string, pkgs []string) ([]listedPackage, error) {
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		return nil, fmt.Errorf("%s=%s names a runfile, and TEST_SRCDIR is unset", exportsVariable, manifest)
+	}
+	runfile := func(path string) string { return filepath.Join(root, filepath.FromSlash(path)) }
+	text, err := os.ReadFile(runfile(manifest))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %v", exportsVariable, err)
+	}
+	var m exportManifest
+	if err := json.Unmarshal(text, &m); err != nil {
+		return nil, fmt.Errorf("read %s=%s: %v", exportsVariable, manifest, err)
+	}
+	if m.Stdlib == "" {
+		return nil, fmt.Errorf("%s=%s names no standard library", exportsVariable, manifest)
+	}
+	listed, err := stdlibExports(runfile(m.Stdlib))
+	if err != nil {
+		return nil, err
+	}
+	for path, file := range m.Exports {
+		listed = append(listed, listedPackage{ImportPath: path, Export: runfile(file), DepOnly: true})
+	}
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	wanted := map[string]string{}
+	for _, pattern := range pkgs {
+		wanted[filepath.Join(base, filepath.FromSlash(pattern))] = pattern
+	}
+	for _, p := range m.Packages {
+		target, err := sourcePackage(root, p.ImportPath, p.GoFiles)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%s: %v", exportsVariable, manifest, err)
+		}
+		if _, ok := wanted[target.Dir]; !ok {
+			return nil, fmt.Errorf("%s=%s holds %s, in %s, which is none of %v in %s", exportsVariable, manifest, p.ImportPath, target.Dir, pkgs, base)
+		}
+		delete(wanted, target.Dir)
+		listed = append(listed, target)
+	}
+	if len(wanted) > 0 {
+		missing := slices.Sorted(maps.Values(wanted))
+		return nil, fmt.Errorf("%s=%s holds no package of %s in %s", exportsVariable, manifest, strings.Join(missing, ", "), base)
+	}
+	return listed, nil
+}
+
+func stdlibExports(dir string) ([]listedPackage, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read the standard library's export data: %v", err)
+	}
+	var listed []listedPackage
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".a" {
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		listed = append(listed, listedPackage{ImportPath: filepath.ToSlash(strings.TrimSuffix(relative, ".a")), Export: path, DepOnly: true})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the standard library's export data in %s: %v", dir, err)
+	}
+	if len(listed) == 0 {
+		return nil, fmt.Errorf("the standard library's directory %s holds no archive", dir)
+	}
+	return listed, nil
+}
+
+func sourcePackage(root, importPath string, files []string) (listedPackage, error) {
+	if len(files) == 0 {
+		return listedPackage{}, fmt.Errorf("%s has no Go file", importPath)
+	}
+	dir := filepath.Join(root, filepath.Dir(filepath.FromSlash(files[0])))
+	infos := make([]fs.FileInfo, 0, len(files))
+	for _, file := range files {
+		path := filepath.Join(root, filepath.FromSlash(file))
+		if filepath.Dir(path) != dir {
+			return listedPackage{}, fmt.Errorf("%s: %s is outside %s, the directory of its other files", importPath, file, dir)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return listedPackage{}, fmt.Errorf("%s: %v", importPath, err)
+		}
+		infos = append(infos, info)
+	}
+	slices.SortFunc(infos, func(x, y fs.FileInfo) int { return cmp.Compare(x.Name(), y.Name()) })
+	ctxt := build.Default
+	ctxt.ReadDir = func(string) ([]fs.FileInfo, error) { return infos, nil }
+	p, err := ctxt.ImportDir(dir, 0)
+	if err != nil {
+		return listedPackage{}, fmt.Errorf("%s: %v", importPath, err)
+	}
+	return listedPackage{ImportPath: importPath, Dir: dir, GoFiles: p.GoFiles, CgoFiles: p.CgoFiles}, nil
+}
+
 func goList(dir string, pkgs []string) ([]listedPackage, error) {
 	args := append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,Export,GoFiles,CgoFiles,ImportMap,DepOnly,Error"}, pkgs...)
 	command := exec.Command("go", args...)
@@ -173,6 +307,7 @@ type function struct {
 	params     map[*types.Var]int
 	codec      []jsonUse
 	calls      []call
+	returned   []string
 }
 
 type jsonUse struct {
@@ -256,6 +391,22 @@ func (a *analysis) collect() {
 		changed = false
 		for _, p := range a.packages {
 			for _, f := range p.funcs {
+				if !a.transport[f.name] && slices.ContainsFunc(f.returned, func(name string) bool { return a.transport[name] }) {
+					a.transport[f.name] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for _, p := range a.packages {
+		for _, f := range p.funcs {
+			f.party = f.party || slices.ContainsFunc(f.calls, func(c call) bool { return a.transport[c.callee] })
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, p := range a.packages {
+			for _, f := range p.funcs {
 				if !f.party {
 					continue
 				}
@@ -331,6 +482,65 @@ func (a *analysis) read(f *function) {
 		}
 		return true
 	})
+	f.returned = a.returnedCalls(f)
+}
+
+func (a *analysis) returnedCalls(f *function) []string {
+	info := f.pkg.info
+	from := map[types.Object]map[string]bool{}
+	sources := func(exprs ...ast.Expr) map[string]bool {
+		names := map[string]bool{}
+		for _, expr := range exprs {
+			ast.Inspect(expr, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.CallExpr:
+					if callee := calleeOf(info, node); callee != nil && a.functions[callee.Origin().FullName()] != nil {
+						names[callee.Origin().FullName()] = true
+					}
+				case *ast.Ident:
+					maps.Copy(names, from[info.Uses[node]])
+				}
+				return true
+			})
+		}
+		return names
+	}
+	assign := func(ident *ast.Ident, values []ast.Expr) {
+		object := info.Defs[ident]
+		if object == nil {
+			object = info.Uses[ident]
+		}
+		if object == nil {
+			return
+		}
+		names := sources(values...)
+		if from[object] == nil {
+			from[object] = names
+			return
+		}
+		maps.Copy(from[object], names)
+	}
+	returned := map[string]bool{}
+	ast.Inspect(f.decl.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok {
+					assign(ident, node.Rhs)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				assign(name, node.Values)
+			}
+		case *ast.ReturnStmt:
+			maps.Copy(returned, sources(node.Results...))
+		}
+		return true
+	})
+	return slices.Sorted(maps.Keys(returned))
 }
 
 func (f *function) helperParams(a *analysis) []int {

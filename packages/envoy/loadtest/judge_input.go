@@ -146,6 +146,10 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	var oneSourceSeed *copyOneSourceSeed
+	if copyFacts != nil {
+		oneSourceSeed = copyFacts.OneSourceSeed
+	}
 	layout, err := readStepLayout(step)
 	keepOptionalJudgePart(unread, partLayout, &layout, err)
 	bgStart, err := readBackgroundFile(step, backgroundStartFile)
@@ -217,7 +221,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: compactionSweep},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: compactionSweep, OneSourceSeed: oneSourceSeed},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -729,7 +733,7 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt}
+	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot

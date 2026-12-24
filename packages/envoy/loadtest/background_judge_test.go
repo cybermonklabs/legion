@@ -60,10 +60,11 @@ func hundred(backgroundLoopDef) int64 { return 100 }
 // 20 and its start within 10% of M times its base (compaction's lower side alone, at least 90%),
 // each pod's stop within the compaction tail, and the two runs' latest stops within a minute, each
 // line failing by its loop's or pod's name; the controls that fail are a phase or a raise at half
-// the multiple, an overshoot, a base under 20, a late pod and runs whose stops are apart. A base of
-// another T, or a count the files do not hold, is unmeasured by name; a run above multiple 1 with
-// no base, or no phase, has no line; and a run at multiple 1 is its own base, with no second run to
-// compare stops with.
+// the multiple, an overshoot, a base under 20, a late pod and runs whose stops are apart. Every
+// covered loop but the settlement resumption, the one c-copy-background exempts, has a base line. A
+// base of another T, or a count the files do not hold, is unmeasured by name; a run above multiple 1
+// with no base, or no phase, has no line; and a run at multiple 1 is its own base, with no second
+// run to compare stops with.
 func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	t.Parallel()
 	if tail, err := serverDuration("internal/dispatch/docs.compactTail"); err != nil || tail != prewindowCompactionTail {
@@ -118,6 +119,15 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 				}
 			}
 		}
+	}
+	var unbased []string
+	for _, def := range backgroundLoops {
+		if _, based := pass["background."+def.name+".base"]; def.class.covered() && !based {
+			unbased = append(unbased, def.name)
+		}
+	}
+	if !slices.Equal(unbased, []string{"settlement resumption"}) {
+		t.Errorf("the covered loops %q have no base line; c-copy-background holds every covered loop to its base but the settlement resumption", unbased)
 	}
 
 	for _, c := range []struct {
@@ -245,6 +255,46 @@ func TestThePrewindowJudgeLeavesOutALoopItsCILaneModeStops(t *testing.T) {
 				t.Errorf("a run whose %s alone holds the CI intake inactive judges %s %s (%q), want it unmeasured naming the mode", side, id, m.State, m.Reason)
 			}
 		}
+	}
+}
+
+// A loop the base or the start file holds unmeasured leaves its lines unmeasured, naming the file
+// and the reason it holds; a loop a file holds no row of leaves them unmeasured saying so.
+func TestThePrewindowJudgeNamesWhyAFileHoldsALoopUnmeasured(t *testing.T) {
+	t.Parallel()
+	const why = "the copy's NATS holds no consumer dispatch-ci-notifications of ENVOY_NOTIFICATIONS, which the loop reads in the copy's CI lane mode, so what it owes there cannot be counted"
+	reasons := func(bg reportBackground) (base, start string) {
+		for _, m := range prewindowMeasures(bg) {
+			switch {
+			case m.ID == "background.CI intake.base" && m.State == measureUnmeasured:
+				base = m.Reason
+			case m.ID == "background.CI intake.start_deviation" && m.State == measureUnmeasured:
+				start = m.Reason
+			}
+		}
+		return base, start
+	}
+	unmeasure := func(f *backgroundFile) {
+		l := loopOf(f, "CI intake")
+		l.Owed, l.Unmeasured = 0, why
+	}
+	inBase := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	unmeasure(inBase.Prewindow.Base)
+	if base, start := reasons(inBase); base != "the base file holds CI intake unmeasured: "+why || start != base {
+		t.Errorf("a base file holding the CI intake unmeasured judges it unmeasured for %q and its start for %q, want both to name the base file and its reason", base, start)
+	}
+	if code, _ := reportExit(prewindowMeasures(inBase)); code == exitAllPass {
+		t.Error("a base file holding the CI intake unmeasured passes")
+	}
+	inStart := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	unmeasure(inStart.Start)
+	if base, start := reasons(inStart); base != "" || start != "the start file holds CI intake unmeasured: "+why {
+		t.Errorf("a start file holding the CI intake unmeasured judges its base unmeasured for %q and its start for %q, want the base judged and the start naming the start file and its reason", base, start)
+	}
+	noRow := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+	noRow.Prewindow.Base.Loops = slices.DeleteFunc(noRow.Prewindow.Base.Loops, func(l backgroundLoop) bool { return l.Loop == "CI intake" })
+	if base, _ := reasons(noRow); base != "the base holds no count of CI intake" {
+		t.Errorf("a base file with no row of the CI intake judges it unmeasured for %q, want it to say the base holds no count", base)
 	}
 }
 

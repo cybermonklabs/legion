@@ -63,10 +63,10 @@ func prewindowMeasures(bg reportBackground) []measure {
 			baseWhy = "this run's start holds " + def.name + " inactive in its CI lane mode (" + startOff + "), and the base holds it active, so the base is not the same phase"
 			startWhy = baseWhy
 		case !baseHeld:
-			baseWhy = "the base holds no count of " + def.name
+			baseWhy = noCount(base, "the base file", "the base", def.name)
 			startWhy = baseWhy
 		case !startHeld:
-			startWhy = "the start file holds no count of " + def.name
+			startWhy = noCount(bg.Start, "the start file", "the start file", def.name)
 		case b == 0:
 			startWhy = "its base is 0, so no start is a multiple of it"
 		}
@@ -128,6 +128,13 @@ func inactiveOf(f *backgroundFile, loop string) string {
 		return l.Inactive
 	}
 	return ""
+}
+
+func noCount(f *backgroundFile, file, side, loop string) string {
+	if l := loopOf(f, loop); l != nil && l.Unmeasured != "" {
+		return file + " holds " + loop + " unmeasured: " + l.Unmeasured
+	}
+	return side + " holds no count of " + loop
 }
 
 func prewindowMeasure(id string, value, limit float64, compare measureComparison, unit, unmeasured, reason string) measure {

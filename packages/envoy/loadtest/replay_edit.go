@@ -17,6 +17,8 @@ type replayEditOp struct {
 	Find     string  `json:"find,omitempty"`
 	With     *string `json:"with,omitempty"`
 	After    string  `json:"after,omitempty"`
+	Before   string  `json:"before,omitempty"`
+	Block    string  `json:"block,omitempty"`
 	Markdown string  `json:"markdown,omitempty"`
 }
 

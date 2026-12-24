@@ -432,7 +432,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 			t.Errorf("%s declares a multipart body with fields %v, and mixUploads holds it %v", mount, form, mixUploads[mount])
 		}
 		if mixUploads[mount] {
-			body, _ := gen(s, e, rand.New(rand.NewPCG(17, 19)), markerTag(20261130, 1), sessionID(1))
+			body, _ := gen(s, e, rand.New(rand.NewPCG(17, 19)), mixBodyIn{marker: markerTag(20261130, 1), session: sessionID(1)})
 			if up, ok := body.(mixUpload); !ok || up.Size <= 0 {
 				t.Errorf("%s is an upload, and its generator draws %#v, no file of a size", mount, body)
 			}
@@ -454,7 +454,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 			if i%2 == 1 {
 				session = sessionID(i)
 			}
-			body, _ := gen(s, e, r, markerTag(20261130, int64(i+1)), session)
+			body, _ := gen(s, e, r, mixBodyIn{marker: markerTag(20261130, int64(i+1)), session: session})
 			raw, err := json.Marshal(body)
 			if err != nil {
 				t.Fatalf("%s drew a body that does not marshal: %v", mount, err)

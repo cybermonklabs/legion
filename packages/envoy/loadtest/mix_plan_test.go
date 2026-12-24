@@ -380,6 +380,28 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	}
 }
 
+// workflowIssues maps each plan and step the copy holds, and each of the first runs of one the
+// replay can write (mixRunID), to the issue of the record.
+func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, runs int) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `select id::text, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueOf := map[string]string{}
+	var id, issue string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
+		issueOf[id] = issue
+		for run := range runs {
+			issueOf[mixRunID(id, run)] = issue
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return issueOf
+}
+
 func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 3)
@@ -419,18 +441,14 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	owner := map[string]string{}
-	rows, err := database.Pool.Query(ctx, `select id, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
-	if err != nil {
+	var held int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from workflow_nodes where kind in ('plan', 'step')`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
-	var id, issue string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error { owner[id] = issue; return nil }); err != nil {
-		t.Fatal(err)
+	if held != copies*len(keys)*3 {
+		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", held, copies*len(keys)*3)
 	}
-	if len(owner) != copies*len(keys)*3 {
-		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", len(owner), copies*len(keys)*3)
-	}
+	issueOf := workflowIssues(t, ctx, database, 600)
 	others := slices.Clone(keys)
 	slices.Reverse(others)
 	write := func(method, route string, ids []string) mixRoute {
@@ -450,21 +468,16 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	sent := map[string]int{}
 	replicas := map[string]bool{}
 	var last mixRequest
-	var stepRequest mixRequest
 	for seed := uint64(1); seed <= 200; seed++ {
 		reqs := d.drawCopies(seed)
 		if len(reqs) != copies {
 			t.Fatalf("%s sent %d requests, want one to each of %d replicas", reqs[0].entry.Name, len(reqs), copies)
 		}
-		sourceID := strings.Split(reqs[0].path, "/")[6]
-		for replica, req := range reqs {
+		for _, req := range reqs {
 			segments := strings.Split(req.path, "/")
 			key, id := segments[4], segments[6]
-			if owner[id] != key {
-				t.Fatalf("%s %s names record %s under %s, and the copy holds it under %q", req.method, req.path, id, key, owner[id])
-			}
-			if want := copyReplicaID(sourceID, replica); id != want {
-				t.Errorf("copy %d of %s names %s, want source %s's replica %s", replica, req.entry.Name, id, sourceID, want)
+			if issueOf[id] != key {
+				t.Fatalf("%s %s names %s under %s, and the copy holds it, or the record it is a run of, under %q", req.method, req.path, id, key, issueOf[id])
 			}
 			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
 				t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
@@ -472,9 +485,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 			sent[req.entry.Name]++
 			replicas[key] = true
 			last = req
-			if req.entry.Route == "/api/v1/issues/{key}/steps/{id}" {
-				stepRequest = req
-			}
 		}
 	}
 	if len(replicas) != copies*len(keys) {
@@ -489,13 +499,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	last.path = strings.Join(parts, "/")
 	if answer := sendAsTheReplay(t, ctx, handler, last); answer.Code/100 == 2 {
 		t.Fatalf("a workflow write under another issue was accepted: %s", last.path)
-	}
-	missing := stepRequest
-	parts = strings.Split(missing.path, "/")
-	parts[6] = "ffffffff-ffff-4fff-8fff-ffffffffffff"
-	missing.path = strings.Join(parts, "/")
-	if answer := sendAsTheReplay(t, ctx, handler, missing); answer.Code/100 == 2 {
-		t.Fatalf("a workflow write made up a missing node: %s", missing.path)
 	}
 	for _, route := range doc.Routes {
 		if name := mixEntryName(route.Method, route.Route, ""); sent[name] == 0 {
@@ -662,8 +665,9 @@ func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
 
 // A copy of the seed, which holds none of production's issues and nothing of the mix's day, sends
 // each route of the mix whose items the seed holds: the Legion daemon's plan, step and rating
-// writes, the two uploads and the read of named handoffs, each naming an item the copy holds, and
-// each answered 2xx. Taken for a copy of production, the same database holds the mix to its day
+// writes, each landing on a record of the issue its path names (a record the copy held or a new
+// run of one), the two uploads and the read of named handoffs, each naming an item the copy holds,
+// and each answered 2xx. Taken for a copy of production, the same database holds the mix to its day
 // and its issues, and refuses the uploads and the handoffs read.
 func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	t.Parallel()
@@ -711,20 +715,20 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 		}
 		return values
 	}
-	records := held(`select id from workflow_nodes`)
 	sizes := held(`select size::text from artifact_versions where size is not null and markdown is null`)
 	s := planAsTheRunDoes(t, database, doc, *rec)
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 11))
 	sent := map[string]int{}
+	issueOf := workflowIssues(t, ctx, database, 300)
 	for range 240 {
 		req := d.draw(r)
 		path, rawQuery, _ := strings.Cut(req.path, "?")
 		segments := strings.Split(path, "/")
 		switch req.entry.Name {
 		case plans, steps, ratings:
-			if !slices.Contains(records, segments[6]) {
-				t.Fatalf("%s names %s, which is no record the copy held", req.path, segments[6])
+			if issueOf[segments[6]] != segments[4] {
+				t.Fatalf("%s names %s, which the copy holds, or holds the record it is a run of, under %q", req.path, segments[6], issueOf[segments[6]])
 			}
 		case issueUploads, projectUploads:
 			if up, ok := req.body.(mixUpload); !ok || !slices.Contains(sizes, strconv.Itoa(up.Size)) {

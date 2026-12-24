@@ -21,8 +21,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/gosource"
@@ -291,6 +293,7 @@ func sortedSetApart(d []setApartRead) []setApartRead {
 //nolint:paralleltest // its drains' 300 ms bounds are time the load of tests running beside it could use up.
 func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	c := openBackgroundCopy(t)
+	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
 	owedDocs := c.documents(t, "CMP", 3)
@@ -390,7 +393,8 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 
 // Steps 0 and 1 drain a loop only in the CI lane mode it runs in: in legacy mode (no control serves) the
 // CI verify drain runs and stops naming the request left, and the CI intake drain is skipped saying
-// why; once a control serves, the CI verify drain is skipped saying why and the CI intake drain runs.
+// why; once a control serves, the CI verify drain is skipped saying why and the CI intake drain, its
+// three consumers bound, runs.
 func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -427,8 +431,9 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	if err != nil || len(debts) != 1 || debts[0].Loop != "CI intake" || debts[0].Skipped != intake.lane.why {
 		t.Errorf("step 0 in legacy mode gave %+v, %v; want the CI intake drain skipped, saying why", debts, err)
 	}
-	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
-		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
+	c.exec(t, ciLaneServingSQL)
+	c.provisionCIEvidence(t)
+	c.bindCIRepairDurable(t)
 	drained, err = drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
 	got = byName(drained)
 	if err != nil || len(drained) != 2 || got["CI verify"].Skipped != verify.lane.why || got["CI intake"].Skipped != "" {
@@ -440,6 +445,69 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	}
 }
 
+// While the CI lane serves, the CI intake reads three consumers, and a copy missing the stream or
+// the durable of one of them leaves the intake's count unmeasured, naming it, and stops steps 0 and
+// 1 at their drain of it, naming it, though the consumers bound owe nothing; once all three are
+// bound, it is counted and drained. So do the delivery intakes, whose two durables the server binds
+// (delivery.StartIntakes): the event intake's alone, its job intake's missing, leaves them
+// unmeasured and stops both drains naming the job intake's durable, and with both bound they are
+// counted and drained.
+func TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	c.exec(t, ciLaneServingSQL)
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
+	seen := seesAllBut(new(atomic.Int64))
+	def := loopDef(t, "CI intake")
+	intake := withBound([]backgroundLoopDef{def}, def.name, 200*time.Millisecond)
+	deliveries := withBound([]backgroundLoopDef{loopDef(t, "delivery intakes")}, "delivery intakes", 200*time.Millisecond)
+	missing := func(defs []backgroundLoopDef, what string) {
+		t.Helper()
+		name := defs[0].name
+		if _, loops := c.run(t, backgroundPhaseEnd, "1"); !strings.Contains(loops[name].Unmeasured, what) || loops[name].Owed != 0 {
+			t.Errorf("with %s, loadgen background counts the %s as %+v, want it unmeasured, naming that", what, name, loops[name])
+		}
+		if debts, err := drainSetupDebts(ctx, conn, c.js, defs, read, seen, 50*time.Millisecond, time.Now, wait); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("step 0 with %s gave %+v, %v; want a stop naming that", what, debts, err)
+		}
+		if drained, err := drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("step 1 with %s gave %+v, %v; want a stop naming that", what, drained, err)
+		}
+	}
+	missing(intake, "no stream "+def.consumers[0].stream)
+	c.provisionCIEvidence(t)
+	missing(intake, "no consumer "+def.consumers[2].durable+" of "+def.consumers[2].stream)
+
+	missing(deliveries, "no consumer "+bus.DispatchDeliveryDurable+" of "+bus.Stream)
+	bind := func(durable string) {
+		t.Helper()
+		if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverNewPolicy,
+			FilterSubject: contracts.GithubTopicPrefix + durable + ".>"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind(bus.DispatchDeliveryDurable)
+	missing(deliveries, "no consumer "+bus.DispatchJobDurable+" of "+bus.Stream)
+	bind(bus.DispatchJobDurable)
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops["delivery intakes"].Unmeasured != "" || loops["delivery intakes"].Owed != 0 {
+		t.Errorf("with both their durables bound, the delivery intakes are counted %+v, want 0 counted", loops["delivery intakes"])
+	}
+	if drained, err := drainPhaseLoops(ctx, conn, c.js, deliveries, time.Minute, 50*time.Millisecond, read, seen, wait); err != nil || len(drained) != 1 || drained[0].Left != 0 {
+		t.Errorf("step 1 with both delivery durables bound gave %+v, %v; want them drained at 0", drained, err)
+	}
+
+	c.bindCIRepairDurable(t)
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[def.name].Unmeasured != "" || loops[def.name].Owed != 0 {
+		t.Errorf("with its three consumers bound, the CI intake is counted %+v, want 0 counted", loops[def.name])
+	}
+	if debts, err := drainSetupDebts(ctx, conn, c.js, intake, read, seen, 50*time.Millisecond, time.Now, wait); err != nil || len(debts) != 0 {
+		t.Errorf("step 0 with the CI intake's three consumers bound gave %+v, %v; want nothing owed", debts, err)
+	}
+}
+
 // Step 1 runs within its total of its start, and each drain's document reads within the drain's
 // bound: reads Dispatch has not answered by the bound are cut, and the stop names the documents
 // left unread; and a step whose total passes before its loops' bounds stops at the total, naming
@@ -447,6 +515,7 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 func TestStepOneReadsAndWaitsWithinItsBounds(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
+	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
 	owed := c.documents(t, "CMP", phaseDrainReaders+4)
@@ -517,6 +586,7 @@ func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
 //nolint:paralleltest // its drains' 300 ms bounds are time the load of tests running beside it could use up.
 func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
+	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; commit`)
 	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
@@ -711,7 +781,7 @@ func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
 	if def.class != classUngated || !def.class.covered() || !def.class.drained() {
 		t.Fatalf("the settlement resumption is classed %q, want %q: covered, drained by the phase, its ratio not gated", def.class, classUngated)
 	}
-	for _, words := range []string{"docs.ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
+	for _, words := range []string{"internal/dispatch/docs/service.go's ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
 		if !strings.Contains(def.why, words) {
 			t.Errorf("the settlement resumption's reason does not say %s: %q", words, def.why)
 		}

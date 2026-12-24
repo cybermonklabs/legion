@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -328,6 +329,7 @@ func TestProgramCallsFollowFunctionValuesAndRefuseOnesTheyCannotFollow(t *testin
 
 import (
 	"context"
+	"sync"
 
 	"example.test/app/internal/runner"
 	"example.test/app/internal/store"
@@ -336,6 +338,33 @@ import (
 var fill = store.Fill
 
 var passes = map[string]func(context.Context){}
+
+var hooks map[string]any
+
+type group struct{}
+
+func (group) Go(f func()) {}
+
+func pruner(s *store.Store) func(context.Context) { return s.Prune }
+
+func repairer(s *store.Store) func(context.Context) {
+	store.Repair(context.Background(), s)
+	return s.Prune
+}
+
+func closer(s *store.Store) func() { return sync.OnceFunc(s.Close) }
+
+func starter(s *store.Store) func() {
+	store.Fill(context.Background(), s)
+	return func() { s.Prune(context.Background()) }
+}
+
+func steps(s *store.Store) []func(context.Context) { return []func(context.Context){s.Count, s.Prune} }
+
+func ordered(s *store.Store) []func(context.Context) {
+	store.Repair(context.Background(), s)
+	return []func(context.Context){s.Count, s.Prune}
+}
 
 func boot(s *store.Store) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -349,16 +378,39 @@ func boot(s *store.Store) {
 	fill(ctx, s)
 	count := s.Count
 	count(ctx)
+	trim := pruner(s)
+	trim(ctx)
+	repairer(s)(ctx)
+	runner.Each(ctx, pruner(s))
+	stop := closer(s)
+	stop()
+	var tasks group
+	tasks.Go(starter(s))
+	_, end := s.Begin(ctx)
+	end()
+	for _, step := range steps(s) {
+		step(ctx)
+	}
+	ordered(s)[1](ctx)
+	passes["prune"] = s.Prune
+	drop := passes["prune"]
+	drop(ctx)
+	queue := make(chan func(context.Context), 1)
+	queue <- s.Prune
+	next := <-queue
+	next(ctx)
+	lanes := s.Lanes()
+	lanes(ctx)
 }
 
-func refuse(ctx context.Context) {
-	pass := passes["titles"]
+func refuse(ctx context.Context, s *store.Store) {
+	pass := hooks["titles"].(func(context.Context))
 	pass(ctx)
+	s.Pass("titles")(ctx)
+	s.Passes()[0](ctx)
 }
 `
-	root := writeSources(t, map[string]string{
-		"cmd/server/main.go": server,
-		"internal/store/store.go": `package store
+	storeSource := `package store
 
 import "context"
 
@@ -366,18 +418,65 @@ type conn interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 }
 
-type Store struct{ pgx conn }
+type Store struct {
+	pgx   conn
+	hooks map[string]any
+}
 
 func Repair(ctx context.Context, s *Store) { s.pgx.Exec(ctx, "update titles set id = 1") }
 func Fill(ctx context.Context, s *Store)   { s.pgx.Exec(ctx, "insert into titles values (1)") }
 func (s *Store) Prune(ctx context.Context) { s.pgx.Exec(ctx, "delete from titles") }
 func (s *Store) Count(ctx context.Context) { s.pgx.Exec(ctx, "select count(*) from titles") }
-`,
+func (s *Store) Close()                    { s.pgx.Exec(context.Background(), "delete from sessions") }
+
+func (s *Store) Pass(name string) func(context.Context) {
+	return s.hooks[name].(func(context.Context))
+}
+
+func (s *Store) Passes() []func(context.Context) {
+	return s.hooks["all"].([]func(context.Context))
+}
+
+type lane struct{ queue []func(context.Context) }
+
+func (l *lane) push(work func(context.Context)) { l.queue = append(l.queue, work) }
+
+func (l *lane) pop() func(context.Context) {
+	work := l.queue[0]
+	l.queue[0] = nil
+	l.queue = l.queue[1:]
+	return work
+}
+
+func (l *lane) run(ctx context.Context) {
+	for len(l.queue) > 0 {
+		work := l.pop()
+		work(ctx)
+	}
+}
+
+func (s *Store) Lanes() func(context.Context) {
+	l := &lane{}
+	l.push(func(ctx context.Context) { s.Prune(ctx) })
+	return l.run
+}
+
+type shown struct{ context.Context }
+
+func (s *Store) Begin(ctx context.Context) (context.Context, context.CancelFunc) {
+	return shown{ctx}, s.Close
+}
+`
+	root := writeSources(t, map[string]string{
+		"cmd/server/main.go":      server,
+		"internal/store/store.go": storeSource,
 		"internal/runner/runner.go": `package runner
 
 import "context"
 
 func Every(ctx context.Context, pass func(context.Context)) { pass(ctx) }
+
+func Each(ctx context.Context, pass func(context.Context)) { pass(ctx) }
 `,
 	})
 	program, err := LoadProgram(root, "example.test/app", filepath.Join(root, "cmd/server"))
@@ -404,17 +503,48 @@ func Every(ctx context.Context, pass func(context.Context)) { pass(ctx) }
 	}
 	slices.Sort(found)
 	want := []string{
+		"boot: drop (in line)",
+		"boot: end (in line)",
 		"boot: fill (in line)",
+		"boot: lanes (in line)",
+		"boot: next (in line)",
+		"boot: ordered()[1] (in line)",
 		"boot: repair (in line)",
+		"boot: repairer() (in line)",
+		"boot: runner.Each (in line)",
 		"boot: runner.Every (in line)",
+		"boot: s.Begin (in line)",
+		"boot: s.Lanes (in line)",
 		"boot: s.Prune (started)",
+		"boot: step (in line)",
+		"boot: stop (in line)",
+		"boot: trim (in line)",
+		"closer: sync.OnceFunc (in line)",
+		"ordered: store.Repair (in line)",
+		"repairer: store.Repair (in line)",
+		"starter: s.Prune (started)",
+		"starter: store.Fill (in line)",
 	}
 	if !slices.Equal(found, want) {
 		t.Errorf("Calls found %q, want %q", found, want)
 	}
-	line := strings.Count(server[:strings.Index(server, "\tpass(ctx)")], "\n") + 1
-	at := "cmd/server/main.go:" + strconv.Itoa(line) + ": refuse: pass "
-	if calls, err := program.Calls("refuse", writes, nil); err == nil || !strings.Contains(err.Error(), at) {
-		t.Errorf("a call of a function value read from a map returned %v and the error %v, want an error naming %q", calls, err, at)
+	lineOf := func(source, text string) string {
+		return strconv.Itoa(strings.Count(source[:strings.Index(source, text)], "\n") + 1)
+	}
+	_, err = program.Calls("refuse", writes, nil)
+	for _, at := range []string{
+		"cmd/server/main.go:" + lineOf(server, "\tpass(ctx)") + ": refuse: pass ",
+		"cmd/server/main.go:" + lineOf(server, "\ts.Pass(") + ": refuse: s.Pass(",
+		"cmd/server/main.go:" + lineOf(server, "\ts.Passes()[0]") + ": refuse: s.Passes()[0]",
+	} {
+		if err == nil || !strings.Contains(err.Error(), at) {
+			t.Errorf("Calls of refuse answered the error %v, want an error naming %q", err, at)
+		}
+	}
+	for _, value := range []string{"\treturn s.hooks[name]", "\treturn s.hooks[\"all\"]"} {
+		returned := regexp.MustCompile(`\binternal/store/store\.go:` + lineOf(storeSource, value) + `\b`)
+		if err == nil || !returned.MatchString(err.Error()) {
+			t.Errorf("Calls of refuse answered the error %v, want an error naming the returned value at %s", err, returned)
+		}
 	}
 }

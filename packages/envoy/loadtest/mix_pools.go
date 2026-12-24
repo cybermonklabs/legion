@@ -34,6 +34,8 @@ type mixPools struct {
 	deployRepos   []string
 	owned         map[string]map[string]string
 	uploadSizes   []int
+	targets       map[string]*mixTargetPool
+	specs         []string
 	dry           bool
 	read          bool
 }
@@ -95,7 +97,7 @@ const mixPoolLimit = 50000
 
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{},
-		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, read: true}
+		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
@@ -198,6 +200,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		if err := loadMixOwned(ctx, conn, &p, owned, s.spans); err != nil {
 			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
 		}
+	}
+	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: the writes' targets: %w", err)
+	}
+	if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: the issues' specs: %w", err)
 	}
 	switch keys := queryKeys(s, drawHandoffIDs); {
 	case s.seeded() && plannedQuery(s, drawHandoffIDs):

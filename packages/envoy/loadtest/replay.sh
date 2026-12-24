@@ -333,8 +333,8 @@ restore_replay_seed() {
   local got
   got=$(sha256_of "$dump") || die "reading the joined replay seed dump checksum failed"
   [ "$got" = "$want" ] || die "replay seed dump checksum $got differs from the manifest's $want"
-  note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
-  env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
+  note "PGOPTIONS='-c max_parallel_maintenance_workers=0' pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
+  env -i "${base_env[@]}" PGOPTIONS='-c max_parallel_maintenance_workers=0' "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
     rm -f -- "$dump"
     tail -n 20 -- "$log" >&2 || true

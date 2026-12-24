@@ -27,7 +27,10 @@
 // suite and of its workflow run's one attempt, which the head's check-suites and workflow-runs
 // lists answer, all made, and run in parallel for a minute, a minute before the fake was last told
 // to make every head's CI (CIMadePath), or at 2026-12-01 until it is; and a pull request's reviews
-// are drawn from its head's sha (ReviewCount).
+// are drawn from its head's sha (ReviewCount). A pull request's merge-queue enqueue and removal
+// are each made at the second the fake is read for it, in whole seconds as GitHub's createdAt
+// is, and the server journals a queue move by its kind, head and time: so two moves of one kind
+// and head read in one second are one row, as two such moves GitHub made in one second are.
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake

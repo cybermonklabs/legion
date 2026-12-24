@@ -16,8 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -46,11 +48,14 @@ const (
 	copyStepNumbers    = "numbers"
 	copyStepRebuild    = "rebuild"
 	copyStepOwed       = "owed"
+	copyStepSeed       = "seed"
 )
 
 var errCopyStopped = errors.New("copy stopped by StopAfterSteps")
 
 const copyOwedSchema = "loadtest_copy_owed"
+
+const copyOneSourceSeedBatch = 1000
 
 func copyOwedTables() []string {
 	var tables []string
@@ -536,6 +541,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	if err := mp.shiftTimes(ctx); err != nil {
+		return err
+	}
+	if err := mp.finishSeededKind(ctx); err != nil {
 		return err
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
@@ -1255,6 +1263,38 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 	return err
 }
 
+func (mp *copyMultiplier) finishSeededKind(ctx context.Context) error {
+	_, err := mp.runStep(ctx, copyStepSeed, "", 0, func(tx pgx.Tx) error {
+		seed := copyOneSourceSeed{Multiple: mp.rec.Multiple}
+		var after *string
+		err := tx.QueryRow(ctx, `select kind, after_id::text from refs_one_source_seed_cursor
+			where done_at is null order by position limit 1`).Scan(&seed.Kind, &after)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read where the one source seed stopped: %w", err)
+		}
+		seed.Inside = after != nil
+		for reading := seed.Inside && mp.rec.Multiple > 1; reading; {
+			batch, err := refs.SeedOneSourceBatch(ctx, tx, copyOneSourceSeedBatch, text.Origins{}, clock.Real())
+			if err != nil {
+				return fmt.Errorf("seed the clone's sources to the end of the kind the one source seed stopped inside: %w", err)
+			}
+			seed.TailRead += int64(batch.Read)
+			reading = !batch.NewKind
+		}
+		if seed.TailRead > 0 {
+			if _, err := tx.Exec(ctx, `insert into `+copyOwedSchema+`.refs_one_source_seed_owed (kind, id, enqueued_at)
+				select o.kind, o.id, $1 from refs_one_source_seed_owed o
+				where not exists (select 1 from `+copyOwedSchema+`.refs_one_source_seed_owed s where s.kind = o.kind and s.id = o.id)`,
+				mp.rec.Clone.RecoveryPoint); err != nil {
+				return fmt.Errorf("save what the copy's one source seed owed with the snapshot's owed queues: %w", err)
+			}
+		}
+		mp.rec.OneSourceSeed = &seed
+		return mp.progress.mark(ctx, tx, copyStepCensus, "", 0, mp.rec)
+	})
+	return err
+}
+
 func (mp *copyMultiplier) numbers(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepNumbers, "", 0, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
@@ -1282,9 +1322,6 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
 			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `update refs_one_source_seed_cursor set after_id = null where done_at is null`); err != nil {
-			return fmt.Errorf("move the one source seed's unfinished kind to its start: %w", err)
 		}
 		return nil
 	})

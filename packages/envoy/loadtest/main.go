@@ -95,6 +95,7 @@ var loadgenCommands = []struct {
 	{"series-sessions", "Print the session count for a load factor", runSeriesSessions},
 	{"open-docs-day", "Read a production day's document sockets and pod memory", openDocsDayRun},
 	{"open-docs", "Hold a multiple of a day's open documents on a Dispatch", openDocsDriveRun},
+	{"open-docs-lists", "List a copy's documents for open-docs -docs and -fallback", openDocsListsRun},
 	{"open-docs-series", "Write one open-docs run as series.json", openDocsSeriesRun},
 	{"open-docs-judge", "Judge one open-docs series.json and name each miss", openDocsJudgeRun},
 	{"neighbour-profile", "Read the stored series of the replayed hour into the neighbour load's profile: each database's source, schedule and sizes, and each group's targets by minute; -check recomputes a stored one", runNeighbourProfile},

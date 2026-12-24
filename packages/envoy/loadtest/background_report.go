@@ -14,6 +14,7 @@ import (
 const (
 	prewindowFile      = "phase.json"
 	prewindowWritesDir = "phase"
+	prewindowRoomsFile = "phase-rooms.json"
 	backgroundBaseFile = "background-base.json"
 )
 
@@ -73,6 +74,62 @@ type reportPrewindow struct {
 	Base            *backgroundFile      `json:"base,omitempty"`
 	Pods            []reportPrewindowPod `json:"pods"`
 	Readings        prewindowReadings    `json:"readings"`
+	Rooms           *prewindowRooms      `json:"rooms,omitempty"`
+}
+
+type prewindowRooms struct {
+	Multiple int               `json:"multiple"`
+	Sockets  int               `json:"sockets"`
+	BySize   prewindowRoomPick `json:"by_size"`
+	Fallback prewindowRoomPick `json:"fallback"`
+}
+
+type prewindowRoomPick struct {
+	Rooms    int   `json:"rooms"`
+	Bytes    int64 `json:"bytes"`
+	Smallest int64 `json:"smallest"`
+	Largest  int64 `json:"largest"`
+}
+
+func (r *prewindowRoomPick) add(bytes int64) {
+	if r.Rooms == 0 || bytes < r.Smallest {
+		r.Smallest = bytes
+	}
+	r.Largest = max(r.Largest, bytes)
+	r.Rooms++
+	r.Bytes += bytes
+}
+
+func (r prewindowRoomPick) text(what string) string {
+	if r.Rooms == 0 {
+		return "none " + what
+	}
+	return fmt.Sprintf("%d %s (%d to %d bytes, %d in all)", r.Rooms, what, r.Smallest, r.Largest, r.Bytes)
+}
+
+func readPrewindowRooms(step string) (*prewindowRooms, error) {
+	path := filepath.Join(step, prewindowRoomsFile)
+	drive, found, err := readStepFile[openDocsReport](path, "pre-window phase's rooms", "an open-documents drive report", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	rooms := &prewindowRooms{Multiple: drive.Multiple}
+	for _, doc := range drive.Documents {
+		var stored int64
+		if doc.StoredBytes != nil {
+			stored = *doc.StoredBytes
+		}
+		switch doc.Pick {
+		case openDocsPickSize:
+			rooms.BySize.add(stored)
+		case openDocsPickFallback:
+			rooms.Fallback.add(stored)
+		default:
+			return nil, fmt.Errorf("%s holds document %s picked %q, not by size or from the fallback list", path, doc.ID, doc.Pick)
+		}
+		rooms.Sockets += doc.Sockets
+	}
+	return rooms, nil
 }
 
 type reportPrewindowPod struct {
@@ -222,6 +279,9 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 		return nil, err
 	}
 	p.Readings = readingsBeforeWindow(procs, window, ws, we)
+	if p.Rooms, err = readPrewindowRooms(step); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -270,12 +330,20 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	case s == nil:
 		fmt.Fprint(b, "Step 0 ran no setup wait on the work the copy left owed.\n")
 		return
-	case len(s.Drained) == 0:
+	case !slices.ContainsFunc(s.Drained, func(d backgroundDebt) bool { return d.Skipped == "" }):
 		fmt.Fprint(b, "Step 0's setup wait found no loop the pre-window phase feeds owing work.\n")
-		return
+		if len(s.Drained) == 0 {
+			return
+		}
+		fmt.Fprint(b, "\n")
+	default:
+		fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)
 	}
-	fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)
 	for _, d := range s.Drained {
+		if d.Skipped != "" {
+			fmt.Fprintf(b, "- %s: not drained: %s.\n", d.Loop, d.Skipped)
+			continue
+		}
 		owed := fmt.Sprintf("%d %s owed at its start", d.OwedAtStart, d.Unit)
 		if d.Mark != nil {
 			owed += fmt.Sprintf(", at or below id %d", *d.Mark)
@@ -340,6 +408,12 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	if p.Merges != nil {
 		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
 	}
+	if r := p.Rooms; r != nil {
+		fmt.Fprintf(b, "Rooms from step 3 through step 4's stop of the api and rooms pods: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets.\n",
+			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets)
+	} else {
+		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
+	}
 	renderSetupMarkdown(b, setupOf(p.Before))
 	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows. %s\n", p.EmbedPending, stubEmbedSentence(p.StubEmbed))
 	if p.Before != nil && p.Before.Embedding != nil {
@@ -369,11 +443,23 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", l, classOf(bg, p, l), countOf(p.Before, l), countOf(p.Held, l), start, countOf(bg.End, l), countOf(base, l), ratio)
 	}
+	for _, l := range bg.loopsInOrder(p) {
+		for _, f := range []*backgroundFile{p.Before, p.Held, bg.Start, bg.End, base} {
+			if loop := loopOf(f, l); loop != nil && loop.Inactive != "" {
+				fmt.Fprintf(b, "\n%s is inactive where a count says so: neither covered nor drained, since %s.\n", l, loop.Inactive)
+				break
+			}
+		}
+	}
 	renderBackgroundPartsMarkdown(b, bg, p, base)
 	if p.Drain != nil && len(p.Drain.Drained) > 0 {
 		fmt.Fprintln(b, "\nStep 1's drains:\n\n| loop | owed at its start | left | waited | bound | how |")
 		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 		for _, d := range p.Drain.Drained {
+			if d.Skipped != "" {
+				fmt.Fprintf(b, "| %s | — | — | — | — | not drained: %s |\n", d.Loop, strings.ReplaceAll(d.Skipped, "|", "\\|"))
+				continue
+			}
 			left := fmt.Sprintf("%d", d.Left)
 			if d.FinalUnconfirmed {
 				left = fmt.Sprintf("unconfirmed (last read %d at %.0f s)", d.Left, d.WaitedSeconds)
@@ -543,12 +629,17 @@ func (bg reportBackground) loopsInOrder(p *reportPrewindow) []string {
 }
 
 func classOf(bg reportBackground, p *reportPrewindow, loop string) string {
+	class := "—"
 	for _, f := range []*backgroundFile{bg.Start, p.Before, p.Held, bg.End} {
-		if l := loopOf(f, loop); l != nil && l.Class != "" {
+		switch l := loopOf(f, loop); {
+		case l == nil:
+		case l.Class != "":
 			return l.Class
+		case l.Inactive != "":
+			class = "inactive"
 		}
 	}
-	return "—"
+	return class
 }
 
 func loopOf(f *backgroundFile, loop string) *backgroundLoop {
@@ -565,7 +656,7 @@ func loopOf(f *backgroundFile, loop string) *backgroundLoop {
 
 func owedOf(f *backgroundFile, loop string) (int64, bool) {
 	l := loopOf(f, loop)
-	if l == nil || l.Unmeasured != "" {
+	if l == nil || l.Unmeasured != "" || l.Inactive != "" {
 		return 0, false
 	}
 	return l.Owed, true
@@ -578,6 +669,8 @@ func countOf(f *backgroundFile, loop string) string {
 		return "—"
 	case l.Unmeasured != "":
 		return "unmeasured"
+	case l.Inactive != "":
+		return "inactive"
 	}
 	return fmt.Sprint(l.Owed)
 }

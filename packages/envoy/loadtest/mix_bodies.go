@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"mime/multipart"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +48,7 @@ func answerSize(e *mixEntry, r *rand.Rand) int {
 	return int(min(max(n, 64), mixBodyMax))
 }
 
-func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
 	targets := s.createTargets[mixBodyTargets[e.Method+" "+e.Route]]
 	var total int64
 	for _, t := range targets {
@@ -63,21 +65,26 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session stri
 			x -= t.Count
 		}
 	}
-	size := min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax)
-	return map[string]any{"project": project, "title": s.text(r, marker, 40), "spec": s.text(r, marker, size)}, project
+	var spec string
+	if specs := s.pools.specs; len(specs) > 0 {
+		spec = specs[r.IntN(len(specs))]
+	} else {
+		spec = s.text(r, in.marker, min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax))
+	}
+	return mixActor(map[string]any{"project": project, "title": s.text(r, in.marker, 40), "spec": spec}, in.session), project
 }
 
-func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"body": s.text(r, marker, answerSize(e, r))}, ""
+func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
-func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"question": s.text(r, marker, 80), "urgency": "low",
-		"options": []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}}, ""
+func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"question": s.text(r, in.marker, 80), "urgency": "low",
+		"options": []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}}, in.session), ""
 }
 
-func genMessage(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"body": s.text(r, marker, answerSize(e, r)), "delivery": "btw"}, ""
+func genMessage(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return map[string]any{"body": s.text(r, in.marker, answerSize(e, r)), "delivery": "btw"}, ""
 }
 
 func mixActor(body map[string]any, session string) map[string]any {
@@ -92,18 +99,18 @@ func mixHex(marker string) string {
 	return hex.EncodeToString(sum[:20])
 }
 
-func genIssueMessage(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"body": s.text(r, marker, answerSize(e, r))}, session), ""
+func genIssueMessage(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
-func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"title": s.text(r, marker, 40)}, ""
+func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"title": s.text(r, in.marker, 40)}, in.session), ""
 }
 
-func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	up := mixUpload{Name: marker + ".bin"}
-	if session != "" {
-		up.Actor = sessionActor(session)
+func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	up := mixUpload{Name: in.marker + ".bin"}
+	if in.session != "" {
+		up.Actor = sessionActor(in.session)
 	}
 	if sizes := s.pools.uploadSizes; len(sizes) > 0 {
 		up.Size = sizes[r.IntN(len(sizes))]
@@ -148,91 +155,138 @@ func requestPayload(body any) (string, []byte, error) {
 	return "application/json", payload, err
 }
 
-func genClaim(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{}, session), ""
+func genClaim(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{}, in.session), ""
 }
 
-func genDesignGates(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"gates": []any{}}, session), ""
+func genDesignGates(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"gates": []any{}}, in.session), ""
 }
 
-func genRoleHolders(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"holders": []any{}}, session), ""
+func genRoleHolders(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"holders": []any{}}, in.session), ""
 }
 
-func genHandoff(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	inner, _ := json.Marshal(map[string]any{"note": s.text(r, marker, min(answerSize(e, r), 4096))})
-	return mixActor(map[string]any{"body": string(inner)}, session), ""
+func genHandoff(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	inner, _ := json.Marshal(map[string]any{"note": s.text(r, in.marker, min(answerSize(e, r), 4096))})
+	return mixActor(map[string]any{"body": string(inner)}, in.session), ""
 }
 
-func genPlanRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+func genPlanRecord(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := targetBody(in.target); body != nil {
+		return mixActor(body, in.session), ""
+	}
 	body := map[string]any{"generation": 1, "source": "default",
 		"tasks": []any{map[string]any{"id": "task", "steps": []string{"planner"}}}}
-	return mixActor(body, session), ""
+	return mixActor(body, in.session), ""
 }
 
-func genStepRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"result": workflowstore.ResultPassed, "ended_at": time.Now().UTC().Format(time.RFC3339)}, session), ""
+func targetBody(t *mixTarget) map[string]any {
+	if t == nil || t.body == nil {
+		return nil
+	}
+	return maps.Clone(t.body)
 }
 
-func genStepRating(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"rating": 3, "rating_reason": s.text(r, marker, 120)}, session), ""
+func genStepRecord(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := targetBody(in.target); body != nil {
+		return mixActor(body, in.session), ""
+	}
+	return mixActor(map[string]any{"result": workflowstore.ResultPassed, "ended_at": time.Now().UTC().Format(time.RFC3339)}, in.session), ""
 }
 
-func genCheckResult(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	body := map[string]any{"check": "check", "commit": mixHex(marker), "verdict": "pass",
-		"observed": s.text(r, marker, min(answerSize(e, r), 4096))}
-	return mixActor(body, session), ""
+func genStepRating(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	body := targetBody(in.target)
+	if body == nil {
+		body = map[string]any{"rating": 3}
+	}
+	body["rating_reason"] = s.text(r, in.marker, 120)
+	return mixActor(body, in.session), ""
 }
 
-func genRetract(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"reason": s.text(r, marker, 120)}, session), ""
+func genCheckResult(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	body := map[string]any{"check": "check", "commit": mixHex(in.marker), "verdict": "pass",
+		"observed": s.text(r, in.marker, min(answerSize(e, r), 4096))}
+	return mixActor(body, in.session), ""
 }
 
-func genEditComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"body": s.text(r, marker, answerSize(e, r))}, session), ""
+func genRetract(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"reason": s.text(r, in.marker, 120)}, in.session), ""
 }
 
-func genAnswerAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"expected_edited_at": nil, "text": s.text(r, marker, answerSize(e, r))}, session), ""
+func genEditComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
-func genApprovalRequest(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"summary": s.text(r, marker, 120)}, session), ""
+func genAnswerAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"expected_edited_at": nil, "text": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
-func genArtifactEdit(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"ops": []any{}, "summary": s.text(r, marker, 120)}, ""
+func genApprovalRequest(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"summary": s.text(r, in.marker, 120)}, in.session), ""
 }
 
-func genPlanReview(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"version": 1}, session), ""
+func genArtifactEdit(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	var actor map[string]any
+	if in.session != "" {
+		actor = sessionActor(in.session)
+	}
+	id, refused := "", false
+	if in.target != nil {
+		id, refused = in.target.id, in.target.refused
+	}
+	return newMixEdit(s.edits, id, in.marker, actor, refused), ""
 }
 
-func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"repo": "example/repo", "program": "dispatch", "commit": mixHex(marker)}, ""
+func genPlanReview(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"version": targetVersion(in.target)}, in.session), ""
 }
 
-func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"markdown": s.text(r, marker, answerSize(e, r))}, ""
+func targetVersion(t *mixTarget) int {
+	if t == nil {
+		return 1
+	}
+	if v, err := strconv.Atoi(t.extra); err == nil && v > 0 {
+		return v
+	}
+	return 1
 }
 
-func genFileRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"file": []byte(s.text(r, marker, answerSize(e, r)))}, ""
+func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return map[string]any{"repo": "example/repo", "program": "dispatch", "commit": mixHex(in.marker)}, ""
 }
 
-func genDocumentRead(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"version": 1}, ""
+func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return map[string]any{"markdown": s.text(r, in.marker, answerSize(e, r))}, ""
 }
 
-func genUserState(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"last_read_seq": 1}, session), ""
+func genFileRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return map[string]any{"file": []byte(s.text(r, in.marker, answerSize(e, r)))}, ""
 }
 
-func genThreadRead(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}, ""
+func genDocumentRead(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if in.target != nil && in.target.refused {
+		return map[string]any{"version": -1}, ""
+	}
+	return map[string]any{"version": targetVersion(in.target)}, ""
 }
 
-func genInboxDismiss(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"threads": []any{}, "seen_replies": map[string]any{}}, ""
+func genUserState(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return mixActor(map[string]any{"last_read_seq": 1}, in.session), ""
+}
+
+func genThreadRead(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}, ""
+}
+
+func genInboxDismiss(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if in.target == nil || in.target.id == "" {
+		return map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano)}, ""
+	}
+	version := int64(-1)
+	if v, err := strconv.ParseInt(in.target.extra, 10, 64); err == nil && !in.target.refused {
+		version = v
+	}
+	row := "reply:" + in.target.id
+	return map[string]any{"threads": []string{row}, "seen_replies": map[string]any{row: map[string]any{"version": version}}}, ""
 }
