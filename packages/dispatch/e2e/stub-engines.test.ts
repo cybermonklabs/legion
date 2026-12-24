@@ -79,7 +79,9 @@ function engineOnlyTitles(): { file: string; title: string }[] {
 test("the stub projects list the expected rows and keep every engine-only row out of Chromium", () => {
   const tagged = engineOnlyTitles();
   expect(tagged.length).toBeGreaterThan(0);
-  const listed = listRows(stubProjectNames, [...new Set([...specs, ...tagged.map((row) => row.file)])]);
+  const listed = listRows(stubProjectNames, [
+    ...new Set([...specs, ...tagged.map((row) => row.file)]),
+  ]);
   const selected = listed.filter(({ file }) => specs.includes(file));
   const desktop = rowsIn(selected, "stub");
   expect(new Set(desktop.map((row) => row.split(" › ")[0])), desktop.join(" | ")).toEqual(
