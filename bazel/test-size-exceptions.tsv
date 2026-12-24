@@ -1276,3 +1276,4 @@
 //packages/envoy/scripts:lastseqfault_listener_test	medium	long	900
 //packages/envoy/scripts:lastseqfault_test	medium	long	900
 //scripts:parent_waits_test	small	short	60
+//packages/dispatch:e2e_cross_build_previous	medium	long	600
