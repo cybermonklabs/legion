@@ -2555,7 +2555,7 @@ func (r *goalLive) freshReader(name, evidence, question string) map[string]bool 
 		" Every true verdict needs a nonempty `quote`, even when it relies on an absence."+
 		" To show that a field was removed, copy the complete task header that no longer has that field."+
 		" Put your explanation in `reason`, not in `quote`. Only a false verdict based on absence may use an empty `quote`.", true)
-	output := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(response, "```json"), "```"))
+	output := goalLiveReaderReply(response)
 	verdict, err := goalLiveReaderVerdict(output, evidence)
 	if err != nil {
 		r.t.Fatalf("%s: %v\n%s", name, err, output)
@@ -2571,17 +2571,22 @@ func TestGoalLiveReaderVerdictRequiresExactQuotes(t *testing.T) {
 		name, response, failure string
 	}{
 		{"literal quote and separate explanation", `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, ""},
+		{"fenced reply with a trailing newline", "```json\n" + `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}` + "\n```\n", ""},
 		{"literal quote blended with commentary", `{"json":true,"evidence":{"json":{"quote":"The plan says: Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, "quoted text absent"},
 		{"positive verdict without a quote", `{"json":true,"evidence":{"json":{"quote":"","reason":"No task states an export format."}}}`, "has no quote"},
 		{"negative verdict based on an absence", `{"json":false,"evidence":{"json":{"quote":"","reason":"The only export task asks for CSV."}}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := goalLiveReaderVerdict(tc.response, evidence)
+			_, err := goalLiveReaderVerdict(goalLiveReaderReply(tc.response), evidence)
 			if tc.failure == "" && err != nil || tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)) {
 				t.Fatalf("reader verdict error = %v, want %q", err, tc.failure)
 			}
 		})
 	}
+}
+
+func goalLiveReaderReply(response string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(response), "```json"), "```"))
 }
 
 func goalLiveReaderVerdict(output, evidence string) (map[string]bool, error) {
