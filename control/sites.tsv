@@ -1,0 +1,29 @@
+# The sites the control can run; control/commits.env's SITES picks among them, in this order.
+# Tab-separated, no empty field ("-" for none):
+#   id       the name SITES and the evidence directory use
+#   docker   job: the job's own Docker (the runner's daemon); test: CI's test Docker (setup-bazel's test-docker);
+#            -: none, the target starts no container
+#   form     the form the fix gives the site
+#   head     what the head arm must show: pass (exit 0), or refuse (a refusal by name, exit non-zero)
+#   image    the image the site publishes from, which the probe runs
+#   load     the loader that puts image into the test Docker, or -
+#   publish  the site's publish, as `docker run -p` values joined by commas, or @exposed: each port
+#            the image's configuration exposes, which testcontainers publishes for a request naming none;
+#            a binding to a host port the site picks itself takes no walk and is not listed
+#   holders  how many ports past the probe's to hold: one walk of Docker's allocator (ten ports) for
+#            each start the site tries before it gives up
+#   kind     bazel (target is a label), script (target is a path in the checkout), or harness (target
+#            is a script of control/, run as `bash control/<target> <checkout>` from the checkout, with
+#            DOCKER_HOST naming the row's Docker)
+#   target   what runs
+#   leftover a name filter (`docker ps -a --filter name=<leftover>`) for the containers the site
+#            starts: arm.sh lists them after each run, and none may be left at head; or -
+startgate	-	no-container	pass	-	-	-	10	bazel	//packages/envoy/startgate:startgate_image_test	-
+stage1-bazel	job	bazel-postgres	pass	ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4	-	127.0.0.1::5432	10	bazel	//scripts:stage1_skeleton_test	-
+stage1-direct	job	refusal	refuse	ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4	-	127.0.0.1::5432	10	script	scripts/e2e/stage1-skeleton.sh	-
+natsimage	test	nats-host-network	pass	ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22	//bazel/images:ci_nats_2_15_4_alpine	4222/tcp,6222/tcp,8222/tcp	10	bazel	//packages/daemon/internal/testnats:testnats_container_test	-
+dockercanary	test	no-publish	pass	ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319	//bazel/images:ci_busybox	80/tcp	10	bazel	//packages/envoy/internal/dockercanary:dockercanary_test	-
+rig-postgres	job	bridge-no-publish	pass	ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6	-	127.0.0.1::5432	10	harness	rig-postgres.sh	-
+intake	test	bridge-no-publish	pass	ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22	//bazel/images:ci_nats_2_15_4_alpine	8080/tcp,9090/tcp,4222/tcp,6222/tcp,8222/tcp	10	bazel	//packages/envoy:intake_receiver_image_amd64	-
+natscallout	job	bridge-no-publish	pass	ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523	-	6222/tcp,8222/tcp	50	bazel	//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test	-
+epochgate-direct	job	refusal	refuse	ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4	-	127.0.0.1::5432	10	harness	epochgate-direct.sh	legion-epoch-proof-
