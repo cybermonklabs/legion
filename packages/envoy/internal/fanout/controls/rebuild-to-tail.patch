@@ -15,5 +15,5 @@ TestARestartedOwnerRebuildsToItsCheckpointAndCopiesTheRestAsUsual:
 +		_ = mapBoundary
 +		rec.Through = max(tail.LastSequence, rec.After.Seq)
  	}
- 	return rec, nil
- }
+ 	rec.owning = rec.Through + 1
+ 	if boundary != nil {
