@@ -9666,7 +9666,6 @@ describe("the vendor base trial", () => {
         'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
         'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
     );
-    // With these weights REPO-43 draws the control arm until the holdback ends.
     await writeFile(
       path.join(dir, "trial.json"),
       JSON.stringify({
@@ -9711,7 +9710,6 @@ describe("the vendor base trial", () => {
       }
       return paneFetch(input, init);
     }) as typeof fetch;
-    // The journal check reads the session's branch, which in Oh My Pi holds the entries the plugin appends.
     const context: SessionContext = {
       ...worker.context,
       sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
@@ -9756,7 +9754,6 @@ describe("the vendor base trial", () => {
         'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
         'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
     );
-    // vendor-base-hook-4 draws the vendor arm for REPO-43 (assignArm, 1:1 weights).
     await writeFile(
       path.join(dir, "trial.json"),
       JSON.stringify({
@@ -9800,7 +9797,6 @@ describe("the vendor base trial", () => {
       }
       return paneFetch(input, init);
     }) as typeof fetch;
-    // The journal check reads the session's branch, which in Oh My Pi holds the entries the plugin appends.
     const context: SessionContext = {
       ...worker.context,
       sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },

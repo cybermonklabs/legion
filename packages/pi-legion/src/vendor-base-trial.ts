@@ -44,7 +44,6 @@ interface TrialConfig {
   readonly experiment: string;
   readonly start: number;
   readonly end: number;
-  /** From this time every issue of the assignee draws vendorArm: the holdback has ended. */
   readonly holdbackEnd?: number;
   readonly vendorArm: string;
   readonly arms: readonly { readonly name: string; readonly cutoff: bigint }[];

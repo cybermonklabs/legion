@@ -85,7 +85,6 @@ if (parentPort) {
         .list()
         .find((entry) => entry.session.sessionManager.getSessionId() === request.sessionID);
       if (!own) throw new Error(`No worker roster entry for ${request.sessionID}`);
-      // As in Oh My Pi, the session's branch holds the entries the plugin appends.
       const context = {
         agent: { kind: own.kind, id: own.id },
         sessionManager: { getSessionId: () => request.sessionID, getBranch: () => entries },

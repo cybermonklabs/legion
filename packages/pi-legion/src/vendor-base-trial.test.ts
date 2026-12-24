@@ -73,13 +73,12 @@ describe("parseTrialConfig", () => {
     );
   });
 
-  test("accepts a holdback end from startsAt to before endsAt and refuses one outside it", () => {
+  test("accepts a holdback end from startsAt to before endsAt and refuses one outside it or not a string", () => {
     const at = (holdbackEndsAt: unknown) =>
       parseTrialConfig(JSON.stringify({ ...declared, holdbackEndsAt }), configPath);
     expect(at("2026-01-15T00:00:00Z").holdbackEnd).toBe(Date.parse("2026-01-15T00:00:00Z"));
     expect(at(declared.startsAt).holdbackEnd).toBe(Date.parse(declared.startsAt));
     expect(trialConfig.holdbackEnd).toBeUndefined();
-    // 2026 is a number: only the type check refuses it, because Date.parse reads "2026" as startsAt.
     for (const outside of ["2025-12-31T23:59:59Z", declared.endsAt, "next week", 2026])
       expect(() => at(outside)).toThrow("holdbackEndsAt");
   });
