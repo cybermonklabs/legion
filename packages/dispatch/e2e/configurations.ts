@@ -52,7 +52,29 @@ export function rowsOfListing(listing: Listing): ListedRow[] {
   return rows;
 }
 
-export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
+export interface StubProject {
+  readonly device: "Desktop Chrome" | "Desktop Firefox" | "Desktop Safari" | "iPhone 13";
+  readonly engine: "chromium" | "firefox" | "webkit";
+  readonly takes: readonly string[];
+}
+
+export const stubProjects: Readonly<Record<string, StubProject>> = {
+  stub: { device: "Desktop Chrome", engine: "chromium", takes: ["chromium"] },
+  "stub-phone": { device: "iPhone 13", engine: "chromium", takes: ["iphone"] },
+  "stub-webkit": { device: "Desktop Safari", engine: "webkit", takes: ["webkit"] },
+  "stub-webkit-iphone": { device: "iPhone 13", engine: "webkit", takes: ["webkit-iphone"] },
+  "stub-firefox": {
+    device: "Desktop Firefox",
+    engine: "firefox",
+    takes: ["firefox", "firefox-download-navigation"],
+  },
+};
+
+export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
+
+export const chromiumStubProjectNames: readonly string[] = stubProjectNames.filter(
+  (name) => stubProjects[name]?.engine === "chromium"
+);
 
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 

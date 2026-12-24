@@ -2265,6 +2265,48 @@
       ]
     },
     {
+      "tool": "dispatch_parent_approve",
+      "call": "valid",
+      "args": {
+        "carries": {
+          "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check"
+        },
+        "divides": {
+          "read-title": "dispatch://DSP-2/spec#b-read"
+        },
+        "issue": "DSP-1",
+        "spec_version": 2,
+        "verification_version": 3
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/parent-approvals",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "carries": {
+              "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check"
+            },
+            "divides": {
+              "read-title": "dispatch://DSP-2/spec#b-read"
+            },
+            "spec_version": 2,
+            "verification_version": 3
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "DSP-1: document 01234567-0000-4000-8000-00000000000a v2 is approved (review parent-review)."
+      ]
+    },
+    {
       "tool": "dispatch_plan_approve",
       "call": "valid",
       "args": {

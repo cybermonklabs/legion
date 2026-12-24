@@ -500,11 +500,14 @@ var (
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PushOff                  = both("PUSH_OFF", http.StatusNotFound)
+	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest)
+	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
@@ -1017,7 +1020,9 @@ var (
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
