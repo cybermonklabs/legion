@@ -510,7 +510,7 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
     const reaches = `A person's answers, comments and messages on ${issueKey} now reach you directly.`;
     text = legionManaged
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
-      : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
+      : `${claimed}; the claim does not change status or start work. Release it when you stop. ${reaches}`;
   }
   const result: DispatchToolResult = {
     text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,

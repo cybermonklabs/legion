@@ -58,6 +58,7 @@
         "run_epoch",
         "mode_epoch",
         "expected_revision",
+        "eligibility_revision",
         "authority_epoch",
         "slot_reservation_id",
         "experiment"
@@ -67,6 +68,7 @@
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode_epoch": { "type": "integer", "minimum": 0 },
         "expected_revision": { "type": "integer", "minimum": 0 },
+        "eligibility_revision": { "type": "integer", "minimum": 0 },
         "authority_epoch": { "type": "null" },
         "slot_reservation_id": { "$ref": "engine-events.schema.json#/$defs/RecordKey" },
         "experiment": {
@@ -164,6 +166,9 @@
         },
         "obligation": {
           "anyOf": [{ "$ref": "#/$defs/EngineSessionFactObligation" }, { "type": "null" }]
+        },
+        "experiment": {
+          "anyOf": [{ "$ref": "#/$defs/EngineAdmissionExperiment" }, { "type": "null" }]
         }
       },
       "oneOf": [
@@ -458,6 +463,15 @@
         "reason": { "type": "string" }
       }
     },
+    "EngineIssueStopAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "kind"],
+      "properties": {
+        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "kind": { "const": "stop" }
+      }
+    },
     "EngineDecisionAction": {
       "oneOf": [
         { "$ref": "#/$defs/EngineSessionRequestAction" },
@@ -465,7 +479,8 @@
         { "$ref": "#/$defs/EngineHandoverAcknowledgeAction" },
         { "$ref": "#/$defs/EngineCloseAction" },
         { "$ref": "#/$defs/EnginePlanSelectAction" },
-        { "$ref": "#/$defs/EngineTaskTerminalAction" }
+        { "$ref": "#/$defs/EngineTaskTerminalAction" },
+        { "$ref": "#/$defs/EngineIssueStopAction" }
       ]
     },
     "EngineObligationDeferral": {

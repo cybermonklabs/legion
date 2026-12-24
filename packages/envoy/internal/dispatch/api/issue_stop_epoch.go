@@ -62,7 +62,7 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *doc
 			return nil, err
 		}
 		appended = append(appended, updated)
-		if err := queueIssueEngineEvents(ledger, writer, false, before, after, changed, "", nil, &root); err != nil {
+		if err := queueIssueEngineEvents(ledger, writer, false, false, before, after, changed, "", nil, &root); err != nil {
 			return nil, err
 		}
 	}

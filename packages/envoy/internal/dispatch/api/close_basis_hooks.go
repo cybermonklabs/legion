@@ -79,7 +79,7 @@ func (s *server) refreshEngineCloseBasis(ctx context.Context, tx pgx.Tx, key str
 	err := tx.QueryRow(ctx, `select `+engineIssueColumns+`, w.record_revision
 		from issues join work_records w on w.issue_key=issues.key
 		where key=$1 and status <> 'done' and mode='a2'`, key).
-		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &revision)
+		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &issue.Parent, &issue.AuthorityEpoch, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

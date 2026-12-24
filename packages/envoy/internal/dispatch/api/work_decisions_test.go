@@ -232,13 +232,14 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 	}))
 	t.Cleanup(listener.Close)
 	options.envoyURL = listener.URL
+	options.relay = true
 	rig, caller, key, revision := newWorkLedgerRigOn(t, options)
 	path := "/api/v2/issues/" + key
 	decision := workLedgerBody(revision)
 	decision["actions"] = []any{engineevent.EngineSessionRequestAction{
 		ActionID: uuid.NewString(), Kind: "session_request", TaskID: "implementation", Role: "implementer",
 		WorkLabel: "Build", Brief: "Change the implementation", Inputs: []string{},
-		Checkout: engineevent.EngineCheckout{Repo: "example/project"},
+		Checkout: engineevent.EngineCheckout{Repo: "example/project", Ref: "main"},
 	}}
 	started := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", decision))
 	requireWorkEngineStatus(t, started, http.StatusOK)
@@ -252,9 +253,13 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 	fact := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		RequestIDOfSession: &requestID, SessionAttempt: uuid.NewString(), SessionID: new("worker"),
-		Role: "implementer", State: sessionState, Cause: "first_turn",
+		Role: "implementer", State: "starting", Cause: "starting", AgentKey: new("worker"),
 	}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	if sessionState == "running" {
+		fact.RequestID, fact.State, fact.Cause = uuid.NewString(), "running", "running"
+		requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	}
 	cancel := workLedgerBody(revision)
 	cancel["expected_record_revision"] = 1
 	const reason = "The upstream change has replaced this work."
@@ -320,15 +325,20 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 			if _, ok := task["needs"]; !ok {
 				task["needs"] = []any{}
 			}
+			if _, ok := task["sub_owner"]; !ok {
+				task["sub_owner"] = nil
+			}
+			task["text"], task["merges"], task["checkout"] = task["task_id"], false, nil
 			task["steps"], task["pull_requests"] = []any{}, []any{}
 		}
-		return map[string]any{"source": "architect", "plan_revision": 1, "tasks": tasks, "roles": []any{}, "dispositions": []any{}}
+		return map[string]any{"source": "architect", "plan_revision": 1, "document_ref": nil, "tasks": tasks, "roles": []any{}, "dispositions": []any{}}
 	}
 	requireWorkEngineStatus(t, send(source, "source", "plan_select", 0, plan(
 		map[string]any{"task_id": "original"}, map[string]any{"task_id": "unrelated"})), http.StatusOK)
 	qualified := func() map[string]any {
 		return map[string]any{"task_issue_key": source, "task_id": "original", "role": "implementer", "brief": "Run the original task",
-			"inputs": []any{}, "checkout": map[string]any{"repo": "example/project", "ref": "main"}}
+			"model": nil, "agent_key": nil, "work_label": "Original work", "inputs": []any{},
+			"checkout": engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}
 	}
 	refusedStart := func(reply *httptest.ResponseRecorder, resultKey, value string) {
 		t.Helper()
@@ -401,7 +411,8 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	path := "/api/v2/issues/" + parent
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
-		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), Role: "implementer", State: "running", Cause: "first_turn"}
+		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), AgentKey: new("worker"),
+		Role: "implementer", State: "running", Cause: "running"}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
 	dropNeed := func(revision int) {
 		t.Helper()
@@ -506,7 +517,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	}
 	path := "/api/v2/issues/" + issue
 	set := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "authority_epoch": 1,
-		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "Original work",
+		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "repository",
 		"pull_requests": []any{map[string]any{"repo": sourceRepo, "number": 44, "task_id": "first", "carrier_issue": issue}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "outgoing-owner", set)), http.StatusOK)
 	move := func() *httptest.ResponseRecorder {
@@ -588,7 +599,7 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 		t.Fatalf("the receiving issue does not resolve to %q: %s", parentRepo, parentPatch.Body)
 	}
 	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "WORK", "title": "Unstarted work", "parent": origin.Key,
+		"project": "WORK", "title": "Unstarted work", "parent": origin.Key, "labels": []string{"legion"},
 	}, "alice")
 	requireWorkEngineStatus(t, created, http.StatusCreated)
 	before := decodeBody[model.Issue](t, created)
@@ -646,10 +657,23 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/decisions", "architect", decision)), http.StatusOK)
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "worker", map[string]any{"status": "todo"})), http.StatusForbidden)
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"status": "todo"})), http.StatusOK)
-	admitted := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "daemon", map[string]any{"status": "in_progress"}))
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "daemon", map[string]any{"status": "in_progress"})), http.StatusForbidden)
+	readSnapshot := func() engineevent.EngineSnapshotIssue {
+		t.Helper()
+		response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/engine/snapshot?project=WORK", "daemon", nil))
+		requireWorkEngineStatus(t, response, http.StatusOK)
+		return e7Issue(t, decodeBody[engineevent.EngineSnapshot](t, response), child)
+	}
+	candidate := readSnapshot()
+	grant := engineevent.EngineAdmissionGrantRequest{
+		RequestID: uuid.NewString(), RunEpoch: candidate.RunEpoch, ModeEpoch: candidate.ModeEpoch,
+		ExpectedRevision: candidate.Revision, EligibilityRevision: candidate.EligibilityRevision,
+		AuthorityEpoch: json.RawMessage("null"), SlotReservationID: uuid.NewString(),
+	}
+	admitted := rig.serve(caller.presenting(t, http.MethodPost, childPath+"/admission-grants", "daemon", grant))
 	requireWorkEngineStatus(t, admitted, http.StatusOK)
-	if got := decodeBody[model.Issue](t, admitted); got.Status != "in_progress" {
-		t.Fatalf("the child was not admitted: %s", admitted.Body)
+	if got := readSnapshot(); got.Status != "in_progress" {
+		t.Fatalf("the child was not admitted: %+v", got)
 	}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, childPath+"/claim", token.Session, map[string]any{
 		"actor": claimActorBody(token.Session, "Child architect"),

@@ -86,6 +86,14 @@ func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
 
+func ProjectCommittedOrder(ctx context.Context, tx pgx.Tx, keys []string, project string) ([]string, *Unread, error) {
+	loaded, err := newLoaded().rank(ctx, tx, keys, ReadableBy([]string{project}), MaxClosure)
+	if err != nil || loaded.Unread != nil {
+		return nil, loaded.Unread, err
+	}
+	return loaded.inRankOrder(keys), nil, nil
+}
+
 func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates

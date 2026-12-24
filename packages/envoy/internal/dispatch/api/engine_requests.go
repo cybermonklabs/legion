@@ -30,6 +30,8 @@ type engineRequest struct {
 	DeliveryBindings                      []engineevent.EngineDeliveryPullRequest
 	LocksWorkTree                         bool
 	WorkSourceIssues                      []string
+	OverdueChild                          bool
+	ObligationIDs                         []string
 }
 
 type engineIssue struct {
@@ -184,6 +186,28 @@ func (s *server) storeEngineRequest(
 				projects = append(projects, legionProjectOf(child.Key))
 			}
 		}
+		if req.OverdueChild || len(req.ObligationIDs) != 0 {
+			rows, err := tx.Query(ctx, `select distinct i.key,i.project_key from issues i where i.key in (
+				select parent_key from issues where key=$1 and $2
+				union select c.key from work_obligations o join issues c on c.key=o.subject_issue
+					where o.addressed_issue=$1 and o.kind='overdue_child' and o.obligation_id::text=any($3)
+				union select c.parent_key from work_obligations o join issues c on c.key=o.subject_issue
+					where o.addressed_issue=$1 and o.kind='overdue_child' and o.obligation_id::text=any($3)
+			)`, key, req.OverdueChild, req.ObligationIDs)
+			if err != nil {
+				return answer, false, err
+			}
+			var related, project string
+			_, err = pgx.ForEachRow(rows, []any{&related, &project}, func() error {
+				owners = append(owners, store.IssueOwner(related))
+				projects = append(projects, project)
+				return nil
+			})
+			if err != nil {
+				return answer, false, err
+			}
+			projects = append(projects, legionProjectOf(key))
+		}
 		var closeParents []string
 		rows, err := tx.Query(ctx, `select key,project_key,parent_key from issues
 			where (key=$2 or key=any($1)) and (key=$2 or parent_key=$2)`, req.CloseTargets, key)
@@ -318,7 +342,9 @@ func (s *server) storeEngineRequest(
 				err = s.saveEngineCloseBasis(ctx, tx, refusedClose.issue, actor, refusedClose.basis)
 			}
 		} else {
-			answer.Answer = "committed"
+			if answer.Answer == "" {
+				answer.Answer = "committed"
+			}
 			err = attempt.Commit(ctx)
 			if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 				*pending = append(*pending, actions...)

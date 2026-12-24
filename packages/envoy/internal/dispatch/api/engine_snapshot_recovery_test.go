@@ -110,7 +110,7 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 	assertRefused(post(active), "request_id_reused")
 }
 
-func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.T) {
+func TestEngineSnapshotReadsCurrentEligibilityNotReplayedFacts(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})
 	project := brokerTestProject
@@ -129,7 +129,7 @@ func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.
 		}
 	}
 	goal := uuid.NewString()
-	appendFact("issue.eligibility_changed", `{"eligible":true,"eligibility_revision":8}`)
+	appendFact("issue.eligibility_changed", `{"eligible":false,"eligibility_revision":8}`)
 	appendFact("issue.goal_opened", `{"goal_id":"`+goal+`","opened_at":"2026-12-15T12:00:00Z"}`)
 	appendFact("work.plan_selected", `{"plan_revision":3,"tasks":[{"task_id":"original","needs":[],"merges":false,"sub_owner":null,"steps":[]}]}`)
 	read := func() engineevent.EngineSnapshot {
@@ -143,7 +143,7 @@ func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.
 		return got
 	}
 	got := read()
-	if !got.Issues[0].Legion || got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 0 ||
+	if !got.Issues[0].Legion || !got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 1 ||
 		got.Issues[0].GoalID != nil || got.Issues[0].GoalOpenedAt != nil || got.Plans == nil || len(got.Plans) != 0 {
 		t.Fatalf("snapshot treated later-slice facts as current data or lost the case-folded label: %+v", got)
 	}

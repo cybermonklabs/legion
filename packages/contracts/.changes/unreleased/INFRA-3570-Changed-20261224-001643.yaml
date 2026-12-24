@@ -1,0 +1,5 @@
+kind: Changed
+body: Admission grants require the eligibility revision read with the issue. The first architect session fact may carry the experiment assignment for status-only admission. A work decision may stop its own issue while disposing of a current overdue child; a stale disposition is cancelled and the same answer is returned on retry.
+time: 2026-12-24T00:16:43.469380886Z
+custom:
+    Issue: INFRA-3570

@@ -88,6 +88,16 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		SessionFacts: []engineevent.EngineWorkSessionFact{}, Acceptances: []engineevent.EngineAcceptanceStanding{},
 		ReviewVerdicts: []engineevent.EngineReviewStanding{},
 	}
+	experiment, err := readIssueAdmissionExperiment(ctx, tx, key)
+	if err != nil {
+		return record, err
+	}
+	if experiment != nil {
+		record.Experiment, err = encodeJSON(experiment)
+		if err != nil {
+			return record, err
+		}
+	}
 	if issue.Custodian != "" {
 		record.Custodian = &issue.Custodian
 	}
@@ -103,7 +113,7 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		return record, err
 	}
 	var set engineevent.EngineWorkDeliverySet
-	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
+	err = tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
 		invalidated_at_revision is not null from work_delivery_sets where issue_key = $1`, key).
 		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &set.Obsolete)
 	if err == nil {

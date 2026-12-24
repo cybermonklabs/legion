@@ -210,6 +210,13 @@ Adding a project to `parentStatusRuleProjects` makes a crossing too: a process w
 the project still takes writes that break the rule there until it stops, and the next start
 repairs them; with `migrateStep`, the next migrate Job does too, and each app pod once it is
 ready.
+
+Unlike the parent-status rule, the [blocker policy](gcp-dispatch-inputs.md#issue-policies-and-cleanup)
+is shared in Postgres.
+Roll the same `blockerMergeEndsWaitProjects` list to the migrate Job and all app pods.
+A process applies its list at startup, so an old pod that restarts with a different list can
+replace the shared policy until a process with the new list starts.
+
 Each process closes a client connection after its next response once the connection is 60
 seconds old, so after a roll the front door's and the in-cluster callers' keep-alive connections
 spread onto the pods that have just come up.

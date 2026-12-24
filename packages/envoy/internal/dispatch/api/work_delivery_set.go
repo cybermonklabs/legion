@@ -22,7 +22,7 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 		ID: body.RequestID, Kind: "delivery_set", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision,
 		DeliveryBindings: workList(body.PullRequests),
-		AuthorityEpoch: &body.AuthorityEpoch,
+		AuthorityEpoch:   &body.AuthorityEpoch,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
@@ -92,7 +92,7 @@ func workBindingConflict() (engineevent.EngineHTTPAnswer, error) {
 	return answer, err
 }
 
-func bindWorkPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest, updateCarrier bool) (bool, error) {
+func bindPlannedPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest) (bool, error) {
 	slices.SortFunc(bindings, func(a, b engineevent.EngineDeliveryPullRequest) int {
 		if order := cmp.Compare(a.Repo, b.Repo); order != 0 {
 			return order
@@ -103,11 +103,14 @@ func bindWorkPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings
 		if i > 0 && bindings[i-1].Repo == binding.Repo && bindings[i-1].Number == binding.Number {
 			return false, nil
 		}
-		tag, err := tx.Exec(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
-			values ($1,$2,$3,$4,$5) on conflict (repo, number) do update
-			set carrier_issue = case when $6 then excluded.carrier_issue else work_pr_bindings.carrier_issue end
-			where work_pr_bindings.issue_key = excluded.issue_key and work_pr_bindings.task_id = excluded.task_id`,
-			binding.Repo, binding.Number, issue, binding.TaskID, binding.CarrierIssue, updateCarrier)
+		tag, err := tx.Exec(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue, claims_receipt)
+			select $1,$2,$3,$4,$5,false
+			where not exists (select from work_pr_bindings
+				where repo=$1 and number=$2 and issue_key<>$3 and claims_receipt)
+			on conflict (repo, number, issue_key) do update
+			set carrier_issue = work_pr_bindings.carrier_issue
+			where work_pr_bindings.task_id = excluded.task_id`,
+			binding.Repo, binding.Number, issue, binding.TaskID, binding.CarrierIssue)
 		if err != nil || tag.RowsAffected() == 0 {
 			return false, err
 		}

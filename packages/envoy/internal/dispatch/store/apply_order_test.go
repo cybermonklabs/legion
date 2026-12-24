@@ -568,6 +568,22 @@ const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 // seed drops (seedRows). Any other refusal of a row rolls its table back, and a pull request whose
 // table, constraint, trigger or column type so leaves a table with no row adds its entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
+	"issue_eligibility": {
+		meets: "one eligibility row for a seeded issue",
+		rows:  []map[string]string{{"issue_key": "(select min(key) from issues)", "eligible": "false", "eligibility_revision": "0", "unmet": "'[]'::jsonb"}},
+	},
+	"issue_experiment_assignments": {
+		meets: "a seeded issue's first experiment assignment",
+		rows:  []map[string]string{{"issue_key": "(select min(key) from issues)", "experiment_id": "'planning'", "arm": "'b'"}},
+	},
+	"project_engine_delivery_admission": {
+		meets: "one opted-in seeded project",
+		rows:  []map[string]string{{"project_key": "(select min(key) from projects)"}},
+	},
+	"project_engine_rank": {
+		meets: "one committed order for a seeded project",
+		rows:  []map[string]string{{"project_key": "(select min(key) from projects)", "rank_revision": "1", "ordered_keys": "'{}'::text[]"}},
+	},
 	"access_groups": {
 		meets: "access_groups_name_check, a lower-case name, unique as the key",
 		rows:  []map[string]string{{"name": "'seed-group-1'"}, {"name": "'seed-group-2'"}},

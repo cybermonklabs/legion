@@ -72,6 +72,9 @@ func protectedBaseNeedsDefault(ctx context.Context, q store.Queryer, repo, base 
 }
 
 func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return err
+	}
 	const query = `with bound as (
 		select b.number,b.issue_key,b.carrier_issue from work_pr_bindings b
 		where b.repo=$1 and exists (select from work_pr_finalized f where f.repo=b.repo and f.number=b.number)

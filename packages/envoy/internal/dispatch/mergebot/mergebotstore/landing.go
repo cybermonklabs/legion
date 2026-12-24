@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ mergebot.LandStore = (*Store)(nil)
@@ -86,6 +87,9 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 		}
 		var repo string
 		if err := tx.QueryRow(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1 returning repo`, id, action, encoded).Scan(&repo); err != nil {
+			return err
+		}
+		if err := store.LockIssueDependencies(ctx, tx); err != nil {
 			return err
 		}
 		if len(a.Layers) > 1 {

@@ -69,7 +69,7 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			keep = append(keep, requestID)
 		}
 	}
-	bound, err := bindWorkPullRequests(ctx, tx, issue.Key, bindings, false)
+	bound, err := bindPlannedPullRequests(ctx, tx, issue.Key, bindings)
 	if err != nil {
 		return err
 	}

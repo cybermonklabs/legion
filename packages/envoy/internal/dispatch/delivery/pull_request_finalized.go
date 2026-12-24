@@ -33,6 +33,9 @@ func RegisterFinalizedHook(hook FinalizedHook) {
 // FinalizeConfirmedMerge records the journal's merge in the head table before finalizing it.
 // The caller publishes the returned events only after the journal transaction commits.
 func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, headSHA, mergedCommit, baseRef string, mergedAt time.Time) ([]model.Event, error) {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
 		return nil, err
 	}
@@ -90,6 +93,9 @@ const finalizationBindingJoin = `
 // LockDeliverySet holds every issue a binding can move a receipt to or from before
 // taking repository locks, matching the merge and promotion writers.
 func LockDeliverySet(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest) error {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return err
+	}
 	for {
 		before, err := readDeliverySetLocks(ctx, tx, issue, bindings)
 		if err != nil {

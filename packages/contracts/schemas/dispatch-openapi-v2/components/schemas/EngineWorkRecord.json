@@ -60,6 +60,7 @@
         }
       ]
     },
+    "experiment": {},
     "finalized": {
       "items": {
         "$ref": "#/components/schemas/EngineWorkFinalized"

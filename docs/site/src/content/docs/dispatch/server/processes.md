@@ -62,6 +62,10 @@ A tab opened before the deploy needs a reload:
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).
 
+The blocker policy is different: `DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS` sets one list stored in Postgres.
+Serving processes use the same stored policy, even if they started with different lists.
+Use one list for all processes that can start against the database: the last successful reconciliation sets the policy.
+
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
