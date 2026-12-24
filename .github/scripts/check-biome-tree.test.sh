@@ -10,7 +10,10 @@
 # is not. Through a stand-in
 # Biome: the script exits with Biome's own status; and it exits 2, never reporting the tree clean,
 # when Biome prints no summary, checks no file, or prints a size diagnostic it cannot match to a
-# file. A tree with no Biome under node_modules exits 2 too.
+# file. A tree with no Biome under node_modules exits 2 too. With --design, a design finding on a
+# line the change adds fails, a legacy finding on a line the change does not touch passes (the
+# control: it fails without the changed-lines scope), and a failing design run whose findings this
+# script cannot match to lines keeps Biome's status.
 #
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
@@ -31,6 +34,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-biome-tree.sh"
 node_modules=$(cd "$script_dir/../.." && pwd)/node_modules
+scripts_node_modules=$(cd "$script_dir/../.." && pwd)/scripts/node_modules
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -39,6 +43,7 @@ source "$script_dir/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 [ -x "$node_modules/.bin/biome" ] || { echo "  FAIL: $node_modules/.bin/biome is missing; run bun install first" >&2; exit 1; }
+[ -x "$scripts_node_modules/@biomejs/biome/bin/biome" ] || { echo "  FAIL: $scripts_node_modules/@biomejs/biome/bin/biome is missing; run bun install first" >&2; exit 1; }
 
 fixture() {
   local root="$work/$1"
@@ -90,6 +95,53 @@ ts() {
 run_check() {
   set +e
   out=$(cd "$1" && .github/scripts/check-biome-tree.sh 2>&1)
+  status=$?
+  set -e
+}
+
+# design_fixture <name>: a fixture with the design lint's Biome (scripts/node_modules), a
+# biome.design.jsonc over packages/dispatch/web/src, and one plugin that reports each call
+# `designBypass(<value>)`. The configuration and the plugin are git-ignored, so the whole-tree
+# check before the design lint does not read them.
+design_fixture() {
+  local root
+  root=$(fixture "$1") || return 1
+  mkdir -p "$root/scripts" "$root/.github/biome/design" "$root/packages/dispatch/web/src"
+  ln -s "$scripts_node_modules" "$root/scripts/node_modules"
+  printf 'node_modules\nbiome.design.jsonc\n.github/biome/\n' > "$root/.gitignore"
+  cat > "$root/biome.design.jsonc" <<'JSON'
+{
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["packages/dispatch/web/src/**/*.ts"] },
+  "linter": { "rules": { "preset": "none" } },
+  "plugins": ["./.github/biome/design/planted.grit"]
+}
+JSON
+  cat > "$root/.github/biome/design/planted.grit" <<'GRIT'
+engine biome(1.0)
+language js(typescript, jsx)
+
+`designBypass($value)` where {
+  register_diagnostic(span=$value, message="design/planted: a design finding this fixture plants.")
+}
+GRIT
+  # Line 3 holds the legacy finding.
+  printf 'const designBypass = (value: number): number => value;\n\nexport const legacy = designBypass(1);\nexport const kept = 2;\n' \
+    > "$root/packages/dispatch/web/src/legacy.ts"
+  git -C "$root" add .
+  echo "$root"
+}
+
+# commit <root> <message>: commits the fixture's index and prints the commit.
+commit() {
+  git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
+    commit -q -m "$2"
+  git -C "$1" rev-parse HEAD
+}
+
+run_design() {
+  set +e
+  out=$(cd "$1" && env -u CI_COMPARISON_KIND LEGION_BASE_SHA="$2" .github/scripts/check-biome-tree.sh --design 2>&1)
   status=$?
   set -e
 }
@@ -218,5 +270,49 @@ rm "$root/node_modules"
 run_check "$root"
 check "exits 2" "$(is "$status" 2)"
 check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*run bun install first')"
+
+echo "case: --design: a change to one line of a file with a legacy finding elsewhere passes (the control)"
+root=$(design_fixture design-legacy)
+base=$(commit "$root" base)
+sed -i 's/^export const kept = 2;$/export const kept = 3;/' "$root/packages/dispatch/web/src/legacy.ts"
+git -C "$root" add .
+commit "$root" change > /dev/null
+run_design "$root" "$base"
+check "exits 0" "$(is "$status" 0)"
+check "Biome still prints the legacy finding" "$(contains "$out" 'packages/dispatch/web/src/legacy.ts:3:[0-9]* plugin')"
+check "counts it on a line the change does not touch" \
+  "$(contains "$out" '^check-biome-tree: design lint: 0 finding(s) on lines this change adds or changes, 1 on lines it does not touch$')"
+check "says why it passes" "$(contains "$out" '^check-biome-tree: design lint passes: each finding is on a line this change does not touch')"
+
+echo "case: --design: a change that adds a design finding fails"
+root=$(design_fixture design-added)
+base=$(commit "$root" base)
+printf 'export const added = designBypass(2);\n' >> "$root/packages/dispatch/web/src/legacy.ts"
+git -C "$root" add .
+commit "$root" change > /dev/null
+run_design "$root" "$base"
+check "fails" "$(is "$status" 1)"
+check "Biome prints the added finding" "$(contains "$out" 'packages/dispatch/web/src/legacy.ts:5:[0-9]* plugin')"
+check "counts it on a line the change adds" \
+  "$(contains "$out" '^check-biome-tree: design lint: 1 finding(s) on lines this change adds or changes, 1 on lines it does not touch$')"
+check "names the added line" \
+  "$(contains "$out" '^check-biome-tree: design lint fails on packages/dispatch/web/src/legacy.ts:5, a line this change adds or changes$')"
+check "does not name the legacy line" "$(is "$(contains "$out" 'design lint fails on packages/dispatch/web/src/legacy.ts:3,')" false)"
+check "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
+
+echo "case: --design: a failing design run with a finding this script cannot match keeps Biome's status (a stand-in design Biome)"
+root=$(design_fixture design-unmatched)
+rm "$root/scripts/node_modules"
+mkdir -p "$root/scripts/node_modules/@biomejs/biome/bin"
+printf '#!/usr/bin/env bash\nprintf "Checked 1 file in 1ms. No fixes applied.\\nFound 1 error.\\n"\nexit 4\n' \
+  > "$root/scripts/node_modules/@biomejs/biome/bin/biome"
+chmod +x "$root/scripts/node_modules/@biomejs/biome/bin/biome"
+base=$(commit "$root" base)
+sed -i 's/^export const kept = 2;$/export const kept = 3;/' "$root/packages/dispatch/web/src/legacy.ts"
+git -C "$root" add .
+commit "$root" change > /dev/null
+run_design "$root" "$base"
+check "exits with the stand-in's status" "$(is "$status" 4)"
+check "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
 
 summary "check-biome-tree.sh"
