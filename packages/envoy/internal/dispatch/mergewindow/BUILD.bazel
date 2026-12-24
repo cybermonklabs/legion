@@ -78,7 +78,6 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
-        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
@@ -121,11 +120,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//:.github/workflows/ci.yaml",  # keep
-        "//.github/scripts:ci-targets/gate.py",  # keep
-        "//.github/scripts:ci-targets/pr-state.sh",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep

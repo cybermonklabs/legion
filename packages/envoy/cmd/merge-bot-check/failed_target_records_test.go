@@ -61,7 +61,15 @@ type recordedLegInput struct {
 func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 	t.Helper()
 	w := newLegWorkspace(t)
-	write := func(name, data string) { scriptWrite(t, name, data) }
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rewrite(t, w.in.verdict, "//a:a_test", in.label)
 	rewrite(t, w.in.verdict, `"deleted_packages":`, `"options":["--cpu=k8","--test_env=X=y"],"deleted_packages":`)
 	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", in.label+"\n")

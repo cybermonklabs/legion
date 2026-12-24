@@ -123,21 +123,20 @@ jj_bytes=$scratch/jj
 printf 'jj build\n' >"$jj_bytes"
 jj_digest=$(sha256sum <"$jj_bytes" | cut -d ' ' -f1)
 repo=$scratch/repo
-mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts/ci-targets" "$repo/.github/actions/install-strace" \
-  "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
+mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace" \
+  "$repo/bazel/go" "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
 cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
-for tool in daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+for tool in daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
   daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
   : >"$repo/scripts/e2e/lib/$tool"
 done
-: >"$repo/.github/scripts/go_name_lists.py"
-: >"$repo/.github/scripts/go_build_tags.py"
-: >"$repo/.github/scripts/ci-targets/targets.py"
+: >"$repo/bazel/go/go_name_lists.py"
+: >"$repo/bazel/go/go_build_tags.py"
 : >"$repo/bazel/bazel_patterns.py"
 : >"$repo/packages/envoy/scripts/database-skips.sh"
 printf '#!/usr/bin/env bash\necho "postgres -c fsync=off"\n' >"$repo/.github/scripts/postgres-service-settings.sh"
 chmod +x "$repo/.github/scripts/postgres-service-settings.sh"
-cat >"$repo/.github/actions/install-strace/install.sh" <<STUB
+cat >"$repo/bazel/tools/prepush-strace/install.sh" <<STUB
 #!/usr/bin/env bash
 [ "\$1" = --identity ] && echo "inputs=$inputs"
 STUB

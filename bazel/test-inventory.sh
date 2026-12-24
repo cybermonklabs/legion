@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Check the test budgets in the same graph used to verify test-file ownership.
-# In GitHub Actions, use LEGION_BASE_SHA or the targets job's saved base commit.
 set -euo pipefail
 
 rules=""
@@ -22,9 +20,6 @@ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module 
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
-tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
-.github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
-.github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
@@ -54,14 +49,10 @@ fix_for() {
       echo "run bazel run //:gazelle from the repository root, which writes it into //$dir:$(basename "$dir")_test"
       return ;;
     *.test.sh)
-      [ "$dir" != . ] || dir=
+      case $dir in . | .github | .github/*) dir= ;; esac
       name=$(basename "$path" .sh)
       name=${name//[-.]/_}
-      if [ "$dir" = .github/scripts ]; then
-        echo "add a harness_test named $name for it to the family file of .github/scripts/families that holds its script's targets (//$dir:$name)"
-      else
-        echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
-      fi
+      echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
       return ;;
     *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
     *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;
@@ -279,15 +270,15 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
       | select((.class == "timed_service_test" and
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
-   | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
+   | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: tag it ci-inner to identify it as a test run by a wrapper"),
   ($rules[] | select(.class == "service_test" or .class == "service_test_binary") | . as $wrapper | (.attrs.test.values // [])[] as $run
    | [$rules[] | select(.name == $run)][0] as $runner
    | select($runner != null and ($runner | tagged("ci-service-inner") | not))
-   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: tag it ci-service-inner and manual so wildcard test runs cannot start it without the servers and environment that the wrapper supplies"),
   ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
    | [$rules[] | select(.name == $svc)][0] as $service
    | select($service != null and ($service | tagged("ci-service-inner") | not))
-   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: tag it ci-service-inner and manual so wildcard test runs cannot start it apart from its timed wrapper"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
   | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
   | (if tagged("manual") or (.class | endswith("_test") | not) then empty else

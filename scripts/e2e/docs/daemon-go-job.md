@@ -1,14 +1,12 @@
 # daemon-go-job.sh
 
-Run named Go tests in a Kubernetes build Job when the test needs private inputs, an unpushed commit, a local patch, or the worker image.
-For routine checks of a pushed public commit, [dispatch named Go tests on a GitHub-hosted runner](github-hosted-runner.md#named-go-tests).
-Do not send private bytes to that workflow.
+Run named Go tests in a Kubernetes build Job, including tests that need private inputs, an unpushed commit, a local patch, or the worker image.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and a one-iteration SCRAM verifier for the default login.
-It also has the service's password and a 1 GiB `/dev/shm`.
-Both servers require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
+The Job runs the PostgreSQL container image pinned in `daemon-go-job.yaml` with settings from `.github/scripts/postgres-service-settings.sh --command`.
+It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier for the default login, and a 1 GiB `/dev/shm`.
+Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Three differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.
@@ -22,8 +20,9 @@ Before the first step, the Job reads each setting back and checks that the role 
 A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
 It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
-The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+The Job exports its main database URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The second server adds the settings from `//bazel/postgres:server_pg_stat` in `bazel/postgres/BUILD.bazel` and listens on port 5433.
+The Job exports its URL as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client selects the database or login that each step needs.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
@@ -39,15 +38,15 @@ When packages declare different database requirements, `config.json` keeps one s
 The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
-The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
+The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
 The worker image has no `make`, so the Job does not build it.
-The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
+The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `source.json`, `install.sh` or a patch under `bazel/tools/prepush-strace` changes.
 The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
 That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
 The client reads that file, refuses the run when no build of the current inputs is there, and records the binary's object, generation and SHA-256 and the inputs hash as `prepush_strace` in `config.json`.
 A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
 When gcloud cannot list or read that file, or cannot read the binary's generation, the client refuses with gcloud's error and says the read failed, not that the build is missing, and prints no rebuild command.
-The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
+The client's checkout must hold the same `bazel/tools/prepush-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
 The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
 `--dry-run` reads no recorder, and its `config.json` has `"prepush_strace": null`.
 When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
@@ -55,12 +54,12 @@ When that file records other inputs, the refusal prints the same command and say
 Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
 
 ```sh
-dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh "$dir" &&
+dir=$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh "$dir" &&
   gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
     "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
 ```
 
-The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), as `.github/actions/install-jj` does on CI, so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
+The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
 The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.
 It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
@@ -99,15 +98,15 @@ The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
-For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
+For a tested branch, the Job passes the merge base with its fetched `origin/main` as `LEGION_BASE_SHA` to Bazel when building the migration fixture.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
-The Job provides the `postgres` and `postgres_pg_stat` services.
+The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `postgres_bun`, `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
-On the current Bazel targets, all tests in `packages/daemon/internal/answer` and `packages/envoy/internal/dispatch/files` are CI only because those targets require `postgres_bun` and `seaweedfs`, respectively.
-This includes pure tests when their only target declares one of those services.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+On the current Bazel targets, all tests in `packages/envoy/internal/dispatch/files` are CI only because those targets require `seaweedfs`.
+This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks.
 If selection fails for a step, the Job names that step in the client output and runs all its requested tests.

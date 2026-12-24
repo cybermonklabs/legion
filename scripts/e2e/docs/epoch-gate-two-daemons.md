@@ -12,5 +12,3 @@ Without `--base-commit`, the script fetches `origin/main` and uses its merge bas
 Set `LEGION_E2E_PG_DSN` to a loopback PostgreSQL server whose role can create and drop a database, or leave it unset to start the pinned CI PostgreSQL container.
 The script needs Go, Git, Docker when no database is supplied, `psql`, `jq`, `curl`, Python and tmux.
 It keeps the run's logs and prints their directory on failure.
-
-The hosted workflow runs it with `gh workflow run e2e.yaml -f script=epoch-gate-two-daemons --ref <branch>`.
