@@ -107,7 +107,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
-	startDeadline               time.Time
+	startDeadline               clock.Deadline
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -551,24 +551,27 @@ func WithDialClock(c clock.Clock) DialOption {
 // nats.go keeps a connection's timeout for every reconnect handshake it makes later, so a longer
 // one would hold each of those. A start that waits out refusals of its credential
 // (WithCredentialWait) stops counting the tries that failed otherwise, and ends at end too
-// (waitOutCredentialRefusals). A zero end is no deadline. A start in the background
+// (waitOutCredentialRefusals). The zero Deadline sets nothing, and no end at all, a test's under
+// -timeout 0, has the start try until it connects. A start in the background
 // (WithConnectInBackground) dials nothing in the foreground and ignores it, and so does a
 // recovery's replacement dial (ensureConnWithContext), which its caller's context bounds. A test's
-// start gives it the test's give-up, so a server that answers its handshake late fails no start
-// the give-up is still far from, and one that never answers ends the start at the give-up; no
-// deployment sets it, and a production start keeps its connectTries tries.
-func WithStartDeadline(end time.Time) DialOption {
+// start gives it the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))), so a server that
+// answers its handshake late fails no start the give-up is still far from, and one that never
+// answers ends the start at the give-up; no deployment sets it, and a production start keeps its
+// connectTries tries.
+func WithStartDeadline(end clock.Deadline) DialOption {
 	return func(o *connectOpts) { o.startDeadline = end }
 }
 
 // startDial is the context a start dials under and the tries it makes: until WithStartDeadline's
-// end for a start in the foreground that names one, else connectTries with no deadline. Its caller
-// releases the context once the start has ended: a start that connected holds nothing of it.
+// end for a start in the foreground that names one, with no deadline and no count for no end, else
+// connectTries with no deadline. Its caller releases the context once the start has ended: a start
+// that connected holds nothing of it.
 func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
 	if o.background || o.startDeadline.IsZero() {
 		return context.Background(), func() {}, connectTries
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), o.startDeadline)
+	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), context.Background(), 0)
 	return ctx, cancel, math.MaxInt
 }
 
@@ -626,10 +629,11 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // end at that moment, so a request sent after the options were read still ends at end, and one sent
 // at end or later ends at once. nats.go restarts a JetStream context's wait for each request, so a
 // context the bus opened earlier keeps the span it was opened with: the client's own (JS) takes the
-// time left as the client connects. A zero end sets nothing. A test's client whose requests the row
-// needs answered sets the test's give-up (testwait.GiveUpAt) here; no deployment sets it. Of it and
-// WithRequestWait, the later wins.
-func WithRequestWaitUntil(end time.Time) ConnectOption {
+// time left as the client connects. The zero Deadline sets nothing, and no end at all, a test's
+// under -timeout 0, has each wait take noEnd. A test's client whose requests the row needs answered
+// sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no deployment sets it. Of
+// it and WithRequestWait, the later wins.
+func WithRequestWaitUntil(end clock.Deadline) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = setWait{end: end} })
 }
 
@@ -1450,16 +1454,25 @@ func (c *Client) rereadClock() clock.Clock {
 // end. The zero value sets neither, and every reader then keeps the bus's own wait.
 type setWait struct {
 	span time.Duration
-	end  time.Time
+	end  clock.Deadline
 }
 
-// left is the span to arm now. Past end it is a nanosecond rather than zero or less, which every
-// reader takes for no wait set, arming the bus's own in its place, which would outlast end.
+// noEnd is the span left gives an end that is none, a test's under -timeout 0: 1<<60 ns, about 36
+// years, which no wait reaches, with room under time.Duration's limit for a reader that adds to it.
+const noEnd = time.Duration(1 << 60)
+
+// left is the span to arm now, the time to end read on the wall clock, where a test's give-up is a
+// moment. Past end it is a nanosecond rather than zero or less, which every reader takes for no
+// wait set, arming the bus's own in its place, which would outlast end.
 func (w setWait) left() time.Duration {
 	if w.end.IsZero() {
 		return w.span
 	}
-	return max(time.Until(w.end), time.Nanosecond)
+	until, bounded := w.end.Within(clock.Real(), w.span)
+	if !bounded {
+		return noEnd
+	}
+	return max(until, time.Nanosecond)
 }
 
 func (c *Client) jetStreamWait() time.Duration {
@@ -1484,11 +1497,13 @@ func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	return nil
 }
 
-// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
-// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
-// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
-// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
-// for one answer of the NATS server.
+// RequestWait is the client's own request wait: WithRequestWait's span, or under
+// WithRequestWaitUntil the time left to its end at each call, a nanosecond once the end has passed,
+// and noEnd for no end at all; 0 for a client that set neither, a zero-value Client and a nil one.
+// No deployment sets either, so a deployed client answers 0 and its caller keeps a wait of its own.
+// cmd/listener's publish route takes a wait set here, in place of its roleForwardTimeout, as a role
+// forward's wait for the stream's acknowledgement, which is a wait for one answer of the NATS
+// server.
 func (c *Client) RequestWait() time.Duration {
 	if c == nil {
 		return 0

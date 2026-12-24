@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -774,14 +775,11 @@ func untilGiveUp(t testing.TB) time.Duration {
 // the give-up as the bus arms it, so a request sent long after the client connected still ends
 // there. A request the server answers late is not ended early, and one it never answers ends no
 // sooner than the give-up, where the row's own wait fails naming what it waited for. Under
-// -timeout 0 it is untilGiveUp's span. A helper that connects a client puts it before its caller's
+// -timeout 0 the waits have no end. A helper that connects a client puts it before its caller's
 // options, so a caller's own wait still wins: the options apply in order, each over the ones before
 // it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return bus.WithRequestWaitUntil(end)
-	}
-	return bus.WithRequestWait(untilGiveUp(t))
+	return bus.WithRequestWaitUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // startGuardAtGiveUp is the start's hang guard of a bus client a row needs answered, ending at the
@@ -794,23 +792,17 @@ func answeredRequests(t testing.TB) bus.ConnectOption {
 // as the row set it. Each step takes the time left to the give-up as it starts, so on a clock that
 // runs by itself a step armed long after the client connected still ends at the give-up; on a
 // clock held to the give-up (heldToTheGiveUp, heldClient's), the give-up's move ends it there.
-// Under -timeout 0 it is untilGiveUp's span.
+// Under -timeout 0 the guard has no end.
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return bus.WithStartHangGuardUntil(end)
-	}
-	return bus.WithStartHangGuard(untilGiveUp(t))
+	return bus.WithStartHangGuardUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // bucketReadsAtGiveUp is the bound a bus client that keeps the real clock arms itself for each
 // bucket read whose caller holds no deadline of its own, ending at the shared give-up
 // (bus.WithBucketReadTimeoutUntil) in place of bus.RequestTimeout's 10 s, a margin a loaded runner
-// can pass. Under -timeout 0 it is untilGiveUp's span.
+// can pass. Under -timeout 0 the bound has no end.
 func bucketReadsAtGiveUp(t testing.TB) bus.ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return bus.WithBucketReadTimeoutUntil(end)
-	}
-	return bus.WithBucketReadTimeout(untilGiveUp(t))
+	return bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:

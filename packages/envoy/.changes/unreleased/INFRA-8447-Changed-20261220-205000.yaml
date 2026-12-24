@@ -1,15 +1,16 @@
 kind: Changed
 body: |-
   internal/bus's tests end each wait at the test's give-up rather than at a bound the bus fixes.
-  A client start with the new WithStartDeadline option tries to connect until that deadline, not
-  ten times; the tests' answered options set it, and no deployment does, so a production start
-  keeps its ten tries. The new WithStartHangGuardUntil, WithRequestWaitUntil and
-  WithBucketReadTimeoutUntil options bind a client's start hang guard, request wait and bucket-read
-  bound to an instant, so a wait armed after the client connected still ends there; the tests set
-  them to their give-up, and no deployment sets them. A kvrecords copy's requests wait until their
-  caller's deadline, or ten seconds when the caller gives none, in place of a fixed ten seconds. A
-  session pull's Detach and Release arm their confirmation flush's bound on a clock the tests can
-  hold.
+  A client start with the new WithStartDeadline option tries to connect until a clock.Deadline, not
+  ten times, and until it connects for a deadline with no end; the tests' answered options set it,
+  and no deployment does, so a production start keeps its ten tries. The new
+  WithStartHangGuardUntil, WithRequestWaitUntil and WithBucketReadTimeoutUntil options bind a
+  client's start hang guard, request wait and bucket-read bound to a clock.Deadline, so a wait
+  armed after the client connected still ends there, and one under a deadline with no end has
+  none; the tests set them to their give-up, and no deployment sets them. A kvrecords copy's
+  requests wait until their caller's deadline, or ten seconds when the caller gives none, in place
+  of a fixed ten seconds. A session pull's Detach and Release arm their confirmation flush's bound
+  on a clock the tests can hold.
 time: 2026-12-20T20:50:00Z
 custom:
   Issue: INFRA-8447

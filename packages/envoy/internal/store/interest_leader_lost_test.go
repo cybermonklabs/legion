@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,11 +28,7 @@ const lostReconnectWait = 20 * time.Millisecond
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	requests := bus.WithRequestWait(untilGiveUp(t))
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		requests = bus.WithRequestWaitUntil(end)
-	}
-	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), requests)
+	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWaitUntil(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	conn := bustest.Fixture(client.Connection())
 	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
