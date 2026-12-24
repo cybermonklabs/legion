@@ -33,9 +33,15 @@ type addedRule struct {
 	marked   map[int64]bool
 	readings map[int]addedReading
 	piece    *pieceCheck
+	left     *leftSnapshot
 	refusals []string
 	reads    time.Duration
 	unpinned bool
+}
+
+type leftSnapshot struct {
+	version, piece int
+	snapshot       *ruleSnapshot
 }
 
 type addedReading struct {
@@ -90,6 +96,19 @@ type ruleSnapshot struct {
 	rels     map[int64]*ruleRelation
 	children map[int64][]int64
 	tied     map[string]string
+}
+
+// tiedOn reads the ties once, so it is called only while the catalog stands as the snapshot read
+// it: before the statement for the snapshot of before, after it for the snapshot of after.
+func (s *ruleSnapshot) tiedOn(ctx context.Context, q pgmigrate.Querier) (map[string]string, error) {
+	if s.tied == nil {
+		tied, err := readTied(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		s.tied = tied
+	}
+	return s.tied, nil
 }
 
 func newAddedRule(ctx context.Context, store *Store) (*addedRule, error) {
@@ -196,6 +215,8 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 	start := time.Now()
 	defer func() { r.reads += time.Since(start) }()
 	r.piece = nil
+	left := r.left
+	r.left = nil
 	reading := r.reading(m)
 	if reading.landed || piece >= len(reading.pieces) || reading.pieces[piece].Err != nil {
 		return nil
@@ -212,13 +233,19 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 		}
 	}
 	check.waived = check.waived || lifted
-	snapshot, err := readSnapshot(ctx, q)
-	if err != nil {
-		return err
+	// ExecEach runs nothing on the migration's transaction between one piece's after and the next
+	// piece's before, so the catalog the last piece left is the one this piece starts from.
+	if left != nil && left.version == m.Version && left.piece == piece-1 {
+		check.before = *left.snapshot
+	} else {
+		snapshot, err := readRelations(ctx, q)
+		if err != nil {
+			return err
+		}
+		check.before = snapshot
 	}
-	check.before = snapshot
 	for _, j := range check.judged {
-		refusal, rewrites, err := r.judgeKind(ctx, q, m, j, snapshot)
+		refusal, rewrites, err := r.judgeKind(ctx, q, m, j, check.before)
 		if err != nil {
 			return err
 		}
@@ -228,6 +255,12 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 			check.refused = true
 		}
 	}
+	if !check.refused && !check.waived {
+		if _, err := check.before.tiedOn(ctx, q); err != nil {
+			return err
+		}
+	}
+	var err error
 	if check.activity, err = readActivity(ctx, q); err != nil {
 		return err
 	}
@@ -239,6 +272,7 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 }
 
 func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, piece int) error {
+	r.left = nil
 	check := r.piece
 	if check == nil || check.migration.Version != m.Version || check.index != piece {
 		return nil
@@ -250,10 +284,11 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 	if err != nil {
 		return err
 	}
-	snapshot, err := readSnapshot(ctx, q)
+	snapshot, err := readRelations(ctx, q)
 	if err != nil {
 		return err
 	}
+	r.left = &leftSnapshot{version: m.Version, piece: piece, snapshot: &snapshot}
 	reach := reachOf(ctx, q, check.piece)
 	moved, unpinned := movedSetting(check.activity, now), movedSetting(activity{}, now) != ""
 	if err := r.fill(ctx, q, check, now, snapshot, unpinned, reach); err != nil {
@@ -281,7 +316,7 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 	if check.waived {
 		return nil
 	}
-	refusal, err := r.judgeEffect(ctx, q, check, now, snapshot, reach)
+	refusal, err := r.judgeEffect(ctx, q, check, now, &snapshot, reach)
 	if refusal != "" {
 		r.refusals = append(r.refusals, refusal)
 	}
@@ -515,11 +550,11 @@ func columnRewriteForm(column pgmigrate.AddedColumn) string {
 	return ""
 }
 
-func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot ruleSnapshot, reach func() (pieceReach, error)) (string, error) {
+func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot *ruleSnapshot, reach func() (pieceReach, error)) (string, error) {
 	form, name := pieceForm(check.piece), check.migration.Name
 	for _, rewrite := range check.rewrites {
 		what := cmp.Or(rewrite.form, form)
-		if how := rewritten(check.before, snapshot, rewrite.table, rewrite.indexes); how != "" {
+		if how := rewritten(check.before, *snapshot, rewrite.table, rewrite.indexes); how != "" {
 			return fmt.Sprintf("%s runs %s, after which %s: %s", name, what, how, reviewedRoute), nil
 		}
 		if rewrite.column == "" {
@@ -536,7 +571,7 @@ func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check 
 	var emptied map[int64]bool
 	for _, oid := range slices.Sorted(maps.Keys(check.before.rels)) {
 		before, after := check.before.rels[oid], snapshot.rels[oid]
-		if before.kind != "r" || after == nil || !before.own || !after.own || !newFile(check.before, snapshot, oid) {
+		if before.kind != "r" || after == nil || !before.own || !after.own || !newFile(check.before, *snapshot, oid) {
 			continue
 		}
 		if emptied == nil {
@@ -549,7 +584,7 @@ func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check 
 			return fmt.Sprintf("%s runs %s, after which %s, which held a row before it and holds one after it, has a new file, so it rewrote the table: %s", name, form, after.name, reviewedRoute), nil
 		}
 	}
-	if refusal := r.newIndexRefusal(check, snapshot, true); refusal != "" {
+	if refusal := r.newIndexRefusal(check, *snapshot, true); refusal != "" {
 		return refusal, nil
 	}
 	tied, err := owedBuildTies(ctx, q, check)
@@ -557,7 +592,9 @@ func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check 
 		return "", err
 	}
 	if tied == nil {
-		tied = snapshot.tied
+		if tied, err = snapshot.tiedOn(ctx, q); err != nil {
+			return "", err
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(tied)) {
 		if _, held := check.before.tied[key]; !held {

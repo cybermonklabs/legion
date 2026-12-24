@@ -103,15 +103,6 @@ func viewTables(ctx context.Context, q pgmigrate.Querier, oid int64) ([]int64, e
 	return tables, nil
 }
 
-func readSnapshot(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error) {
-	snapshot, err := readRelations(ctx, q)
-	if err != nil {
-		return snapshot, err
-	}
-	snapshot.tied, err = readTied(ctx, q)
-	return snapshot, err
-}
-
 func readTied(ctx context.Context, q pgmigrate.Querier) (map[string]string, error) {
 	tied := map[string]string{}
 	rows, err := q.Query(ctx, tiedObjects, pgmigrate.QueryFunctions())
