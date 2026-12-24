@@ -18,7 +18,7 @@ case "$config" in
     ;;
 esac
 
-cat -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" > "$config"
+cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
 # `common` applies an option to each command that takes it (Bazel 8), so a query uses both as a
 # build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:

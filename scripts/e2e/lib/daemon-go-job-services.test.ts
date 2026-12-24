@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -160,10 +160,13 @@ for (const ownConfig of [false, true]) {
     () => {
       if (python === null) throw new Error("python tool missing");
       const root = scratch();
-      mkdirSync(join(root, "fixtures"));
+      const program = join(import.meta.dir, "daemon-go-job-fixtures.py");
+      const stagedConfig = join(
+        dirname(realpathSync(program)),
+        "../../../.github/actions/setup-bazel/downloader.cfg"
+      );
       if (ownConfig) {
         writeFileSync(join(root, ".bazelrc"), "common --downloader_config=local.cfg\n");
-        writeFileSync(join(root, "local.cfg"), "");
       }
       const result = Bun.spawnSync(
         [
@@ -193,14 +196,14 @@ def build_outputs(bazel, flags, targets):
 scope["build_outputs"] = build_outputs
 service_inputs(Path.cwd() / "service-inputs.json", [service])
 `,
-          join(import.meta.dir, "daemon-go-job-fixtures.py"),
+          program,
         ],
         { cwd: root, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" } }
       );
       expect(result.stderr.toString()).toContain("Bazel service input preparation:");
       expect(result.exitCode).toBe(0);
       expect(JSON.parse(result.stdout.toString())).toEqual(
-        ownConfig ? [] : [`--downloader_config=${join(root, "fixtures/bazel-downloader.cfg")}`]
+        ownConfig ? [] : [`--downloader_config=${stagedConfig}`]
       );
     }
   );

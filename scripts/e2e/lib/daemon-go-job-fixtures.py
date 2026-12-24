@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -20,6 +19,7 @@ from go_name_lists import GO_BINARY_TEST_KINDS  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
 CLI_PREFIX = "LEGION_TEST_FIXTURE_"
+STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
@@ -144,7 +144,7 @@ def service_inputs(cache, services):
     if not missing:
         return
     started = time.monotonic()
-    flags = downloader_flags(cache.parent / "fixtures")
+    flags = downloader_flags()
     graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, sorted(missing))) + ")")
     envs, configs = {}, {}
     for service in sorted(missing):
@@ -251,10 +251,8 @@ def checkout_sets_downloader_config():
     rc = Path(".bazelrc")
     if not rc.is_file():
         return False
-    for line in rc.read_text().splitlines():
-        if "--downloader_config" not in line:
-            continue
-        tokens = shlex.split(line, comments=True)
+    for line in rc.read_text(errors="replace").replace("\\\n", "").splitlines():
+        tokens = line.partition("#")[0].split()
         if tokens and tokens[0] in {"common", "build"} and any(
             flag == "--downloader_config" or flag.startswith("--downloader_config=") for flag in tokens[1:]
         ):
@@ -262,26 +260,17 @@ def checkout_sets_downloader_config():
     return False
 
 
-def downloader_flags(directory):
-    writer = TOOLS / ".github/actions/setup-bazel/home-rc.sh"
-    source = writer.with_name("downloader.cfg")
-    with source.open("rb") as staged:
-        staged.read(1)
+def downloader_flags():
+    STAGED_DOWNLOADER_CONFIG.open("rb").close()
     if checkout_sets_downloader_config():
         print("Bazel fixture builds use the tested checkout's downloader configuration.", file=sys.stderr)
         return []
-    try:
-        config = subprocess.check_output(["bash", str(writer)],
-                                         env={**os.environ, "HOME": str(directory), "RUNNER_TEMP": str(directory)},
-                                         text=True).strip()
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise ValueError(f"Could not prepare the Bazel downloader configuration from {source}: {error}") from error
-    print(f"Bazel fixture builds use {config}, copied from {source}.", file=sys.stderr)
-    return [f"--downloader_config={config}"]
+    print(f"Bazel fixture builds use {STAGED_DOWNLOADER_CONFIG}.", file=sys.stderr)
+    return [f"--downloader_config={STAGED_DOWNLOADER_CONFIG}"]
 
 
 def prepare(directory, config):
-    flags = downloader_flags(directory)
+    flags = downloader_flags()
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)

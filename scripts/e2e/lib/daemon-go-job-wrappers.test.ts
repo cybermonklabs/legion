@@ -294,14 +294,17 @@ sys.stdin.read(1)
 const comparisonRef = "a".repeat(40);
 const comparisonBase = "b".repeat(40);
 
-const testedDownloaderPath = ".github/actions/setup-bazel/downloader.cfg";
+const stagedDownloader = join(
+  dirname(realpathSync(fixtureReader)),
+  "../../../.github/actions/setup-bazel/downloader.cfg"
+);
 
 interface FixtureInputs {
   plantDirectories?: string[];
   fixtureKey?: string;
   env?: Record<string, string>;
   missingDownloaderConfig?: boolean;
-  testedDownloader?: "file-only" | "configured" | "custom-path";
+  bazelrc?: string | Uint8Array;
   laterCommands?: string[];
 }
 
@@ -313,33 +316,18 @@ async function prepareFixtures(
     env = {},
     laterCommands = [],
     missingDownloaderConfig = false,
-    testedDownloader,
+    bazelrc,
   }: FixtureInputs = {}
 ) {
   if (python === null || bash === null) throw new Error("fixture tool missing");
   const evidence = join(root, "fixtures");
-  const downloader = join(evidence, "bazel-downloader.cfg");
-  const home = join(root, "home");
   const packageDir = cli.slice(2);
   const bazel = join(root, "bazel");
   mkdirSync(evidence);
   for (const path of plantDirectories) mkdirSync(join(evidence, path));
-  mkdirSync(home);
   mkdirSync(join(root, packageDir), { recursive: true });
   writeFileSync(join(root, packageDir, "BUILD.bazel"), "");
-  if (testedDownloader) {
-    const path = testedDownloader === "custom-path" ? "config/mirrors.cfg" : testedDownloaderPath;
-    mkdirSync(join(root, dirname(path)), { recursive: true });
-    writeFileSync(join(root, path), "rewrite (origin\\.example/download) mirror.example/$1\n");
-    const directive =
-      testedDownloader === "custom-path"
-        ? `build --downloader_config "${path}" # checkout-local configuration\n`
-        : `common --downloader_config=${path}\n`;
-    writeFileSync(
-      join(root, ".bazelrc"),
-      testedDownloader === "file-only" ? `# ${directive}` : directive
-    );
-  }
+  if (bazelrc !== undefined) writeFileSync(join(root, ".bazelrc"), bazelrc);
   const config = join(root, "config.json");
   writeFileSync(config, JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`] }] }));
   const goBinary = innerTest(
@@ -409,17 +397,15 @@ else:
     const repository = join(import.meta.dir, "../../..");
     const tools = join(root, "tools");
     const toolsLib = join(tools, "scripts/e2e/lib");
-    const setupDir = ".github/actions/setup-bazel";
     mkdirSync(toolsLib, { recursive: true });
-    mkdirSync(join(tools, setupDir), { recursive: true });
     copyFileSync(fixtureReader, join(toolsLib, "daemon-go-job-fixtures.py"));
     symlinkSync(
       join(import.meta.dir, "daemon_go_job_test_selection.py"),
       join(toolsLib, "daemon_go_job_test_selection.py")
     );
     symlinkSync(join(repository, "bazel"), join(tools, "bazel"));
+    mkdirSync(join(tools, ".github"));
     symlinkSync(join(repository, ".github/scripts"), join(tools, ".github/scripts"));
-    copyFileSync(join(repository, setupDir, "home-rc.sh"), join(tools, setupDir, "home-rc.sh"));
     caller = join(tools, "caller");
   }
   const child = Bun.spawn(
@@ -442,7 +428,6 @@ else:
         ...pythonEnv,
         PATH: `${dirname(python)}:${pythonEnv.PATH}`,
         BAZEL: bazel,
-        HOME: home,
         TMPDIR: root,
         ...env,
       },
@@ -471,8 +456,6 @@ else:
     : [];
   return {
     calls,
-    downloader,
-    home,
     env: existsSync(join(evidence, "1.env")) ? readFileSync(join(evidence, "1.env"), "utf8") : "",
     setupFailed: existsSync(join(evidence, "setup_failed")),
     status,
@@ -482,71 +465,79 @@ else:
 }
 
 function requestedDownloaderFlags(calls: string[][]) {
-  return calls
-    .filter(([command]) => command === "build" || command === "cquery")
-    .map(([command, ...args]) => [
-      command,
-      ...args.filter((arg) => arg.startsWith("--downloader_config")),
-    ]);
+  return calls.map(([command, ...args]) => [
+    command,
+    ...args.filter((arg) => arg.startsWith("--downloader_config")),
+  ]);
 }
 
 prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
   const scratch = temporaryDirectories("fixture-prepare");
 
-  test("passes the staged downloader configuration for an older checkout and binds the fixture", async () => {
+  test("passes the absolute archived downloader configuration only to build and cquery", async () => {
     const root = realpathSync(scratch());
     const result = await prepareFixtures(root);
-    const flag = `--downloader_config=${result.downloader}`;
+    const flag = `--downloader_config=${stagedDownloader}`;
     expect(requestedDownloaderFlags(result.calls)).toEqual([
+      ["query"],
       ["build", flag],
       ["cquery", flag],
+      ["info"],
     ]);
-    expect(existsSync(join(result.home, ".bazelrc"))).toBe(false);
     expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
     expect(result.notice).toBe("");
     expect(result.status).toBe(0);
-    expect(result.calls.map(([command]) => command)).toEqual(["query", "build", "cquery", "info"]);
   });
 
-  test("does not override the tested checkout's own downloader configuration", async () => {
-    const root = realpathSync(scratch());
-    const result = await prepareFixtures(root, { testedDownloader: "configured" });
-    expect(result.status).toBe(0);
-    expect(requestedDownloaderFlags(result.calls)).toEqual([["build"], ["cquery"]]);
-    expect(existsSync(result.downloader)).toBe(false);
-    expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
-  });
-
-  test("keeps an explicit build downloader rule that uses another path", async () => {
-    const result = await prepareFixtures(realpathSync(scratch()), {
-      testedDownloader: "custom-path",
+  for (const [name, bazelrc] of [
+    ["direct option", "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n"],
+    ["renamed config", "build --downloader_config config/mirrors.cfg\n"],
+    ["continued line", ["common \\", "  --downloader_config=config/mirrors.cfg", ""].join("\n")],
+    [
+      "line with a non-UTF-8 comment",
+      Buffer.from("common --downloader_config=local.cfg # \xff\n", "latin1"),
+    ],
+  ] as const) {
+    test(`keeps the tested checkout's downloader configuration from a ${name}`, async () => {
+      const root = realpathSync(scratch());
+      const result = await prepareFixtures(root, { bazelrc });
+      expect(result.status).toBe(0);
+      expect(requestedDownloaderFlags(result.calls)).toEqual([
+        ["query"],
+        ["build"],
+        ["cquery"],
+        ["info"],
+      ]);
+      expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
     });
-    expect(result.status).toBe(0);
-    expect(requestedDownloaderFlags(result.calls)).toEqual([["build"], ["cquery"]]);
-    expect(existsSync(result.downloader)).toBe(false);
-  });
+  }
 
-  test("uses the staged configuration when a checkout's downloader rule is commented out", async () => {
-    const result = await prepareFixtures(realpathSync(scratch()), {
-      testedDownloader: "file-only",
+  for (const [name, bazelrc] of [
+    ["commented-out option", "common --jobs=8 # --downloader_config=local.cfg\n"],
+    ["profiled option", "build:ci --downloader_config=local.cfg\n"],
+  ] as const) {
+    test(`uses the staged configuration when the checkout has only a ${name}`, async () => {
+      const result = await prepareFixtures(realpathSync(scratch()), { bazelrc });
+      expect(result.status).toBe(0);
+      const flag = `--downloader_config=${stagedDownloader}`;
+      expect(requestedDownloaderFlags(result.calls)).toEqual([
+        ["query"],
+        ["build", flag],
+        ["cquery", flag],
+        ["info"],
+      ]);
     });
-    expect(result.status).toBe(0);
-    const flag = `--downloader_config=${result.downloader}`;
-    expect(requestedDownloaderFlags(result.calls)).toEqual([
-      ["build", flag],
-      ["cquery", flag],
-    ]);
-  });
+  }
 
-  for (const [tree, testedDownloader] of [
+  for (const [tree, bazelrc] of [
     ["older checkout", undefined],
-    ["checkout with its own downloader configuration", "configured"],
+    ["checkout with its own downloader configuration", "common --downloader_config=local.cfg\n"],
   ] as const) {
     test(`stops setup before Bazel when the staged downloader configuration is missing while testing ${tree}`, async () => {
       const root = realpathSync(scratch());
       const result = await prepareFixtures(root, {
         missingDownloaderConfig: true,
-        testedDownloader,
+        bazelrc,
       });
       expect(result.status).toBe(3);
       expect(result.setupFailed).toBe(true);
@@ -557,16 +548,6 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       );
     });
   }
-
-  test("stops setup before Bazel when the downloader writer cannot write the config file", async () => {
-    const root = realpathSync(scratch());
-    const result = await prepareFixtures(root, { plantDirectories: ["bazel-downloader.cfg"] });
-    expect(result.status).toBe(3);
-    expect(result.setupFailed).toBe(true);
-    expect(result.calls).toEqual([]);
-    expect(result.env).toBe("");
-    expect(result.stderr).toContain(result.downloader);
-  });
 
   test("fails setup if a route cannot be written before the fixture build", async () => {
     const root = realpathSync(scratch());
