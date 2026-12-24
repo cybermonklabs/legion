@@ -9,27 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
-// TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole: an issue's row is the same row
-// whichever keys the pass that computed it named. There are two computations and no third
-// (Compute over a key set, ComputeProject over the project), and either may write any row, so a
-// field that moved with the scope would leave the stored facts saying one thing after a feed named
-// the issue and another after the next whole-project pass. R1 and R2 rest on that: a reader of a
-// row reads one answer and not the answer of whichever pass wrote it last.
-//
-// The check is the invariant and not one rule of it. It computes the project whole, computes each
-// issue of the project on its own, and compares the two rows of that issue field by field. A rule
-// that reads another issue is what it catches: the waiting line counts a child its tree has not
-// started on the nearest card above it (legion.WaitingLine's nearestCard), and that climb asks
-// what the daemon reports of issues a narrow read holds no observation of. Any other
-// scope-dependence is caught the same way.
-//
-// The history is the rig's with three observations added. The admission block makes the waiting
-// reasons differ from each other, as TestEachStoredFactEqualsTheSourceItComesFrom writes it for
-// the same reason. The other two are what make the line climb a tree at all: an `admitted` phase
-// on a child that holds no slot, and a phase that stands in a column on the root above it. Every
-// phase the rig leaves an issue in ends its work, so without them no issue is a child its tree
-// has not started and this check would pass over the rule it exists to ask. The check states that
-// the line counts the child on the root (CountedOn) before it compares a single row.
 func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.T) {
 	seeded := seed(t, 6)
 	project := seeded.fixture.Project
@@ -40,12 +19,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		Waiting: []string{queued},
 		Blocked: []legion.BlockedIssue{{Issue: blocked, BlockedBy: []string{blocker}}},
 	})
-	// The first tree's root and its fourth child. The line names neither and no blocker link
-	// holds either, so the `admitted` phase with no slot of its own makes the child one its tree
-	// has not started, and the `implementing` phase gives the root the card the child is counted
-	// on. Every phase the rig leaves an issue in is `done` or `held`, and `done` stands in no
-	// column, so without the root's phase the climb finds no card and the child carries one of
-	// its own.
 	root, unstarted := seeded.fixture.Keys[0], seeded.fixture.Keys[4]
 	seedPhase(t, seeded, root, legion.PhaseImplementing, seeded.now)
 	seedPhase(t, seeded, unstarted, legion.PhaseAdmitted, seeded.now)
@@ -72,7 +45,7 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		}
 	}
 	for _, key := range seeded.fixture.Keys {
-		alone, _, err := computeKeys(t.Context(), pool, project, []string{key}, nil, seeded.now)
+		alone, _, err := computeKeys(t.Context(), pool, project, []string{key}, nil, seeded.now, nil)
 		if err != nil {
 			t.Fatalf("compute %s on its own: %v", key, err)
 		}
@@ -108,9 +81,6 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		len(seeded.fixture.Keys), compared, differed, len(wholeRows), queued, blocked, unstarted, countedOn)
 }
 
-// seedPhase writes one phase observation of an issue as the Legion state intake writes it, which
-// makes that phase the newest the daemon reports of the issue. The moment is the caller's, so a
-// phase written as of the computation's own moment is the one every rule reads.
 func seedPhase(t *testing.T, seeded history, issue, phase string, at time.Time) {
 	t.Helper()
 	if _, err := seeded.database.Pool.Exec(t.Context(), `
@@ -121,10 +91,6 @@ func seedPhase(t *testing.T, seeded history, issue, phase string, at time.Time) 
 	}
 }
 
-// cardAbove is the card the waiting line counts the issue on, from the line this package's own
-// computation builds (rowsOf): the nearest issue above it in its tree that carries a card, and ""
-// for an issue the line draws a card of its own for. A caller reads it to state that the line
-// climbed a tree to answer the issue, which is the one rule of the facts that reads another issue.
 func cardAbove(t *testing.T, seeded history, key string) string {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), seeded.database.Pool, seeded.fixture.Project, seeded.now)

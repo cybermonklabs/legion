@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Spec editor and its margin share narrower reads for decisions and questions. Stale marks, inline asks, and open issue questions in the margin stay visible.
+time: 2026-12-23T22:45:37Z
+custom:
+    Issue: INFRA-5939

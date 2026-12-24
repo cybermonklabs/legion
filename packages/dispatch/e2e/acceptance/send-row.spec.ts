@@ -1,11 +1,3 @@
-// From the repo root, start the local stack:
-//   GOMAXPROCS=2 GOFLAGS=-p=1 GOGC=40 GOMEMLIMIT=1300MiB NODE_OPTIONS=--max-old-space-size=1800 \
-//     bash scripts/e2e/envoy-session-delivery.sh --serve
-// Set SEND_ROW_ORIGIN to the printed Dispatch URL and SEND_ROW_OMP and SEND_ROW_CLAUDE to the
-// printed Oh My Pi and Claude Code session IDs. Set PLAYWRIGHT_BROWSERS_PATH to $TMPDIR/ms-playwright.
-// From packages/dispatch, install Chromium if needed: bunx playwright install --only-shell chromium
-// Run this case alone: bunx playwright test e2e/acceptance/send-row.spec.ts --workers=1
-
 import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { expect, type Page, type Response, test } from "@playwright/test";
@@ -112,7 +104,6 @@ async function observeSend(page: Page, text: string) {
           ),
           focus: document.activeElement,
         };
-        // Keep the transcript wrapper as the first child that ResizeObserver watches.
         viewport.append(endMarker);
         endObserver.observe(endMarker);
       },
@@ -145,7 +136,6 @@ async function observeSend(page: Page, text: string) {
                 wasBefore
           ),
         };
-        // Force a fresh rendered sample in the second frame, after ResizeObserver has run.
         const { promise, resolve } = Promise.withResolvers<boolean>();
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -170,8 +160,6 @@ async function observeSend(page: Page, text: string) {
 async function press(page: Page, body: string) {
   const composer = page.getByTestId("agent-composer").locator("textarea");
   await composer.fill(body);
-  // A new assistant row can briefly open a gap while the pending row is being captured.
-  // Check the reader's starting position before the press instead.
   const viewport = page.getByTestId("agent-thread");
   await expect
     .poll(() => viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop), {
@@ -200,8 +188,6 @@ test("a live Send keeps its original row and text from the press to the stored m
 }) => {
   test.setTimeout(180_000);
   const suffix = crypto.randomUUID();
-  // The host timestamps these turns. Move Date.now() ahead without replacing the browser's
-  // animation frames or timers.
   await page.addInitScript(() => {
     const nativeNow = Date.now;
     Date.now = () => nativeNow() + 60 * 60_000;
@@ -263,7 +249,6 @@ test("a live Send keeps its original row and text from the press to the stored m
         await probe.evaluate((watch) => watch.capture());
         const key = await postKey;
         expect(key, "the intercepted POST names this press").toBeTruthy();
-        // Oh My Pi tags its normal Send; Claude Code need not tag its host-created turn.
         const checkTag = n === 0 && label === "Oh My Pi";
         const posted = checkTag
           ? page.waitForResponse(
@@ -273,8 +258,6 @@ test("a live Send keeps its original row and text from the press to the stored m
                 (await response.request().headerValue(IDEMPOTENCY_KEY_HEADER)) === key
             )
           : undefined;
-        // For the second Send, keep its POST answer on the wire until the page has drawn the
-        // exact GET record under the pending row, even if the stack has an earlier equal body.
         const readBeforeAnswer =
           n === 1
             ? page.waitForResponse(async (response) => {
@@ -308,8 +291,6 @@ test("a live Send keeps its original row and text from the press to the stored m
               timeout: SEND_DEADLINE_MS,
             })
             .toBe(true);
-          // The socket event is network evidence. Give the page's message handler and
-          // assistant-ui's later DOM commit a paint before inspecting the same nodes again.
           await nextFrames(page);
           expect(
             await probe.evaluate((watch) => watch.check(false)),
@@ -373,7 +354,6 @@ test("a live Send keeps its original row and text from the press to the stored m
     expect(await retried.evaluate((watch) => watch.check(true))).toEqual(unchanged);
     await page.unroute(matcher);
 
-    // Keep focus on the composer: a mouse click would focus Retry, which is about to disappear.
     await expect(composer).toBeFocused();
     const [posted] = await Promise.all([
       page.waitForResponse((response) => isPostTo(response, path)),

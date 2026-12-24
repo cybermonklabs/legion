@@ -1,15 +1,3 @@
-/** `bun e2e/reaper.ts <list> <pid>`: stops what process `<pid>` started and did not stop, once it
- *  has died. e2e/harness-reaper.ts starts it, says why it exists, and keeps `<list>`.
- *
- *  Once it listens for the end of its stdin it prints `readyLine` on its stdout, which is what its
- *  starter waits for before it starts anything. The end of stdin comes when `<pid>`, the only
- *  holder of the pipe's other end, exits or is killed. It then reads the list and `reap`s it. Then
- *  it says on stderr what it did, removes the list's directory, and exits 0. A list with nothing
- *  on it - the starter stopped everything before it ended, which is every run that was not killed
- *  - ends it at once, saying nothing.
- *
- *  Its waits are bounded so it always ends, and no verdict reads them: whatever run this reaper
- *  serves has already ended. */
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
@@ -18,80 +6,32 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type Cleanup, type ProcStat, procStat, readyLine } from "./harness-reaper";
 
 const named = "e2e/reaper.ts";
-/** How long `reap` waits for every awaited process: a hang guard, so the reaper always ends. A
- *  `pg_ctl -w start` of e2e/harness-postgres.ts runs to its own end after its starter's death
- *  (`startLogged`), and its `-t` of a year (`pgCtlStartWait`) gives it no end of its own before
- *  its server takes connections or its postmaster dies. One still under way at this bound gets
- *  SIGINT before the commands run, since they remove the directory it works in: the signal a
- *  start's own abort sends it, which a waiting `pg_ctl` passes on to the postmaster it started
- *  before it ends (pg_ctl.c, `trap_sigint_during_startup`). */
 const awaitBoundMs = 120_000;
-/** How long one command may run: a `pg_ctl -w stop` waits up to its PGCTLTIMEOUT, 60 s by
- *  default, and this outlasts that. */
 const commandBoundMs = 120_000;
-/** How long `reap` waits, once the awaited starts have ended, for the files their commands need:
- *  a hang guard only, for a start that ended before it forked its server, so the file will never
- *  come. A postmaster writes `postmaster.pid` as one of the first things it does. */
 const needsBoundMs = 30_000;
 
-/** What `reap` signals, reads and runs with. `realCollaborators` are the machine's. */
 interface Collaborators {
-  /** `process.kill`: throws ESRCH for a process or group that has ended. */
   readonly kill: (pid: number, signal: NodeJS.Signals) => void;
-  /** `procStat`: when the process with this number started and whether it has ended, or
-   *  undefined where no process has the number or there is no `/proc` to say. */
   readonly stat: (pid: number) => ProcStat | undefined;
-  /** Whether a file exists and holds something: a `postmaster.pid` the postmaster has written. */
   readonly filled: (path: string) => boolean;
-  /** Runs one command to its end, and answers why it failed, or undefined when it exited 0. */
   readonly run: (command: readonly string[]) => string | undefined;
-  /** One interval between two reads of whether an awaited process still runs. */
   readonly pause: () => Promise<void>;
-  /** Milliseconds, as `Date.now()` reads them. */
   readonly now: () => number;
 }
 
-/** What `reap` did, as its account says it. */
 interface Reaped {
-  /** Process groups it sent SIGKILL to that still had a member. */
   readonly killed: number;
-  /** Process groups it sent nothing, each with its reason in `notes`. */
   readonly leftAlone: number;
-  /** Processes it waited for. */
   readonly awaited: number;
-  /** Commands it ran. */
   readonly ran: number;
-  /** One line for each group left alone and for each thing that went wrong. */
   readonly notes: readonly string[];
 }
 
-/** Whether the process numbered `pid` is still the one that started at `start` and has not
- *  ended. With no `start` recorded nothing can be told about it, and it counts as ended. */
 function stillTheOne(machine: Collaborators, pid: number, start: string | undefined): boolean {
   const seen = machine.stat(pid);
   return start !== undefined && seen !== undefined && !seen.ended && seen.start === start;
 }
 
-/** Stops what `entries` hold, in this order:
- *
- *  1. sends SIGKILL to every process group whose leader still runs with the start time its entry
- *     records. The process that would have stopped them gracefully is gone, and SIGKILL is the
- *     one signal no server can wait out. A group is left alone where its number now names a
- *     process that started at another time, which the kernel can hand any new process once the
- *     old one is gone - another run's server, a daemon - or where no process has the number at
- *     all, since a group whose leader is gone can hold members of a group that number names now.
- *     A leader that has died and waits to be reaped still has its number and start time, and its
- *     group is still the run's;
- *  2. waits for every awaited process to end - a `pg_ctl -w start` or a `docker run` that was
- *     still under way - so the commands after it find the server it started, rather than racing
- *     it to a data directory or a container name. A number another process holds now is ended.
- *     One that still runs at `awaitBoundMs` gets SIGINT, under the same start-time check. Then
- *     it waits for every file such an entry `needs`: a `pg_ctl` killed just after it forked
- *     the postmaster ends before the postmaster has written `postmaster.pid`, which its stop
- *     reads;
- *  3. runs the commands of each entry, the entries last-added first, as a stack unwinds: a
- *     `pg_ctl stop` before the removal of the run's directory, which was added before any
- *     database in it. */
 async function reap(
   entries: readonly (readonly [string, Cleanup])[],
   machine: Collaborators
@@ -118,7 +58,6 @@ async function reap(
       machine.kill(-group, "SIGKILL");
       killed += 1;
     } catch (error) {
-      // ESRCH: every process of the group had already ended.
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
         notes.push(`${key}: SIGKILL failed: ${(error as Error).message}`);
       }
@@ -138,7 +77,6 @@ async function reap(
       machine.kill(pid, "SIGINT");
       notes.push(`${key}: process ${pid} still ran after ${awaitBoundMs / 1000} s; sent SIGINT`);
     } catch (error) {
-      // ESRCH: it ended between the read and the signal.
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
         notes.push(`${key}: process ${pid} still ran; SIGINT failed: ${(error as Error).message}`);
       }
@@ -181,7 +119,6 @@ const realCollaborators: Collaborators = {
   kill: (pid, signal) => process.kill(pid, signal),
   now: () => Date.now(),
   pause: async () => {
-    // An orphaned process raises no event in this one, so its end is read again each interval.
     await sleep(50);
   },
   run: ([file, ...args]) => {
@@ -199,7 +136,6 @@ const realCollaborators: Collaborators = {
   stat: procStat,
 };
 
-/** Reads the list, reaps it, and says what it did. */
 async function reapList(list: string, starter: string): Promise<void> {
   let entries: [string, Cleanup][] = [];
   try {
@@ -225,8 +161,6 @@ if (import.meta.main) {
     process.stderr.write(`${named}: usage: bun e2e/reaper.ts <list> <pid>\n`);
     process.exit(2);
   }
-  // A write to a stream whose reader has gone must not end this process before its work is done:
-  // the starter closes stdout once it has read the ready line.
   process.on("SIGPIPE", () => {});
   process.stdout.on("error", () => {});
   process.stderr.on("error", () => {});
@@ -245,7 +179,6 @@ if (import.meta.main) {
         process.exit(0);
       });
   };
-  // Nothing is ever written to stdin; its end, or its failure, is the starter's death.
   process.stdin.on("data", () => {});
   process.stdin.once("end", end);
   process.stdin.once("close", end);

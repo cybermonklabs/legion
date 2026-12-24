@@ -1,0 +1,6 @@
+{
+  "source": { "kind": "probe" },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "test": { "no_textsearch": true },
+  "probe": { "action": "oom", "memory_limit": "512Mi" }
+}

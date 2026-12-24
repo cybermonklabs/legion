@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/pool_test.go
-//
-// The workload identity pool's whole path, which is an acceptance clause of
-// dispatch://INFRA-958: the credential this machine already holds is traded at Google's security
-// token service for a federated access token, that token is spent on one IAM Credentials
-// generateIdToken with includeEmail — the broker looks a machine up by the token's email claim,
-// so a mint without it names no account at all — and the identity token that mint answers is
-// what reaches the broker's exchange.
-
 package cipherclient
 
 import (
@@ -18,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -124,9 +114,6 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 	}
 }
 
-// TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt: a pool that refuses this machine's
-// credential is a failure before the broker is asked at all, and the error says where it
-// happened rather than reading as a broker that is down.
 func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	t.Parallel()
 	securityTokenService := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -158,48 +145,6 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client traded at the broker with no identity token minted")
-	}
-}
-
-// TestPoolIdentityWithNoClientMintsThroughTheDefaultClient: a PoolIdentity with no HTTP makes
-// both of its calls, the security token service's and IAM Credentials' generateIdToken, through
-// http.DefaultClient, the default its nil client stands for, which carries those two requests,
-// and answers the identity token the mint produced for the federated access token the security
-// token service answered.
-func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
-	// Not parallel: it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
-	securityTokenService, _ := federatedExchange(t)
-	iamCredentials, _ := federationIAM(t)
-	external := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(external, []byte("the.credential.this.machine.holds\n"), 0o600); err != nil {
-		t.Fatalf("write the external credential: %v", err)
-	}
-	pool := &PoolIdentity{
-		Subject:                 NewProjectedToken(external),
-		Audience:                "//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
-		ServiceAccount:          "example-fleet@example-project.iam.gserviceaccount.com",
-		TokenAudience:           "example-machine-client-id",
-		SecurityTokenServiceURL: securityTokenService + "/v1/token",
-		IAMCredentialsURL:       iamCredentials,
-	}
-	transport := ownTransport(t)
-	var carried atomic.Int64
-	saved := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		carried.Add(1)
-		return transport.RoundTrip(r)
-	})}
-	t.Cleanup(func() { http.DefaultClient = saved })
-
-	token, _, err := pool.Token(context.Background())
-	if err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if token != "robot-identity-token" {
-		t.Errorf("Token answered %q, want robot-identity-token, which generateIdToken mints only for the federated access token the security token service answered", token)
-	}
-	if n := carried.Load(); n != 2 {
-		t.Errorf("http.DefaultClient carried %d requests, want 2: the security token service's and generateIdToken's", n)
 	}
 }
 

@@ -1,19 +1,3 @@
-// Command broker-refgen writes the secrets broker's generated reference pages from its Go source:
-// api.md, the HTTP API from the route table and its handlers; config.md, the configuration from
-// config.Load and cmd/cipherd; and errors.md, every refusal the API, the host helper and the
-// agent-secrets CLI can answer. It parses the source with go/ast and runs none of it.
-//
-//	broker-refgen <repository root> <out dir>
-//	broker-refgen --refusals <repository root>
-//
-// With --refusals it prints the API's coded refusals and their body fields as JSON.
-//
-// docs/site/generators/broker-reference.sh runs it at site build. It refuses to write a page from
-// source it cannot read, a route without a comment saying what it does, or a variable or code
-// without a doc comment, so a page can only be complete; and a refusal of the API port or of the
-// airlock's proxy port written outside the writers that give that port's recorder its code
-// (recorder.go), so every refusal the broker records names one. It builds all three pages before
-// it writes any.
 package main
 
 import (

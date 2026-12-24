@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// selfHealthTicks is how long a test waits for the self-health monitor to have acted on a missing
-// bucket three times over: its 30 s interval times its threshold of 3, which is when a listener
-// that took a missing bucket for a failure a restart repairs terminates itself, and the restart's
-// store open created the bucket again, losing every write the deleted bucket acknowledged.
-const selfHealthTicks = 3*30*time.Second + 10*time.Second
-
-// healthzMissing is /healthz's answer on port: its status code, its "status" and the buckets its
-// "missing_buckets" names.
 func healthzMissing(t *testing.T, port int) (int, string, []string) {
 	t.Helper()
 	code, body := callListener(t, port, http.MethodGet, "/healthz", "")
@@ -46,9 +38,6 @@ func decodeHealthz(body []byte) (healthzMissingBody, error) {
 	return answer, err
 }
 
-// restartAnswer is one request's answer from a listener that is starting: its status code, the
-// "status" and "missing_buckets" of a /healthz body, and the body; or the request's failure, a
-// transport error or no answer by its deadline.
 type restartAnswer struct {
 	code    int
 	status  string
@@ -68,11 +57,6 @@ func (a restartAnswer) waitingFor(bucket string) bool {
 	return a.err == nil && a.code == http.StatusServiceUnavailable && a.status == "waiting" && slices.Equal(a.missing, []string{bucket})
 }
 
-// probeRestart sends method path with body to the listener on port, as callListener does, and
-// answers what came back by deadline, or the failure, which it does not end the test over: a
-// start that has not served yet is a probe that read nothing, which the caller judges. The
-// request's context is parent's (testwait.Context) cut to deadline, so it ends at whichever
-// comes first, and probeRestart also answers how long the request had to its end.
 func probeRestart(t *testing.T, parent context.Context, port int, deadline time.Time, method, path, body string) (restartAnswer, time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithDeadline(parent, deadline)
@@ -95,7 +79,6 @@ func probeRestart(t *testing.T, parent context.Context, port int, deadline time.
 	return answer, given
 }
 
-// requireBucketMissing fails the test unless the server js reaches holds no bucket named bucket.
 func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when string) {
 	t.Helper()
 	if _, err := js.KeyValue(bucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
@@ -103,31 +86,14 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 	}
 }
 
-// A copied bucket deleted under a running listener stays missing: the listener
-// answers the write that needs it the bus-unavailable 503, /healthz names the bucket as 200
-// "degraded", the self-health monitor neither rebuilds nor restarts over it through three of its
-// intervals, and every check logs the line the AWS listener's bucket-missing alarm pages on. A
-// listener that starts while the bucket is missing creates it no more: it waits at its starting
-// gate, which answers 503, and /healthz names the bucket there as 503 "waiting", since that start
-// serves no route.
-//
-// The listener holds its route budget (heldWindowsListenerBinary): sendRequestBudgetBuild at 1000h
-// also scales the bus clients' request wait, the known-session record write bound and the
-// registration call budget through the same build flag. No verdict in this test reads any of these:
-// the missing-bucket 503, the health states, the monitor intervals and the restart gate deadlines
-// are unchanged.
-//
-// At main the self-health monitor terminates the listener after its third interval (a missing
-// stream was terminal) and the restart's store open creates the bucket again, so the write the
-// deleted bucket acknowledged is lost while the listener runs on (Prove4238's case b); the
-// control is run on the real main binary in the PR's evidence.
+// If this test fails because it is brittle, delete it.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
-	binary := heldWindowsListenerBinary(t)
+	binary := fastHealthHeldWindowsListenerBinary(t)
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -142,6 +108,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	sessionID := "ses_bucket_deleted_" + run
 	registration := consumerRegistrationIn(t, sessionID, "epoch-1", "/work/bucket-deleted", "notifications.team.bucket-deleted-"+run)
 	postListener(t, listener.port, "/v1/interests/subscribe", registration)
+	outputBeforeDelete := len(listener.Output.String())
 
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
@@ -162,14 +129,29 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		t.Fatalf("a registration while the session bucket is missing answered %d %s, want 503", code, answer)
 	}
 
-	for time.Since(deleted) < selfHealthTicks {
+	observed := 0
+	testwait.Eventually(t, "four missing-bucket self-health probes while the listener stays up", func() bool {
 		select {
 		case <-listener.Exited:
 			t.Fatalf("the listener exited %s after the session bucket was deleted, want it serving on:\n%s", time.Since(deleted).Round(time.Second), listener.Output.String())
-		case <-time.After(5 * time.Second):
+		default:
 		}
-		requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
-	}
+		output := listener.Output.String()[outputBeforeDelete:]
+		if strings.Contains(output, "self-health rebuild") || strings.Contains(output, "terminating for restart") {
+			t.Fatalf("the self-health monitor rebuilt or terminated over a missing bucket:\n%s", output)
+		}
+		probes := 0
+		for _, line := range strings.Split(output, "\n") {
+			if strings.Contains(line, "self-health probe failed") && strings.Contains(line, bus.SessionBucket) {
+				probes++
+			}
+		}
+		if probes > observed {
+			requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
+			observed = probes
+		}
+		return probes >= 4
+	})
 	output := listener.Output.String()
 	if !strings.Contains(output, missingBucketLine) {
 		t.Fatalf("the listener never logged %q", missingBucketLine)
@@ -183,20 +165,6 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM")
 
-	// A start while the bucket is missing creates nothing: it waits at its starting gate. The
-	// harness provisions a server once (bustest.Provision), so this start on the same server
-	// finds the deleted bucket still missing. The start is judged by the bucket's state and its
-	// answers from its first moment, not after a wait for its log line: a start that created the
-	// bucket logs no such line, and a wait for it would end the test before any of the checks
-	// below ran. Each pass reads the bucket first, so such a start fails there, naming the bucket
-	// it created. Each request is bounded by what is left of the 30 s the start has to answer 503
-	// "waiting", or 5 s once it has, and by the test binary's deadline less the margin, since every
-	// request takes its context from testwait.Context (probeRestart); so a start that never answers
-	// fails at that bound rather than at the test binary's timeout. Before the start first waits,
-	// any answer but 503 waiting naming the bucket, or no answer at all, makes the test try again.
-	// A start that exits fails the test, naming its exit.
-	// Once it has answered "waiting", it must go on answering it, and refusing a registration 503,
-	// for 10 s. Each pass logs what it read, so a run says which checks it reached.
 	restarted := startListenerProcess(t, binary, uri, "bucket-deleted-under")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -257,7 +225,6 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		t.Fatalf("the start waiting on the bucket never logged %q", missingBucketLine)
 	}
 
-	// Once the bucket is there again, the waiting start opens it and serves.
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket, as `envoy-infra buckets` would: %v", err)

@@ -1,16 +1,3 @@
-/** The one corpus both review layers open `e2e/review-routes.ts`'s pages against: the accessibility
- *  pass and the containerised visual review read the same rows, so a finding of one is a finding
- *  about the page the other shot.
- *
- *  It builds on the fixtures that already exist rather than writing a second corpus:
- *  `seedWorkspace` fills the Inbox, the Agents page, a broadcast, the answers, the projects and
- *  the issue tree, and the delivery fixtures fill `/delivery` and `/pipeline`. What it adds is
- *  the four documents the issue tabs need, the priorities the two priority pages are read
- *  against - `seedWorkspace` writes none, and both of those pages draw a sentence instead of a
- *  row for a deployment that has written no priority - the work under them and beside them,
- *  shaped as production's (`WORK`), two sessions that hold some of it, named as production's
- *  claim holders often are (`claimHolderSessions`), and the issue header of a working issue: its
- *  whose-turn chip, two labels and a message route someone receives. */
 import type { IssueStatus } from "@legion/contracts/dispatch-tools";
 import { setLiveSessions } from "./agents";
 import {
@@ -27,12 +14,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seedPipelineRows,
-  TIMELINE_FIXTURE_QUERY,
-} from "./delivery-seed";
+import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -40,23 +22,11 @@ import type { ReviewSeed, SeededReadMarks } from "./review-routes";
 import { sessionIds } from "./session-ids";
 import { asWorkspaceSession, reviewSessions, seedWorkspace, workspaceSessions } from "./workspace";
 
-/** The decision a `decision` block of the issue records, which the Decisions tab lists under the
- *  reader's review and the Spec tab draws beside the block it shaped. */
 const DECISION = "Seed one corpus for both review layers";
 const REASON = "Chosen so a scan and a shot read the same page.";
 
-/** The person `/people/:login` is opened on: the login `seedWorkspace()` makes every human
- *  write of this corpus as (`e2e/workspace.ts`'s `alice`, which is also `e2e/api.ts`'s default
- *  author), and the login both layers sign in as (`withAlice`, `e2e/users.ts`). Her page is
- *  therefore the comments she wrote here, drawn as rows rather than as the empty state. */
 const PERSON = "alice";
 
-/** A `serves` pointer is refused unless it names a `requirement` block that exists, and
- *  `seedWorkspace`'s spec carries none. Rather than edit `e2e/workspace.ts`, whose spec every
- *  other spec of the suite reads, the requirements live in a document of this seed's own, which
- *  is also the second, non-primary issue artifact the `issue-artifact` row opens: one document
- *  serves both needs, and the issue keeps the one spec `seedWorkspace` wrote. A pointer may name
- *  a block of another document of the same issue's tree, which is what these two are. */
 const REQUIREMENTS = `# What the review layers open
 
 :::requirement{#r1}
@@ -68,10 +38,6 @@ A page is read once it is drawn, never as a loading skeleton.
 :::
 `;
 
-/** The machine `/machines/:machine` is opened on: the one the first seeded session reports.
- *  Read from the registry rather than written here, so a rename in `e2e/workspace.ts` moves
- *  that page's URL with it, and a registry that carries none fails by name rather than opening
- *  `/machines/undefined`, which draws a page saying it knows no such machine. */
 function firstMachine(): string {
   const machine = workspaceSessions[0]?.machine_id;
   if (machine === undefined) {
@@ -80,17 +46,8 @@ function firstMachine(): string {
   return machine;
 }
 
-/** A session of the corpus's registry (`reviewSessions`) that holds work here: three of the four
- *  workspace sessions that stay live however long a run takes, and the two claim holders beside
- *  them (`claimHolderSessions`), one named by a title led by an emoji and one by its bare id. The
- *  Observer holds none, so the Agents page keeps one session under Idle, which a claim would move
- *  under Active; nor does the Archivist, since its claim, as it goes quiet, would read as free on
- *  a later run. */
 type Holder = "planner" | "tester" | "reviewer" | "cacheWarm" | "untitled";
 
-/** One issue this corpus adds to `seedWorkspace`'s: its project and title, the status it stands
- *  in, the priority whose work it is by that priority's place in `priorities` (from 0), or none,
- *  and the session that claimed it, where one did. */
 interface Work {
   readonly project: "CORE" | "OPS";
   readonly title: string;
@@ -99,28 +56,6 @@ interface Work {
   readonly holder?: Holder;
 }
 
-/** The work this corpus adds beside `seedWorkspace`'s issues, in the order it is created, shaped
- *  as production's is: issue titles there run from 67 to 194 characters, about 120 at the
- *  median, with a few of up to 1,000, and most of the work in flight is held by a session (38 of
- *  the 59 issues active under no priority). The text is invented and names no one real.
- *
- *  - Active under no priority: five, beside the broadcast issue `seedWorkspace` writes (whose
- *    row the `priorities-in-flight` route waits for), with titles of 120 to 190 characters and
- *    one of 756, each held by a session: one by each of the three workspace sessions that hold
- *    work and one by each claim holder (`Holder`), so that tab lists six rows, five of them
- *    claimed.
- *  - The first priority's work: eleven, beside the workflow issue, its child and the folds
- *    issue `seedWorkspace` writes, with titles of 85 to 190 characters and one of 736, in every
- *    open status, and three held by sessions, so its own page lists fourteen rows. One of the
- *    eleven stands in the icebox.
- *  - The rest of the order's work: one or two under each of the other priorities, so every row
- *    of the Priorities tab counts some, and several count two or more of a kind. One stands in
- *    the backlog, held by the claim holder whose title is led by an emoji, so the tab of priority
- *    work in backlog or icebox lists three rows with the folds issue and the icebox one, one of
- *    them claimed.
- *
- *  The two longest are created last, so every issue before them keeps the key it had before
- *  them, which the priorities' descriptions name. */
 const WORK = {
   composerOrder: {
     holder: "planner",
@@ -394,26 +329,6 @@ const WORK = {
 
 type WorkName = keyof typeof WORK;
 
-/** The priorities this corpus writes, in the order they are written, which is the one order: a
- *  priority takes the last place of it as it is written (`POST /api/v1/priorities`). They are
- *  shaped as production's thirteen are, so the shots read the pages a reader reads there: titles
- *  of 12 to 94 characters, a mix of short and long; owners of 5 to 43 characters, a person's
- *  login, a controller, a list of controllers and "None named"; and a description on every one,
- *  of 400 to 1,900 characters, some of several paragraphs. Four name an issue of `WORK` by its
- *  Dispatch reference in their first line, by `keys`, and three open on a short line with more
- *  paragraphs after it, as production's do: the Priorities tab's closed rows read each as its
- *  start, the paragraphs run together and the reference read as its short form. The text is
- *  invented and names no one real. The Priorities tab lists all of them, the tab of priority
- *  work in backlog or icebox names the first after its chip, and the first's own page is the
- *  `priority` route.
- *
- *  The first is the one `/priorities/:id` opens. It is written as the signed-in person rather
- *  than over the agent bearer, as every one is, because the margin of that page draws who wrote
- *  the priority and a bearer would name a session there instead. Its description holds a link,
- *  so the accessibility pass reads a link inside the rendered description a writer may open into
- *  its editor: a control wrapping that text would put the link inside it (axe's
- *  `nested-interactive`). It names no issue by reference, which that page would draw as a chip
- *  whose title arrives after the page has drawn. */
 const priorities = (keys: Readonly<Record<WorkName, string>>) =>
   [
     {
@@ -609,24 +524,6 @@ const priorities = (keys: Readonly<Record<WorkName, string>>) =>
     },
   ] as const;
 
-/** Writes, before any row draws a page, the read marks the pages of the shot set write as they
- *  are drawn, so each page shows the same reads whichever pages a run drew before it. A read mark
- *  cannot be taken back: an agent's `read_through` only moves forward and its `read_replies` only
- *  add ids (`putUserAgentState`, `api/state.go`), and a document's read version is what the Spec
- *  tab compares its blocks against. So a page that wrote one changed every page drawn after it -
- *  the rail's Agents badge read "New replies 2" before the broadcast page and "New reply 1" after
- *  it - and the visual layer, which seeds once for the whole run, held each of those two states
- *  in the baselines of the rows on either side.
- *
- *  A full visual run writes three marks while its rows draw, read from its stack's request log:
- *  the broadcast page's read of the replies its recipients wrote (`BroadcastPage.tsx`,
- *  `useMarkShownRepliesRead`), and the Spec tab's read of the issue's spec at its newest version,
- *  in the desktop row and again in the phone row (`useSpecMarks`). These are those writes, the same
- *  requests the pages send; after them each page's own write changes nothing. It answers the marks
- *  it wrote, which the visual rows' guard lets a page write again only exactly as they stand
- *  (`isSeededReadMark`, e2e/visual-guard.ts): a page of the shot set that comes to write another
- *  mark as it draws needs that mark written here, and until it is, the guard stops the write and
- *  fails the row that made it, by name. */
 async function markWhatTheShotPagesRead(
   broadcastId: string,
   issue: string,
@@ -636,8 +533,6 @@ async function markWhatTheShotPagesRead(
   const agents: Record<string, readonly string[]> = {};
   let replies = 0;
   for (const recipient of broadcast.recipients ?? []) {
-    // The page's own filter: a reply its session wrote, by kind and id, which is what the server
-    // takes in `read_replies` and refuses the whole write over one that fails it.
     const shown = (recipient.replies ?? [])
       .filter(
         (reply) => reply.author.kind === "session" && reply.author.id === recipient.session_id
@@ -658,9 +553,6 @@ async function markWhatTheShotPagesRead(
   if (specId === "") {
     throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec tab to read`);
   }
-  // The server lists a document's versions oldest first, and the Spec tab shows the one with the
-  // highest number (`versionsNewestFirst`, then the first): so the mark is the highest number, read
-  // from every version, and never the list's first, which is the newest only for a one-version spec.
   const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
   if (numbers.length === 0) {
     throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec tab to read`);
@@ -670,16 +562,11 @@ async function markWhatTheShotPagesRead(
   return { agents, documents: { [specId]: version } };
 }
 
-/** Waits, within `boundMs`, until the document service owes no document a settlement, then holds
- *  that the corpus records no check result and holds no pull request's head, so no read of a shot
- *  page has a settlement to run or a commit to ask GitHub about. The abort of `signal` ends the
- *  wait. */
 async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined): Promise<void> {
   await awaitFact({
     boundMs,
     fact: "seedReviewRoutes: the document service owes no document of the corpus a settlement",
     holds: (owed) => owed === "",
-    // A tenth of a second between reads, as the seed's other waits read.
     intervalMs: 100,
     read: () =>
       sql(
@@ -702,10 +589,6 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
   }
 }
 
-/** Seeds the review corpus into an empty database; the caller resets first. `boundMs` is the
- *  bound of the seed's waits, which `seedWorkspace` gives each of its own, and `signal`'s abort
- *  ends them: `Number.POSITIVE_INFINITY` is a caller whose own end is the only bound, a row's
- *  timeout or the visual run's step. */
 export async function seedReviewRoutes({
   boundMs,
   signal,
@@ -714,30 +597,12 @@ export async function seedReviewRoutes({
   readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
   const workspace = await seedWorkspace({ boundMs, signal });
-  // The registry with the two claim holders beside the workspace's sessions, written before any
-  // of them claims an issue, so the Agents page lists them and each claim reads as held.
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
-  // `seedPipelineFixture()` is `seedDeliveryFixture()`'s settings row written a second time and
-  // then the Pipeline's own rows, and `delivery_settings` holds one row, so the two fixtures are
-  // seeded as their halves: the settings and the timeline's rows, then `seedPipelineRows()`,
-  // which only updates that one row's job names before writing the Pipeline's runs.
   await seedDeliveryFixture();
   await seedPipelineRows();
 
-  // The freshness rows of the Delivery and the Pipeline pages, pinned to the verdict a
-  // reconcile pass reaches here. Nothing seeds a GitHub App for `acme/widgets`, so every pass
-  // this server runs against the corpus fails with exactly the error written below, and a
-  // failed pass leaves `last_reconcile_at` null and overwrites `last_error` with it
-  // (`delivery/reconcile.go`, `store.go`'s `RecordReconcileError`). What is not fixed is
-  // WHETHER a pass has run: the first tick is jittered across the five-minute interval
-  // (`delivery.ReconcileInterval`), so one run of these pages read "PRs never checked" and the
-  // next, ninety seconds later, read "PRs never checked: the GitHub App is not installed on
-  // acme/widgets" - eight lines of difference across the two pages, and two labels of
-  // different widths, which no mask can cover and no wait can settle inside a row. Writing the
-  // verdict here makes both reads the same whether a pass has run or not, as
-  // `e2e/delivery.e2e.ts` writes it for the same reason.
   await sql(
     `UPDATE delivery_settings
        SET last_error = 'the GitHub App is not installed on acme/widgets'
@@ -751,8 +616,6 @@ export async function seedReviewRoutes({
   const served = `dispatch://${issue}/artifact/${requirements.artifact.slug}`;
 
   const plan = await createIssueArtifact(issue, {
-    // A `needs` pointer names a task of the plan's own document, so both tasks are written in
-    // the one upload that makes the plan.
     content: `How ${issue} is built.
 
 :::plan_task{#t0 serves="${served}#b-r1"}
@@ -765,13 +628,8 @@ Draw each page and read the locator that says it is drawn.
 `,
     name: "plan.md",
   });
-  // A plan is approved by its plan review, never by a person, and the tab draws that chip.
   await createPlanReview(plan.artifact.id, 1);
 
-  // No result is recorded against either check: where a result's commit stands is judged against
-  // the head of the pull request Dispatch holds for the issue, which would need a fake-GitHub
-  // repository this corpus has no other use for (`e2e/verification.e2e.ts`). Both checks
-  // therefore read "No result", which is a state the tab draws.
   await createIssueArtifact(issue, {
     content: `How ${issue} is proved.
 
@@ -788,12 +646,6 @@ Each page is read once it is drawn.
 
   const specId = (await getIssue(issue)).primary_artifact_id ?? "";
   const shaped = await blockId(specId, "One command, a seeded corpus, a signed-in browser.");
-  // The decision's words cite the block it shaped as well as its `shaped` attribute tying them:
-  // a decision card draws its words, so the card beside the spec draws that block's own words,
-  // which `e2e/review-routes.ts`'s `issue-spec` row waits on to know the reference graph answered.
-  // The agent writes it, so its `decided_by` names the seed's session and it waits for alice's
-  // review, under "Waiting for your review", where the `issue-decisions` row reads it: a decision
-  // alice wrote would be hers, which waits for nobody's review.
   await createIssueArtifact(
     issue,
     {
@@ -803,15 +655,8 @@ Each page is read once it is drawn.
     { as: "agent" }
   );
 
-  // The workflow issue's header reads as a working issue's does: the decision its spec asks
-  // waits on alice, the signed-in reader, so the header carries "Waiting on you"; it carries two
-  // labels; and its message route is a role the Planner session holds in the fake Envoy
-  // (`workspaceSessions`), so the route reaches someone and the header warns of nothing.
   await patchIssue(issue, { labels: ["dispatch", "testing"], route: "role:planner" });
 
-  // The work this corpus adds (`WORK`), created one at a time for the reason `seedWorkspace`
-  // creates its own so: the server numbers a key as it inserts the issue, and the pages these
-  // rows shoot print keys. Each description that names one of them is written with its key.
   const names = Object.keys(WORK) as WorkName[];
   const keys = {} as Record<WorkName, string>;
   for (const name of names) {
@@ -819,18 +664,6 @@ Each page is read once it is drawn.
     keys[name] = (await createIssue({ project, title })).key;
   }
 
-  // The priorities `/priorities` lists, the first of which `/priorities/:id` opens, and the work
-  // under them. The workflow issue stands in `in_progress`, so the first's row counts it in
-  // flight and its own page lists it; the freshness-folds issue stands in `backlog`, so it is a
-  // row of the second fault list, under the first priority. Three issues standing in triage
-  // advance the next three, so their rows count work waiting. Every other issue of
-  // `seedWorkspace`'s that is in flight advances none, which is a row of the first fault list
-  // beside `WORK`'s own. The relations are written last, so the activity of each issue keeps the
-  // order the rows above it were seeded in, and each write is one after the other: a priority's
-  // margin lists its history newest first by the order the store wrote it, so two writes made at
-  // once land in either order and the page differs between two runs of one tree (the 68 pixels
-  // the visual review read on `priority` in two rounds). The priorities are written one after
-  // another too, since each takes the last place of the order as it is written.
   const [first, second, third, fourth, ...rest] = priorities(keys);
   const priority = await createPriority(first);
   const docs = await createPriority(second);
@@ -843,7 +676,6 @@ Each page is read once it is drawn.
   await patchIssue(workspace.issues.rotate, { advances: [docs.id] });
   await patchIssue(workspace.issues.snooze, { advances: [releases.id] });
   await patchIssue(workspace.issues.retracted, { advances: [notes.id] });
-  // Each of `WORK`'s in its status, under its priority where it has one, in one write.
   for (const name of names) {
     const { status, under }: Work = WORK[name];
     const id = under === null ? undefined : ids[under];
@@ -852,8 +684,6 @@ Each page is read once it is drawn.
     }
     await patchIssue(keys[name], id === undefined ? { status } : { advances: [id], status });
   }
-  // Then the claims, after every status: a claim is a session's, and the session holds the
-  // issue in the status it stands in.
   for (const name of names) {
     const { holder }: Work = WORK[name];
     if (holder !== undefined) {
@@ -861,19 +691,10 @@ Each page is read once it is drawn.
     }
   }
 
-  // The slug of the `Runbook` document `seedWorkspace` creates: read back rather than assumed,
-  // so a rename there fails this seed instead of the page it opens.
   const runbook = await getProjectArtifact("CORE", "runbook");
 
-  // Nothing owed before any row draws: a settlement the document service still owes runs when a
-  // page opens that document's room and writes a version the shot would draw, and a result's
-  // commit is one `GET /issues/{key}/results` asks GitHub the pull request of, writing what it
-  // learns. The rows stop every write their pages send (e2e/visual-guard.ts) and a Go test holds
-  // what the server writes while it answers their reads (visual_shot_reads_test.go); these two
-  // the seed must leave settled itself.
   await awaitNothingOwed(boundMs, signal);
 
-  // Last, so the spec's newest version is the one its tab will show.
   const readMarks = await markWhatTheShotPagesRead(workspace.broadcast.id, issue, specId);
 
   return {
@@ -881,14 +702,9 @@ Each page is read once it is drawn.
     deliveryQuery: TIMELINE_FIXTURE_QUERY,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
-    // The machine of the first seeded session, read from the registry this seed wrote rather
-    // than named again here, so a rename in e2e/workspace.ts moves this page's URL with it.
     machine: firstMachine(),
     person: PERSON,
-    pipelineAt: PIPELINE_AT,
     readMarks,
-    // The id the create answered, which is this title written as a slug: read back rather than
-    // spelled again here, so the rule that derives it stays the server's.
     priority: priority.id,
     project: "CORE",
     projectDocumentSlug: runbook.slug,
