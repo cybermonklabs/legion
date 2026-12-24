@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -119,6 +120,22 @@ func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool
 	dsn.Host = blackholePostgres(t, dsn.Host, blocked)
 	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", "2")
 	t.Cleanup(func() { blocked.Store(false) })
+}
+
+func TestTheStartingGateMountsEachProbeThroughItsDeclaredPath(t *testing.T) {
+	t.Parallel()
+	mux := &routing.RecordingMux{}
+	(&readinessGate{}).mountProbes(mux, http.NotFoundHandler())
+	probes := map[string]bool{livezPath.Pattern(): true, readyzPath.Pattern(): true, metricsPath.Pattern(): true}
+	var declared []routing.Row
+	for _, row := range routing.All() {
+		if row.Mux == routing.ProcessMux && probes[row.Pattern] {
+			declared = append(declared, row)
+		}
+	}
+	if faults := routing.CompareMounts(mux.Mounts, declared, routing.ProcessMux); len(faults) != 0 {
+		t.Fatalf("the starting gate's probe mounts: %q", faults)
+	}
 }
 
 func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
