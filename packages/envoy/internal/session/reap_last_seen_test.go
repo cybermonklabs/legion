@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reapKnownWrites observes each bucket operation independently of the counter handed to the
-// reaper, through the legacy handle and its jetstream twin alike. A lost answer is injected only
-// after the real bucket committed the head.
 type reapKnownWrites struct {
 	nats.KeyValue
 	sent, stored, lost atomic.Int64
@@ -31,8 +28,6 @@ type reapKnownWrites struct {
 	loseHead           atomic.Bool
 }
 
-// wrap installs p over kv: over its legacy handle, and as its jetstream twin (reapKnownWritesJS)
-// over the jetstream handle a write under its caller's context goes through (watchHandleFor).
 func (p *reapKnownWrites) wrap(kv bus.KeyValue) bus.KeyValue {
 	p.KeyValue = kv.Legacy()
 	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
@@ -68,17 +63,12 @@ func (p *reapKnownWrites) write(key string, call func() (uint64, error)) (uint64
 	return revision, err
 }
 
-// reapEntryDelete reads the known record at the moment a delete is sent, through the legacy handle
-// or its jetstream twin, and can store a newer registration through the unwrapped handle before
-// forwarding the fenced delete.
 type reapEntryDelete struct {
 	nats.KeyValue
 	before func()
 	calls  atomic.Int64
 }
 
-// wrap installs p over kv: over its legacy handle, and as its jetstream twin (reapEntryDeleteJS)
-// over the jetstream handle a delete under its caller's context goes through (watchHandleFor).
 func (p *reapEntryDelete) wrap(kv bus.KeyValue) bus.KeyValue {
 	p.KeyValue = kv.Legacy()
 	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
@@ -88,8 +78,6 @@ func (p *reapEntryDelete) Delete(key string, opts ...nats.DeleteOpt) error {
 	return p.KeyValue.Delete(key, opts...)
 }
 
-// reached counts a delete about to be sent through this handle or its jetstream twin, and runs
-// before ahead of it.
 func (p *reapEntryDelete) reached() {
 	p.calls.Add(1)
 	if p.before != nil {
@@ -208,8 +196,6 @@ func TestTheReaperWritesTheDeletedEntrysHeartbeatBeforeTheDelete(t *testing.T) {
 func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	t.Parallel()
 	r := newReapHeartbeatRig(t, false)
-	// Hold an older candidate in the copy while the bucket gets a newer entry. A read whose
-	// epoch differs from the handle's cannot fence that candidate, so the pass must judge again.
 	r.registry.StopWatch()
 	r.registry.mu.Lock()
 	_, epoch := r.registry.watcher.Handle()
@@ -377,8 +363,6 @@ func TestTheReapKnownWriteIsCountedForEachBucketWriteWhenItIsSent(t *testing.T) 
 			}
 			reaped := r.reap(t)
 			sent, stored, lost := r.knownWrites.sent.Load(), r.knownWrites.stored.Load(), r.knownWrites.lost.Load()
-			// A record stored in chunks takes more than one stored write; how many depends on the
-			// chunk size, which this test does not pin. A record of one message takes exactly one.
 			if row.chunked && stored <= 1 {
 				t.Errorf("known bucket stored %d writes for a record stored in chunks, want its chunks and its head stored apart", stored)
 			}

@@ -1,13 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
-# alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: docs_test skips it and docs_measurements_test, tagged manual, runs it by
-# hand, so no CI run reports its skip as a pass.
 MEASUREMENTS = ["TestStatementTimings"]
 
 go_library(
@@ -174,7 +169,6 @@ go_library(
     ],
 )
 
-# The plain memory tests cannot run under the race detector.
 # keep
 _NORACE_TESTS = [
     "TestADocumentReadWeighsAboutTheHeapItHolds",
@@ -183,12 +177,9 @@ _NORACE_TESTS = [
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
 ]
 
-# The retained-heap measurement reads process-wide statistics.
 # keep
 _ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
 
-# The settlement and decode-cap cases run serially within their processes because of their
-# fixtures' memory use. Separate targets let them run alongside the plain memory tests.
 # keep
 _SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
 
@@ -201,16 +192,12 @@ _DECODE_CAP_REBUILDS = [
 # keep
 _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
-# The race shards run smaller versions of these tests. The plain target runs them at full size.
 # keep
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
 ]
 
-# The full-size tests of an edit's rebuild past the decode cap (edit_rebuild_plain_test.go), which
-# the race build cannot run either: docs_edit_rebuild_test runs them beside docs_norace_test, and
-# docs_test skips them.
 # keep
 _EDIT_REBUILD_TESTS = [
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
@@ -598,32 +585,19 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
-        # The corpus tests read these paths in the sibling pmdoc package.
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # edits_test.go's R19 rows read these two made-up documents.
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":docs"],
-    # The race detector and Go's cleanup detector run together: a read that walks a live document
-    # without its lock races the room's peers, which an ordinary build cannot show, and the
-    # cleanup detector fails a closure or argument that keeps its cleanup's object alive. The
-    # package's TestMain (storetest.Main) also fails when services remain alive. Its tests use the
-    # Postgres server its services start (DISPATCH_TEST_DATABASE_URL); storetest.Open skips a test
-    # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
-    # A run whose largest process passes 8 GiB fails, also when every test passed, and
-    # bazel/tools/race_memory.py names the peak and the tests running then, which a run the
-    # out-of-memory killer ends leaves no trace of. Each race target of this package sets it; a
-    # part takes none from docs_test.
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
     shards = 32,  # keep
-    # Use the largest reservation of the former groups until CI measures the new shards.
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -699,7 +673,6 @@ go_test(
     }),
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "docs_measurements_test",
@@ -715,12 +688,6 @@ go_test_part(
     ],
 )
 
-# The block-path test, in the race build as the race-docs job ran it, which builds this package's
-# tests with the declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout; go:embed takes its real files): the sources of docs_test and of every package of
-# this repository it imports (block_path_go_srcs), and pmdoc's non-test Go files, which the test
-# parses whatever their build constraint. It runs that counted binary against the Postgres server
-# docs_test's services start.
 # keep
 go_test_part(
     name = "docs_block_path_test",
@@ -744,8 +711,6 @@ go_test_part(
     ],
 )
 
-# What docs_block_path_test's `go test -c` of this package compiles: docs_test's sources and those
-# of every package of this repository they import (bazel/go/srcs.bzl).
 # keep
 go_srcs(
     name = "block_path_go_srcs",
@@ -753,8 +718,6 @@ go_srcs(
     deps = [":docs_test"],
 )
 
-# The xid window rows the race build cannot judge, by their prefix, so a row added later lands
-# here: alone on its test leg's runner (exclusive-if-local), in the plain build.
 # keep
 go_test_part(
     name = "docs_alone_test",
@@ -769,14 +732,12 @@ go_test_part(
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
     },
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server docs_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
 )
 
-# The plain tests share one binary, but run in separate processes so heap measurements do not mix.
 # keep
 go_test_part(
     name = "docs_norace_test",
@@ -856,10 +817,6 @@ go_test_part(
     shared = True,
 )
 
-# The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
-# target is their one run. They are serial, and each builds or reuses a history of a million items.
-# deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824).
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
@@ -870,13 +827,9 @@ go_test_part(
         "-test.v",
     ],
     deadline = 300,
-    # Its own tags, as docs_norace_test's: a plain build, which takes neither docs_test's race-build
-    # memory nor a sandbox exit, and starts the Postgres server docs_test's services name.
     tags = [],
 )
 
-# The concurrent_witness planted faults of packages/dispatch patch this file, so the check that
-# applies every planted fault (//packages/dispatch:e2e_planted_faults_apply) copies it.
 # keep
 exports_files(
     ["schema_admission.go"],

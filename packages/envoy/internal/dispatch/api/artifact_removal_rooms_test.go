@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold what a removal of an untouched document does beyond its own rows:
-// it closes the document's room on every process, takes every lens on it to gone, and leaves no
-// embedding window or meaning_vectors copy of it. The removal's helpers are in
-// artifact_removal_whole_test.go.
-
 // Two document services run against one database, as two Dispatch processes do, and both hold a
 // room of the same untouched document. The removal goes through the first of them, and both
 // rooms close: the removal's own transaction announces it to every process

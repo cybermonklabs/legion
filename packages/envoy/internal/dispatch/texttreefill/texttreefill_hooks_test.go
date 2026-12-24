@@ -40,7 +40,6 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}
-	// The version before this one keeps its rows: the pods still running it read them.
 	rows := versionCounts(t, database)
 	if rows[was] != len(bodies) || rows[was+1] != len(bodies) {
 		t.Errorf("the table holds %v, want %d rows at each of versions %d and %d", rows, len(bodies), was, was+1)

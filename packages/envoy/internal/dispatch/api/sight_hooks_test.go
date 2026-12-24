@@ -2,13 +2,6 @@
 
 package api
 
-// sight_test.go holds the sight gate (sight.go) to its classes: register refuses a table whose
-// classes the gate cannot hold, every row of the table answers a caller that does not see the row
-// its path names as one nobody holds, the rows held until a project is private refuse a restricted
-// member and admit every full member, a prefix of a hidden row matches nothing, and a kept list
-// answer is keyed by what its caller sees. The fixture is sight_fixture_test.go's; the reads and
-// writes that name rows beyond their path are sight_named_rows_test.go's.
-
 import (
 	"testing"
 )

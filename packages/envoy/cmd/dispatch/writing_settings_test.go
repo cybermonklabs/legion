@@ -15,16 +15,11 @@ import (
 
 const (
 	rewriteDefineModel = "DISPATCH_REWRITE_DEFINE_MODEL_"
-	// gatewayEndpoint is the model gateway as a pod reaches it, over plain HTTP to a cluster
-	// Service.
-	gatewayEndpoint = "http://model-gateway.model-gateway.svc.cluster.local:4000"
+	gatewayEndpoint    = "http://model-gateway.model-gateway.svc.cluster.local:4000"
 )
 
-// rewriteDefineGroup is Rewrite and Define's model group of a resolved boot.
 func rewriteDefineGroup(w writingSettings) modelGroup { return w.RewriteDefineModel }
 
-// azureGroup is a whole azure model group under prefix, with the shared Azure sign-in beside it,
-// which the group reads with no azure embedder or answerer.
 func azureGroup(prefix string, overrides map[string]string) map[string]string {
 	return withOverrides(withOverrides(map[string]string{
 		prefix + "KIND":              "azure",
@@ -34,7 +29,6 @@ func azureGroup(prefix string, overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-// anthropicGroup is a whole anthropic model group under prefix, at a gateway over plain HTTP.
 func anthropicGroup(prefix string, overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
 		prefix + "KIND":              "anthropic",
@@ -45,8 +39,6 @@ func anthropicGroup(prefix string, overrides map[string]string) map[string]strin
 	}, overrides)
 }
 
-// standInGroup is a model group under prefix as a test process sets it beside the stand-in model:
-// its kind, its deployment and its ceiling, under the test hooks.
 func standInGroup(prefix, kind string, overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
 		"DISPATCH_TEST_HOOKS":        "1",
@@ -83,7 +75,6 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
 	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
-	// One setting alone names every one the group still needs.
 	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
@@ -111,8 +102,6 @@ func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
 	}
 }
 
-// testModelsEnv is a test process's DISPATCH_TEST_MODELS with one model of each kind, each kind's
-// settings, and the shared Azure sign-in the azure model reads.
 func testModelsEnv(overrides map[string]string) map[string]string {
 	return withOverrides(withOverrides(map[string]string{
 		"DISPATCH_TEST_HOOKS":                              "1",
@@ -125,8 +114,6 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-// noAzureSignIn unsets the shared Azure sign-in, for a test process that lists no azure model, so
-// the refusal of a sign-in no one reads does not come first.
 var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
 
 // An anthropic group asks for no thinking, and an azure group, a test model of either kind
@@ -218,17 +205,11 @@ func TestTheTestModels(t *testing.T) {
 		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")
 }
 
-// leastCharged is the least a call of Rewrite and Define's group is charged under the default rule
-// sets, as the boot weighs it: the pacer's charge (modelpace.Charge) of the shortest system prompt
-// of the rewrites and the definitions, with their reply bound. A test model, which a request names
-// in place of that group, sends the same calls, so it is charged the same least.
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()
 	return leastChargedUnder(t, reviewer.DefaultRules), reviewer.DefaultOutputTokens
 }
 
-// leastChargedUnder is the least a call of Rewrite and Define's group is charged under rules: the
-// shortest system prompt of its calls and its reply bound.
 func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
 	t.Helper()
 	runes, err := reviewer.LeastSystemPromptRunes(rules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
@@ -254,7 +235,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		quotas = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 		why    = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
 	)
-	// starts fails the test where the boot refuses env.
 	starts := func(t *testing.T, what string, env map[string]string) {
 		t.Helper()
 		if _, err := resolveBootConfig(bootEnvironment(env)); err != nil {
@@ -282,7 +262,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		starts(t, "a ceiling over the charge of the phrases rule set alone", anthropicGroup(prefix, map[string]string{ceiling: strconv.Itoa(fits), "DISPATCH_REVIEWER_RULES": "phrases"}))
 		refusedWith(t, anthropicGroup(prefix, map[string]string{ceiling: strconv.Itoa(fits)}), ceiling+"="+strconv.Itoa(fits)+" is not more than "+charged+why)
 
-		// anthropicGroup's deployment is claude-haiku-4-5-20251001, and grok-4.7 is no group's.
 		const deployment = "claude-haiku-4-5-20251001"
 		refusedWith(t, anthropicGroup(prefix, map[string]string{quotas: deployment + "=" + at}),
 			quotas+" names "+deployment+"="+at+", not more than "+charged+", which go to that deployment ("+prefix+"DEPLOYMENT)"+why)
@@ -330,7 +309,6 @@ func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing
 			if _, err := resolveBootConfig(bootEnvironment(env(row.quota))); (err != nil) != row.refused {
 				t.Errorf("the boot: %v, want refused %t", err, row.refused)
 			}
-			// The settings resolve with the quota over the charge, and it is set to the row's after.
 			boot := resolveWith(t, env(least+1))
 			boot.Writing.DeploymentQuotas[deployment] = row.quota
 			pace, err := boot.Writing.CommandBarModel.pace(modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas}))

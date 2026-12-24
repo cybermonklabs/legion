@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// Use the registered Postgres server and the tour's issue/event fixtures without constructing
-// the tour's unrelated GitHub, listener and model fakes.
 func newEventPagesTestServer(t *testing.T, options testServerOptions) *routeTour {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, options)
@@ -43,7 +41,6 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 	trace := &poolStatements{}
 	tour := newEventPagesTestServer(t, testServerOptions{tracer: trace})
 	keys := []string{tour.issueOfEvents(t, 437), tour.issueOfEvents(t, 263)}
-	// Unknown actor fields and false proven must be rendered through model.Actor, not echoed.
 	const actors = `[{"kind":"user","id":"alice","proven":true,"unused":"drop"},` +
 		`{"kind":"session","id":"session-event-pages","owner":"bob","proven":true,"origin":{"host":"agent.example","cwd":"/work"},"service":"example-service","project":"EXAMPLE"},` +
 		`{"kind":"user","id":"bob","act":{"session":"session-event-pages","session_proven":true},"proven":true},` +
@@ -106,7 +103,6 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 		query := eventPagesTestQuery(keys, before, 1)
 		equalEventPagesToIssueRoute(t, get, keys, before, 1, get("/api/v2/events/pages?"+query.Encode()))
 	}
-	// Omitted events_limit reads the full allowed default rather than a collection's 50.
 	query := eventPagesTestQuery(keys, nil, 200)
 	query.Del("events_limit")
 	equalEventPagesToIssueRoute(t, get, keys, nil, 200, get("/api/v2/events/pages?"+query.Encode()))
@@ -170,7 +166,6 @@ func TestV2EventPagesRefuseOverTheirCaps(t *testing.T) {
 			}
 		})
 	}
-	// Calibrate this test's request-scoped tracer and prove the cap itself is admitted.
 	request := drivenRequest(newDispatchRequest(t, http.MethodGet, "/api/v2/events/pages?"+eventPagesTestQuery(many[:50], nil, 1).Encode(), nil, "alice"))
 	from := trace.count()
 	response := httptest.NewRecorder()
@@ -273,8 +268,6 @@ func TestV2EventPagesReadForTheRequestingReader(t *testing.T) {
 	if len(readers) != 2 {
 		t.Fatal("the fixture did not authenticate two distinct readers")
 	}
-	// The issue route's reader currently changes only payload hydration, not these four fields.
-	// Equality is asserted separately per reader; this test invents no payload visibility rule.
 }
 
 func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
@@ -292,8 +285,6 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 			}
 			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
 			refusal := decodeBody[queryKeyUnknownBody](t, response)
-			// Native decoded v2 no-history routes reject as_of as an undeclared key; neither
-			// route may answer the present instead of the requested cut.
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
 				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
 			}

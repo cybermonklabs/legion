@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// outsideSchemaCorruptions are the stored trees docs.OutsideSchemaCorruptionsForTest lists and the
-// two past the depth bound pmdoc's own tests refuse: a tree one level past the bound, and a tree at
-// the bound whose text carries a mark past its nesting bound. Their chain is the one
-// crafted.WriteDeepChain writes.
 var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
 	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
 		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
@@ -50,12 +46,6 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// Each case builds a server and a database of its own, so the cases run beside each
-			// other. settle: past any run (pastTheRun), so no background settlement of the
-			// corrupted document runs between the routes below and fails its room: a failed room
-			// answers 503 DOC_SERVICE_UNAVAILABLE whatever failed it, which is a different path from
-			// the one this test asks each route about (job 137399725401, where the default 20 ms
-			// timer fired before the comment reply under load).
 			t.Parallel()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
@@ -115,11 +105,6 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	}
 
 	t.Run("a paragraph whose text holds a string embed", func(t *testing.T) {
-		// This case builds a server and a database of its own, so it runs beside the cases above.
-		// settle: past any run (pastTheRun), so the settlement /text arms when it loads the
-		// document's room never fires within the run: under load the default 20 ms timer fired
-		// before /text answered and versioned the document as version 2, where this case reads
-		// version 1.
 		t.Parallel()
 		handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 		issue := createArtifactIssue(t, handler)
@@ -155,11 +140,6 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// Each case builds a server and a database of its own, so the cases run beside each
-			// other. settle: past any run, so the settlement the 409 read arms by loading the
-			// corrupted document's room never fires within the run: under load the default 20 ms
-			// timer fired between that read and the repair upload and failed the room, which then
-			// answered the upload 503 in place of 201.
 			t.Parallel()
 			registry := metrics.New()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, metrics: registry})

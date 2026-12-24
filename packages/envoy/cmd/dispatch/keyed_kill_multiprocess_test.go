@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// backDateKeyLease moves the lease the row under key holds back by, past the lease a repeat
-// judges it against (contracts.IdempotencyLease), and returns the moment it lapsed. Nothing
-// renews that lease - the process that took it is dead - so the minute it has left is wall clock
-// and nothing about the take-over, which is what the row is for; the webhook redelivery row moves
-// its claim's time the same way (backDateRedeliveryClaim).
 func backDateKeyLease(t *testing.T, database *store.Store, key string, by time.Duration) time.Time {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -36,12 +31,6 @@ func backDateKeyLease(t *testing.T, database *store.Store, key string, by time.D
 	return time.Now()
 }
 
-// leaseMargin is how far short of the dead run's lease the row stops on its way past it: the
-// lease is moved back to leaseMargin before its end, where a repeat must still be refused, and
-// then the rest of the way, where the take-over must happen. It is the boundary's resolution -
-// a lease judged at anything below contracts.IdempotencyLease-leaseMargin takes the key over at
-// the first step and fails the row - and it is also the slack the two repeats around it have on
-// a loaded machine, which is why it is ten seconds and not one.
 const leaseMargin = 10 * time.Second
 
 // INFRA-258. A process killed while it runs a keyed write leaves the write's key held under a lease
@@ -107,16 +96,11 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 	if answer.code() != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat inside the dead run's lease: code %s, want %s", answer.code(), contracts.IdempotencyKeyInFlight)
 	}
-	// The refusal under a lease just taken is read; the rest of the lease is wall clock, since
-	// nothing renews a lease whose process is gone, so it is moved back rather than waited out -
-	// first to leaseMargin before its end, where the key is still the dead run's and a repeat
-	// must still be refused. A lease judged shorter than it is lapses here, and the row says so.
 	backDateKeyLease(t, pair.database, "killed-press", contracts.IdempotencyLease-leaseMargin)
 	if answer = repeat(); answer.status != http.StatusConflict || answer.code() != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat %v before the dead run's lease ends: %v, want 409 %s: the key is still the dead run's "+
 			"until its %v lease is out", leaseMargin, answer, contracts.IdempotencyKeyInFlight, contracts.IdempotencyLease)
 	}
-	// Then the rest of the way, past the end, where the take-over must come.
 	lapsed := backDateKeyLease(t, pair.database, "killed-press", leaseMargin+time.Second)
 	for answer.status == http.StatusConflict {
 		if time.Since(lapsed) > 30*time.Second {

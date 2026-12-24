@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// newerAskAttribute is an attribute of the ask block that this build's manifest does not
-// declare and the newer build's manifest (useNewerAskManifest) does.
 const newerAskAttribute = "test_newer_attr"
 
-// newerBuildDocuments is a second Dispatch process on database, with its own document service and
-// routes, as a newer build serving the same database during a release runs. Its document service
-// admits a browser's socket (connectBrowserPeer) as the first process's does.
 func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})

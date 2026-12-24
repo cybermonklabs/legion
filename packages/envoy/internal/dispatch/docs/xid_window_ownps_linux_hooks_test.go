@@ -93,7 +93,6 @@ func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *t
 			spinning.Add(1)
 			go func() {
 				defer spinning.Done()
-				// Never unlocked: the goroutine ends locked, and the runtime ends its thread with it.
 				runtime.LockOSThread()
 				if err := unix.SchedSetaffinity(0, &away); err != nil {
 					failed.Store(err)
@@ -104,7 +103,6 @@ func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *t
 				}
 			}()
 		}
-		// The spinners stop, are let go and are waited for on every way out, a t.Fatal's too.
 		defer spinning.Wait()
 		defer let()
 		defer stop.Store(true)
@@ -125,8 +123,6 @@ func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *t
 	}
 	window := report.Windows[0]
 	gap := window.Gaps[0]
-	// The log reads no field the rig before this row lacks, so this row runs against that rig too,
-	// and fails there.
 	t.Logf("%d goroutines spun at %d Ps; the gap took %s on the clock, its goroutine %s runnable on the runtime\n%s",
 		workers, ps, xidwindowtest.XidMillis(gap.Clock), xidwindowtest.XidMillis(gap.GoRunnable), window.Detail())
 	if gap.GoRunnable < xidOwnPsSpin/2 {

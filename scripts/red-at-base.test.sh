@@ -1,54 +1,6 @@
 #!/usr/bin/env bash
-# red-at-base.test.sh - Drives scripts/red-at-base.sh against a scratch git repository this test
-# makes in its own temporary directory: a base commit, and a change after it that fixes three faults
-# of the base (calc.Add adds one too many, lib's total of an empty list is -1, version.txt says 1)
-# and adds tests that prove each fix. The test runs the tool over lists of lines and reads what it
-# prints for each line and how it exits:
-#
-# - three lines together, a test the base fails, a test the base passes and a regex that matches
-#   nothing, read RED, GREEN and NO-TEST, and the tool exits 1;
-# - each kind reads each verdict it can give: go (a test that does not build at the base, a skip, a
-#   subtest, a parent that fails before its subtest starts, a base that does not build without the
-#   line's files, a file the checkout has not committed, GOFLAGS passed through, a passing test
-#   that prints failure lines, regexes whose alternatives stand at different depths, a base whose
-#   every file of the package a build constraint leaves out, a package the base lacks, a subtest
-#   whose name holds a no-break space, a run that ends inside the test the regex names, a build
-#   that needs a module the cache does not hold, a module no go.work lists, and a test file the
-#   change renames), bun (a workspace package that must resolve to the base's copy, an installed
-#   package that must resolve at all, a skip, no match, an import the base
-#   lacks, a package nobody installed, a teardown whose assertion the base breaks, a setup that
-#   fails, two files in one line), e2e (a case that fails in the worktree and would pass in the
-#   checkout, a case that passes, a case the script does not have, two cases in one line, a case
-#   that skips, one that prints its start and no result, one that dies after its start, a driver
-#   that the line's Go file keeps from building at the base, a base whose own driver does not
-#   build, and a driver that builds after the copy) and cmd (a script that reads the base and exits
-#   non-zero, a command that exits 0, a command and a directory the base lacks, a script the line
-#   does not copy, an interpreter that is not there, an interpreter the line's own file lacks, a
-#   command that exits 127 itself, a script bash finds on PATH, the line's own TMPDIR, a bash
-#   command string, exported BASHOPTS and SHELLOPTS unchanged by the launcher, PWD and OLDPWD for
-#   a non-shell command);
-# - a source file the change renames away stays at the base, where the line's test reads it: a bun
-#   module that another module imports, a Go file beside one that does not read it, and a Go file
-#   beside one that reads it; and a test file the checkout renames and has not committed stays at
-#   the base too, and its second declaration of a test reads NO-TEST at a go line and at an e2e
-#   driver;
-# - four controls run in the checkout before the cases, so that the base and not the test is what
-#   fails there: the teardown that checks the empty total, the subtest whose name holds a no-break
-#   space, the version check and the e2e driver cases. The other lines that must read red are not
-#   controlled that way, and three of them fail in the checkout too (the setup that throws, the
-#   command that exits 127, and the case that dies): the tool reads a line at the base alone, so
-#   RED there is the change's evidence only for a line that passes at the head;
-# - a list whose every line is red, a BUILD-FAILED among them, exits 0;
-# - the tool leaves nothing behind in the checkout, in its git directory or in TMPDIR, even when a
-#   TERM stops it while a test runs;
-# - a bad list or argument exits 2 before any test runs, and so does a list that holds no line, a
-#   cmd line with no field -- and one with no command after it; a TMPDIR inside the checkout is
-#   refused before any test runs, and a file named through a symlink of the base that leads out of
-#   the worktree is refused mid-run, after the lines before it have printed.
 set -euo pipefail
 
-# Hermetic: the developer's global and system git configuration (commit.gpgsign, core.hooksPath)
-# must not reach the scratch repository or the tool under test.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,18 +9,13 @@ readonly tool="${project_root}/scripts/red-at-base.sh"
 scratch="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/red-at-base-test.XXXXXX")"
 readonly scratch
 readonly repo="${scratch}/repo"
-# The TMPDIR of every run of the tool, so this test can read what a run left there.
 readonly tool_tmp="${scratch}/tool-tmp"
 background_pid=''
 
-# A cached module would invalidate the case that expects an offline module lookup to fail.
 export GOCACHE="${scratch}/go-cache" GOMODCACHE="${scratch}/go-mod-cache"
 export GOENV=off GOTOOLCHAIN=local GOPROXY=off GOWORK=off
 unset GOFLAGS
 
-# A run this test started in the background is stopped by the process id it recorded, and the
-# scratch directory, which holds the repository and every worktree the tool made of it, is removed
-# by its own path.
 cleanup() {
   if [[ -n $background_pid ]]; then
     kill "$background_pid" 2>/dev/null || true
@@ -78,7 +25,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# A no-break space, U+00A0, as UTF-8: a field of a list may hold it, and Go rewrites it to _.
 readonly nbsp=$'\xc2\xa0'
 
 for program in git go bun awk realpath; do
@@ -92,7 +38,6 @@ scratch_git() {
   git -C "$repo" -c user.name='Scratch' -c user.email='scratch@example.com' -c commit.gpgsign=false "$@"
 }
 
-# write <path> <text>: one file of the scratch repository.
 write() {
   mkdir -p "$(dirname "${repo}/$1")"
   printf '%s\n' "$2" >"${repo}/$1"
@@ -101,13 +46,10 @@ write() {
 mkdir -p "$repo" "$tool_tmp"
 git init -q -b main "$repo"
 
-# ---- the base ------------------------------------------------------------------------------------
 write .gitignore 'node_modules/'
 write go.mod 'module example.com/scratch
 
 go 1.22'
-# A workspace that lists the root module alone: a module of the change beside it is a module the
-# workspace does not list, which a run of go that reads this file could not build.
 write go.work 'go 1.22
 
 use .'
@@ -126,7 +68,6 @@ func TestNeg(t *testing.T) {
 		t.Fatal("Neg(2) is not -2")
 	}
 }'
-# A package that does not build at the base by itself.
 write broken/half.go 'package broken
 
 func Half(a int) int { return a / two }'
@@ -137,7 +78,6 @@ export function total(xs: number[]): number {
   return xs.length === 0 ? -1 : xs.reduce((a, b) => a + b);
 }'
 write web/package.json '{ "name": "@scratch/web", "private": true }'
-# A package whose every Go file a build constraint leaves out: at the base it builds nothing.
 write live/live.go '//go:build scratchlive
 
 package live
@@ -154,10 +94,6 @@ func TestLiveIsReady(t *testing.T) {
 		t.Fatal("not ready")
 	}
 }'
-# Two packages whose e2e test binaries are the drivers of scripts/e2e/scratch-driver.sh, as the
-# repository's live proofs build theirs (go test -c -tags e2e): e2edriver builds at the base, and
-# e2ebroken's own e2e test file calls Three, which the base lacks, so its driver does not build
-# there.
 write e2edriver/driver.go 'package e2edriver
 
 func Ready() bool { return true }'
@@ -186,7 +122,6 @@ func TestThree(t *testing.T) {
 		t.Fatal("three is not three")
 	}
 }'
-# Programs of the base exercise PATH lookup, a failed exec, and the command's own exit status.
 write bin/pass-on-path.sh 'echo "pass-on-path ran"'
 write bin/bad-interpreter '#!/no/such/interpreter
 echo "the interpreter ran"'
@@ -208,8 +143,6 @@ if (process.env.PWD !== cwd || process.env.OLDPWD !== process.argv[2]) {
 }
 console.log("PWD matches the working directory; OLDPWD matches the launch directory");'
 write version.txt '1'
-# Files of the base that the change renames away: a module that another module imports, a Go file
-# beside one that does not read it, and a Go file beside one that reads it.
 write web/src/util.ts 'export function twice(n: number): number {
   return n * 2;
 }'
@@ -231,8 +164,6 @@ func Double(a int) int { return a + a + 1 }'
 write scale/quad.go 'package scale
 
 func Quad(a int) int { return Double(Double(a)) }'
-# Test files of the base that the checkout renames and has not committed: one of go test, and one
-# of the e2e driver.
 write staged/staged.go 'package staged
 
 func One() int { return 1 }'
@@ -256,9 +187,6 @@ func TestOneE2E(t *testing.T) {
 		t.Fatal("One() is not 1")
 	}
 }'
-# A directory of the base that is a symlink out of the checkout, and the Go test file it leads to,
-# which lives beside the repository and not in it: a line that names a file through the link reads
-# a path of the worktree that leads out of the worktree, and the tool refuses it.
 mkdir -p "${scratch}/outside"
 printf '%s\n' 'package escape
 
@@ -271,7 +199,6 @@ scratch_git commit -q -m 'the base'
 base_commit="$(scratch_git rev-parse HEAD)"
 readonly base_commit
 
-# ---- the change: the fixes and the tests that prove them --------------------------------------------
 write calc/calc.go 'package calc
 
 func Add(a, b int) int { return a + b }
@@ -288,8 +215,6 @@ func TestAddOfTwoAndTwoIsFour(t *testing.T) {
 		t.Fatalf("Add(2, 2) = %d, want 4", got)
 	}
 }'
-# The change renames a test file of the base and adds a test to the file it renames it to. No list
-# can name the base's own copy, which declares TestNeg as well: the tool removes it.
 scratch_git mv calc/neg_test.go calc/negation_test.go
 write calc/negation_test.go 'package calc
 
@@ -306,8 +231,6 @@ func TestNegOfZero(t *testing.T) {
 		t.Fatal("Neg(0) is not 0")
 	}
 }'
-# A test that ends the run inside itself where the base breaks its first assertion: go reports the
-# test's start and no result of it.
 write calc/exit_test.go 'package calc
 
 import (
@@ -391,7 +314,6 @@ func TestHalfOfFour(t *testing.T) {
 		t.Fatal("Half(4) is not 2")
 	}
 }'
-# A test that prints a transcript holding failure lines of its own, and passes at the base too.
 write calc/transcript_test.go 'package calc
 
 import (
@@ -406,7 +328,6 @@ func TestLoggedTranscript(t *testing.T) {
 		t.Fatal("Neg(1) is not -1")
 	}
 }'
-# An untagged test, new beside the base's tagged files, and a test in a package the base lacks.
 write live/version_test.go 'package live
 
 import (
@@ -435,8 +356,6 @@ func TestFreshPackageReadsTwo(t *testing.T) {
 		t.Fatalf("version.txt holds %q (%v)", version, err)
 	}
 }'
-# A module of its own whose test needs a module nobody downloaded: its go.sum names the module, so
-# the build asks for the download that GOPROXY=off refuses, and the line reads no test.
 write offline/go.mod 'module example.com/offline
 
 go 1.22
@@ -457,7 +376,6 @@ func TestNeedsADownload(t *testing.T) {
 		t.Fatal("the answer is not 42")
 	}
 }'
-# A module of its own that the base's go.work does not list, and a test of it that the base fails.
 write apart/go.mod 'module example.com/apart
 
 go 1.22'
@@ -475,7 +393,6 @@ func TestApartReadsTwo(t *testing.T) {
 		t.Fatalf("version.txt holds %q (%v)", version, err)
 	}
 }'
-# A program of the change whose interpreter is not there: a command the line itself copies in.
 write bin/new-tool '#!/no/such/interpreter
 echo "the new tool ran"'
 chmod +x "${repo}/bin/new-tool"
@@ -515,8 +432,6 @@ import { nothing } from "not-installed-anywhere";
 test("imports", () => {
   expect(nothing).toBeDefined();
 });'
-# Hooks that fail: bun counts each as a failed test named (unnamed). The teardown asserts a
-# postcondition that the base breaks (the total of an empty list) and the change keeps.
 write web/src/hooks.test.ts 'import { afterAll, expect, test } from "bun:test";
 import { total } from "@scratch/lib";
 
@@ -581,9 +496,6 @@ for case in ${SCRATCH_CASES_E2E_CASES//,/ }; do
     ;;
   esac
 done'
-# The change gives e2edriver Fresh and a test of it, and gives e2ebroken the Three its own e2e test
-# calls, with one more e2e test. The driver script builds the driver of each case's package before
-# the case starts, as a live proof does, and says so when the build fails.
 write e2edriver/driver.go 'package e2edriver
 
 func Ready() bool { return true }
@@ -644,8 +556,6 @@ for case in ${SCRATCH_DRIVER_E2E_CASES//,/ }; do
   }
   echo "ok $case"
 done'
-# A subtest whose name holds a no-break space (U+00A0), which the testing package rewrites to _ in
-# both the name and the pattern.
 write calc/unicode_test.go 'package calc
 
 import "testing"
@@ -658,7 +568,6 @@ func TestUnicode(t *testing.T) {
 	})
 	t.Run("other", func(t *testing.T) {})
 }'
-# Two scripts a cmd line runs: one that reads the checkout it runs in, and one that reads its TMPDIR.
 # shellcheck disable=SC2016 # the script's own expansions, run by its bash
 write scripts/version-check.sh '#!/usr/bin/env bash
 echo "reading version.txt"
@@ -672,7 +581,6 @@ case $TMPDIR in */red-at-base.*/cmd-tmp) ;; *) echo "TMPDIR is $TMPDIR, no direc
 [[ -d $TMPDIR && -z $(ls -A "$TMPDIR") ]] || { echo "TMPDIR $TMPDIR is no empty directory"; exit 6; }
 : >"$TMPDIR/written"
 echo "TMPDIR is the line'"'"'s own, and empty"'
-# The change renames util.ts to format.ts, and adds a test of the module that imports it.
 scratch_git mv web/src/util.ts web/src/format.ts
 write web/src/sum.ts 'import { twice } from "./format";
 
@@ -685,7 +593,6 @@ import { sumTwice } from "./sum";
 test("sums twice", () => {
   expect(sumTwice(1, 2)).toBe(6);
 });'
-# It renames area.go to rect.go, and adds a test of Area.
 scratch_git mv shape/area.go shape/rect.go
 write shape/area_test.go 'package shape
 
@@ -696,7 +603,6 @@ func TestAreaOfTwoByThree(t *testing.T) {
 		t.Fatal("Area(2, 3) is not 6")
 	}
 }'
-# It renames scale.go to double.go as it fixes Double, and adds a test of the fix.
 scratch_git mv scale/scale.go scale/double.go
 write scale/double.go 'package scale
 
@@ -713,7 +619,6 @@ func TestDoubleOfTwoIsFour(t *testing.T) {
 write version.txt '2'
 scratch_git add -A
 scratch_git commit -q -m 'the change'
-# A test the checkout has not committed: the tool copies what the working tree holds.
 write calc/wip_test.go 'package calc
 
 import "testing"
@@ -723,8 +628,6 @@ func TestWorkInProgress(t *testing.T) {
 		t.Fatal("Add(5, 5) is not 10")
 	}
 }'
-# Renames of test files that the checkout stages and has not committed, each to a file that
-# declares the test of the base's file again and adds one.
 scratch_git mv staged/one_test.go staged/first_test.go
 write staged/first_test.go 'package staged
 
@@ -760,10 +663,6 @@ func TestFirstE2E(t *testing.T) {
 	}
 }'
 
-# ---- the installed packages, laid out as bun's isolated install lays them out -------------------------
-# An installed package lives in the root's store, node_modules/.bun, and each package's own
-# node_modules holds a relative link into the store, or to a workspace package of the repository.
-# Git ignores all of it, so a worktree of the base has none of it until the tool mirrors it.
 store_pad="node_modules/.bun/pad-local@1.0.0/node_modules/pad-local"
 mkdir -p "${repo}/${store_pad}" "${repo}/node_modules/@scratch" "${repo}/web/node_modules/@scratch"
 printf '%s\n' '{ "name": "pad-local", "version": "1.0.0", "type": "module", "main": "index.js" }' \
@@ -774,24 +673,17 @@ ln -s "../../lib" "${repo}/node_modules/@scratch/lib"
 ln -s "../../node_modules/.bun/pad-local@1.0.0/node_modules/pad-local" "${repo}/web/node_modules/pad-local"
 ln -s "../../../lib" "${repo}/web/node_modules/@scratch/lib"
 
-# ---- the harness -------------------------------------------------------------------------------------
-# What the checkout holds, but its git directory: the tool must leave every entry as it found it.
 snapshot() {
   (cd "$repo" && find . -path ./.git -prune -o -printf '%y %p %s %T@ %l\n' | LC_ALL=C sort)
 }
 
 status=0
 output=''
-# show: what the run just read printed, for the log of this test: its case, its exit status and
-# the tool's stdout.
 show() {
   echo "-- ${case_name} (exit ${status})"
   [[ -z $output ]] || while IFS= read -r printed; do echo "   $printed"; done <<<"$output"
 }
 
-# run_tool <list file> [NAME=value]...: the tool, at the top of the scratch repository, against the
-# base, with the variables given; its exit status in status, its stdout in output, its stderr in
-# ${scratch}/err.
 run_tool() {
   local list=$1
   shift
@@ -804,7 +696,6 @@ run_tool() {
   show
 }
 
-# list <name> <line>...: a list file of the lines given.
 list() {
   local file="${scratch}/$1.list"
   shift
@@ -814,7 +705,6 @@ list() {
 
 failures=0
 case_name=''
-# fail <text>: one expectation the case did not meet, with what the tool printed.
 fail() {
   failures=$((failures + 1))
   {
@@ -830,8 +720,6 @@ expect_status() {
   [[ $status == "$1" ]] || fail "expected exit $1, got $status"
 }
 
-# expect_verdict <line number> <verdict> [text the line names]: the tool's line for that line of
-# the list reads that verdict, and names the text when one is given.
 expect_verdict() {
   local line
   line="$(grep -E "^[A-Z-]+ line $1: " <<<"$output" || true)"
@@ -839,15 +727,12 @@ expect_verdict() {
   [[ -z ${3:-} || $line == *"$3"* ]] || fail "expected line $1 to name \"$3\", got \"${line}\""
 }
 
-# expect_lines <count>: the tool printed one line for each line of the list, and nothing else.
 expect_lines() {
   local count=0
   [[ -z $output ]] || count="$(wc -l <<<"$output")"
   [[ $count == "$1" ]] || fail "expected $1 lines on stdout, got $count"
 }
 
-# expect_nothing_left: no worktree entry in the repository's git directory, no directory of the
-# tool in TMPDIR, and the checkout as it was.
 expect_nothing_left() {
   local worktrees entries=()
   worktrees="$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ' || true)"
@@ -865,9 +750,6 @@ expect_nothing_left() {
     fail "the checkout changed: $(diff <(printf '%s\n' "$checkout_before") <(snapshot) | head -n 5 | tr '\n' ' ')"
 }
 
-# ---- the controls pass in the checkout -----------------------------------------------------------------
-# A line that must read red at the base proves the tool right only if its test passes at the change,
-# so the base and not the test is what fails. Each test below runs in the checkout first.
 case_name='the teardown that checks the empty total passes in the checkout'
 set +e
 (cd "${repo}/web" && bun test --no-install ./src/hooks.test.ts -t '^passes\sbefore\sa\steardown\sthat\schecks\sthe\sempty\stotal$') \
@@ -904,7 +786,6 @@ expect_status 0
 checkout_before="$(snapshot)"
 readonly checkout_before
 
-# ---- the cases -----------------------------------------------------------------------------------------
 case_name='a red test, a green test and a regex that matches nothing read RED, GREEN and NO-TEST, and the tool exits 1'
 run_tool "$(list three \
   'go calc ^TestAddOfTwoAndTwoIsFour$ calc/add_test.go' \
@@ -944,34 +825,20 @@ expect_verdict 1 BUILD-FAILED 'undefined: Mul'
 expect_verdict 2 NO-TEST 'skipped'
 expect_verdict 3 RED 'TestTable/two_and_two'
 expect_verdict 4 GREEN 'TestTable/zero'
-# The parent fails before the subtest the regex names starts: no test it names ran.
 expect_verdict 5 NO-TEST 'before a test the regex names ran: --- FAIL: TestWithSetup'
-# The base's own package does not build: no fault of the line's file, so no BUILD-FAILED.
 expect_verdict 6 NO-TEST 'does not build'
 expect_verdict 7 RED 'TestWorkInProgress'
-# With no build tag, the tagged file is no part of the build, and the base's own test file of calc
-# is one the change renames away, which the tool removes: the package is left with no test file.
 expect_verdict 8 NO-TEST 'the package has no test files'
-# The test prints two failure lines of its own and passes: only its result counts.
 expect_verdict 9 GREEN '--- PASS: TestLoggedTranscript'
-# An alternative at another depth changes nothing about the parent that ran only to reach new,
 expect_verdict 10 NO-TEST 'before a test the regex names ran: --- FAIL: TestWithSetup'
-# nor about a parent that passed with no subtest the regex names: go printed no tests to run.
 expect_verdict 11 NO-TEST 'no tests to run'
 expect_verdict 12 RED 'TestTable/two_and_two'
 expect_verdict 13 GREEN
-# The base builds no Go file in live (each holds a build tag), nor any in fresh, which it lacks:
-# the line's file is the package, and it runs.
 expect_verdict 14 RED 'TestVersionIsTwo'
 expect_verdict 15 RED 'TestFreshPackageReadsTwo'
-# Go rewrites the no-break space to _ in the subtest's name and in the pattern alike: the selected
-# subtest ran, and fails at the base.
 expect_verdict 16 RED '--- FAIL: TestUnicode/a_b'
-# The run ended inside the test the regex names, which started and reported no result.
 expect_verdict 17 RED 'TestExitsInsideItself started and did not end'
-# The build asks for a module nobody downloaded, and the tool reads no network.
 expect_verdict 18 NO-TEST 'GOPROXY=off'
-# The base's go.work does not list this module, and the tool reads each module's own go.mod.
 expect_verdict 19 RED 'TestApartReadsTwo'
 expect_nothing_left
 
@@ -979,21 +846,13 @@ case_name='go: a test added to a file the change renames reads no red'
 run_tool "$(list renamed 'go calc ^TestNegOfZero$ calc/negation_test.go')"
 expect_status 1
 expect_lines 1
-# The base holds calc/neg_test.go, which the change renames away, and it declares TestNeg as the
-# line's file does: a list cannot name a path the checkout no longer has, so the tool removes the
-# test file the change removes in the line's package. TestNegOfZero passes at the base, and a line
-# that proves nothing must say so rather than read red from two declarations of one name.
 expect_verdict 1 GREEN 'TestNegOfZero'
 expect_nothing_left
 
-# A source file the change renames away stays at the base, as code the line tests. Each line runs
-# alone, so that the exit says what its one verdict is.
 case_name='bun: a module the change renames away stays at the base'
 run_tool "$(list renamed-module 'bun web ^sums\stwice$ web/src/sum.test.ts')"
 expect_status 1
 expect_lines 1
-# The base's sum.ts imports util.ts, which the change renames to format.ts: the test loads, and
-# passes, only where the base keeps util.ts.
 expect_verdict 1 GREEN '1 pass'
 expect_nothing_left
 
@@ -1001,7 +860,6 @@ case_name='go: a Go file the change renames away stays at the base'
 run_tool "$(list renamed-go 'go shape ^TestAreaOfTwoByThree$ shape/area_test.go')"
 expect_status 1
 expect_lines 1
-# The base's area.go declares Area, which the change renames to rect.go, and the test reads Area.
 expect_verdict 1 GREEN 'TestAreaOfTwoByThree'
 expect_nothing_left
 
@@ -1009,8 +867,6 @@ case_name='go: a Go file the change renames away as it fixes it stays at the bas
 run_tool "$(list renamed-fix 'go scale ^TestDoubleOfTwoIsFour$ scale/double_test.go')"
 expect_status 0
 expect_lines 1
-# The base's quad.go reads Double from scale.go, which the change renames to double.go as it fixes
-# Double: the base builds only where it keeps scale.go, and there the test of the fix fails.
 expect_verdict 1 RED '--- FAIL: TestDoubleOfTwoIsFour'
 expect_nothing_left
 
@@ -1020,11 +876,7 @@ run_tool "$(list staged \
   'e2e scripts/e2e/scratch-driver.sh first scripts/e2e/scratch-driver.sh staged/first_e2e_test.go')"
 expect_status 1
 expect_lines 2
-# The tool removes only what the change's commits remove, so the base's one_test.go stays beside
-# first_test.go, and both declare TestOne: the reader of go's stream reads that build as no test.
 expect_verdict 1 NO-TEST 'the build declares one name twice'
-# The base's one_e2e_test.go stays beside first_e2e_test.go, and both declare TestOneE2E: the
-# build of the e2e driver reads it as no test.
 expect_verdict 2 NO-TEST 'the e2e driver in staged declares one name twice'
 expect_nothing_left
 
@@ -1050,23 +902,16 @@ run_tool "$(list bun \
   'bun web ^counts$|^total\sof\sone\sand\stwo\sis\sthree$ web/src/total.test.ts web/src/count.test.ts')"
 expect_status 1
 expect_lines 11
-# Red only when @scratch/lib resolves to the base's lib, where the total of an empty list is -1.
 expect_verdict 1 RED 'total of an empty list is zero'
 expect_verdict 2 GREEN
-# Green only when pad-local, an installed package of the checkout, resolves at the base.
 expect_verdict 3 GREEN
 expect_verdict 4 NO-TEST
 expect_verdict 5 NO-TEST 'matched 0 tests'
 expect_verdict 6 BUILD-FAILED "Export named 'count' not found"
-# A package nobody installed is no fault of the test's code at the base.
 expect_verdict 7 NO-TEST 'not-installed-anywhere'
-# A teardown asserts the postcondition that the base breaks, after the named test passed (the
-# checkout passes it, above): the failure is the test's, so RED, never GREEN or BUILD-FAILED. A setup
-# that fails is a failure of the file's tests too.
 expect_verdict 8 RED 'a hook failed, which bun counts as a failed test named (unnamed): error: expect(received).toBe(expected)'
 expect_verdict 9 RED 'totals an empty list beside a checking teardown'
 expect_verdict 10 RED 'a hook failed, which bun counts as a failed test named (unnamed): error: the setup fails'
-# Each file runs on its own, and the line reads the more red of the two.
 expect_verdict 11 BUILD-FAILED "web/src/count.test.ts: the file does not load at the base"
 expect_nothing_left
 
@@ -1086,39 +931,26 @@ run_tool "$(list cmd \
   'cmd . new-tool bin/new-tool -- ./bin/new-tool')"
 expect_status 1
 expect_lines 12
-# Red only when the script reads the base's version.txt, which holds 1; the checkout's holds 2.
 expect_verdict 1 RED 'exit 4 from bash scripts/version-check.sh: reading version.txt | version.txt holds 1 | want 2'
 expect_verdict 2 GREEN 'exit 0 from test -f version.txt'
-# The exec itself returned: nothing of the command ran, and the command is no file of the line.
 expect_verdict 3 NO-TEST 'the command never started, and it is no file of the line'
 [[ $output == *'the exec of no-such-command-anywhere failed:'* ]] || fail 'expected line 3 to quote why the exec failed'
-# The script is the change's, and only a line that lists it copies it to the base. Bash started and
-# found no script, so the run is bash's own, a RED: a line that proves nothing of the change, which
-# is why a cmd line lists each script of the change its command runs.
 expect_verdict 4 RED 'exit 127 from bash scripts/version-check.sh: bash: scripts/version-check.sh: No such file or directory'
 expect_verdict 5 GREEN 'exit 0 from test -f src/count.test.ts'
-# fresh is the change's directory, and the line copies nothing into it: the launcher cannot enter
-# it, and `true` tells the base from nothing.
 expect_verdict 6 NO-TEST 'so nothing of the base ran: could not enter '
 [[ $output == *'fresh: no such file or directory'* ]] || fail 'expected line 6 to quote why the directory could not be entered'
 expect_verdict 7 GREEN "TMPDIR is the line's own, and empty"
 expect_verdict 8 GREEN 'exit 0 from bash -c true'
-# The file is the base's, there and executable, and the exec of it fails, since its interpreter is
-# not there: the base's own program, no file of the line.
 expect_verdict 9 NO-TEST 'the command never started, and it is no file of the line'
 [[ $output == *'fork/exec ./bin/bad-interpreter: no such file or directory'* ]] || fail 'expected line 9 to quote why the exec failed'
-# It started and exited 127 itself, the status of a command that cannot start: its own run, a RED.
 expect_verdict 10 RED 'exit 127 from ./bin/exits-127: about to exit 127'
 expect_verdict 11 NO-TEST 'fork/exec ./bin/pass-on-path.sh: permission denied'
-# The command is a file the line copies in, so its failure to start is the line's own.
 expect_verdict 12 BUILD-FAILED 'the command, a file of the line, never started'
 [[ $output == *'fork/exec ./bin/new-tool: no such file or directory'* ]] ||
   fail 'expected line 12 to quote why the exec of the line'"'"'s own file failed'
 expect_nothing_left
 
 case_name='cmd: a script bash finds on PATH runs at the base'
-# PATH holds bin, relative to the line's directory, the top of the worktree; bash, given a script
-# name with no slash that is no file of that directory, searches PATH for it.
 run_tool "$(list path \
   'cmd . path-script -- bash pass-on-path.sh' \
   'cmd . path-executable -- pass-executable')" PATH="bin:${PATH}"
@@ -1128,8 +960,6 @@ expect_verdict 1 GREEN 'exit 0 from bash pass-on-path.sh: pass-on-path ran'
 expect_verdict 2 GREEN 'exit 0 from pass-executable: pass-executable ran'
 expect_nothing_left
 
-# Compare with a direct run as well as literal verdicts: the launcher must not add execfail,
-# remove the caller's execfail, or add its own errexit, nounset and pipefail to a measured bash.
 for bashopts in extquote execfail:extquote; do
   case_name="cmd: exported BASHOPTS=$bashopts preserves a failed exec and the caller's options"
   set +e
@@ -1204,12 +1034,10 @@ run_tool "$(list e2e \
   'e2e scripts/e2e/scratch-cases.sh version-file-exists,skips scripts/e2e/scratch-cases.sh')"
 expect_status 1
 expect_lines 8
-# Red only when the script reads the base's version.txt, which holds 1; the checkout's holds 2.
 expect_verdict 1 RED 'FAIL version-is-two: version.txt holds 1'
 expect_verdict 2 GREEN 'ok version-file-exists'
 expect_verdict 3 NO-TEST 'no line == <case>'
 expect_verdict 4 RED 'version.txt holds 1'
-# A case that started and printed no ok, in a run that exits 0, has no result to read.
 expect_verdict 5 NO-TEST 'skips started and printed no ok'
 expect_verdict 6 NO-TEST 'start-only started and printed no ok'
 expect_verdict 7 RED 'exit 3 after == dies'
@@ -1223,13 +1051,8 @@ run_tool "$(list e2e-driver \
   'e2e scripts/e2e/scratch-driver.sh ready scripts/e2e/scratch-driver.sh e2edriver/ready_e2e_test.go')"
 expect_status 1
 expect_lines 3
-# The base's own driver builds, and with the line's file it does not: the file reads Fresh, which
-# the base lacks. That is the test's failure, read before the script runs, and the line names it.
 expect_verdict 1 BUILD-FAILED 'what the base lacks: Fresh'
-# The base's own driver does not build without the line's file, so no build failure after the copy
-# would be the file's.
 expect_verdict 2 NO-TEST 'does not build in e2ebroken with -tags e2e'
-# A driver that builds after the copy runs the script, and the case decides.
 expect_verdict 3 GREEN 'ok ready'
 expect_nothing_left
 
@@ -1277,9 +1100,6 @@ case_name='a file named through a symlink of the base that leads out of the work
 run_tool "$(list symlink \
   'go calc ^TestAddOfTwoAndTwoIsFour$ calc/add_test.go' \
   'go escape ^TestEscape$ escape/escape_test.go')"
-# escape is a symlink of the base to a directory beside the checkout, so escape/escape_test.go is
-# a file of the checkout and no file of the worktree: the copy is refused, mid-run, after the line
-# before it has read its verdict.
 expect_status 2
 expect_lines 1
 expect_verdict 1 RED 'TestAddOfTwoAndTwoIsFour'
@@ -1287,7 +1107,6 @@ grep -q 'leads out of the worktree of the base' "${scratch}/err" ||
   fail 'expected stderr to say the path leads out of the worktree of the base'
 expect_nothing_left
 
-# A refusal comes before any test runs, so it prints no line on stdout.
 refused() {
   case_name=$1
   shift
@@ -1337,9 +1156,6 @@ grep -q 'usage: ' "${scratch}/err" || fail 'expected the usage on stderr'
 case_name='after every case'
 expect_nothing_left
 
-# Last, after the checkout's own snapshot is read for the last time: this case writes a directory
-# in the checkout to give the tool a TMPDIR inside it, which the snapshot would otherwise read as
-# a change the tool left behind.
 case_name='a TMPDIR inside the checkout is refused before any test runs'
 inside_tmp="${repo}/tmp-inside-the-checkout"
 mkdir -p "$inside_tmp"

@@ -54,13 +54,10 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	type row struct {
 		name, markdown string
 		states         map[string]string
-		// move is the text of the moved block; lift moves instead the nearest node of that type
-		// holding it, its list item or its list.
-		move   string
-		lift   string
-		before string
-		// refused is the block the refusal names, "" for a move that stands.
-		refused string
+		move           string
+		lift           string
+		before         string
+		refused        string
 	}
 	for _, manifest := range []struct {
 		name    string
@@ -151,10 +148,6 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			}
 		})
 	}
-	// A batch can keep the owner at each move and still take its direct options away: the second
-	// question paragraph retyped to a callout, Beta's sub-list moved before it, into the ask, then
-	// the whole option list moved under that sub-list's first item, which leaves the ask only the
-	// sub-list's items as options.
 	t.Run("the option list moved under one of its own sub-items in a batch", func(t *testing.T) {
 		tree, err := parseInput("Intro.\n\n:::ask{#lists urgency=\"med\" multiple=\"false\"}\nQuestion one.\n\nQuestion two.\n\n- Alpha: Keep\n- Beta: Keep\n\n  - detail: A\n  - detail: B\n- Gamma: Drop\n:::\n")
 		if err != nil {

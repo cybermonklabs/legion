@@ -69,9 +69,6 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 
 			if test.measure || test.required != "" {
 				tracer := NewXidTracer()
-				// The required row's Measure stops at xidUnjudgedGapsProblem, before it reads its
-				// pool, so that row opens no database: its Measure is given a nil pool, and its
-				// operation, which would begin on that pool, never runs.
 				traced := &store.Store{}
 				if test.measure {
 					traced.Pool = storetest.Traced(t, openEmpty(t).Pool, tracer, nil)
@@ -95,7 +92,6 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 						}
 					})
 				}()
-				// The channel closes with no report when the operation stopped Measure.
 				report := testwait.Receive(t, "Measure to return or stop", measured)
 				finished := report != nil
 				stopped := stopping.stop()

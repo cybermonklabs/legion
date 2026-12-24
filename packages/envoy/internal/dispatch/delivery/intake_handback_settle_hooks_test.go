@@ -90,8 +90,6 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 				requireHandBackBeforeCreation(t, row.recorded, row.from, row.publisher, row.sequences)
 				return
 			}
-			// The hook marks the first sever from here on, which no other test makes (the row is
-			// serial) and the first subtest does not make: the holder's.
 			reset := make(chan struct{})
 			var resetOnce sync.Once
 			t.Cleanup(bus.AfterSeverResetForTest(func() { resetOnce.Do(func() { close(reset) }) }))

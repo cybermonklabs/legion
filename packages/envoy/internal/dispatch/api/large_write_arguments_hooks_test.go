@@ -21,8 +21,6 @@ import (
 func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	t.Parallel()
 	reader := storetest.NewLargeArguments()
-	// Registered before the server, so it runs after the server's own cleanups have shut its
-	// document services down, and reads a statement a write left running too.
 	testcleanup.Add(t, func() { reader.RequireCounted(t) })
 	listener, _ := newBroadcastListener(t, broadcastSessions)
 	options := architectureAppOptions(t, largeNoteRepository())

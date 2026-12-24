@@ -85,7 +85,6 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 	wantSecond.check(t, service, id)
 }
 
-// A base without the resident cache must compile this test but cannot run its counter wait.
 func requireResidentReadCounter(t *testing.T, service *Service, name string) func() int64 {
 	t.Helper()
 	read, ok := residentReadCounter(t, service, name)

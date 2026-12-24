@@ -13,35 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// v1OnlyRoutesList is the frozen list of the routes /api/v1 alone serves (its header says what it
-// holds and how a row is added to it).
 const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 
-// v1AwaitingV2List is the list of the routes /api/v1 alone serves that a merge on main added after
-// /api/v2's freeze, each awaiting its /api/v2 route and naming no Successor until it lands (its
-// header says what it holds).
 const v1AwaitingV2List = "testdata/v1-awaiting-v2-routes.txt"
 
-// v2RouteBound is R2's bound: the 184 rows of c8a44f97 mapped to /api/v2 name at most 137 distinct
-// /api/v2 routes.
 const v2RouteBound = 137
 
-// c8a44f97Rows is how many rows of c8a44f97's routes.txt are mapped to /api/v2: all but the five
-// marked OfINFRA979, which both versions serve.
 const c8a44f97Rows = 184
 
-// v1RowsMainRemoved counts the rows of c8a44f97 that main removed from /api/v1, by change.
-// The change that removes a row of c8a44f97 from /api/v1 adds its count here, without keeping the
-// removed path in the test.
-// TestAV1OnlyRowOutsideTheFrozenListFails rejects a route file without a list entry and a list
-// entry without a route file. Restoring a removed row in both makes the count too high.
 var v1RowsMainRemoved = map[string]int{
-	"#4457": 2, // Dispatch writes no repository mapping.
-	"#6497": 1, // Dispatch reads no repository mapping.
+	"#4457": 2,
+	"#6497": 1,
 }
 
-// readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work
-// added after c8a44f97, a line ending in a ` # ` note naming the pull request that brought it.
 func readV1OnlyRoutes(t *testing.T) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(v1OnlyRoutesList)
@@ -65,8 +49,6 @@ func readV1OnlyRoutes(t *testing.T) map[string]bool {
 	return frozen
 }
 
-// v1OnlyRowsOutside names every row of rows - the routes /api/v1 alone serves - that the frozen
-// list does not hold, and every line of the list that is no such row, sorted.
 func v1OnlyRowsOutside(rows []routeDecl, frozen map[string]bool) []string {
 	var outside []string
 	held := map[string]bool{}
@@ -86,20 +68,15 @@ func v1OnlyRowsOutside(rows []routeDecl, frozen map[string]bool) []string {
 	return outside
 }
 
-// v1Declarations is every route file's declaration but a test hook's: the routes /api/v1 alone
-// serves, each naming its Successor except those on v1AwaitingV2List, by pattern and then method.
 func v1Declarations() []routeDecl {
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	return slices.DeleteFunc(declared, func(route routeDecl) bool { return route.TestHook })
 }
 
-// successorRoute is the /api/v2 route a successor names, by method and version-free pattern.
 func successorRoute(next successor) string {
 	return next.Method + " " + next.Pattern
 }
 
-// successorsOfC8a44f97 is the distinct /api/v2 routes the rows of c8a44f97 among rows name: the
-// rows the frozen list holds with no note.
 func successorsOfC8a44f97(rows []routeDecl, frozen map[string]bool) map[string]bool {
 	named := map[string]bool{}
 	for _, row := range rows {
@@ -110,8 +87,6 @@ func successorsOfC8a44f97(rows []routeDecl, frozen map[string]bool) map[string]b
 	return named
 }
 
-// successorBoundFault is R2's bound over rows: an error naming the count when the rows of
-// c8a44f97 name more than v2RouteBound distinct /api/v2 routes.
 func successorBoundFault(rows []routeDecl, frozen map[string]bool) error {
 	if named := len(successorsOfC8a44f97(rows, frozen)); named > v2RouteBound {
 		return fmt.Errorf("the rows of c8a44f97 name %d distinct /api/v2 routes, over R2's bound of %d", named, v2RouteBound)
@@ -119,8 +94,6 @@ func successorBoundFault(rows []routeDecl, frozen map[string]bool) error {
 	return nil
 }
 
-// readAwaitingV2Routes reads the awaiting list: its routes by "<METHOD> <path>", in the order the
-// list holds them, each line ending in a ` # ` note naming the pull request that brought it.
 func readAwaitingV2Routes(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile(v1AwaitingV2List)
@@ -144,9 +117,6 @@ func readAwaitingV2Routes(t *testing.T) []string {
 	return awaiting
 }
 
-// awaitingV2Mismatches names every row of rows - the routes /api/v1 alone serves - that names no
-// Successor and that awaiting does not hold, and every route awaiting holds that is no such row,
-// sorted: the awaiting list and the successor-less route files, held to each other both ways.
 func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
 	var mismatches []string
 	successorLess := map[string]bool{}
@@ -229,10 +199,6 @@ func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
 	})
 }
 
-// handlerResolvedSuccessors are the rows whose successor's path needs a value the v1 request does
-// not carry, which the v1 handler resolves while it answers: rows 6, 17, 89, 91, 92, 161, 164 and
-// 165 of the route map, which need an artifact id or an issue key, and row 178, which answers one
-// link per project it lists.
 var handlerResolvedSuccessors = map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "id",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                 "key",
@@ -247,7 +213,6 @@ var handlerResolvedSuccessors = map[string]string{
 
 var wildcardName = regexp.MustCompile(`\{([a-z_]+)\}`)
 
-// wildcardsOf is the wildcards of a pattern, by name.
 func wildcardsOf(pattern string) []string {
 	var names []string
 	for _, match := range wildcardName.FindAllStringSubmatch(pattern, -1) {
@@ -378,9 +343,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	})
 
 	t.Run("a-table-whose-rows-name-138-routes-fails-the-bound", func(t *testing.T) {
-		// A scratch copy of the table in which rows of c8a44f97 that share a successor with a row
-		// before them each name a route of their own, until the rows name one route more than R2
-		// allows.
 		scratch := slices.Clone(rows)
 		seen := map[string]bool{}
 		for index, row := range scratch {
@@ -405,10 +367,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		}
 	})
 
-	// Every successor is a route the table mounts at /api/v2.
-	// A row of the v1 table is mounted at its /api/v1 pattern alone (v1Route). A row the
-	// awaiting list holds names none, and its answers link GET /api/v2 (linkSuccessor), which the
-	// table mounts too.
 	t.Run("successors-are-mounted", func(t *testing.T) {
 		var unmounted []string
 		for _, row := range rows {
@@ -459,7 +417,6 @@ func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
 	}
 }
 
-// madeUpRow is a routeRow no group declares, well formed: a read of widgets.
 func madeUpRow() routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/widgets", Auth: authAny, Description: "A made-up row.",
@@ -538,8 +495,6 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 	}
 }
 
-// conditionCodeConflicts names every /api/v2 route that declares a refusal condition with another
-// code than a route before it declared it with: one condition is one code across the table.
 func conditionCodeConflicts(routes []apiRoute) []string {
 	declared := map[apicode.Condition]apicode.Code{}
 	declaredBy := map[apicode.Condition]string{}

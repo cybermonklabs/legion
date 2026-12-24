@@ -87,9 +87,6 @@ func TestV2Refusals(t *testing.T) {
 				parent.Name(), parent.Status(), dependency.Name(), dependency.Status())
 		}
 
-		// The declaration is the row's and the answer is the handler's, so both loops are sent to
-		// PATCH /api/v2/issues/{key} (its parent and blocked_by members): each answers 409
-		// ISSUE_CYCLE and leaves the issue it names as it stood, with no parent and no blocker.
 		project := tour.project(t)
 		create := func(title string, fields map[string]any) string {
 			t.Helper()

@@ -14,10 +14,6 @@ import (
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
 
-// seedHiddenAttestation records one attestation of HIDDEN's issue as HIDDEN's own daemon writes it
-// (workflowstore.PutAttestation), so GET /api/v1|v2/issues/{key}/attestations answers a viewer that
-// sees HIDDEN that attestation at HIDDEN's values, and the mounted walk can tell the read holds it
-// to its caller: the outsider and the restricted member read none of it.
 func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	ctx := t.Context()

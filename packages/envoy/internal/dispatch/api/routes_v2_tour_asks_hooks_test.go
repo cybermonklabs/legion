@@ -80,7 +80,6 @@ func asksTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
-			// The asking session follows its own ask, so there is a follower to remove.
 			Setup:   follower(func(*testing.T, *routeTour) string { return tourSession }),
 			Missing: askMissing,
 		},
@@ -172,7 +171,6 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		values ($1::uuid, $2, $3::jsonb, 'Which way?', $4::uuid, 'q1')
 	`, blockAsk, issue.Key, idPrefixAuthor, issue.Document)
 	seedAskOpenedEvent(t, tour.database, issue.Key, blockAsk)
-	// An answered ask is in the map too.
 	answered := tour.ask(t, issue)
 	seedExec(t, tour.database, "an answered ask of a third block", `
 		update asks set state = 'answered', block_artifact_id = $2::uuid, block_id = 'q3',

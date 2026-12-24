@@ -52,8 +52,6 @@ func TestGCPLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Registered before any secret's deletion, so it runs after every one of them: cleanups run
-	// last in, first out, and a deferred close would run before them, on the client they need.
 	t.Cleanup(func() { _ = client.Close() })
 
 	var nonce [4]byte
@@ -114,7 +112,6 @@ func TestGCPLive(t *testing.T) {
 		t.Fatalf("the API answered %q for a secret created under %q: the prefix must name the project as the API does", served, prefix)
 	}
 
-	// The listing is eventually consistent; the broker's policy anchors on that too.
 	byID := testwait.Until(t, "Secret Manager to list the 4 secrets with no expire_time", func() (map[string]secretstore.Listing, bool) {
 		listings, err := store.List(ctx, prefix, secretstore.ReadOptions{})
 		if err != nil {
@@ -362,7 +359,6 @@ func TestGCPLiveRunsTheWriterContract(t *testing.T) {
 			}
 		})
 		arms := &liveArms{arms: map[string]liveArm{}}
-		// The live writer reaches the real Google: only its client dial is its own, chaining the arms.
 		live := Options{ClientDial: func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 			return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 				option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor, arms.intercept)))

@@ -278,8 +278,6 @@ func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t
 	if err := kv.Purge("purged"); err != nil {
 		t.Fatalf("purge purged: %v", err)
 	}
-	// The subscription is made on the connection the handle reads through, so the server takes it
-	// ahead of every request HeldEntries sends on it.
 	conn := kv.Conn()
 	leaderReads, err := conn.SubscribeSync(jsAPI("STREAM.MSG.GET", "KV_"+bucket))
 	if err != nil {
@@ -341,7 +339,6 @@ func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
 	for _, entry := range entries {
 		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
 	}
-	// The list is sorted, so flapping comes first.
 	want := []string{
 		fmt.Sprintf("%s@%d=%s (%v)", flapping, held.Revision(), again, nats.KeyValuePut),
 		fmt.Sprintf("%s@%d=%s (%v)", steady, steadyRevision, steady, nats.KeyValuePut),
@@ -352,10 +349,6 @@ func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
 	}
 }
 
-// deleteThenRewrite is the watch handle of TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead:
-// it deletes key through kv when HeldEntries makes its watch, after HeldEntries listed the bucket,
-// and puts value under key through kv once the real watcher's first delivery has delivered its nil
-// entry, before it forwards that nil entry.
 type deleteThenRewrite struct {
 	jetstream.KeyValue
 	kv    KeyValue
@@ -389,8 +382,6 @@ func (k deleteThenRewrite) Watch(ctx context.Context, keys string, opts ...jetst
 	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// forwardedWatcher is a watcher whose updates a test forwards from the real watcher it wraps
-// (deleteThenRewrite); a stop stops the real watcher, whose updates then close, and so do these.
 type forwardedWatcher struct {
 	jetstream.KeyWatcher
 	updates chan jetstream.KeyValueEntry
@@ -537,8 +528,6 @@ func TestHeldEntriesReadsOnlyTheKeysItsWatchLeftOutOrGaveAsAMarkerAfterTheList(t
 	}
 }
 
-// watchedEntry is an entry a watch delivers, as heldInListOrder takes it: a key, its value, the
-// revision it is stored at and whether it is a put or a marker.
 type watchedEntry struct {
 	key      string
 	value    string
@@ -554,9 +543,6 @@ func (e watchedEntry) Created() time.Time              { return time.Time{} }
 func (e watchedEntry) Delta() uint64                   { return 0 }
 func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
-// captureBucket and captureKeys are the bucket TestCaptureStreamInfoAnswers creates and the keys it
-// puts in it before it captures the two STREAM.INFO answers TestStoredKeysTakesThePageOfTheLeaderAlone
-// reads.
 const captureBucket = "stored-keys-capture"
 
 var captureKeys = []string{"a", "b", "c"}
@@ -632,12 +618,9 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 	t.Parallel()
 	const prefix = "$KV.b."
 	for _, row := range []struct {
-		name string
-		// before changes the store before the ask of its index, counted from 0.
+		name   string
 		before map[int]func(s *pagedStore)
-		// must is the keys the store holds at every ask: the list holds them all, and nothing
-		// the store never held.
-		must []string
+		must   []string
 	}{
 		{name: "a store that does not change", must: []string{"a", "b", "c", "d", "e"}},
 		{
@@ -661,8 +644,6 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			must:   []string{"a", "c", "d", "e"},
 		},
 		{
-			// A key before the boundary expires and a later one is stored in the same interval,
-			// so the subject at the next count is one past the key it shifted.
 			name:   "a key removed before the boundary and one added after it",
 			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("a"); s.put("f") }},
 			must:   []string{"b", "c", "d", "e"},
@@ -701,7 +682,6 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		})
 	}
 
-	// The rows below are one scripted answer each.
 	pages := func(t *testing.T, byOffset map[int]answer) func(int) (subjectsPage, error) {
 		return func(offset int) (subjectsPage, error) {
 			scripted, ok := byOffset[offset]
@@ -718,8 +698,6 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		fails error
 	}{
 		{
-			// A server that runs no cluster names itself the leader and no peer (v2.15.4,
-			// jetstream_cluster.go:14599-14604).
 			name:  "one page",
 			pages: map[int]answer{0: {total: 2, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}}},
 			want:  []string{"a", "b"},
@@ -735,22 +713,16 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			fails: ErrKeyListBehind,
 		},
 		{
-			// A member answers while the stream has no leader (v2.15.4, jetstream_api.go:2106-2109)
-			// and names none (jetstream_cluster.go:14661), with every peer, itself too (:14666-14669).
 			name:  "a page from a member while the stream has no leader",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leaderless: true, others: []string{"n1", "n2", "n3"}}},
 			fails: ErrKeyListBehind,
 		},
 		{
-			// The preferred member of a scale-up answers while n1 leads (v2.15.4,
-			// jetstream_api.go:2117-2138): it names n1 the leader, among the peers other than
-			// itself.
 			name:  "a page from a member while another server leads",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n1", others: []string{"n1", "n3"}}},
 			fails: ErrKeyListBehind,
 		},
 		{
-			// The leader of a clustered stream names itself, and every other peer but itself.
 			name:  "a page from the leader of a clustered stream",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n2", others: []string{"n1", "n3"}}},
 			want:  []string{"a"},
@@ -781,19 +753,15 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 	}
 }
 
-// pagedStore is a bucket's store as STREAM.INFO pages it (jetstream_api.go:2207-2243): its
-// subjects sorted at each ask, pageSize of them from the asked offset, with the total and the
-// stream's last sequence of that moment. before changes it ahead of the ask of its index.
 type pagedStore struct {
 	t        *testing.T
 	prefix   string
 	pageSize int
 	keys     map[string]bool
-	// ever is every key the store has held.
-	ever    map[string]bool
-	lastSeq uint64
-	asks    int
-	before  map[int]func(s *pagedStore)
+	ever     map[string]bool
+	lastSeq  uint64
+	asks     int
+	before   map[int]func(s *pagedStore)
 }
 
 func newPagedStore(t *testing.T, prefix string, pageSize int, keys ...string) *pagedStore {
@@ -804,16 +772,13 @@ func newPagedStore(t *testing.T, prefix string, pageSize int, keys ...string) *p
 	return s
 }
 
-// put stores a record of key, a new subject if the store holds none.
 func (s *pagedStore) put(key string) {
 	s.keys[key], s.ever[key] = true, true
 	s.lastSeq++
 }
 
-// replace stores a new record of key in place of its last: the subjects stay, the sequence moves.
 func (s *pagedStore) replace(key string) { s.lastSeq++ }
 
-// remove drops key's last message, as its MaxAge or a purge of its subject does.
 func (s *pagedStore) remove(key string) { delete(s.keys, key) }
 
 func (s *pagedStore) read(offset int) (subjectsPage, error) {
@@ -830,11 +795,6 @@ func (s *pagedStore) read(offset int) (subjectsPage, error) {
 	return answer{total: len(sorted), first: 1, last: s.lastSeq, msgs: uint64(len(sorted)), subjects: sorted[start:end]}.page(s.t, s.prefix), nil
 }
 
-// answer is one scripted STREAM.INFO answer with its subject list: the total the server counts,
-// the stream's first and last sequence and message count, this page's subjects under the prefix it
-// is rendered with, and the cluster the answering copy names: the server it names the stream's
-// leader (s1, the one server of an unclustered deployment, unless leader is set; none when
-// leaderless) and the stream's other peers it lists (others).
 type answer struct {
 	total             int
 	first, last, msgs uint64
@@ -844,8 +804,6 @@ type answer struct {
 	others            []string
 }
 
-// page is a's JSON as nats-server v2.15.1 sends it (jetstream_api.go:503-507), decoded as
-// StoredKeys decodes an answer.
 func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	t.Helper()
 	subjects := map[string]uint64{}

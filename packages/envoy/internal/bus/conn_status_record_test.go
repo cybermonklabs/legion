@@ -188,9 +188,6 @@ func TestAStatusRecordThatMayNotBeTheConnectionsStatusIsNotTakenForIt(t *testing
 	t.Run("a report nats.go may have dropped", func(t *testing.T) {
 		t.Parallel()
 		client, hold, life := followedLiveClient(t)
-		// The listener is filled, so nats.go would drop the next report, and the take reads the
-		// place after the reports queued then as one a report may be missing from. They are
-		// CONNECTED, so the record ends on a connected status.
 		kept := 0
 		for range cap(life.states) {
 			select {
@@ -221,9 +218,6 @@ func TestAStatusRecordThatMayNotBeTheConnectionsStatusIsNotTakenForIt(t *testing
 		client, hold, life := followedLiveClient(t)
 		mark := life.statusMark()
 		life.states <- nats.RECONNECTING
-		// The read answered CONNECTED before that report was sent, so it is as old as the report
-		// or older: it stands for nothing, and the record keeps what the report says, which
-		// observed's own take records.
 		life.observed(mark, nats.CONNECTED)
 		requireLostUnderHeldLock(t, client, hold, life, "a read with the lock a report was taken after")
 	})
@@ -232,9 +226,6 @@ func TestAStatusRecordThatMayNotBeTheConnectionsStatusIsNotTakenForIt(t *testing
 		t.Parallel()
 		client, hold, life := followedLiveClient(t)
 		markClosing(client.Connection())
-		// Neither a read with the lock nor a report of nats.go's makes a closing connection sure,
-		// and each is read on its own: a report taken after the read would otherwise hide a read
-		// that made the record sure.
 		life.observed(life.statusMark(), nats.CONNECTED)
 		requireLostUnderHeldLock(t, client, hold, life, "the bus began to close the connection, before any report")
 		life.states <- nats.CONNECTED

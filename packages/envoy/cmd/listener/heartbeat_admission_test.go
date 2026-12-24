@@ -1,9 +1,5 @@
 package main
 
-// The fence an unchanged heartbeat reads last: another admission that changes the session's
-// principal while the heartbeat runs, an admission that does not hold, the fence's own bound, and
-// a renewal slow enough to spend the route's budget.
-
 import (
 	"context"
 	"errors"
@@ -25,24 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// routeBounds is a listener's route clock (listenerDeps.clock) on a fake whose moment stands until
-// the row moves it, which records each bound a route arms on it: the moment it was armed and the
-// moment it ends. A row reads from them which budget a registration spent on what, and moves the
-// fake to end one.
 type routeBounds struct {
 	*clocktest.Fake
 	mu   sync.Mutex
 	arms []routeBound
 }
 
-// routeBound is one bound a route armed: when, on the route's fake, and when it ends.
 type routeBound struct {
 	armed, due time.Time
 }
 
-// newRouteBounds puts d's routes on a routeBounds of their own, and the session delivery's consumer
-// calls on a clock nothing moves (clocktest.Held), so no consumer call's bound is among the routes'
-// and none ends by itself. It is called before the rig's first request.
 func newRouteBounds(d *listenerDeps) *routeBounds {
 	bounds := &routeBounds{Fake: clocktest.New(time.Now())}
 	d.clock = bounds
@@ -73,25 +61,18 @@ func (c *routeBounds) WithDeadline(ctx context.Context, at time.Time) (context.C
 	return c.Fake.WithDeadline(ctx, at)
 }
 
-// mark is how many bounds have been armed so far.
 func (c *routeBounds) mark() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.arms)
 }
 
-// since is every bound armed from mark from on.
 func (c *routeBounds) since(from int) []routeBound {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]routeBound(nil), c.arms[from:]...)
 }
 
-// endBy moves the fake to each deadline pending on it, earliest first, until ctx has ended: a
-// context armed on the fake ends at its deadline, as the passing of time ends it, after every bound
-// due before it. It fails the row when ctx still runs with nothing pending left to move to. ctx
-// must end within the move that reaches its deadline, as a context of the fake does, and so does a
-// view that takes its Err from one (clock.WithShownDeadline).
 func (c *routeBounds) endBy(t *testing.T, ctx context.Context, what string) {
 	t.Helper()
 	for ctx.Err() == nil {
@@ -106,15 +87,6 @@ func (c *routeBounds) endBy(t *testing.T, ctx context.Context, what string) {
 	}
 }
 
-// requireRegistrationBounds fails the row unless every bound armed from mark from on, by a
-// registration that began at started, ends inside the registration's whole budget: the route's
-// own (listenerSendRequestBudget), taken once at started and never again, and after it the
-// known-session record's bound (knownRecordWriteBound), which its last read or write arms on its
-// own. A bound of the record's span ends no later than both together, and so do the two a retry of
-// the record's write arms at that window's own end (answerRegistration): its leader read's, at the
-// end, and its write's, knownRecordLeaderRead before it. Every other bound ends no later than the
-// route's budget, and none armed after started runs the whole of it, so a route budget taken again
-// once the moment moved on fails the row, one that ends where a retry's bound does included.
 func (c *routeBounds) requireRegistrationBounds(t *testing.T, what string, from int, started time.Time) {
 	t.Helper()
 	budget, record := listenerSendRequestBudget, knownRecordWriteBound()
@@ -137,13 +109,6 @@ func (c *routeBounds) requireRegistrationBounds(t *testing.T, what string, from 
 	}
 }
 
-// knownLeaderReads is a known-session bucket handle (session.WithKnownSessionBucketWrap) that
-// answers each read from the bucket stream's leader itself (bus.LeaderReads), through a handle of
-// the row's own connection to the same stream (open), after handing each read of the armed key to
-// at: at is given the read's context and its count among that key's reads since the row armed it,
-// may plant what must happen before the read is answered or hold the read, and answers the error
-// the read answers in place of the leader's, nil to go on. after, where set, is told how each
-// such read ended.
 type knownLeaderReads struct {
 	natsgo.KeyValue
 	mu     sync.Mutex
@@ -156,15 +121,11 @@ type knownLeaderReads struct {
 
 var errKnownLeaderUnopened = errors.New("the row's handle of the known-session bucket's leader is not open yet")
 
-// wrap installs k over kv's legacy handle, which bus.KeyValue asks for each leader read
-// (bus.LeaderReads); k holds no write, so kv's jetstream handle stays as it is.
 func (k *knownLeaderReads) wrap(kv bus.KeyValue) bus.KeyValue {
 	k.KeyValue = kv.Legacy()
 	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())
 }
 
-// open opens the handle each leader read is answered through, on a connection of the row's own,
-// once the store has opened the bucket.
 func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -182,7 +143,6 @@ func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	return conn
 }
 
-// arm hands each leader read of key from now on to at, and tells after how each ended.
 func (k *knownLeaderReads) arm(key string, at func(ctx context.Context, n int) error, after func(n int, err error)) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -217,12 +177,6 @@ func (k *knownLeaderReads) NewestFromLeader(ctx context.Context, key string) (na
 	return entry, err
 }
 
-// admissionCase is one row of the admission's fence: rig A answers the session's heartbeats and
-// holds its machine's durable binding, its session handle sees each entry write (entries) and its
-// known-session store's leader reads are answered through reads, its routes are on a fake that
-// records their bounds (bounds), and rig B is a second listener of the same server whose
-// known-session store makes another principal's admission. The session holds role, so each
-// registration renews its claim.
 type admissionCase struct {
 	*causeCase
 	s       *causeSession
@@ -233,8 +187,6 @@ type admissionCase struct {
 	other   *causeRig
 }
 
-// admissionOther is the principal another admission of the session acts for: a service no
-// registration of the session names.
 const admissionOther = "service:admission-other"
 
 func newAdmissionCase(t *testing.T, name string) *admissionCase {
@@ -247,7 +199,6 @@ func newAdmissionCase(t *testing.T, name string) *admissionCase {
 	}, "$JS.API.>", "$KV.>")
 	leaderConn := reads.open(t, url)
 	bounds := newRouteBounds(c.a.deps)
-	// The production budget: a registration's own budget is the route's (registrationBudgetOr).
 	c.a.deps.registrationBudget = 0
 	a := &admissionCase{causeCase: c, role: "admission-" + name, entries: entries, reads: reads, bounds: bounds, other: c.second(t, causeRigConfig{})}
 	c.wire.follows = []causeWireConn{
@@ -262,18 +213,12 @@ func newAdmissionCase(t *testing.T, name string) *admissionCase {
 	return a
 }
 
-// admitOther is another principal's admission of the session, through rig B's known-session store,
-// which clears the principal the session's record names and so moves the record's revision. It
-// runs inside a bucket call of rig A where the row plants it, so it reports a failure and returns.
 func (a *admissionCase) admitOther(t *testing.T) {
 	if _, err := a.other.known.AdmitRegistration(testwait.Context(t), a.s.id, admissionOther, nil, nil); err != nil {
 		t.Errorf("admit another principal's registration of %s: %v", a.s.id, err)
 	}
 }
 
-// admissionRun is what one heartbeat of the row did: its answer, the window it took on the wire,
-// the moves of envoy_listener_registrations_total by path, and where the route's bounds and its
-// fake stood as it began.
 type admissionRun struct {
 	recorder        *httptest.ResponseRecorder
 	from            int
@@ -282,9 +227,6 @@ type admissionRun struct {
 	started         time.Time
 }
 
-// heartbeat sends s's heartbeat on rig A on a goroutine of its own and requires want of it by
-// registerOnWire's two oracles; during, where set, runs on the test goroutine while the heartbeat
-// is under way, given the call, and returns once it has done what the row does then.
 func (a *admissionCase) heartbeat(t *testing.T, what string, want causeWant, during func(call *routeCall)) admissionRun {
 	t.Helper()
 	run := admissionRun{bounds: a.bounds.mark(), started: a.bounds.Now()}
@@ -303,9 +245,6 @@ func (a *admissionCase) heartbeat(t *testing.T, what string, want causeWant, dur
 	return run
 }
 
-// requireFullPathRequests fails the row unless the run's window on the wire holds the requests of
-// the whole full path - its consumer call and its repair's read of the consumer (CONSUMER.INFO),
-// and a read of the session's interest row - and renewals reads and writes of the session's claim.
 func (a *admissionCase) requireFullPathRequests(t *testing.T, what string, run admissionRun, renewals int) {
 	t.Helper()
 	requests, _ := heartbeatRequests(t, a.wire, run.from, a.s.consumer)
@@ -323,8 +262,6 @@ func (a *admissionCase) requireFullPathRequests(t *testing.T, what string, run a
 	}
 }
 
-// requireRefused fails the row unless the run was answered as the full path refuses a registration
-// whose admission another one overtook: 503 with Retry-After: 1.
 func requireRefused(t *testing.T, what string, run admissionRun) {
 	t.Helper()
 	if run.recorder.Code != http.StatusServiceUnavailable || run.recorder.Header().Get("Retry-After") != "1" {
@@ -332,8 +269,6 @@ func requireRefused(t *testing.T, what string, run admissionRun) {
 	}
 }
 
-// requireBothPaths fails the row unless the run counted one registration on each path: the
-// unchanged path's write, and the whole full path it fell back to.
 func requireBothPaths(t *testing.T, what string, run admissionRun) {
 	t.Helper()
 	if run.full != 1 || run.unchanged != 1 {
@@ -406,8 +341,6 @@ func admissionRowBeforeEntryWrite(t *testing.T) {
 func admissionRowAfterRenewal(t *testing.T) {
 	a := newAdmissionCase(t, "after_renewal")
 	var planted atomic.Bool
-	// The second leader read of the record in the heartbeat is its last, after its entry write
-	// and its renewal; the first is its admission's.
 	a.reads.arm(a.s.id, func(_ context.Context, n int) error {
 		if n == 2 && planted.CompareAndSwap(false, true) {
 			a.admitOther(t)
@@ -449,7 +382,6 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		t.Fatalf("the session's known-session record is %+v (recorded %t), %s old; the row needs one younger than %s, which the full path's answer step confirms with a leader read rather than writes",
 			record, recorded, age, session.KnownSessionRefreshAge)
 	}
-	// A held read hands the row its context, which ends at the read's own bound.
 	type heldRead struct {
 		n   int
 		ctx context.Context
@@ -457,10 +389,6 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	stalls := make(chan heldRead, 4)
 	var held atomic.Int32
 	bound := testwait.Context(t)
-	// The first leader read is the admission's, answered; each one after it made while its bound
-	// still runs is a last read of the record, held until that bound ends. A read made once its
-	// bound has ended - a write's check of whether it landed, after its own bound - is answered with
-	// that end at once, and is no last read.
 	a.reads.arm(a.s.id, func(ctx context.Context, n int) error {
 		if n == 1 {
 			return nil
@@ -478,8 +406,6 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		}
 	}, nil)
 	what := "the heartbeat whose last leader reads of its known-session record are each held past their own bound"
-	// The ends of the held reads' bounds, in the order the reads are made (the test's doc names
-	// them); the record's window ends at the route's budget and the record's bound together.
 	started, recordBound := a.bounds.Now(), knownRecordWriteBound()
 	window := started.Add(listenerSendRequestBudget).Add(recordBound)
 	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), window.Add(-knownRecordLeaderRead), window}
@@ -505,7 +431,6 @@ func admissionRowLastReadsHeld(t *testing.T) {
 			if !stalled {
 				return
 			}
-			// A retry's reads end on the record's window, not on a bound of the record's span.
 			a.bounds.endBy(t, stall.ctx, fmt.Sprintf("held leader read %d", stall.n))
 			if ended < len(ends) && !a.bounds.Now().Equal(ends[ended]) {
 				t.Errorf("held leader read %d ended with the route's fake %s past the heartbeat's start, want %s, the end of its own bound",
@@ -524,10 +449,6 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	a.bounds.requireRegistrationBounds(t, what, run.bounds, run.started)
 }
 
-// roleReadStall is a role bucket handle (setRegistryRoleKV) that holds the next direct read of one
-// claim, once armed, until the row releases it: a renewal's read of the claim (store.Registry's
-// RenewRoleClaims), which bus.BoundedOn waits on only until its caller's context ends. The held read
-// waits on the test's own bound too, and then goes on to the bucket.
 type roleReadStall struct {
 	natsgo.KeyValue
 	key      string
@@ -540,7 +461,6 @@ type roleReadStall struct {
 	release  sync.Once
 }
 
-// stallRoleRead puts registry's role bucket behind a roleReadStall of key, armed.
 func stallRoleRead(t *testing.T, registry *store.Registry, key string) *roleReadStall {
 	t.Helper()
 	stall := &roleReadStall{KeyValue: registryRoleKV(t, registry), key: key, bound: testwait.Context(t), reached: make(chan struct{}), released: make(chan struct{}), returned: make(chan struct{})}
@@ -564,9 +484,6 @@ func (k *roleReadStall) Get(key string) (natsgo.KeyValueEntry, error) {
 	return k.KeyValue.Get(key)
 }
 
-// slowRenewal sends s's heartbeat on rig, whose routes are on bounds, with its renewal's read of the
-// claim of key held until the route's budget has ended, and requires want of it by registerOnWire's
-// two oracles. It answers the heartbeat's answer and the moment the route's budget ended on bounds.
 func slowRenewal(t *testing.T, wire *causeWire, rig *causeRig, bounds *routeBounds, s *causeSession, key, what string, want causeWant, ended *atomic.Bool) (subscribeAnswer, time.Time) {
 	t.Helper()
 	stall := stallRoleRead(t, rig.harness.registry, key)

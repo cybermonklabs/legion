@@ -20,17 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// intake_former_heads_test.go holds the `pull_request` envelope's record of the heads a pull
-// request's pushes replaced (pull_request_former_heads) and of its open lifetime (closed_at,
-// opened_at): each envelope goes through the intake's own handler (handlePullRequestEnvelope), as
-// the listener's normalizer makes it of a GitHub webhook (contracts.GithubEnvelope).
-
-// updateFormerHeadFixtures makes TestCapturePullRequestEnvelopeFixtures write the normalized
-// envelopes of testdata/former-heads from the raw webhooks beside them, before it checks them.
 var updateFormerHeadFixtures = flag.Bool("update", false, "write testdata/former-heads' normalized envelopes from the raw webhooks beside them")
 
-// The heads of the former-head cases: whole commits that are no zero commit, which no push names
-// as a head.
 var (
 	formerH0 = sha("a")
 	formerH1 = sha("b")
@@ -38,14 +29,10 @@ var (
 	formerH3 = sha("d")
 )
 
-// formerHeadsAt is seconds seconds past 10:00 on 2026-11-21 in UTC, the times of the cases: GitHub's
-// updated_at counts whole seconds, so each case's seconds are the ones the rule compares.
 func formerHeadsAt(seconds int) time.Time {
 	return time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC).Add(time.Duration(seconds) * time.Second)
 }
 
-// prEvent is one `pull_request` event of a case: its action, the pull request's state and head at
-// the event, the `before` of a `synchronize`, and the event's updated_at.
 type prEvent struct {
 	action, state, head, before string
 	at                          time.Time
@@ -68,10 +55,6 @@ func (e prEvent) String() string {
 	return fmt.Sprintf("%s(%.4s, %s)", e.action, e.head, e.at.Format(time.TimeOnly))
 }
 
-// formerHeadsRig is a database of its own, with issue HEAD-<n> of acme/widgets that each pull
-// request's title names, and an intake whose `pull_request` handler the cases drive one envelope at
-// a time. Its GitHub stand-in answers no read of a pull request but the ones a case adds: a title
-// that names the issue needs no commit message, so the head writes read nothing from GitHub.
 type formerHeadsRig struct {
 	t      *testing.T
 	ctx    context.Context
@@ -91,8 +74,6 @@ func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
 	}
 }
 
-// webhook is GitHub's `pull_request` webhook of event for repo's pull request number, titled after
-// the rig's issue, as pullRequestWebhook shapes one.
 func (r *formerHeadsRig) webhook(repo string, number int, event prEvent) map[string]any {
 	body := map[string]any{
 		"action":     event.action,
@@ -113,13 +94,11 @@ func (r *formerHeadsRig) webhook(repo string, number int, event prEvent) map[str
 	return body
 }
 
-// deliver hands the intake the envelope the listener's normalizer makes of event's webhook.
 func (r *formerHeadsRig) deliver(repo string, number int, event prEvent) {
 	r.t.Helper()
 	r.deliverPayload(envelopePayload(r.t, r.webhook(repo, number, event)))
 }
 
-// deliverPayload hands the intake one `pull_request` envelope's payload, as it decodes it.
 func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	r.t.Helper()
 	if _, err := r.intake.handlePullRequestEnvelope(r.ctx, nil, payload); err != nil {
@@ -127,15 +106,11 @@ func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	}
 }
 
-// formerHeads is every former head of repo's pull request number, under any spelling of repo, as
-// sha@event time in the order of the commits.
 func (r *formerHeadsRig) formerHeads(repo string, number int) []string {
 	r.t.Helper()
 	return formerHeadsOf(r.t, r.ctx, r.pool, repo, number)
 }
 
-// formerHeadsOf is every former head the pool holds of repo's pull request number, under any
-// spelling of repo, as sha@event time (15:04:05 in UTC, "-" for none) in the order of the commits.
 func formerHeadsOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -151,12 +126,10 @@ func formerHeadsOf(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	return heads
 }
 
-// formerAt is how formerHeadsOf names a former head.
 func formerAt(head string, at time.Time) string {
 	return head + "@" + at.UTC().Format(time.TimeOnly)
 }
 
-// lifetimeRow is the row of one pull request as the former-head cases read it.
 type lifetimeRow struct {
 	repo, state, head  string
 	headBefore         *string
@@ -164,8 +137,6 @@ type lifetimeRow struct {
 	closedAt, openedAt *time.Time
 }
 
-// lifetime is the one row the pool holds of repo's pull request number in any spelling of repo,
-// failing the test where it holds none or more than one.
 func lifetimeOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) lifetimeRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -193,7 +164,6 @@ func (r *formerHeadsRig) lifetime(repo string, number int) lifetimeRow {
 	return lifetimeOf(r.t, r.ctx, r.pool, repo, number)
 }
 
-// orders is every order of the events, each a permutation of them.
 func orders(events []prEvent) [][]prEvent {
 	if len(events) <= 1 {
 		return [][]prEvent{slices.Clone(events)}
@@ -440,23 +410,16 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 	})
 }
 
-// formerHeadsFixtures is the directory of the envelopes the listener's normalizer makes of a
-// `closed` webhook of a pull request that did not merge and of a `reopened` webhook, beside the raw
-// webhooks they are made of: the two shapes packages/contracts/fixtures/github-envelopes does not
-// hold.
 const formerHeadsFixtures = "testdata/former-heads"
 
-// githubEnvelopes is packages/contracts' directory of the normalized envelopes of GitHub webhooks.
 const githubEnvelopes = "../../../../contracts/fixtures/github-envelopes"
 
-// capturedEnvelope is one normalized envelope as a fixture file holds it.
 type capturedEnvelope struct {
 	Topic          string            `json:"topic"`
 	PayloadSummary string            `json:"payload_summary"`
 	Payload        map[string]string `json:"payload"`
 }
 
-// readCapturedEnvelope reads the fixture at path.
 func readCapturedEnvelope(t *testing.T, path string) capturedEnvelope {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -470,9 +433,6 @@ func readCapturedEnvelope(t *testing.T, path string) capturedEnvelope {
 	return envelope
 }
 
-// normalizedFixture is the bytes of the fixture the listener's normalizer makes of the raw
-// webhook raw-<name>.json, as contracts' TestGithubEnvelopeGoldens writes a golden: the envelope's
-// topic, summary and payload, json.MarshalIndent's output and a newline.
 func normalizedFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	path := filepath.Join(formerHeadsFixtures, "raw-"+name+".json")

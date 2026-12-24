@@ -148,7 +148,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 		proof.refusals(t, process, version, primary)
 		proof.request(t, process, version+"-invalid-project", strings.Replace(path, "/HISA/", "/bad-key/", 1), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_PROJECT")
 		proof.request(t, process, version+"-unknown-project", strings.Replace(path, "/HISA/", "/HISZ/", 1), asUser(dispatchTestLogin), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		// Digits finer than time.Time must still exclude the row exactly at the lower bound.
 		subnano := primary.query()
 		subnano.Set("from", "2026-10-01T10:00:00.0000000001Z")
 		body := proof.request(t, process, version+"-subnanosecond", "/api/"+version+"/projects/HISA/legion/observations?"+subnano.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
@@ -201,8 +200,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 		scenario.name = "retained-without-daemon"
 		proof.pages(t, process, version, scenario, population)
 	}
-	// An offset already consumed does not define a snapshot. The late observation sorts before
-	// that position. A complete restart must find it, not infer state from the earlier page.
 	late := observationHistorySeed{Project: "HISA", observationHistoryItem: observationHistoryItem{
 		Issue: "HISA-late", Field: "phase", Value: json.RawMessage(`"late"`), ObservedAt: from.Add(-time.Microsecond),
 	}}
@@ -253,12 +250,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 	t.Logf("Observation history HTTP, expected population, rejected controls, generated schemas and SQL plans: %s", proof.dir)
 }
 
-// observationsBuild is the server TestLegionObservationsProcess boots and the commit it is stamped
-// with (-ldflags "-X main.buildCommit=<commit>"). Under Bazel they are envoy-dispatch-observations
-// and COMMIT of checkoutBuildsEnv: its action stamps the build with the commit of the files it
-// builds from made a git repository of one commit, with the fixed author, committer and date of the
-// source_tree_git tool's tree. Under go test the commit is this checkout's HEAD
-// (defectsCheckoutCommit), which cmdtest stamps its build with.
 func observationsBuild(t *testing.T) (string, string) {
 	t.Helper()
 	binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-observations")
@@ -278,7 +269,6 @@ func observationsBuild(t *testing.T) (string, string) {
 	return binary, commit
 }
 
-// fullCommit is a whole commit id as git writes it, the only stamp the image build accepts.
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type observationHistoryItem struct {
@@ -373,8 +363,6 @@ func seedObservationHistory(t *testing.T, database *store.Store, from, to time.T
 	add("HISB", "HISA-tied-0000", "phase", `"foreign"`, from)
 	add("HISB", "", "admission", `null`, from.Add(time.Microsecond))
 	insertObservationHistory(t, database, population)
-	// Older rows make the recent window selective without making any assertion depend on time
-	// or on how fast this machine runs. The independent expected population above is unchanged.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		select project, 'old-' || n, 'phase', 'null'::jsonb, $1::timestamptz
@@ -445,7 +433,6 @@ func (proof *observationHistoryProof) request(t *testing.T, process *dispatchPro
 	t.Helper()
 	answer := process.send(t, http.MethodGet, path, "", headers)
 	proof.next++
-	// Credential headers and connection strings never enter retained evidence.
 	proof.keepJSON(t, fmt.Sprintf("http-%03d-%s.json", proof.next, name), map[string]any{
 		"method": http.MethodGet, "path": path, "status": answer.status, "body": json.RawMessage(answer.body),
 	})
@@ -489,7 +476,6 @@ func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProce
 			break
 		}
 	}
-	// Also exercise the minimum and an explicit maximum independently of the default.
 	for _, limit := range []int{1, 1000} {
 		query.Set("offset", "0")
 		query.Set("limit", strconv.Itoa(limit))
@@ -591,8 +577,6 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 			queries = append(queries, query)
 		}
 	}
-	// These companions surround every malformed bound even after Go normalizes its offset.
-	// A permissive parser must not pass a syntax refusal merely by finding a reversed window.
 	syntaxWindow := observationHistoryWindow{window.from.Add(-48 * time.Hour), window.to.Add(48 * time.Hour)}
 	for _, key := range []string{"from", "to", "compare_from", "compare_to"} {
 		for _, value := range []string{
@@ -679,8 +663,6 @@ func (proof *observationHistoryProof) expectationControls(t *testing.T, items []
 	}
 }
 
-// The handler and these explanations share the exact SQL constants. No guessed SQL copy,
-// query-log extension, server setting or production-only instrumentation is needed.
 func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store, primary, comparison observationHistoryWindow, population []observationHistorySeed) {
 	t.Helper()
 	ctx := context.Background()
@@ -767,9 +749,6 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	// The repository's root from the package's directory, the working directory of the test: the
-	// checkout's under go test, and under Bazel the runfiles' main tree, which holds the committed
-	// entries the target declares.
 	root := filepath.Join("..", "..", "..", "..")
 	for _, version := range []string{"v1", "v2"} {
 		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))

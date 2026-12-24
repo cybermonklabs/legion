@@ -54,8 +54,6 @@ func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
 }
 
-// searchWhileEmbedqueueIsThrottled is the scene of the two rows above; lane says whether each
-// search is timed and held to a second (benchtime.Lane).
 func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
@@ -64,15 +62,8 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "PRIO", title, spec)
-	// Embeds while nothing is throttled yet: this is the content a later query below must still
-	// find - already embedded, before the saturating bulk traffic simulated next ever starts.
 	processAllPending(t, database, embedder)
 
-	// Simulate the queue's background drain (the coverage pass and embedqueue's scan working
-	// through a backlog) now saturating the account: every further InputDocument call
-	// throttles, forever; InputQuery (a live query's own embedding) keeps succeeding. A second
-	// issue, created only now, gives embedqueue perpetual pending work to retry and back off on
-	// for the rest of the test - exactly a saturating background drain in progress.
 	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	embedder.errFor = map[embed.InputType]error{embed.InputDocument: throttleErr}
 	embedder.documentsHeld = make(chan struct{}, 1)
@@ -92,11 +83,8 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 			}
 		}
 	}()
-	// The drain runs until the searches below are done, then stops.
 	defer func() { cancel(); <-done }()
 
-	// The background drain is backing off once a call of it came back throttled, which lengthens
-	// its pacing interval past the floor it starts at (RateLimitedEmbedder).
 	testwait.Until(t, "the background drain to back off from a throttled call (its pacing interval)", func() (time.Duration, bool) {
 		select {
 		case <-done:
@@ -107,7 +95,6 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 		return interval, interval > floor
 	})
 
-	// The drain's next call of the model service is held there until every search has answered.
 	release := sync.OnceFunc(func() { close(embedder.releaseDocuments) })
 	defer release()
 	embedder.holdDocuments.Store(true)

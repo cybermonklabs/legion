@@ -1,13 +1,5 @@
 package proxyrules
 
-// FuzzAirlock drives Validate, Decide and Rewrite against the Lean model of exactly those
-// functions (lean/Airlock/Model.lean, built as the airlock-model program AIRLOCK_MODEL
-// names). Every generated case goes to both sides and the two answers must be the same
-// value, so a change on one side that is not made on the other is a test failure here
-// rather than a surprise in production. This file is in package proxyrules, not package
-// proxyrules_test: the generator and the wire shapes sit beside the code they mirror, and
-// the comparison reaches the three functions with nothing in between.
-
 import (
 	"bufio"
 	"bytes"
@@ -165,7 +157,7 @@ func (s *src) pick(pool []string) string {
 	if i%8 == 7 {
 		return s.text()
 	}
-	return pool[(i/8)%len(pool)] // i%8 picked the escape; i/8 reaches every entry
+	return pool[(i/8)%len(pool)]
 }
 
 // port returns a portPool entry, or (1 in 8) a free 16-bit draw, so the comparison covers
@@ -175,7 +167,7 @@ func (s *src) port() uint16 {
 	if i%8 == 7 {
 		return uint16(s.u8())<<8 | uint16(s.u8())
 	}
-	return portPool[(i/8)%len(portPool)] // i%8 picked the escape; i/8 reaches every entry
+	return portPool[(i/8)%len(portPool)]
 }
 
 var (
@@ -262,7 +254,7 @@ func (s *src) piece(g Grant, value string, allowRaw bool) string {
 		return "Bearer "
 	case 6:
 		if allowRaw {
-			return s.raw() // may be invalid UTF-8: only used inside Basic payloads
+			return s.raw()
 		}
 		return s.text()
 	default:
@@ -340,7 +332,7 @@ func (s *src) allow(hostOdds byte) []Allow {
 func (s *src) kind() Kind {
 	k := Kind{Name: s.pick(kindNamePool)}
 	k.Hosts = s.list(int(s.u8()%3), func() string { return s.pick(hostPool) })
-	switch s.u8() % 3 { // nil: the default ["authorization"]; empty: no header; or names
+	switch s.u8() % 3 {
 	case 1:
 		k.Headers = []string{}
 	case 2:
@@ -405,10 +397,6 @@ func genCase(data []byte) wireCase {
 	}
 	r.Query = s.compose(g, value, false)
 	r.Body = s.compose(g, value, false)
-	// One request in four carries a method override header, and one in four a method override
-	// parameter in its query, before or after what the query held, so check's refusal of each
-	// under a kind or a profile with an allow list is reached from both sides. These draws are
-	// the last of the case: a byte string that has run out answers 0 here, and 0 adds nothing.
 	if s.u8()%4 == 1 {
 		r.Headers = append(r.Headers, [2]string{s.pick(overridePool), s.compose(g, value, false)})
 	}
@@ -462,7 +450,7 @@ func FuzzAirlock(f *testing.F) {
 	for _, c := range anthropicCases() {
 		compare(f, c)
 	}
-	f.Add([]byte{}) // the empty byte string: no kind, no binding, no header, every pool at its head
+	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c := genCase(data)
 		if !allValidUTF8(c) {

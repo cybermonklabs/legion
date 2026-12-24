@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# These tests judge the host's scheduling, interrupt or tracing behavior.
 _HOST_TESTS = [
     "TestABeginThatFindsNoTracerMemoryIsUnknown",
     "TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime",
@@ -99,10 +98,6 @@ go_test(
     }),
 )
 
-# The host rows without the race detector, alone (exclusive-if-local), where their trace and gap
-# measurements need an unloaded machine. They run on the Postgres server xidwindowtest_test's
-# services start, in the sandbox, and judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT), so a
-# machine that cannot judge them fails them by name.
 go_test_part(
     name = "xidwindowtest_host_test",
     of = "xidwindowtest_test",
@@ -117,9 +112,6 @@ go_test_part(
     ],
 )
 
-# The rest of the package without the race detector, alone (exclusive-if-local) in the plain
-# build, where its xid window rows judge their gaps, on the Postgres server xidwindowtest_test's
-# services start, in the sandbox.
 # keep
 go_test_part(
     name = "xidwindowtest_alone_test",

@@ -33,7 +33,6 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 		t.Fatalf("the read at version %d answered the tree stored at %d",
 			pmdoc.DisplayTreeVersionNow(), pmdoc.DisplayTreeVersion)
 	}
-	// The next version stores its own reading beside the one before it, which stays where it is.
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at the next version: %v", err)
 	}

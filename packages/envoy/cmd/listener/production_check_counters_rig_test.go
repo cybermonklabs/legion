@@ -32,8 +32,6 @@ var productionCounterNames = map[string]string{
 	"KnownSessionChunksCollected": "envoy_known_session_chunks_collected_total",
 }
 
-// stopReportingClock makes the hourly ticker's deferred Stop observable, so a
-// stopped known store proves its held pass returned without releasing the answer.
 type stopReportingClock struct {
 	clock.Clock
 	stopped chan time.Duration
@@ -66,8 +64,6 @@ type productionCounterRig struct {
 	interests, knownRows, sessions             nats.KeyValue
 }
 
-// newProductionCounterRig opens the counter rig on client, or on a client of its own where client
-// is nil.
 func newProductionCounterRig(t *testing.T, client *bus.Client) *productionCounterRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
@@ -187,8 +183,6 @@ func counterFixtureURL(t *testing.T, chunked bool) string {
 
 func counterTopics(chunked bool) []string {
 	if chunked {
-		// The small-payload server needs only 240 topics to lay the record out
-		// in two chunks, without comparing thousands of topics.
 		return kvchunktest.Topics("counter", 240)
 	}
 	return []string{"notifications.team.counter"}
@@ -258,7 +252,6 @@ func (r *productionCounterRig) seedOrphan(t *testing.T, known bool) string {
 	if _, err := kv.Put(key, []byte("a chunk whose writer never sent its manifest")); err != nil {
 		t.Fatal(err)
 	}
-	// Watch delivery is ordered: the later sentinel proves the chunk was delivered too.
 	const id = "ses_collection_sentinel"
 	var value []byte
 	var err error
@@ -296,9 +289,6 @@ func (r *productionCounterRig) interestLoop(t *testing.T) (context.CancelFunc, <
 	return cancel, done
 }
 
-// newCounterTermRig is the term rig on a NATS server of its own whose max payload is 64 KiB
-// (recordSizeBus), so a grown record is stored in chunks, its relays started and given the
-// machine's durable binding where owns is true.
 func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 	t.Helper()
 	client, _ := recordSizeBus(t, 0)
@@ -318,8 +308,6 @@ func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 	return r
 }
 
-// ownTermWeightRig gives an existing rig its machine's durable binding without changing the
-// server its bucket observers read.
 func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Helper()
 	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)

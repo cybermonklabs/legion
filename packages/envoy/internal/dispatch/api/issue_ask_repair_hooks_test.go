@@ -30,16 +30,11 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	for _, ask := range asks {
 		requireWithdrawn(t, f.handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	}
-	// The close's writes leave the spec's settlement armed, and a settlement armed before a reopen
-	// outlives the reopen's close of the room and loads the room again (docs' settlement.take), so
-	// it runs here, before the reopen whose close awaitIssueRoomsClosed waits for.
-	// That re-warm is the product's design (settlement.take's own comment), not a defect.
 	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
 	reopener := repairActor("session-reopener")
 	reopenWithoutRestoring(t, f, issue.Key, "in_progress", reopener)
-	// A later edit of the reopened issue is no reopen.
 	appendIssueEvent(t, f, issue.Key, "issue.updated", "in_progress", model.Actor{Kind: "user", ID: "bob"})
 	opened := map[string]int{}
 	for _, ask := range asks {
@@ -66,10 +61,6 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 
-	// The restoration writes no block on a fleet of one build and marks
-	// the document owing the settlement that reconciles the restored ask's block, which it arms
-	// nothing to run (docs.MarkReopenOwedAskDocuments): the resumption runs it, before the second
-	// repair's snapshot, which counts that repair's events alone.
 	if err := f.documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}

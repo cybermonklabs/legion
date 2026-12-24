@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
-// from packages/envoy to capture the messages the server delivers to the reply subscription.
 var captureRoomReplies = flag.Bool("capture-room-replies", false, "write live NATS room reply fixtures")
 
 type roomReplyFixture struct {
@@ -47,7 +45,7 @@ func TestRoomReplyShapes(t *testing.T) {
 	replySub := RoomSubscription{rooms: &Rooms{seal: seal}, pattern: reply, requestSubject: subject}
 	for _, row := range []struct {
 		name string
-		body []byte // nil means no subscription; []byte{} means an empty reply.
+		body []byte
 	}{
 		{"reply", []byte("ok")},
 		{"empty-reply", []byte{}},
@@ -73,7 +71,6 @@ func TestRoomReplyShapes(t *testing.T) {
 			} else {
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
 			}
-			// NextMsg would translate status 503 to an error; the channel gives us the frame.
 			answer := testwait.Receive(t, "the raw room reply", answers)
 			got := roomReplyFixture{answer.Subject, answer.Header, append([]byte{}, answer.Data...)}
 			if *captureRoomReplies {
@@ -191,7 +188,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	closed, replace := make(chan struct{}), make(chan struct{})
 	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
 		select {
-		case <-closed: // Later closes, including cleanup, need no hold.
+		case <-closed:
 		default:
 			close(closed)
 			select {
@@ -244,7 +241,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		if previous := last.Swap(number); previous >= number {
 			t.Errorf("message %d followed %d; want strictly increasing numbers", number, previous)
 		}
-		time.Sleep(5 * time.Millisecond) // Work on each delivery long enough to fill the queue.
+		time.Sleep(5 * time.Millisecond)
 	}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {

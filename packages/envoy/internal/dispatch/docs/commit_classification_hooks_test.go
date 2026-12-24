@@ -51,7 +51,6 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	room.load(t)
 	live := room.live(t)
 	from, _ := room.marks(t)
-	// A settlement armed from here on is due apart from one the room's load may have armed.
 	fake.Advance(time.Minute)
 	held.hold()
 	commits := map[string]<-chan error{
@@ -59,7 +58,6 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	}
 	_, updateB := peerEdit(t, live, replaceRun("Bravo paragraph holds words.", "Bravo paragraph holds the words of B."))
 	var landErr error
-	// Run by the hook on this goroutine, after the read and before its drain.
 	land := func() {
 		commits["B"] = commitAsPeer(live, updateB)
 		select {
@@ -164,7 +162,6 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			room.landAppends(t)
 			reused, hasReused := residentReadCounter(t, room.service, "NoteReusedForTest")
 			renders := countRenders(t)
-			// The version before the write, read as the resident render test reads it first.
 			if _, err := room.service.Blocks(t.Context(), room.artifactID); err != nil {
 				t.Fatalf("read the version before the write: %v", err)
 			}

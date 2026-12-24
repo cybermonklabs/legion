@@ -46,8 +46,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
-	// The two trades that write a launcher credential refuse a key a live read token is bound to
-	// with one hint (exchange.go's keyBindsReadTokenHint).
 	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The token names a project its person cannot see: %s.", []any{corpusProject}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
@@ -59,9 +57,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "The person pods' cluster could not be asked whom this pod acts for; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "The pod's roster is unavailable; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.", nil, "exchange.go"},
-	// A session name another identity holds, as heldNameHint names its holder: the configuration's
-	// entry, the trading person's own other identity, another person, a machine, a pod's account,
-	// a workflow, and a principal of a kind the broker does not spell.
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: one of their Dispatch sign-ins, which holds it until %d days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: their sign-in on a machine or their machine login, which holds it until %d days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
@@ -71,28 +66,14 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
-	// A person's trade through a machine that holds the name, whose own authorization could not be
-	// decided (machineUndecided).
 	{oauth2.ErrTemporarilyUnavailable, "Whether the machine this sign-in acts through may write under the session name could not be decided; try again.", nil, "exchange.go"},
-	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
-	// place of the library's invalid_grant sentence (registeredPodSession).
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", []any{corpusSession}, "exchange.go"},
-	// The broker writes these two's descriptions as oauthwire.SessionNameNotThisRegistrars and a
-	// colon, as it writes the unregistered pod's above (registeredPodSession): the first for a name
-	// another daemon holds, the second for a name bound to none.
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
-	// A trade for the approve capability's proxy placeholder that no person's sign-in made, or that a
-	// broker serving no approve capability was asked (grantApprove), and one that asks for the scope
-	// read (exchangeGrant).
 	{oauth2.ErrInvalidRequest, "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.", nil, "approve.go"},
 	{oauth2.ErrInvalidRequest, "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read trade's refusals (exchange.go): its holder proof, the credential a person's read trade
-	// names, the launcher credential it may not ask for, its cut, and a job entry's read trade,
-	// refused since a job's token is minted whole, and a Dispatch sign-in's read trade, refused since
-	// its token is minted whole with the scopes its person approved.
 	{oauth2.ErrInvalidRequest, "A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.", nil, "exchange.go"},
@@ -106,9 +87,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read token refused a key a live launcher credential is bound to, as the store refuses it
-	// (oauthstore.Store.CreateAccessTokenSession): a trade that asked for read, and the read
-	// entry's trade that asked for no scope.
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
@@ -187,7 +165,6 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "PUB"}, policySource},
 	{"%w: %s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on", []any{exchange.ErrRestrictedOneProject, corpusPerson, 2}, policySource},
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
-	// A Dispatch sign-in's trade whose person is a restricted member (exchange.Set.Machine).
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
 }
@@ -301,8 +278,6 @@ func corpusDescriptions(t *testing.T) []string {
 		}
 		out = append(out, refusal.base.WithHint(hint).GetDescription())
 	}
-	// As the broker's token exchange hands a policy refusal on (exchange.go, "The subject token was
-	// refused: %s.").
 	for _, refusal := range policyRefusals {
 		err := fmt.Errorf(refusal.format, refusal.args...)
 		out = append(out, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).GetDescription())
@@ -385,7 +360,6 @@ func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
 		}
 		return text
 	}
-	// The format as Go source writes it: a backquote inside a double-quoted string is itself.
 	for _, refusal := range corpusRefusals {
 		if !strings.Contains(read(refusal.source), refusal.format) {
 			t.Errorf("%s holds no hint %q: the broker's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)

@@ -23,22 +23,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// INFRA-3740: a targeted message to a session that neither the listener's registry nor its
-// known-session store holds - its registry read answers 404 "no live session <id>", or its send
-// does - is queued by Dispatch itself. Dispatch publishes on that session's own subject the
-// envelope the listener's send route would have stored and records the attempt queued, as the
-// listener's own queueing of a stopped session's message is recorded (delivery_queued_test.go).
-
-// newFixedStartFake returns a fake clock that stands still until a test moves it, starting from a
-// fixed moment. Use it for rows where nothing stamped from the clock is compared with the
-// database's now(), so a test can name each armed deadline exactly without wall-clock drift.
 func newFixedStartFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC))
 }
 
-// newTakeOverWindowServer starts a test server on a fixed-start fake clock with the production
-// listenerTakeoverWindow, returning the fake beside newTestServer's results so callers of
-// answerAfterTakeoverWindow and awaitBackoff always run the window those helpers expect.
 func newTakeOverWindowServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *clocktest.Fake) {
 	t.Helper()
 	fake := newFixedStartFake()
@@ -48,8 +36,6 @@ func newTakeOverWindowServer(t testing.TB, options testServerOptions) (http.Hand
 	return handler, database, deps, fake
 }
 
-// requireCreatedMessage fails t unless response is a 201 for a created message, and answers the
-// message it holds: createIssueMessage's check, for a create run off the test goroutine.
 func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) model.Message {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -58,12 +44,6 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 	return decodeBody[model.Message](t, response)
 }
 
-// awaitBackoff waits until the sender's retry backoff for at is armed on fake, failing at once if
-// answered delivers an early response inside listenerTakeoverWindow. Each backoff is at most
-// takeoverMaxBackoff (2 s), strictly shorter than the listener client's 5 s CallWindow, and is
-// armed only after the prior listener call has closed its response body and cancelled its
-// CallWindow timer; waiting for the exact backoff moment and setting fake to it therefore never
-// fires a CallWindow timer.
 func awaitBackoff(
 	t *testing.T,
 	fake *clocktest.Fake,
@@ -83,10 +63,6 @@ func awaitBackoff(
 	})
 }
 
-// answerAfterTakeoverWindow runs request on a goroutine of its own, moves fake through every
-// backoff of listenerTakeoverWindow that the sender arms on a retryable failure, and returns the
-// response once the window runs out. Its server comes from newTakeOverWindowServer, which sets
-// listenerTakeoverWindow on fake.
 func answerAfterTakeoverWindow(
 	t *testing.T,
 	fake *clocktest.Fake,
@@ -109,8 +85,6 @@ func answerAfterTakeoverWindow(
 	return testwait.Receive(t, fmt.Sprintf("the request's answer after its %d tries in the take-over window", tries), answered)
 }
 
-// publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
-// every server one unless its test names another publisher or none.
 func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	t.Helper()
 	recorder, ok := deps.AgentPublisher.(*AgentPublishRecorder)
@@ -120,7 +94,6 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	return recorder.Published()
 }
 
-// failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
 type failingAgentPublisher struct{ err error }
 
 func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
@@ -133,9 +106,6 @@ func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context,
 	return p(ctx, envelope)
 }
 
-// assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
-// in mode would have been stored as: on session's own subject, under the send's dedupe key, from
-// Dispatch, carrying that attempt's frame.
 func assertQueuedEnvelope(
 	t *testing.T, envelope contracts.Envelope, session string, message model.Message, attempt int, mode string,
 ) {
@@ -152,7 +122,6 @@ func assertQueuedEnvelope(
 	}
 }
 
-// listenerSendBody is the body of a send Dispatch made to the listener, as its route reads it.
 type listenerSendBody struct {
 	TargetSession  string          `json:"target_session"`
 	Source         string          `json:"source"`
@@ -163,8 +132,6 @@ type listenerSendBody struct {
 	ExpectsReply   json.RawMessage `json:"expects_reply"`
 }
 
-// storedBy is the envelope the listener's send route stores for body (cmd/listener sendHandler),
-// with the ids and the time it mints fresh taken from got, so the two compare field by field.
 func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) contracts.Envelope {
 	t.Helper()
 	expectsReply, err := listenerwire.ParseExpectsReply(body.ExpectsReply)
@@ -178,9 +145,6 @@ func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) cont
 	return want
 }
 
-// sendFindsNoSessionListener is a listener whose registry holds s1 live, taking every mode, and
-// whose send answers 404 "no live session s1": the session's record went between the two reads.
-// It records the body of every send it was asked.
 func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listenerSendBody) {
 	t.Helper()
 	var mu sync.Mutex
@@ -281,8 +245,6 @@ func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
 		t.Fatalf("the publish started after the cutoff: %#v", got)
 	}
 
-	// Cross the sweep's minimum attempt age without waiting for, or changing, its claim lease.
-	// The exiting sender must have made the attempt available by releasing its claim.
 	ctx := t.Context()
 	aged, err := database.Pool.Exec(ctx, `
 		update message_deliveries set created_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
@@ -385,8 +347,6 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
 	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
 	messageID := frame.Event.Payload.ID
-	// The queued frame can reach the recipient before Dispatch gets a publish acknowledgement.
-	// Commit its real reply before the cutoff comes back, so the release cannot match pending.
 	reply := requireCreatedMessage(t, bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 		"body": "Already on it.",
@@ -448,7 +408,6 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				attempt[0].EnvelopeID, attempt[0].Duplicate, published[0].EventID)
 		}
 
-		// The same mode again is the same key, so the stream already holds that copy.
 		retry := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
 				map[string]any{"delivery": "btw"}, "alice")
@@ -598,8 +557,6 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		// The second read is the renew's, before it takes the claim again: the session answers
-		// the attempt it was handed then.
 		if reads++; reads == 2 {
 			var messageID string
 			if err := database.Pool.QueryRow(context.Background(), `
@@ -625,8 +582,6 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	go func() {
 		answered <- postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
 	}()
-	// The sender sleeps its first backoff after try 1; the move to its end starts the renew,
-	// whose registry read is the stand-in's second.
 	nextTry := first.Add(takeoverFirstBackoff)
 	awaitBackoff(t, fake, answered, first, nextTry)
 	fake.Set(nextTry)
@@ -682,8 +637,6 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	// A window shorter than the first backoff leaves one try, so the send held here is the last;
-	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond,
 	})

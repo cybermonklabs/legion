@@ -19,8 +19,6 @@ func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	// The agent's write hands the room a whole rendering with its block offsets, which the
-	// room keeps for the version it wrote.
 	if err := joinedWrite(service, applyOps(service, id, reuseAgent,
 		model.EditOp{Op: "replace", Find: residentTarget, With: agent})); err != nil {
 		t.Fatal(err)

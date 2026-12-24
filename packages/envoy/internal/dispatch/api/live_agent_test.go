@@ -16,15 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// plannerSessionID is the session whose conversation the agent views below watch: an agent view
-// names a session uuid.
 const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
-// reviewerSessionID is a second session, for a page watching two at once.
 const reviewerSessionID = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 
-// agentFrame reads the next frame but a heartbeat, which must be sub's agent frame named event, and
-// answers its data.
 func (c *socketClient) agentFrame(t *testing.T, sub, event string) string {
 	t.Helper()
 	frame := c.next(t, "the "+event+" of "+sub)
@@ -35,13 +30,11 @@ func (c *socketClient) agentFrame(t *testing.T, sub, event string) string {
 	return string(agent.Data)
 }
 
-// endedAs reads the next frame but a heartbeat, which must end sub, and answers its reason.
 func (c *socketClient) endedAs(t *testing.T, sub string) string {
 	t.Helper()
 	return endedReasonOf(t, c.next(t, "the end of "+sub), sub)
 }
 
-// endedReasonOf answers the reason of frame, which must end sub.
 func endedReasonOf(t *testing.T, frame any, sub string) string {
 	t.Helper()
 	ended, ok := frame.(LiveEnded)
@@ -51,14 +44,11 @@ func endedReasonOf(t *testing.T, frame any, sub string) string {
 	return ended.Reason
 }
 
-// subscribeAgent subscribes sub to session's conversation.
 func (c *socketClient) subscribeAgent(t *testing.T, sub, session string) {
 	t.Helper()
 	c.send(t, liveSubscribe(sub, agentView(session), ""))
 }
 
-// refusedViewWhy is the why of the span a test holds after the socket refused an agent view
-// (testwait.Span).
 const refusedViewWhy = "a view the kind refused yet started would send from a goroutine of its own, which no state the test reads " +
 	"reports before it runs, no later frame of the page is ordered after (the socket answers a page's frame on the hub's queue, " +
 	"which its writer sends ahead of the stream's, and another view's frames come from a goroutine of their own), " +
@@ -143,14 +133,11 @@ func TestAgentStreamReportsADeploymentWithNoRelay(t *testing.T) {
 	client.refusal(t, "agent", "STREAM_UNAVAILABLE")
 }
 
-// paddedFrame is a frame of exactly size bytes that names its place in the sequence.
 func paddedFrame(seq, size int) agentstream.Frame {
 	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
 	return agentstream.Frame(head + strings.Repeat("x", size-len(head)-len(`"}`)) + `"}`)
 }
 
-// agentFrameOf reads the subscription's next frame, which must be agent's frame named event, and
-// answers its data.
 func agentFrameOf(t *testing.T, stream *gatedStream, event string) string {
 	t.Helper()
 	frame, ok := stream.next(t, "the "+event+" of agent").(LiveAgentFrame)
@@ -160,12 +147,8 @@ func agentFrameOf(t *testing.T, stream *gatedStream, event string) string {
 	return string(frame.Data)
 }
 
-// agentViewLossBound is how long an agent view that is open when Dispatch's agent-stream NATS
-// connection drops may stay open after the NATS client reports the drop.
 const agentViewLossBound = 2 * time.Second
 
-// endedAsBy answers the reason of the frame arrived sends (a socket's arrival), which must end sub,
-// or false where arrived has sent nothing by deadline, on the wall clock (testwait.Within).
 func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline time.Time) (string, bool) {
 	t.Helper()
 	arrival, came := testwait.Within(arrived, time.Until(deadline))
@@ -225,29 +208,23 @@ func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testi
 	testwait.Receive(t, "Dispatch's NATS client to report the disconnect", reports)
 }
 
-// heldReplay is one replay request of the held session.
 type heldReplay struct {
-	mu sync.Mutex
-	// ended is the error the request ended with, its context's, and nil while it still waits.
+	mu    sync.Mutex
 	ended error
 }
 
-// end records how the request ended.
 func (r *heldReplay) end(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ended = err
 }
 
-// endedWith is the error the request ended with, its context's, and nil while it still waits.
 func (r *heldReplay) endedWith() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ended
 }
 
-// armedCountAt counts the timers due at at that are pending on fake now, so a row that waits for
-// one more there counts past any timer of the server's own already due at the same moment.
 func armedCountAt(fake *clocktest.Fake, at time.Time) int {
 	count := 0
 	for _, armed := range fake.Armed() {

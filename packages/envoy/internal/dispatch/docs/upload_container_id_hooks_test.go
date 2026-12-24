@@ -79,9 +79,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	if changedAfter == changedBefore {
 		t.Errorf("the edited item's paragraph kept the id %q though its text changed, want a fresh one", changedBefore)
 	}
-	// Every block that stood before the edit but the edited paragraph is kept in its place: the
-	// paragraphs around the list, the 1,979 unchanged items and their paragraphs, and the edited
-	// item, a container that stays.
 	moved := 0
 	for id, parent := range before.parents {
 		if id == changedBefore {
@@ -120,8 +117,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		}
 		parents++
 		id := strings.TrimPrefix(tuple.FromID, "CORE-1/list#")
-		// A block the edit made, the changed paragraph's fresh one or a list minted afresh, is
-		// no sibling that stood before it.
 		if _, stood := before.parents[id]; !stood || id == changedBefore {
 			continue
 		}
@@ -136,9 +131,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		t.Errorf("the edit appended %d parent tuples for blocks it leaves in place, want none", siblings)
 	}
 	requireLinksTo(t, database, "the pointer naming the list, after the edit", listAddress, "serves CORE-1/checks#c1")
-	// The link is listed out of its citing block's own row, whatever its far end holds, so what
-	// the pointer names is read as well: the document still holds a block of that address, and it
-	// is the list.
 	var named string
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce((select d.type from document_blocks d

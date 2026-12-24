@@ -132,8 +132,6 @@ func (s interruptSource) Interrupt(send, reply context.Context, session, turn st
 	return s.answer(send, reply, session, turn)
 }
 
-// observedControlCheck runs the test hook after Err reads the context and
-// before it returns the result to the relay.
 type observedControlCheck struct {
 	context.Context
 	calls     atomic.Int32
@@ -159,18 +157,12 @@ func awaitStopWork(t *testing.T, s *server) {
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
 
-// pressTimeAt is a press time whose read has already returned at, for a test that calls
-// waitForAgentStop on a server with no database.
 func pressTimeAt(at time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{}), at: at}
 	close(press.done)
 	return press
 }
 
-// awaitStopPressRead waits for the Stop's press-time read to return. The read is bounded by the
-// Stop's answer deadline on the server's fake clock, armed beside the answer wait's own, and it
-// releases that timer as it returns. A row that moved the fake to the deadline first would end the
-// read there, and a late answer would then fail its record for want of the press time.
 func awaitStopPressRead(t *testing.T, fake *clocktest.Fake, deadline time.Time) {
 	t.Helper()
 	testwait.Until(t, "the Stop's press-time read to return before its deadline", func() (int, bool) {
@@ -207,7 +199,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	firstControl := make(chan controlResult, 1)
 	go func() {
 		msg, err := control.NextMsgWithContext(t.Context())
-		// A leaked Stop must finish transport too, so the fence can show it.
 		if err == nil && msg.Reply != "" {
 			err = msg.Respond([]byte(`{"v":1,"outcome":"nothing_to_stop"}`))
 		}
@@ -228,7 +219,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	stopTransportReturned := make(chan struct{})
 	source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		defer close(stopTransportReturned)
-		// Stop's third check comes after IsConnected, just before ChanSubscribe.
 		view := &observedControlCheck{Context: send, checkedAt: 3, checked: func(err error) {
 			result := lockResult{err: err}
 			if err == nil {
@@ -272,7 +262,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	replayStarted := make(chan error, 1)
 	replayReturned := make(chan replayResult, 1)
 	go func() {
-		// Replay skips the status read. Its second check is just before ChanSubscribe.
 		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: func(err error) {
 			replayStarted <- err
 		}}
@@ -296,8 +285,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	testwait.Receive(t, "Stop's NATS transport to return after release", stopTransportReturned)
 	awaitStopWork(t, served)
 
-	// Publish on the same connection and subject after the transport returns.
-	// An expired interrupt would precede this fence on the session's subscription.
 	const fence = "after the expired Stop worker"
 	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
 		t.Fatal(err)
@@ -336,7 +323,6 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				if err == nil && (row.expired || row.afterShutdown) {
 					gotAnswer <- reply
 					if row.expired {
-						// Hold a valid answer ready for the worker while the grace expires.
 						<-finishAnswer
 					}
 				}
@@ -376,14 +362,10 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				}
 			}
 			if row.afterShutdown {
-				// Make the answer late by Now without firing either timer, so only
-				// transport can win the coordinator's first select.
 				fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
 				shutdown()
 				respond()
 				reply := testwait.Receive(t, "the valid NATS answer after shutdown", gotAnswer)
-				// The coordinator cancels reply when it exits. Wait for its decision
-				// before making the HTTP deadline ready.
 				testwait.Receive(t, "the Stop coordinator to finish after shutdown", reply.Done())
 			}
 			awaitStopPressRead(t, fake, deadline)
@@ -506,7 +488,6 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
-	// Watch follows the subscription on the same NATS connection and makes the stand-in publish.
 	if err := source.Watch(interruptTestSession); err != nil {
 		t.Fatal(err)
 	}
@@ -607,8 +588,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
-			// Keep attempt 1 unaccepted: a message can be accepted only once, and
-			// the retry must take that acceptance through the real route.
 			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {
 				t.Fatalf("initial attempt = %+v, want unaccepted, unwithdrawn attempt 1", first)
 			}
@@ -632,8 +611,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if err != nil {
 				t.Fatalf("the session did not receive its Stop request: %v", err)
 			}
-			// The press time is the database's clock when it runs the read beside the Stop: let the
-			// read return before the retry is made, as a person's retry comes long after it.
 			awaitStopPressRead(t, fake, deadline)
 
 			retry := retryDelivery(t, handler, message.ID, "steer", "alice")
@@ -700,10 +677,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 	}
 }
 
-// heldPressRead is a pool tracer (testServerOptions.tracer) that, once armed, holds the Stop's
-// press-time read (stopPressTimeQuery) before pgx sends it, until the read's context ends or the
-// test lets it go (release, from heldUntilReleased). reached closes when the read is held, and
-// returned when it is let go.
 type heldPressRead struct {
 	armed    atomic.Bool
 	reached  chan struct{}

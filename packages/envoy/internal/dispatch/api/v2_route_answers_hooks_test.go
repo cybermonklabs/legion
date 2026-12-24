@@ -222,8 +222,6 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	contract := newTourContract(t)
-	// recordHandoff records a handoff of phase on the issue key as tourRecipient, with body as its
-	// JSON text, and answers its id.
 	recordHandoff := func(t *testing.T, key, phase string, body map[string]any) string {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -240,7 +238,6 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 			ID string `json:"id"`
 		}](t, created).ID
 	}
-	// fieldTrees decodes a field_trees member: each tree under its JSON Pointer.
 	fieldTrees := func(t *testing.T, raw json.RawMessage) map[string]any {
 		t.Helper()
 		var decoded map[string]any
@@ -305,8 +302,6 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 		})
 	}
 
-	// An issue with two versions of one phase and a handoff of another: the whole listing carries
-	// each row's own trees, and the phase's latest is version 2 alone, with version 2's trees.
 	t.Run("two versions of one phase and a handoff of another", func(t *testing.T) {
 		issue := tour.issue(t)
 		first := recordHandoff(t, issue.Key, "implement", map[string]any{"summary": "Wrote the **parser**."})

@@ -197,7 +197,6 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 					pending <- reply
 					if row.stalled {
-						// A NATS connection call cannot observe reply cancellation.
 						<-releaseTransport
 					}
 					<-reply.Done()
@@ -395,8 +394,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				case <-send.Done():
 					return nil, send.Err()
 				case <-ended:
-					// The row has ended unanswered: a Stop that waits for the held read asks only
-					// once the cleanup lets the read go.
 					return nil, context.Canceled
 				}
 			}}
@@ -419,7 +416,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
-			// Armed only now: the seed and the Stop's own caller read the database too.
 			held.armed.Store(true)
 			go func() {
 				defer close(returned)
@@ -437,7 +433,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				default:
 				}
 			} else {
-				// The handler arms its withdrawal write's limit once it holds the in-time answer.
 				fake.AwaitArmedAt(t, "the in-time Stop's withdrawal write", start.Add(served.keyedRunLimit()))
 				select {
 				case <-returned:
@@ -516,7 +511,6 @@ func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.
 		for _, statement := range transaction.Statements {
 			sql := strings.ToLower(statement.SQL)
 			if strings.Contains(sql, "insert into events") {
-				// Both locks must be held before the first event insert.
 				beforeAppend = statements.String()
 				break
 			}
@@ -568,7 +562,6 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		frame, err := stream.Interrupt(ctx, reply, session, turn)
-		// The session has answered. Cut the unkeyed request before the handler can write.
 		disconnect()
 		return frame, err
 	}}
@@ -578,8 +571,6 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	feed, _, _ := subscribeRelay(t, served.eventRelay)
 	response := httptest.NewRecorder()
 	writer := interruptCommitObserver{ResponseWriter: response, beforeOK: func() {
-		// A pool read from another connection must see the mark as soon as the
-		// status is sent, not only after the handler and all its defers return.
 		var withdrawnAt *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select withdrawn_at from message_deliveries where message_id = $1 and attempt = 1
@@ -610,7 +601,6 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	source := interruptSource{Source: agentstream.NewMemory(), answer: func(ctx, _ context.Context, session, turn string) (agentstream.Frame, error) {
 		published <- [2]string{session, turn}
 		frame := <-replies
-		// Do not let a ready reply win a race with a canceled wait.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -766,7 +756,6 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		answer := make(chan struct{})
 		source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 			close(asked)
-			// As NATS.requestControl does: the reply context ends the wait for the answer.
 			select {
 			case <-reply.Done():
 				return nil, reply.Err()
@@ -785,10 +774,8 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 			outcome <- result{frame, err}
 		}()
 		testwait.Receive(t, "the Stop request to reach the session", asked)
-		// Dispatch starts to drain while the session's answer is on its way.
 		shutdown()
 		synctest.Wait()
-		// The session answers before the deadline.
 		close(answer)
 		synctest.Wait()
 		fake.Set(deadline)

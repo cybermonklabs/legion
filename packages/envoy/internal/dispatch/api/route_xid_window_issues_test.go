@@ -21,11 +21,6 @@ const roleHolderWriteWindow = "the clear of both role-holder tables, " +
 const equalMoveWindow = "the run's rank write, the issue row's own update, the two reads that load the issue it answers with, " +
 	"the one read of the run's payloads, the batch appending the events (and, with a close, withdrawing its asks) and its COMMIT"
 
-// readyIssuePatchEqualMove drives PATCH /api/v1/issues/{key} by a session that moves the issue
-// between EQA-1 and EQB-1, two issues of other projects that share a rank with EQC-1 after them,
-// so the move rewrites EQB-1 and EQC-1, the run; with closing it also closes the issue, whose close
-// withdraws the ask settlement opened from the spec's `:::ask` block and writes the block resolved
-// into the spec (prepareWithdrawal). The session's write advice is read too.
 func readyIssuePatchEqualMove(closing bool) func(t *testing.T, base routeFixture) lockedItemWrite {
 	return func(t *testing.T, base routeFixture) lockedItemWrite {
 		t.Helper()
@@ -75,7 +70,6 @@ func readyIssuePatchEqualMove(closing bool) func(t *testing.T, base routeFixture
 	}
 }
 
-// readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set, the v1-shaped set.
 func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set", func(session string) any {
@@ -83,8 +77,6 @@ func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
 	})
 }
 
-// readyRoleHolderSessionSet drives PUT /api/v2/issues/{key}/role-holder-session-set, the by-session
-// route, which carries each holder's claim and works_step.
 func readyRoleHolderSessionSet(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-session-set", func(session string) any {
@@ -92,11 +84,6 @@ func readyRoleHolderSessionSet(t *testing.T, base routeFixture) lockedItemWrite 
 	})
 }
 
-// readyIssuePatchNamingRepository drives PATCH /api/v1/issues/{key} by a session that sets the
-// issue's repository to one no project names as its default and closes it in the same request:
-// the close withdraws the ask settlement opened from the spec's `:::ask` block and writes the
-// block resolved into the spec (prepareWithdrawal), and the session's write advice is read, all
-// before the patch's first write.
 func readyIssuePatchNamingRepository(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	base.spec += "\n" + transportAsk
@@ -121,11 +108,6 @@ func readyIssuePatchNamingRepository(t *testing.T, base routeFixture) lockedItem
 		})
 }
 
-// readyIssueCreateUnrecordedNearCopy drives POST /api/v1/issues by a session filing a near copy of
-// the fixture's issue - its title and its spec, of the harness's size - while near_copy_checks
-// refuses every refused row (a trigger, as putUnseenRefusal's), so the gate's refusal cannot be
-// recorded and the create goes in unchecked, its own row written in its transaction
-// (nearCopyOutcome.unrecorded, writeNearCopyCheck).
 func readyIssueCreateUnrecordedNearCopy(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	const title = "Create of a near copy whose refusal was not recorded"
@@ -160,8 +142,6 @@ func readyIssueCreateUnrecordedNearCopy(t *testing.T, base routeFixture) lockedI
 		})
 }
 
-// readyIssuePatchSettingExternalLinks drives PATCH /api/v1/issues/{key} naming twenty external
-// links, none of which another issue holds.
 func readyIssuePatchSettingExternalLinks(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Patch setting external links")
@@ -184,7 +164,6 @@ func readyIssuePatchSettingExternalLinks(t *testing.T, base routeFixture) locked
 		})
 }
 
-// readyIssuePatchStatingAdvances drives PATCH /api/v1/issues/{key} naming one priority in
 // advances, with no revision, which a single act needs none of (refuseAdvancesRevision).
 func readyIssuePatchStatingAdvances(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
@@ -205,8 +184,6 @@ func readyIssuePatchStatingAdvances(t *testing.T, base routeFixture) lockedItemW
 		})
 }
 
-// readyIssuePatchBlockedAcrossProjects drives PATCH /api/v1/issues/{key} naming an issue of another
-// project as the issue's one blocker (lockIssueDependencyWrite, writeBlockedBy).
 func readyIssuePatchBlockedAcrossProjects(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Patch blocked across projects")
@@ -226,8 +203,6 @@ func readyIssuePatchBlockedAcrossProjects(t *testing.T, base routeFixture) locke
 		})
 }
 
-// readyHandoff drives POST /api/v1/issues/{key}/handoffs/{phase}, a session's handoff of one
-// phase, which writes its next version under the issue's owner lock (recordHandoff).
 func readyHandoff(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Handoff")
@@ -242,8 +217,6 @@ func readyHandoff(t *testing.T, base routeFixture) lockedItemWrite {
 		})
 }
 
-// readyClaimRelease drives DELETE /api/v1/issues/{key}/claim on an issue a person claimed, which
-// clears the claim (claimWrite).
 func readyClaimRelease(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Claim release")

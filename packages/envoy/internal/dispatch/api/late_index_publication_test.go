@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// referencePositions is the source_seq of every reference row of the document, its own refs rows
-// and its block_refs rows, by a name of each row: "refs <to_kind>:<to_id>", or
-// "block_refs <block_id> <kind> <to_kind>:<to_id>". nil is a row with no source_seq.
 func referencePositions(t *testing.T, database *store.Store, artifactID string) map[string]*int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -42,7 +39,6 @@ func referencePositions(t *testing.T, database *store.Store, artifactID string) 
 	return positions
 }
 
-// positionText is a source_seq as a failure message names it: its id, or null.
 func positionText(seq *int64) string {
 	if seq == nil {
 		return "null"
@@ -50,8 +46,6 @@ func positionText(seq *int64) string {
 	return strconv.FormatInt(*seq, 10)
 }
 
-// eventsNamed is each event query selects as its id and type, oldest first, named as a failure
-// message names an event: "event <id> (<type>)".
 func eventsNamed(t *testing.T, database *store.Store, query string, args ...any) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query, args...)

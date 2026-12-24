@@ -167,7 +167,6 @@ func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 		failed := make(chan error, 1)
 		go func() {
-			// Never unlocked: the goroutine ends locked, and the runtime ends its thread with it.
 			runtime.LockOSThread()
 			failed <- rigTransactionDoing(database, func() error {
 				if err := crowded.pinThread(); err != nil {

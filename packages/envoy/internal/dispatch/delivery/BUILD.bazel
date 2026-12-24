@@ -315,7 +315,6 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # TestCapturePullRequestEnvelopeFixtures delivers these captured normalized webhooks.
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
@@ -324,10 +323,7 @@ go_test(
     deadline = 1800,  # keep
     embed = [":delivery"],
     race = "on",  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/checknames",
@@ -389,10 +385,6 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
-# their prefix, so a row added later lands here. They judge gaps
-# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
-# the sandbox.
 # keep
 go_test_part(
     name = "delivery_alone_test",
@@ -409,7 +401,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -420,8 +411,6 @@ exports_files(
     ],
 )
 
-# The file the Bun tests of //packages/contracts read by relative path
-# (src/github-addresses.test.ts holds the TypeScript table to it), named in their data.
 # keep
 filegroup(
     name = "reads_contracts",

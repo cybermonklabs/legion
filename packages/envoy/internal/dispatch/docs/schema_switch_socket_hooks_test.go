@@ -26,15 +26,12 @@ import (
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSockets(t *testing.T) {
 	ctx := context.Background()
-	// The installed schema is the process's, not this test's: the hook puts back the schema
-	// installed before the test once it is over, after the server's own cleanup has stopped it.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	artifactID := createDocuments(t, database, 1)[0]
 	built := pmdoc.BuiltSchemaVersion()
 
-	// The boot's read, as the server makes it beside its migrations.
 	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
 		t.Fatalf("install the store's schema at boot: %v", err)
 	}
@@ -43,7 +40,6 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	}
 	open := admitSocket(t, server.URL, artifactID, "a socket opened on the schema this build serves")
 
-	// The installer, wired as the server wires it.
 	wake := make(chan struct{}, 1)
 	installing, stopInstalling := context.WithCancel(ctx)
 	stopped := make(chan struct{})
@@ -74,7 +70,5 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 		t.Errorf("with the store at version %d the typed block future, which that version introduces, is installed by a build of version %d", built+1, built)
 	}
 
-	// The browser connects again, and the process admits it: a store above the build takes
-	// nothing out of service.
 	admitSocket(t, server.URL, artifactID, "a socket opened once the store is above this build")
 }

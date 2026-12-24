@@ -38,8 +38,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	editIndexedDocument(t, service, target, model.EditOp{Op: "retype", Block: "r1", Type: "callout"})
 	requireLinksTo(t, database, "r1 retyped to a callout", "CORE-1/target#r1")
 
-	// The attribute now allows callouts. The tuple arm reads this off the attribute node, so the
-	// edge at r1 - a callout - is listed again at once, with no re-index of checks.md.
 	updatePointerTargets(t, database, "claim", "serves", []string{"requirement", "callout"})
 	requireLinksTo(t, database, "serves now allowing callouts, checks.md not re-indexed", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 
@@ -172,10 +170,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		markdown string
-		// repeat gives the later block the earlier one's id, and returns that id.
-		repeat func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
-		// want is the stored rows, each "<kind> <block id> <to id>", given the repeated id.
-		want func(id string) []string
+		repeat   func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
+		want     func(id string) []string
 	}{
 		{
 			name:     "a paragraph, then a claim",
@@ -200,8 +196,6 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a list item, then a claim",
 			markdown: "- An item.\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				// The list item's id is not written in markdown, so the claim's value changes too,
-				// which the version must write.
 				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
 				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"

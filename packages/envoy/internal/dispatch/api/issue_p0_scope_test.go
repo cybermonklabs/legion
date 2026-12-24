@@ -31,44 +31,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// p0Verdict is what the server does with a credential's write that makes an issue's own priority
-// 0.
 type p0Verdict int
 
 const (
-	// p0Refused is a credential that does not hold p0: the write is refused 403
-	// OAUTH_SCOPE_REQUIRED naming p0, and writes nothing.
 	p0Refused p0Verdict = iota
-	// p0Written is a credential that holds p0: the write is taken.
 	p0Written
-	// p0RefusedFirst is a credential that a check in front of the handler refuses for every
-	// write, with a code of its own (legionRefusedFirst).
 	p0RefusedFirst
 )
 
-// p0Credential is one credential of the inventory and what the server does with its write of P0.
 type p0Credential struct {
 	legionCredential
 	p0 p0Verdict
 }
 
-// The three personal tokens the inventory adds to newLegionStatusRigOn's credentials.
 const (
 	p0TokenAlone         = "a personal token holding p0 alone"
 	p0TokenPersonApprove = "a personal token holding person and approve"
 	p0TokenAll           = "a personal token holding person, approve and p0"
 )
 
-// p0Inventory is every credential of rig, which newLegionStatusRigOn built, and three personal
-// tokens of the rig's person: one holding p0 alone, one holding person and approve (the shape of
-// a token a person minted before p0), and one holding person, approve and p0.
-//
-//   - Written: a browser sign-in, the token holding p0 alone, and the token holding person,
-//     approve and p0. Of rig's credentials only the browser sign-in holds p0.
-//   - Refused for want of p0: every other credential that reaches the handler.
-//   - Refused in front of the handler, each with its own code: the read-only broker token (403
-//     READ_ONLY_TOKEN) and the broker token naming a service and no person (403
-//     SIGN_IN_REQUIRED), the checks newLegionStatusRigOn marks legionRefusedFirst.
 func p0Inventory(t *testing.T, rig *legionStatusRig) []p0Credential {
 	t.Helper()
 	inventory := make([]p0Credential, 0, len(rig.credentials)+3)
@@ -99,9 +80,6 @@ func p0Inventory(t *testing.T, rig *legionStatusRig) []p0Credential {
 	return inventory
 }
 
-// personIssue makes, as the rig's person at a browser, an issue of brokerTestProject with a new
-// title and fields beside it (a priority, a parent, labels, a spec), and answers it as the create
-// answered it.
 func (rig *legionStatusRig) personIssue(t *testing.T, fields map[string]any) model.Issue {
 	t.Helper()
 	body := map[string]any{"project": brokerTestProject, "title": rig.title(), "force": true}
@@ -113,8 +91,6 @@ func (rig *legionStatusRig) personIssue(t *testing.T, fields map[string]any) mod
 	return decodeBody[model.Issue](t, created)
 }
 
-// p0IssueState is what a refused write of P0 leaves as it was on an issue: its own priority, its
-// status, title and labels, the sequence every write of it moves, and its newest event.
 type p0IssueState struct {
 	priority  *int
 	status    string
@@ -147,7 +123,6 @@ func (s p0IssueState) equal(other p0IssueState) bool {
 		slices.Equal(s.labels, other.labels) && s.lastSeq == other.lastSeq && s.lastEvent == other.lastEvent
 }
 
-// priorityName is an own priority as a failure line names it.
 func priorityName(priority *int) string {
 	if priority == nil {
 		return "none"
@@ -155,13 +130,10 @@ func priorityName(priority *int) string {
 	return fmt.Sprint(*priority)
 }
 
-// isP0 is whether an own priority is 0.
 func isP0(priority *int) bool {
 	return priority != nil && *priority == 0
 }
 
-// requireP0IssueKept fails unless key is as before: a refused write of P0 changes no priority,
-// status, title or label, and appends no event.
 func requireP0IssueKept(t *testing.T, database *store.Store, key string, before p0IssueState) {
 	t.Helper()
 	after := readP0Issue(t, database, key)
@@ -175,9 +147,6 @@ func requireP0IssueKept(t *testing.T, database *store.Store, key string, before 
 	t.Errorf("%s after the refused write: %s; want it as it was: %s", key, after, before)
 }
 
-// requireP0Refusal fails unless response is the refusal of a write of P0 from a credential that
-// does not hold p0: 403 OAUTH_SCOPE_REQUIRED, the challenge RFC 6750 gives a credential that
-// lacks the p0 scope, and a message that names p0. The message's words are the server's.
 func requireP0Refusal(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
 	requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
@@ -191,9 +160,6 @@ func requireP0Refusal(t *testing.T, response *httptest.ResponseRecorder) {
 	}
 }
 
-// requireNoIssueTitled fails unless a refused create left no issue titled title, in any project,
-// and no near_copy_checks row of that title. A create's near_copy_checks row may be written after
-// its answer (recordNearCopyCheck), so it waits out the server's detached writes first.
 func requireNoIssueTitled(t *testing.T, rig *brokerTokenRig, title string) {
 	t.Helper()
 	awaitBackgroundWrites(t, rig.served)
@@ -205,9 +171,6 @@ func requireNoIssueTitled(t *testing.T, rig *brokerTokenRig, title string) {
 	}
 }
 
-// requireP0Answer fails unless response is what the server owes credential for its write of
-// priority 0 on key, whose state before the write was before: a refusal that leaves key as it
-// was, or, from a credential that holds p0, 200 and key at priority 0.
 func (rig *legionStatusRig) requireP0Answer(t *testing.T, credential p0Credential, key string, before p0IssueState, response *httptest.ResponseRecorder) {
 	t.Helper()
 	switch credential.p0 {
@@ -227,16 +190,11 @@ func (rig *legionStatusRig) requireP0Answer(t *testing.T, credential p0Credentia
 	}
 }
 
-// p0IssueWrite is one write of p0IssueWrites: a write of priority 0 that send sends from one
-// credential on an issue it makes for that credential and that case. from is each own priority
-// the issue holds before the write, nil being none; a create has none alone.
 type p0IssueWrite struct {
 	from []*int
 	send func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int)
 }
 
-// p0Create is the create of an issue at priority 0 under the path prefix of one version
-// (/api/v1 or /api/v2), which both answer with the issue alike.
 func p0Create(prefix string) p0IssueWrite {
 	return p0IssueWrite{from: []*int{nil}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, _ *int) {
 		t.Helper()
@@ -263,7 +221,6 @@ func p0Create(prefix string) p0IssueWrite {
 	}}
 }
 
-// p0Patch is the change of an issue's priority to 0 under the path prefix of one version.
 func p0Patch(prefix string) p0IssueWrite {
 	return p0IssueWrite{from: []*int{nil, new(2)}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int) {
 		t.Helper()
@@ -278,10 +235,6 @@ func p0Patch(prefix string) p0IssueWrite {
 	}}
 }
 
-// p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
-// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
-// document whose request body takes a priority has its requests here, or its reason in
-// p0PriorityFilters.
 var p0IssueWrites = map[string]p0IssueWrite{
 	"POST /api/v1/issues":        p0Create("/api/v1"),
 	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
@@ -289,9 +242,6 @@ var p0IssueWrites = map[string]p0IssueWrite{
 	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
-// p0PriorityFilters are the operations whose request body takes a priority that is no issue's,
-// each with its reason. The list is closed: an operation found outside it and outside
-// p0IssueWrites fails TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero by name.
 var p0PriorityFilters = map[string]string{
 	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
 	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and no issue's priority",
@@ -300,10 +250,8 @@ var p0PriorityFilters = map[string]string{
 	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
-// openAPIMethods are the keys of an OpenAPI path item that name an operation.
 var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
-// committedOpenAPIDocuments assembles both versions' committed entries.
 func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
 	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
@@ -326,8 +274,6 @@ func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	return documents
 }
 
-// operationsTaking answers each operation of document, as "METHOD path", whose request body, under
-// any of its media types, has a property named one of names.
 func operationsTaking(t *testing.T, name string, document map[string]any, names ...string) []string {
 	t.Helper()
 	components, _ := document["components"].(map[string]any)
@@ -355,11 +301,6 @@ func operationsTaking(t *testing.T, name string, document map[string]any, names 
 	return found
 }
 
-// takesAnyProperty reports whether node, a schema of document name, has a property named one of
-// names: its own, a nested object's, an array's items', or one a $ref, allOf, anyOf or oneOf
-// reaches. seen holds the component schemas already walked, so a schema that refers to itself
-// ends. It is the one walk of both inventories (operationsTaking): G1's for priority, and
-// INFRA-5793's for priority or parent.
 func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]any, seen map[string]bool, names ...string) bool {
 	t.Helper()
 	schema, ok := node.(map[string]any)
@@ -472,8 +413,6 @@ func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 // issue as before, and the issue's priority does not change.
 func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 	t.Parallel()
-	// Settlement an hour away: the edit the close's case writes is still unsettled when the
-	// close is refused, so only a settlement the close ran could save it.
 	rig := newLegionStatusRigOn(t, testServerOptions{settle: time.Hour})
 	shared := rig.credential(t, legionSharedToken)
 
@@ -498,9 +437,6 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 
 	t.Run("a close with priority 0 of an issue whose document holds an unsettled edit", func(t *testing.T) {
 		issue := rig.personIssue(t, map[string]any{"priority": 2, "spec": "Context\n"})
-		// The person types a decision block into the spec through its room, as a browser does: an
-		// edit that is no version until a settlement saves it, and a block that is no ask until a
-		// settlement credits it (replaceDocumentText).
 		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, issue.PrimaryArtifactID,
 			"Context\n\n:::ask{#p0-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
 			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
@@ -698,14 +634,11 @@ func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 	})
 }
 
-// p0Sentence matches a sentence that names a priority of 0, and p0Scope one that names the p0
-// scope.
 var (
 	p0Sentence = regexp.MustCompile("(?i)\\bpriority (of )?`?0\\b")
 	p0Scope    = regexp.MustCompile(`\b` + model.ScopeP0 + `\b`)
 )
 
-// sentenceEnd splits a description into its sentences.
 var sentenceEnd = regexp.MustCompile(`[.!?](\s+|$)`)
 
 // TestTheRouteIndexSaysAPriorityOf0NeedsP0: GET /api/v1, the route index every agent reads, says

@@ -1,23 +1,5 @@
 package main
 
-// The rows of the rewrites a listener makes of a session's entry, unchanged, for a cause it met on
-// a session another listener may answer (sessionRewrites): the rows of a filter write whose fence
-// ends unconfirmed on one listener while another answers the session, and the rules of the
-// rewrites themselves on a fake clock. The rows of a consumer another listener deletes and creates
-// again are in consumer_repair_rewrite_test.go, on the helpers of session_rewrites_rig_test.go,
-// session_rewrites_observers_test.go and session_rewrites_async_test.go.
-//
-// A rewrite changes no byte of the entry and moves its revision alone, so the answering listener's
-// next compare-and-swap at the revision it keeps is lost and it registers the session in full. Each
-// row reads what the rewrite did on the server, through a connection of its own, and reads its
-// count on envoy_session_consumer_repair_rewrites_total against the compare-and-swaps the
-// listener's session handle saw sent (bucketWriteProbe), so a write whose answer was lost after it
-// landed is one attempt, not two.
-//
-// A row waits for a rewrite of the code under test only where the wait also ends once the rewrites
-// hold nothing to wait for (awaitInBackground): a rewrite that is never asked for then fails the row
-// on the assertion that reads it, rather than holding the row until the give-up.
-
 import "testing"
 
 // TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath runs two

@@ -17,22 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// xidStep is one measurement of a run of steps on one fixture (runXidSteps): the subtest's name,
-// and the step itself, which seeds what its request needs on the fixture the steps before it
-// left and measures that request.
 type xidStep struct {
 	name    string
 	measure func(t *testing.T, f *xidFixture)
 }
 
-// runXidSteps runs steps in order on f, each as a subtest. Before each step it waits for the
-// fixture server's background work to end and no other backend to hold an xid
-// (awaitQuietDatabase) - and where settled, for every document to settle as well - so the work
-// the steps before it left running, a mention's send or a version's settlement, has finished and
-// the step measures its request alone. A failed step does not stop the run: a window's verdict is
-// read after its request answered, so the fixture holds what that request wrote and each later
-// step still answers for its own window alone; a step whose request was refused fails as a rig
-// problem, which names it.
 func runXidSteps(t *testing.T, f *xidFixture, settled bool, steps []xidStep) {
 	t.Helper()
 	for _, step := range steps {
@@ -43,10 +32,6 @@ func runXidSteps(t *testing.T, f *xidFixture, settled bool, steps []xidStep) {
 	}
 }
 
-// revise moves the spec's revision token on by one in f.spec, and answers the token as it stood
-// and as it now stands: each step that versions the spec moves the token from where the step
-// before it left it, so the version it writes changes one line of the spec as a version of a
-// fixture of its own would.
 func (f *xidFixture) revise() (from, to string) {
 	from = fmt.Sprintf("Revision token r%d", f.revision)
 	f.revision++
@@ -55,10 +40,6 @@ func (f *xidFixture) revise() (from, to string) {
 	return from, to
 }
 
-// measure runs one request through the fixture's handler under a marked context and judges the
-// transactions it ran against shape, the window the route is declared to hold. A request that
-// does not answer want is the rig's failure, not a finding, and stops the test before any
-// verdict.
 func (f *xidFixture) measure(t *testing.T, want int, shape xidwindowtest.XidShape, request func(http.Handler) *httptest.ResponseRecorder) *xidwindowtest.XidReport {
 	t.Helper()
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,25 +54,17 @@ func (f *xidFixture) measure(t *testing.T, want int, shape xidwindowtest.XidShap
 	return report
 }
 
-// measureAdvised is measure for a write that runs an advisory read (advisoryStatement), which also
-// refuses that read inside the xid window.
 func (f *xidFixture) measureAdvised(t *testing.T, want int, shape xidwindowtest.XidShape, request func(http.Handler) *httptest.ResponseRecorder) {
 	t.Helper()
 	refuseAdvisoryReadsInXidWindow(t, f.measure(t, want, shape, request))
 }
 
-// measureBatched is measure for a write whose route runs the two phases as one batch
-// (write_queue.go), so its window is the shape the plan asks of every route that queues its
-// writes: that batch and the COMMIT ending it (xidwindowtest.XidBatchedWindow).
 func (f *xidFixture) measureBatched(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) {
 	t.Helper()
 	f.measure(t, want, xidwindowtest.XidBatchedWindow, request)
 }
 
 // refuseAdvisoryReadsInXidWindow fails t when a write ran an advisory read while it held its xid.
-// An advisory read is queries, so D6 cannot see it: each runs back to back with the next. The plan
-// moves write advice to the read phase of every caller (M3) and makes the claim's walk xid-free
-// (M1), so the queries a write runs to advise its caller hold back no reader's snapshot.
 func refuseAdvisoryReadsInXidWindow(t *testing.T, report *xidwindowtest.XidReport) {
 	t.Helper()
 	for _, window := range report.Windows {
@@ -105,7 +78,6 @@ func refuseAdvisoryReadsInXidWindow(t *testing.T, report *xidwindowtest.XidRepor
 	}
 }
 
-// resolveComment resolves a fixture comment, as a person does.
 func (f *xidFixture) resolveComment(t *testing.T, commentID string) {
 	t.Helper()
 	if resolved := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/comments/"+commentID+"/resolve", nil, "alice"); resolved.Code != http.StatusOK {
@@ -113,14 +85,10 @@ func (f *xidFixture) resolveComment(t *testing.T, commentID string) {
 	}
 }
 
-// accepted records in f.spec the text an accepted suggestion left in the spec.
 func (f *xidFixture) accepted(suggestion xidSuggestion) {
 	f.spec = strings.Replace(f.spec, suggestion.quote, suggestion.replaceWith, 1)
 }
 
-// uploadVerification uploads the issue's Verification document, a document of the harness's
-// size holding the two checks a result is recorded against (twoChecks), the first time a step
-// asks for it.
 func (f *xidFixture) uploadVerification(t *testing.T) {
 	t.Helper()
 	if f.verification {
@@ -199,12 +167,6 @@ func xidWindowAskCreateAnchored(t *testing.T, f *xidFixture) {
 	})
 }
 
-// newBlockAskFixture is the fixture with the transport `:::ask` block at the end of its spec, and
-// the id of the ask settlement opened from it. A block ask's row is opened by settlement, so this
-// fixture settles twenty milliseconds after each write, as the default server does, and waits for
-// every settlement to finish before it answers, so the measured request runs alone. A block ask is
-// the one whose transitions write its block back into the document (KeepAskBlockInStep,
-// SetAskBlockText); an anchored ask's touch only its row.
 func newBlockAskFixture(t *testing.T) (*xidFixture, string) {
 	t.Helper()
 	spec, _ := xidSpec(1)
@@ -257,16 +219,6 @@ func xidWindowAskEditBlockText(t *testing.T, f *xidFixture, askID string) {
 	})
 }
 
-// Handing an open ask to another person (PUT /api/v1/asks/{id}/asked-of, putAskAskedOf) is
-// main's route, added by #3429 and brought here by the forward merge. It records
-// `ask.asked_of`, so it falls under A1, and this test is what declares the window it holds:
-// database statements only - the ask's update, the batch appending the event, one read of
-// the ask with its opening event ID (loadAsk), and COMMIT. No document render, no anchor walk,
-// no reply planning, and no write advice runs among them. Before the update, the route checks
-// that the named person signed in (allowedLogin), reads the ask unlocked, and takes the owner's
-// advisory lock, which assigns no transaction ID (store.LockOwner, through requireOpenOwner).
-// It reads the ask for the transition without a row lock (readAskForTransition), and reads
-// the person it waited on beside the issue's assignee. The ask update opens the window.
 func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 	created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/asks", map[string]any{
 		"question": "Who signs off on the migration section?",
@@ -284,8 +236,6 @@ func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 	})
 }
 
-// xidWindowCommentReopen reopens a seed comment of its own, which it resolves first; the resolve
-// step resolves another (xidWindowCommentResolve).
 func xidWindowCommentReopen(t *testing.T, f *xidFixture) {
 	f.resolveComment(t, f.comments[2])
 	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
@@ -302,10 +252,6 @@ func xidWindowCommentEdit(t *testing.T, f *xidFixture) {
 	})
 }
 
-// xidWindowCommentDelete deletes an anchored comment of alice's own, as its author does: the
-// history row, the clear, the index of the empty body, the tombstone of its blocks, the margin
-// record its projection writes and the comment.deleted event are queued on the ledger in the
-// read phase and sent as its one batch (deleteComment).
 func xidWindowCommentDelete(t *testing.T, f *xidFixture) {
 	comment := createThreadComment(t, f.handler, f.issueKey, map[string]any{
 		"body": "A wording to withdraw.", "anchor": map[string]any{"artifact": "spec", "quote": f.takeSpare(t)},
@@ -346,9 +292,6 @@ func xidWindowSpecEdit(t *testing.T, f *xidFixture) {
 	})
 }
 
-// An upload under the spec's name replaces it: the whole document is re-read, its anchors re-found
-// and a version written. It names the token of the version it replaces, as every replacement does,
-// read before the measured request.
 func xidWindowUploadReplace(t *testing.T, f *xidFixture) {
 	f.revise()
 	base := uploadBase(t, f.handler, f.specID)
@@ -380,21 +323,16 @@ func TestXidWindowUploadRestoringTheApprovedText(t *testing.T) {
 		t.Fatalf("stale the approval before the restore: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	waitForArtifactVersion(t, f.handler, f.specID, approval.Version+1)
-	// The restore names the token of the version it replaces, read before the measured request.
 	base := uploadBase(t, f.handler, f.specID)
 	f.measureBatched(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
 			"name": "spec.md", "content": approved, "actor": sessionActor(), "precondition": base,
 		})
 	})
-	// The measured request is the restore only while it carries the approval: a window measured
-	// over a route that carried nothing would report a window this write path never ran in.
 	waitForArtifactVersion(t, f.handler, f.specID, approval.Version+2)
 	requireReviewCarriedWith(t, f.handler, f.specID, approval.Version+2, approval.Version, restoreSentence(approval.Version), nil)
 }
 
-// A named version of a document changed since its last version captures and renders the live
-// document.
 func xidWindowNamedVersion(t *testing.T, f *xidFixture) {
 	from, to := f.revise()
 	if edited := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.specID+"/edits", map[string]any{
@@ -433,9 +371,6 @@ func TestXidWindowDocumentRebuild(t *testing.T) {
 	})
 }
 
-// An approval request on a document with no open request inserts the ask, follows its author,
-// indexes its question and appends ask.opened. What it decides on - the document, its settled
-// version and the approval it already carries - is read before the first of those writes.
 func xidWindowApprovalRequestOpened(t *testing.T, f *xidFixture) {
 	f.measureBatched(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/artifacts/"+f.specID+"/approval-requests", map[string]any{
@@ -444,11 +379,6 @@ func xidWindowApprovalRequestOpened(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A version moved the open request, so it waits on its agent: a request naming a new summary
-// rewords it (docs.RewriteApprovalAsk) and hands it back. The rewording plans the question's
-// references and reads the row's edit time in the read phase, and the hand-back's update and both
-// events follow in the write phase. The request is the one the step before this one opened
-// (xidWindowApprovalRequestOpened).
 func xidWindowApprovalRequestHandedBack(t *testing.T, f *xidFixture) {
 	f.revise()
 	if uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
@@ -464,10 +394,6 @@ func xidWindowApprovalRequestHandedBack(t *testing.T, f *xidFixture) {
 	})
 }
 
-// approvalRequestOverTwoDocuments uploads the issue's Verification document, a second document of
-// the harness's size, and opens one approval request naming the fixture's spec and it
-// (include_verification), each at its own settled version. It answers the ask the person answers
-// and the Verification document's id.
 func (f *xidFixture) approvalRequestOverTwoDocuments(t *testing.T) (string, string) {
 	t.Helper()
 	verification, _ := xidSpec(2)
@@ -507,8 +433,6 @@ func TestXidWindowApprovalAnswerOverTwoDocuments(t *testing.T) {
 			"selected": []string{"Approve"},
 		}, "alice")
 	})
-	// The measured request is this write path only while it reviewed both documents: a window
-	// measured over an answer that wrote one review would report a window this path never ran in.
 	for _, artifactID := range []string{f.specID, verificationID} {
 		reviews := listReviews(t, f.handler, artifactID)
 		if len(reviews) != 1 || reviews[0].State != "approved" || reviews[0].Kind != "person" ||
@@ -518,11 +442,6 @@ func TestXidWindowApprovalAnswerOverTwoDocuments(t *testing.T) {
 	}
 }
 
-// A plan is approved by the plan review an agent runs over it, never by a person, and this route
-// records that approval of one plan version (createArtifactPlanReview). Its one write is the
-// review, queued on the ledger and sent by Commit; everything it is decided on - the document's
-// row, its owner, taken under the advisory lock that assigns no xid, and its settled versions - is
-// read before it, so the window is that batch and the COMMIT ending it.
 func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 	markdown, _ := xidSpec(3)
 	plan := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issueKey, "plan.md", markdown)
@@ -546,23 +465,11 @@ func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A create naming a GitHub issue Dispatch already tracks answers that issue
-// (respondWithExistingExternalIssue), with its advice, and creates nothing. The answer's own
-// transaction holds no xid: it writes no row, and the issue's owner lock it reads under is the
-// advisory lock alone, which assigns none while no earlier build is in the fleet (store.LockOwner).
-// The request still holds one xid window on every run, since it records the related-item check it
-// did not make (reason already_exists) in a transaction of its own after that commit
-// (insertRelatedChecks), and the record's insert assigns that transaction its xid.
 func xidWindowExistingExternalIssue(t *testing.T, f *xidFixture) {
 	body := map[string]any{"project": xidProject, "external": "owner/repo#41", "title": "Tracked upstream", "actor": sessionActor()}
 	if created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues", body); created.Code != http.StatusCreated {
 		t.Fatalf("create the external issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	// The record of a related-item check is written in a transaction of its own, after the write
-	// that ran the check has committed (insertRelatedChecks). That transaction is the window: its
-	// xid comes with the batch that inserts the related_checks row, and the window holds that batch
-	// and the COMMIT ending it. Nothing here holds a lock the insert waits on, so the record always
-	// lands within the request and a run with no window fails.
 	f.measureAdvised(t, http.StatusOK, xidwindowtest.XidWindowOf(2,
 		"the related-item check's record in its own transaction (insertRelatedChecks): the batch inserting "+
 			"the related_checks row, and the COMMIT ending it"), func(h http.Handler) *httptest.ResponseRecorder {
@@ -588,9 +495,6 @@ func xidWindowMessageCreate(t *testing.T, f *xidFixture) {
 	})
 }
 
-// xidWindowMessageEdit edits an issue message of alice's own: the history row, the update, the
-// index of the new body and the message.edited event go in the one batch the route runs itself
-// (editMessage).
 func xidWindowMessageEdit(t *testing.T, f *xidFixture) {
 	message := createIssueMessage(t, f.handler, f.issueKey, map[string]any{"body": "Status: the first wording."}, "alice")
 	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
@@ -598,9 +502,6 @@ func xidWindowMessageEdit(t *testing.T, f *xidFixture) {
 	})
 }
 
-// xidWindowMessageDelete deletes an issue message of alice's own: the history row, the clear,
-// the index of the empty body, the tombstone of its blocks, the settle of its pending sends and
-// the message.deleted event go in the one batch the route runs itself (deleteMessage).
 func xidWindowMessageDelete(t *testing.T, f *xidFixture) {
 	message := createIssueMessage(t, f.handler, f.issueKey, map[string]any{"body": "Status: a wording to withdraw."}, "alice")
 	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
@@ -614,10 +515,6 @@ func xidWindowClaim(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A close withdraws the issue's open asks: the eight anchored asks on its spec and the block ask
-// settlement opened from the spec's `:::ask` block, whose block and copies it writes resolved into
-// the spec (docs.WriteIssueAskStates) before it records each ask withdrawn. That document work
-// reads and rewrites the whole spec, so it is the close's read phase, before its first write.
 func xidWindowIssueCloseWithOpenAsks(t *testing.T, f *xidFixture) {
 	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(5,
 		"the issue row's own update, the two reads that load the issue it answers with, the batch withdrawing its asks and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
@@ -640,10 +537,6 @@ func TestXidWindowsUnderTheParentStatusRule(t *testing.T) {
 	})
 }
 
-// A create with a spec under a parent, with the rule on: the create's window of
-// xidWindowIssueCreateWithSpec, the read of the parent's row `for share` before the insert, and
-// the walk of the new issue's ancestors that its issue.created event names, which a create under
-// a parent runs whatever the setting.
 func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parent := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": xidProject, "title": "Parent of the measured create", "force": true, "actor": sessionActor(),
@@ -664,8 +557,6 @@ func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A close with open asks, with the rule on: the close's window of xidWindowIssueCloseWithOpenAsks,
-// and the second read of the issue's open children after its update.
 func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(6,
 		"the issue row's own update, the read of its open children, the two reads that load the issue it answers with, the batch withdrawing its asks and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
@@ -673,18 +564,6 @@ func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A result is recorded against a `check` block of the issue's Verification document, a document of
-// the harness's size. The route joins no ledger and writes its two rows inline, so its window
-// holds three statements: the batch that appends `result.recorded` (the event owner's lock, its
-// row, and the insert), the result row's own insert, and the COMMIT ending them. Everything the
-// record is decided on comes before the first of them - the check's words, read before the
-// transaction opens; the two issues' owner locks, which assign no transaction id
-// (store.LockOwner, lockIssueOwners); whether each issue is open; the screenshots the result
-// names; the role the recording session holds (readIssueActorRole); and the version and digest the
-// index holds for the check, read under those locks - and the one read of the live document a
-// moved version or digest needs runs with those locks given back (recordResultWithFreshWords),
-// so no read of a document is inside this window or behind these locks. The session is given its
-// role before the measure, since that publication is a transaction of its own.
 func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
 	f.uploadVerification(t)
 	holdRole(t, f.handler, f.issueKey, "implementer", "ses-implementer")
@@ -696,16 +575,7 @@ func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A recorded result is retracted. The route joins no ledger and writes its two rows inline, so
-// its window holds three statements: the batch that appends `result.retracted` (the event
-// owner's lock, which this transaction already holds, the issue's row and the insert), the
-// retraction row's own insert, and the COMMIT ending them. Everything the retraction is decided
-// on comes before the first of them - the result row, read plainly and with no row lock, for
-// the owner it names (readRetractedResult); that owner's lock, the check issue's, which the
-// append would otherwise be the first to take and which assigns no transaction id
-// (store.LockOwner); the claim of the issue the result was recorded on, which decides a session
 // caller (refuseRetractionBy); and whether a retraction of this result stands already
-// (resultIsRetracted), both read under that lock.
 func xidWindowResultRetracted(t *testing.T, f *xidFixture) {
 	f.uploadVerification(t)
 	recorded := recordResult(t, f.handler, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
@@ -721,20 +591,7 @@ func xidWindowResultRetracted(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A person writes their own state for the issue: the pin, the read mark and the asks they
-// dismissed, which records `user_state.updated` on the issue's project. The route writes its row
-// inline, so its window holds three statements: the row's upsert, the batch appending the event
-// (the project owner's lock, which this transaction already holds, the project's row and the
-// insert), and the COMMIT ending them. Everything the write is decided on comes before the first
-// of them - the issue's project, read plainly because it names the owner; that owner's lock,
-// which the append would otherwise be the first to take and which assigns no transaction id
-// (store.LockOwner); and the caller's own row, read under that lock with no row lock of its own,
-// which the stale check and the merge of the body's fields decide on (putUserState).
 func xidWindowUserIssueState(t *testing.T, f *xidFixture) {
-	// The row is written once before the measurement, so the measured write is a write over a row
-	// that stands, which is the common one. A row lock of a row that does not exist assigns no
-	// transaction id, so a first write would hide the `for update` this window is declared
-	// against.
 	seeded := dispatchRequest(t, f.handler, http.MethodPut, "/api/v1/me/issues/"+f.issueKey+"/state",
 		map[string]any{"pinned": false}, "alice")
 	if seeded.Code != http.StatusOK {
@@ -748,21 +605,7 @@ func xidWindowUserIssueState(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A person marks one Inbox thread read, which records `user_thread_state.updated` on the
-// thread's project. The route writes its row inline, so its window holds three statements: the
-// row's update, the batch appending the event (the project owner's lock, which this transaction
-// already holds, the project's row and the insert), and the COMMIT ending them. Everything the
-// mark is decided on comes before the first of them - the caller's row, read plainly because it
-// names both owners; the thread's owner lock, taken exclusively and assigning no transaction id
-// (store.LockOwner), which is what lets the project be taken before the row at all
-// (putThreadRead); whether the mark moves the row, read under that lock by the update's own
-// predicate; and the project's owner lock, which the append would otherwise be the first to
-// take.
 func xidWindowUserThreadRead(t *testing.T, f *xidFixture) {
-	// Alice's own comment gives her the thread's user_threads row - the trigger writes one for a
-	// person's write (migration 0095) - and a session's reply to it leaves that row unread, so
-	// the measured mark moves it. A mark that moved nothing would write nothing and hold no
-	// transaction id, which is no window to measure.
 	root := createThreadComment(t, f.handler, f.issueKey, map[string]any{
 		"body": "Does the migration section still hold?",
 	}, "alice")
@@ -776,12 +619,6 @@ func xidWindowUserThreadRead(t *testing.T, f *xidFixture) {
 		})
 }
 
-// newXidDeliveryFixture is the fixture on a server whose Envoy listener is the package's fake
-// (newBroadcastListener) holding that one live session, so a mention, a targeted message and a
-// direct message all reach it and each delivery route runs its whole path. The sends it records
-// are of no interest here; what the fixture needs is a listener that answers every lookup and
-// every send. The deliveries are on the fixture's issue, whose spec is the harness's large one,
-// so each route climbs and reads what it reads in production.
 func newXidDeliveryFixture(t *testing.T) *xidFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, xidDeliverySessions)
@@ -802,23 +639,6 @@ func TestXidWindowDeliveries(t *testing.T) {
 	})
 }
 
-// A mentioned session answers its delivery with a reply naming a block of the comment it
-// answers. The mention hangs under one of the fixture's open asks, so the reply joins that ask's
-// thread as every reply under an ask does. The reply's body cites an issue key and a `#id`
-// (xidCitingBody), so its index resolves a reference and reads the issue's whole spec for the
-// `#id` scope: the document work this window is measured for runs at all.
-//
-// The route writes as it goes, so its window holds its statements rather than one batch, and
-// everything the reply is decided on comes before the first of them: the comment and its owner,
-// taken under the advisory lock that assigns no transaction id (store.LockOwner,
-// lockedCommentAllowingClosed); the climb from it to the head of its thread, the ask it hangs
-// under (threadHeadOf); the block the reply names, with the index its comment may owe planned
-// there and the block itself addressed there, so the reply carries it instead of reading it
-// back; and the reply's own block index and references, planned for an id and a created_at
-// reserved there (planCommentReply). Each refusal those reads raise is raised where it was
-// raised, after the mention and the attempt have been checked, so the answers of this route are
-// what they were. The mention rows are read without a lock, so the window opens at the attempt
-// row.
 func xidWindowCommentDeliveryReply(t *testing.T, f *xidFixture) {
 	comment := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issueKey, map[string]any{
 		"body":     "Does this still hold once the outbox is sharded?\n\nThe migration section is the one to read.",
@@ -838,16 +658,6 @@ func xidWindowCommentDeliveryReply(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A session answers a targeted message with a reply naming a block of it, whose body cites an
-// issue key and a `#id` (xidCitingBody), so the index resolves a reference and reads the
-// issue's whole spec for the `#id` scope. The window opens at the parent message's lock, which
-// the route takes in the order the accept route takes its own - issue, message, attempt. The
-// block the reply names is read before it, with the index that read finds the parent owes
-// written under the lock, the order refs.IndexItemIfOwed states; the block itself is addressed
-// there too, so the reply carries it instead of reading it back, and the reply's own block
-// index and references are planned there, for an id and a created_at reserved there
-// (planMessageReply), and written as one batch behind its insert. The issue's owner lock
-// assigns no transaction id.
 func xidWindowMessageDeliveryReply(t *testing.T, f *xidFixture) {
 	message := createIssueMessage(t, f.handler, f.issueKey, map[string]any{
 		"body":   "Can this ship?\n\nThe migration section is the one to read.",
@@ -865,13 +675,6 @@ func xidWindowMessageDeliveryReply(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A session takes a person's direct message as its own user turn. Its window is wider than one
-// batch, and every statement in it is a database statement - the message row's lock, the one
-// read its ten checks are judged by, the attempt's update and the batch appending
-// message.accepted - with no document work and no write advice among them. The route takes no
-// owner lock: the event of a direct message has no owner, and a message on an issue is refused
-// before any write, so the message row's lock, the window's first statement, is the one that
-// orders two accepts.
 func xidWindowDeliveryAccepted(t *testing.T, f *xidFixture) {
 	created := postAgentMessage(t, f.handler, "s1", map[string]any{
 		"body": "Read the migration section of the spec and tell me what it costs.", "delivery": "aside",
@@ -887,24 +690,6 @@ func xidWindowDeliveryAccepted(t *testing.T, f *xidFixture) {
 	})
 }
 
-// A person retries the delivery of a targeted message that is itself a reply naming a block, so
-// the claim transaction builds the frame the send carries from the stored message: the block it
-// answers and the thread it belongs to. That route changes no code for INFRA-636 either, and
-// this test records why: those are database reads, and no document work or write advice runs
-// under the message row's lock. The issue is locked before the message row, the order
-// recordPendingMessageDelivery states, under the advisory lock that assigns no transaction id.
-//
-// Two things this measurement does not hold. The request runs both of the delivery's
-// transactions - the claim, whose six statements the shape names, and the settle behind the
-// send, whose three are the attempt's update, the batch appending message.delivery and its
-// COMMIT - and the listener call between them holds neither; but one shape judges both windows,
-// so the bound of six is the claim's alone and the settle could grow to six statements with
-// nothing here going red. And the claim's measured path is its widest branch only by luck of
-// this fixture: the mode-change branch (recordPendingMessageDelivery, an attempt stranded
-// pending in another mode) settles that attempt, appends its receipt and then opens this send's
-// own, three statements where this path runs one. Nothing declares that branch. It is database
-// statements throughout - an update, an event batch and an insert - which is why it is left
-// undeclared rather than measured.
 func xidWindowPendingDeliveryRecorded(t *testing.T, f *xidFixture) {
 	parent := createIssueMessage(t, f.handler, f.issueKey, map[string]any{
 		"body": "Status: the migration section is rewritten.\n\nThe outbox section stands as you read it.",

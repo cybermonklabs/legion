@@ -22,15 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The sizes of BenchmarkTheRulesReRead's log, which its environment can set: the events of the
-// log (KEYWORD_REREAD_EVENTS, production's count by default) and the posts of each kind that are
-// edited and deleted (KEYWORD_REREAD_POSTS).
 const (
 	rereadEventsEnv = "KEYWORD_REREAD_EVENTS"
 	rereadPostsEnv  = "KEYWORD_REREAD_POSTS"
 )
 
-// rereadBenchIssues is how many issues the log's events are spread over.
 const rereadBenchIssues = 1000
 
 // BenchmarkTheRulesReRead measures one re-read pass of this build over a log a fill of rules
@@ -129,7 +125,6 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 	b.ReportMetric(float64(redone)/n, "redone/op")
 }
 
-// benchSize reads the size the environment variable name sets, else fallback.
 func benchSize(b *testing.B, name string, fallback int) int {
 	b.Helper()
 	raw := os.Getenv(name)
@@ -143,12 +138,8 @@ func benchSize(b *testing.B, name string, fallback int) int {
 	return size
 }
 
-// rereadPlanLogged logs the plan of the re-read's read of the log once in a process, whatever
-// the rounds the benchmark runs.
 var rereadPlanLogged sync.Once
 
-// logRereadPlan logs the plan of the re-read's first read of the log on the seeded fixture
-// (rereadEventsQuery, with the arguments a re-read batch gives it), with ANALYZE and BUFFERS.
 func logRereadPlan(b *testing.B, database *store.Store) {
 	b.Helper()
 	changes := currentRules.changeTypes(rereadTypes(1, RulesVersion))
@@ -164,20 +155,13 @@ func logRereadPlan(b *testing.B, database *store.Store) {
 	b.Logf("the plan of the re-read's read of the log:\n%s", strings.Join(lines, "\n"))
 }
 
-// statementTimer sums the time each statement of the pool it traces took, from the client's send
-// to its answer: every statement's, and the re-read's reads of the log's (rereadEventsQuery). Only
-// the passes' batches run on that pool; the benchmark's own statements run on another.
 type statementTimer struct {
 	mu            sync.Mutex
 	all, readLogs time.Duration
 }
 
-// statementStartKey is the key of the context value that carries a statement's start from
-// TraceQueryStart to its TraceQueryEnd: pgx hands TraceQueryEnd the context TraceQueryStart
-// returned.
 type statementStartKey struct{}
 
-// statementStart is a statement in flight: when it was sent, and whether it is a read of the log.
 type statementStart struct {
 	at      time.Time
 	readLog bool
@@ -202,16 +186,12 @@ func (s *statementTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	}
 }
 
-// totals is the time of every statement traced and of the reads of the log among them.
 func (s *statementTimer) totals() (time.Duration, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.all, s.readLogs
 }
 
-// seedRereadLog writes BenchmarkTheRulesReRead's log and the rows a fill of rules version 1 wrote
-// of it, with the cursor row at its newest event and rules 1, and answers the newest event and
-// how many rows a re-read writes of the types version 2 added.
 func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount int) (int64, int) {
 	b.Helper()
 	ctx := context.Background()
@@ -221,8 +201,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 		  from generate_series(1, $2::integer) n`, textversionstest.Project, rereadBenchIssues); err != nil {
 		b.Fatalf("seed the issues: %v", err)
 	}
-	// The events of the types that change no searchable text: about 1.5 KB of md5 digests each,
-	// which no compression shrinks, as a payload of production's carries prose.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select $1 || '-' || ((g - 1) % $3 + 1), (g - 1) / $3 + 1,
@@ -234,7 +212,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 		  from generate_series(1, $2::integer) g`, textversionstest.Project, eventCount, rereadBenchIssues); err != nil {
 		b.Fatalf("seed the events: %v", err)
 	}
-	// next is the seq the next event of issue takes, after the seeded ones and those appended since.
 	seq := map[string]int32{}
 	next := func(issue string) int32 {
 		if _, seen := seq[issue]; !seen {
@@ -294,9 +271,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 			created := appendEvent(tx, issue, kind+".created", postPayload(id, issue, first))
 			edited := appendEvent(tx, issue, kind+".edited", postPayload(id, issue, second))
 			appendEvent(tx, issue, kind+".deleted", postPayload(id, issue, ""))
-			// The rows a fill of rules version 1 wrote: the create, a cut body read from the
-			// deleted post's row, and a comment's edit; a message's edit and both deletes it
-			// passed over.
 			body, from := first, bodyFromEvent
 			if _, truncated := model.EventBody(first); truncated {
 				body, from = "", bodyFromRow
@@ -320,8 +294,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 	return newest, again
 }
 
-// writeSeedRow writes the keyword row of a post's event as a fill writes it: its vector made from
-// body as the fill's insert makes a post's.
 func writeSeedRow(b *testing.B, tx pgx.Tx, kind, id string, event int64, body, from string) {
 	b.Helper()
 	if _, err := tx.Exec(context.Background(), `

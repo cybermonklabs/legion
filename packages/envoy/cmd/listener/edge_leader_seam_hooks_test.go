@@ -36,8 +36,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 	sessionRoute := "/v1/legion/agents/sessions/" + agentSession
 	for _, path := range []string{"/v1/legion/agents?issue=" + issue, "/v1/legion/agents/roles/" + roleToken, sessionRoute} {
 		t.Run(path, func(t *testing.T) {
-			// The instrument's control: with a working leader read the route answers 200 and shows
-			// the agent, so a 503 under the fault is the confirmation read's.
 			ok := rig.call(t, http.MethodGet, token, path, "")
 			requireStatus(t, ok, http.StatusOK, "the control, "+path)
 			if path == sessionRoute {
@@ -58,12 +56,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 		})
 	}
 
-	// The replacement path: showsAgentConfirmed confirms an agent's replacement
-	// (agent.ReplacedBy) by its own leader read (sessionInProject). An older agent of the same role
-	// token is replaced by a newer; the session route of the older reaches the older's own
-	// confirmation (which answers) and then the newer's, the replacement's. With only the newer's
-	// leader read refused, the older's session route answers the bus-unavailable 503, and the
-	// control, with no seam, answers 200 naming the newer as the replacement.
 	t.Run("the replacement", func(t *testing.T) {
 		const older, newer, replIssue, replRole = "ses_lr_older", "ses_lr_newer", "PRIV-10", "legion-priv-priv-10-tester"
 		rig.placeElsewhere(t, older, "PRIV")
@@ -108,8 +100,6 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	requireStatus(t, rig.subscribe(t, rig.namedToken(peer, "PRIV"), peer), http.StatusOK, "the peer's registration")
 
-	// The control: with the cache and the leader agreeing on PRIV, every route shows the peer, so a
-	// hidden peer under the seam is the leader record's doing and not a peer the edge never shows.
 	if listed := rig.listedSessions(t, token); !slices.Contains(listed, peer) {
 		t.Fatalf("control: GET /v1/sessions lists %v, want %s among them", listed, peer)
 	}
@@ -121,8 +111,6 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 		t.Fatalf("control: the send to %s: status %d (%s), want 200", peer, rec.Code, rec.Body.String())
 	}
 
-	// The leader read returns a writer's record of the peer's key listing PUB alone, a project the
-	// PRIV token does not hold, while the cache still lists PRIV.
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(peer,
 		session.SessionEntry{SessionID: peer, MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
 	defer restore()

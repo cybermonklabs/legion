@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitForNatsStatus waits until nats.go's own status of conn satisfies want, reading it as any
-// caller does, under nats.go's lock.
 func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nats.Status) bool) {
 	t.Helper()
 	testwait.Until(t, "nats.go's status of the connection to be "+what, func() (nats.Status, bool) {
@@ -21,8 +19,6 @@ func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nat
 	})
 }
 
-// natsgoClosedAnswer is the answer nats.go gives a request its connection's close or forced
-// reconnect cut off (clearPendingRequestCalls closes the request's reply channel).
 var natsgoClosedAnswer = nats.ErrConnectionClosed
 
 // A request that a forced reconnect cut off is lost however late its answer is read. The keeper of

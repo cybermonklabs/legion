@@ -48,9 +48,6 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
-	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
-	// reach it. The lock the test holds ends the statement only through the bound, however fast the
-	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
@@ -68,13 +65,8 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if count := blocked(); count != 0 {
 		t.Fatalf("%d backends of the test's database wait on a lock before the request, want none", count)
 	}
-	// The pool's acquired connections before the control: the cancelled control's connection is
-	// released, or destroyed, after its Exec returns, so a count read after the control can still
-	// hold it and would wait for a connection that never comes back.
 	acquired := database.Pool.Stat().AcquiredConns()
 
-	// The control: the read counts a statement of the test's own blocked behind the lock, and
-	// counts none once that statement is cancelled.
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
 	go func() {
@@ -112,10 +104,6 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound and saying its counts are unknown (%q)",
 			got.Body.String(), bound, want)
 	}
-	// The coverage statement is the one statement of the trace that reads the delta rows up to a
-	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
-	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
-	// setting, so apart is false.
 	const coverageMark = "from search_coverage_deltas limit "
 	setting := store.StatementTimeoutSetting(bound)
 	seen := statements.statements()

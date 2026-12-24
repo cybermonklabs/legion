@@ -22,12 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedParentsShareLine is the share line `census --store --sizing` prints for the moved parents,
-// whose replay counts the versions it read and the ones that did not parse.
 var movedParentsShareLine = regexp.MustCompile(`(?m)^census: sizing share kind=block_parent_moved moved_by=\S+ writes_in_window=\d+ share_of_tuples=\S+ versions_read=(\d+) versions_unreadable=(\d+)`)
 
-// subcommandOf runs the subcommand args of binary over databaseURL, in a home of its own and with
-// nothing of the test's environment, and answers its exit code and its whole output.
 func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
 	home := t.TempDir()

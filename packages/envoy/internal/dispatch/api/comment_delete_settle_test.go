@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The architect's ruling of 2026-11-20 22:18Z on dispatch://INFRA-1523, census class V (a): the
-// delete of a comment whose pending insert suggestion it rejects writes the document's next
-// version in its own transaction, as the document's settlement would (docs.SettleVersion), so no
-// store built from the latest version gives the insert's words once the delete has committed.
-// Before it, those stores held them until the settlement wrote that version a settle delay later.
-
-// insertedWords is the text the insert suggestions of these rows put in a document.
 const insertedWords = "zarquoninserted"
 
 // The stores built from the document's latest version, read straight after the deletes commit
@@ -86,8 +79,6 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		{"search", "/api/v1/search?" + url.Values{"q": {"brown"}}.Encode()},
 		{"the related-item check", "/api/v1/projects/TEST/related?" + url.Values{"title": {"brown fox jumps"}}.Encode()},
 	}
-	// The positive control: before the deletes, every read gives the words, so each check below
-	// can fail.
 	for _, read := range reads {
 		if body := treesRequest(t, handler, read.target, true).Body.String(); !strings.Contains(body, insertedWords) {
 			t.Fatalf("%s before the deletes gives no %q, so its check after them cannot fail: %s", read.name, insertedWords, body)
@@ -103,14 +94,8 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	}
 }
 
-// deleteLatencyRuns is how many deletes each iteration of BenchmarkDeleteOfAPendingInsertSettle
-// times with the settle, and how many it times without it.
 const deleteLatencyRuns = 20
 
-// latencySpec is a spec of a realistic size: sixteen sections, each a heading and nine paragraphs
-// of 42 words of the load harness's vocabulary (crafted.SpecSentence), 160 blocks and about 38 KB.
-// BenchmarkDeleteOfAPendingInsertSettle adds a paragraph for each insert it deletes, which brings
-// it to about 200 blocks and 40 KB.
 func latencySpec() string {
 	r := rand.New(rand.NewPCG(1523, 2218))
 	var b strings.Builder
@@ -156,8 +141,6 @@ func latencySpec() string {
 // -benchtime=1x is one iteration, so one measurement, for each document. Without it, B.Loop runs
 // iterations until a second has passed, and the percentiles are over all of their deletes.
 func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
-	// The access log's line for every request would split the benchmark's result line; warnings
-	// and errors still reach stderr.
 	logtest.SetDefault(b, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	shapes := heavybodies.Shapes()
 	plain := slices.IndexFunc(shapes, func(shape heavybodies.Shape) bool { return shape.ID == "plain-list" })
@@ -177,11 +160,6 @@ func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
 				fmt.Fprintf(&body, "\nRun %s adds its word here.\n", words(run))
 			}
 
-			// One iteration is one whole measurement, on a server of its own: createInteractionIssue
-			// creates the project it names, so a second issue on the same server would fail. B.Loop
-			// runs this function once, so the deletes of every iteration count; a loop to b.N would
-			// have the framework call it again for each count it tries, and the deletes of every
-			// call but the last would be timed and dropped.
 			var settled, unsettled []time.Duration
 			for b.Loop() {
 				documentService, handler, database, served := browserDocumentServer(b)
@@ -219,7 +197,6 @@ func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
 					}
 					switch {
 					case run < 2:
-						// The warm-up pair, which pays for what every later run finds cached.
 					case settles:
 						settled = append(settled, taken)
 					default:
@@ -234,8 +211,6 @@ func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
 			b.Logf("%s: the delete with its settle: p50 %.1f ms, p99 %.1f ms; without it: p50 %.1f ms, p99 %.1f ms; over %d runs each",
 				document.name, msOf(with50), msOf(with99), msOf(without50), msOf(without99), len(settled))
 			b.Logf("%s: the settle adds p50 %.1f ms, p99 %.1f ms", document.name, msOf(with50-without50), msOf(with99-without99))
-			// Reported after the loop: B.Loop's first call resets the timer, which drops the metrics
-			// reported before it.
 			b.ReportMetric(msOf(with50), "with-settle-p50-ms")
 			b.ReportMetric(msOf(with99), "with-settle-p99-ms")
 			b.ReportMetric(msOf(without50), "without-settle-p50-ms")

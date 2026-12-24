@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backfillDecision is the decision block of the spec the backfill tests settle, which alice answers.
 const backfillDecision = ":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
 // A backfill command settles a document that a server left owing a settlement, and that
@@ -68,16 +67,9 @@ func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 	}
 }
 
-// leaveAnswerUnsettled makes markdown the spec of ACME-2, a child of ACME-1, at version 1, which
-// alice approves. A document service with a settle window of an hour, a server's, indexes the
-// decision block region and then writes alice's answer to it, and stops before the window ends
-// (Quiesce: its rooms are written to the store and the settlement is called off). The document
-// then owes a settlement that no version holds yet. It returns the spec's id.
 func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) string {
 	t.Helper()
 	ctx := context.Background()
-	// Version 1 holds the markdown as the renderer writes it, so the room seeded from it renders
-	// the same text and its settlement writes no version of its own.
 	tree, err := pmdoc.Parse(written)
 	if err != nil {
 		t.Fatalf("parse the spec: %v", err)
@@ -130,9 +122,6 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 		t.Fatalf("approve version 1 as alice: %v", err)
 	}
 
-	// alice's answer is written as the answer route writes it: through the one writer of an ask's
-	// answer state, on the ask's node and its row (asks.Settle), and into the block in step with
-	// them (docs.Service.KeepAskBlockInStep), which leaves the document owing a settlement.
 	at := time.Now().UTC()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, tx pgx.Tx) error {
@@ -163,8 +152,6 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 	return artifactID
 }
 
-// backfillJoinedWrite runs write in a transaction of database joined to service, as a route runs
-// its writes, and commits it through the service's ledger.
 func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Service, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -183,7 +170,6 @@ func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Serv
 	}
 }
 
-// backfillVersions is how many versions the document has.
 func backfillVersions(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var versions int
@@ -193,8 +179,6 @@ func backfillVersions(t *testing.T, database *store.Store, artifactID string) in
 	return versions
 }
 
-// backfillReviews is how many reviews the document has, and how many artifact.approved events
-// name it.
 func backfillReviews(t *testing.T, database *store.Store, artifactID string) (reviews, approvals int) {
 	t.Helper()
 	ctx := context.Background()

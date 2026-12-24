@@ -62,9 +62,6 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	})
 }
 
-// installedNumbersOf is the schema numbers this build serves over the store as it stands: the
-// test's own process installs it, as the server does, and the schema it served before is put back
-// once the test is over.
 func installedNumbersOf(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))

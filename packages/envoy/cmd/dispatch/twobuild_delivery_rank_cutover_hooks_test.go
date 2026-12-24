@@ -1,12 +1,5 @@
 //go:build twobuild && testhooks
 
-// The delivery-rank cutover across a roll and a rollback, on the database both builds share
-// (twobuild_harness_test.go holds the harness both builds start with). The cutover is made by
-// a process of this tree when the startup announcer finds every live server process serving its own
-// stamped commit (api.DeliveryRankCutover, startup.Deps.Agreed), so the row runs this tree as a
-// stamped build of its own: the harness's unstamped build, which every other row runs, never agrees
-// with anything and never makes it.
-
 package main
 
 import (
@@ -123,9 +116,6 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	t.Logf("after the cutover the %s's rank route answered %s", builds.previousName(), decision.answer)
 
 	stop(t, current)
-	// The previous build, serving alone, announces its build first, so the script runs with the
-	// fleet's latest agreement on it: a build of this tree's release serving as the previous build
-	// (CI's same-build job) holds the rollback then, rather than ending it at its next pass.
 	awaitAnnounced(t, builds, builds.build.commit)
 	down, err := os.ReadFile(rankCutoverDownMigration)
 	if err != nil {

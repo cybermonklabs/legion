@@ -21,10 +21,6 @@ import (
 
 func init() { addTourSteps("me", meTourSteps) }
 
-// meTourSteps are the route tour's steps of the caller's own routes and the credential routes:
-// each route, GET /api/v2/me for a person and for a bearer, the kinds of mark read and
-// written, a thread's dismissal and restore, the bulk write in each of its forms, and a credential
-// request's approve, its deny, and the decision the broker already holds.
 func meTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	tokenMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AgentTokenNotFound}}
@@ -33,8 +29,6 @@ func meTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"id": tour.agentToken(t)}, Body: body, As: alice}
 		}
 	}
-	// The target of each kind of mark, made afresh for each send, and the 404 of one that is
-	// missing: every kind but agent, whose session keeps today's answer (ruling A).
 	targets := []struct {
 		kind    string
 		target  func(*testing.T, *routeTour) string
@@ -57,7 +51,6 @@ func meTourSteps() []tourStep {
 			{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound},
 		}},
 	}
-	// The body each kind of mark is written with.
 	writes := map[string]func(t *testing.T, tour *routeTour, target string) any{
 		"issue": func(*testing.T, *routeTour, string) any {
 			return map[string]any{"pinned": true, "last_read_seq": 1, "pinned_items": []string{"pinned_items:event:1"}}
@@ -205,9 +198,6 @@ func meTourSteps() []tourStep {
 	return append(steps, credentialTourSteps()...)
 }
 
-// credentialTourSteps are the steps of the credential routes, each against the tour's secrets
-// broker, which a step's setup tells what to answer: a list's rows, a record a code selects, and
-// the broker's own 404 for the id a missing-objects send names.
 func credentialTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	brokerMissing := func(path, value string) func(*routeTour) {
@@ -221,9 +211,6 @@ func credentialTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"id": uuid.NewString()}, As: alice}
 		}
 	}
-	// decide tells the broker what a credential request the code selects holds - its id, its state
-	// and its approver - and what to answer its approve and its deny, and answers the request that
-	// moves it to state.
 	decide := func(state, holds string) func(*testing.T, *routeTour) tourRequest {
 		return func(_ *testing.T, tour *routeTour) tourRequest {
 			record := "tour-record-" + uuid.NewString()
@@ -236,9 +223,6 @@ func credentialTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"id": record}, Body: map[string]any{"state": state, "code": "ABCD-1234"}, As: alice}
 		}
 	}
-	// dismiss tells the broker what to answer the dismissal of an expired request - the
-	// dismissal it records, which a second dismissal answers again as it stands - and answers the
-	// request that dismisses it.
 	dismiss := func(_ *testing.T, tour *routeTour) tourRequest {
 		record := "tour-record-" + uuid.NewString()
 		tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
@@ -322,7 +306,6 @@ func credentialTourSteps() []tourStep {
 	}
 }
 
-// agentToken mints a personal agent token of alice's holding no scope, answering its id.
 func (tour *routeTour) agentToken(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
@@ -336,7 +319,6 @@ func (tour *routeTour) agentToken(t *testing.T) string {
 	}](t, created).ID
 }
 
-// pinIssue pins an issue of its own for alice, answering its key.
 func (tour *routeTour) pinIssue(t *testing.T) string {
 	t.Helper()
 	key := tour.issue(t).Key
@@ -348,8 +330,6 @@ func (tour *routeTour) pinIssue(t *testing.T) string {
 	return key
 }
 
-// threadVersion is the version of alice's row of the thread whose root is root, which a dismissal
-// is written under.
 func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 	t.Helper()
 	var version int64
@@ -528,7 +508,6 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 			}
 			return tourRequest{Body: map[string]any{"items": items}, As: tourPerson("alice")}
 		}
-		// Each request is built here, on the test's goroutine, which alone may fail the test.
 		requests := []*http.Request{tour.request(t, bulk, marks(0, 1), ""), tour.request(t, bulk, marks(1, 0), "")}
 		responses := make([]*httptest.ResponseRecorder, len(requests))
 		var sending sync.WaitGroup

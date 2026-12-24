@@ -89,10 +89,6 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 	if first < 0 {
 		t.Fatalf("the event's transaction ran no write:%s", listing.String())
 	}
-	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
-	// before the first write, and no read of one link on either side of it. The owners read joins
-	// each owner's issue for its project, so a link owned by an issue the caller does not see is
-	// answered as a link nobody holds.
 	var byURL []int
 	for index, sql := range statements {
 		if strings.Contains(sql, "issue_external_links where url") || strings.Contains(sql, "where l.url") {

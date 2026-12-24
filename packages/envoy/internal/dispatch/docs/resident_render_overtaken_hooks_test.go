@@ -64,8 +64,6 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(read, overtaking))
 	defer release()
-	// holdPeerEdit returned once the commit's update observer reached its hook: the commit's note
-	// ran under the live document's write lock before that.
 	service.OnResidentBuildForTest(nil)
 	unhold()
 	got, ok := testwait.Received(t, overtaken)
@@ -93,6 +91,5 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	if left != nil {
 		t.Error("the overtaken build left a resident entry in the room")
 	}
-	// Every later read answers the overtaking commit's version, though its observer is still held.
 	overtakingVersion.check(t, service, id)
 }

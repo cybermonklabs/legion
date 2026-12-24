@@ -85,7 +85,6 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	if !found {
 		t.Fatalf("GET /api/v1/issues/{key} missing from the index: %+v", index.Routes)
 	}
-	// GET /api/v1 lists the routes /api/v1 serves.
 	if served := servedAt(apiV1, (&server{}).routes()); len(index.Routes) != len(served) {
 		t.Fatalf("index lists %d routes, /api/v1 serves %d", len(index.Routes), len(served))
 	}
@@ -205,9 +204,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
 	}
-	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
-	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
-	// both, where a count of its rows would pass.
 	hooked := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		hooked[route.Method+" "+route.Pattern] = true
@@ -216,9 +212,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
 }
 
-// requireRouteNames fails t naming each route of want that got, the routes what names, does not
-// hold, and each route got holds that want does not, so a set that loses one route and gains
-// another fails naming both.
 func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
 	t.Helper()
 	wanted := make(map[string]bool, len(want))
@@ -235,12 +228,6 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 	}
 }
 
-// duplicateRoutes names, sorted, every "<method> <pattern>" that more than one of routes
-// declares. Each route has one file, so a second declaration of one is a file copied and left
-// unchanged, or two changes that each added the route under a name of their own; either way the
-// table would hold two rows of one route, and ServeMux refuses the second. The walk is a test's:
-// the file-name rule is what stops the second declaration from being written (the code-rule
-// analyzer routefiles, internal/lint/routefiles), and this is what fails where one was.
 func duplicateRoutes(routes []routeDecl) []string {
 	seen := make(map[string]int, len(routes))
 	for _, route := range routes {
@@ -351,9 +338,6 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 			if entry.Blocks && !strings.Contains(name, "{block_id}") {
 				t.Errorf("%s reads a block, and its pattern carries no {block_id}", name)
 			}
-			// A {block_id} under a document's {id} is a block of that document, which the prefix
-			// layer resolves within it. A route whose path names no document, such as an issue's
-			// decision under {key}, gives its reason (the walk above).
 			if strings.Contains(name, "{block_id}") && strings.Contains(name, "{id}") && !entry.Blocks {
 				t.Errorf("%s leaves its {block_id} unresolved", name)
 			}
@@ -366,8 +350,6 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 }
 
-// routeProbePath fills a mux pattern's wildcards with well-formed placeholders so the request
-// reaches the handler's auth gate rather than a pattern mismatch.
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
@@ -391,14 +373,6 @@ func routeProbePath(pattern string) string {
 	return path
 }
 
-// routeProbeBody is the JSON body a probe sends. Every mutation that decodes before it
-// authenticates accepts `actor` (a bearer's self-identification). Kinds of route need more:
-// a review route refuses a body without a valid state (400 INVALID_REVIEW) before it reads the
-// document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN to a malformed
-// reply as well as to the wrong caller, so its probe must be a complete reply to reach the caller
-// check; and a /api/v2 route whose body is a union is decoded before its handler runs, and its
-// decoder refuses a body naming no arm 400 before the authority gate judges the scope an arm needs
-// (gateV2Authorities), so its probe is an arm its decoder reads that no scope gates (unionProbe).
 func routeProbeBody(route apiRoute) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
@@ -412,11 +386,6 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
-// authRefusal reports whether a response is the server turning the caller away for what its
-// credential is: 401, or a 403 whose code names the credential (OAUTH_SCOPE_REQUIRED is a
-// credential that holds none of the row's scopes; HANDOFF_FORBIDDEN is a cookie caller on the
-// bearer-only handoff write). Other 4xx/5xx are the handler proceeding past the gate on
-// placeholder input.
 func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
@@ -434,18 +403,11 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	return false, ""
 }
 
-// bearerOwnCookieRefusals are the bearer-only routes whose handler refuses a cookie caller with a
-// code no other route may answer it with, which authRefusal therefore does not list: the secrets
-// broker's access answers, which every caller but a verified service-account token
-// DISPATCH_ACCESS_ACCOUNTS names is refused 403 ACCESS_ACCOUNT_REQUIRED (access_answer.go). They
-// are keyed by pattern below the version prefix, as each is one row served at both versions.
 var bearerOwnCookieRefusals = map[string]apicode.Code{
 	"/access/person":             apicode.AccessAccountRequired,
 	"/projects/{key}/membership": apicode.AccessAccountRequired,
 }
 
-// refusedWithItsOwnCode reports whether route, one of bearerOwnCookieRefusals, answered response
-// with the 403 of its own code, and that code alone.
 func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
 	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	code, own := bearerOwnCookieRefusals[pattern]
@@ -456,25 +418,15 @@ func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) 
 	return refusalCode(response.Body.Bytes()) == want
 }
 
-// personalTokenHolding mints a personal agent token of alice's on the test store holding exactly
-// the scopes named, and answers its plaintext: the credential a scoped row admits.
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
 	t.Helper()
 	return personalTokenOwnedBy(t, database, "alice", scopes...)
 }
 
-// personalTokenOwnedBy mints one person's personal agent token holding exactly the scopes named.
-// The row is written straight to the table rather than minted through POST
-// /api/v1/me/agent-tokens, which is itself one of the rows under test and needs a credential of
-// this kind to call. The owner is a parameter because two owners' tokens are what tells a route
-// comparing whole identities from one comparing kind and id alone: every personal token resolves
-// with an empty id (agent_tokens.go), so only the owner tells them apart.
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
 	plaintext, hash := newAgentToken()
 	if scopes == nil {
-		// A caller that names no scope wants a token holding none, and the column is not null:
-		// an empty set, as the shared token's credential holds, rather than a null one.
 		scopes = []string{}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -509,9 +461,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
-	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
-	// loaded machine held past it, and the route then answered 5xx where it would have refused.
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
@@ -523,7 +472,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		case "bearer":
 			request.Header.Set("Authorization", "Bearer agent-token")
 		default:
-			// A personal token's plaintext, presented as the person's own credential.
 			request.Header.Set("Authorization", "Bearer "+credential)
 		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -603,60 +551,35 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
 		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is the person's, as the default assignee
-		// above is: it weakens a check, which no credential the deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
-		// Removing a project's spec source is #6380's own row, and the person's as turning the
-		// proven-sessions setting off is: it can take a repository's issues out of the person
-		// gate, which no credential the deployment configured may do.
 		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
-		// A person's own page names the scope too: it reads what one person wrote and what reached
-		// them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
-		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
-		// above them are: a mark is the person's word on an answer given for them, and only that
-		// person writes or reads their own marks.
 		"GET /api/v1/me/agreements",
 		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
 		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
-		// The Inbox's Mark all read writes the person's own read marks, so it is theirs as the two
-		// rows above it are.
 		"POST /api/v1/me/inbox/read",
-		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
-		// The two by type are those two presses under the Inbox's Type filter, so they are the
-		// person's as those two are.
 		"POST /api/v1/me/inbox/read-by-type",
 		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
-		// The conversation's files are part of the conversation the read above shows, so the list
-		// admits the callers that read admits and needs its scope.
 		"GET /api/v1/agents/{session_id}/artifacts",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/broadcasts",
 		"GET /api/v1/broadcasts",
 		"GET /api/v1/broadcasts/{id}",
 		"POST /api/v1/asks/{id}/answer",
-		// A decline is the person's own word that they will not answer, which nobody may give
-		// for them: no agent and no deployment credential declines a question on their behalf.
 		"POST /api/v1/asks/{id}/decline",
-		// Handing an ask to another person is the person's, as the answer above it is: Dispatch
-		// takes who hands the question on from the credential, and a credential the deployment
-		// configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
 		"POST /api/v1/artifacts/{id}/rebuild",
 		"POST /api/v1/artifacts/{id}/reviews",
-		// The review that names the version its caller read is the person's, as the review above
-		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// A document made by mistake is removed by the person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
@@ -670,22 +593,16 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/credential-requests",
 		"POST /api/v1/credential-requests/{id}/approve",
 		"POST /api/v1/credential-requests/{id}/deny",
-		// The dismissal of an expired request is the person's for the reason the decisions above
-		// it are: Dispatch names the caller as the one who dismissed.
 		"POST /api/v1/credential-requests/{id}/dismiss",
 		"POST /api/v1/credential-requests/machine-lookup",
 		"GET /api/v1/credential-grants",
 		"POST /api/v1/credential-grants/{id}/revoke",
 		"GET /api/v1/machine-logins",
 		"POST /api/v1/machine-logins/{id}/revoke",
-		// The sign-in rows and the capabilities read need the scope for the reason the credential
-		// rows above them do: each names the calling person, whom Dispatch takes from the
-		// credential and never from the request.
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
 		"GET /api/v1/credentials/capabilities",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		// The scope edit is the person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
 	}
 	for _, name := range browserOnly {

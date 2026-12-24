@@ -18,15 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// xidService is a document service on a traced pool of a fresh database, settling after an hour so
-// only the settlement a test runs itself settles.
 func xidService(t *testing.T) (*Service, *store.Store, *xidwindowtest.XidTracer) {
 	t.Helper()
 	return xidServiceOn(t, storetest.Open(t))
 }
 
-// xidServiceOn is xidService on a traced pool of database, a database of the test's own (a clone
-// storetest made for it).
 func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, *xidwindowtest.XidTracer) {
 	t.Helper()
 	tracer := xidwindowtest.NewXidTracer()
@@ -62,14 +58,8 @@ func TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite(t *testing.T) 
 	t.Logf("%s\n%s", window.Summary(), window.Detail())
 }
 
-// xidRigWindow is the rig transaction's window: its insert, its two reads and its COMMIT.
 var xidRigWindow = xidwindowtest.XidWindowOf(4, "the rig transaction's insert, its two reads and its COMMIT")
 
-// rigInjectedGap is the statement-free gap the deliberate-fault self-tests put inside the window
-// (xidwindowtest.XidFaultGap), four times the bound for a window whose statements are as short as
-// this transaction's. A sleep cannot run shorter than it asks for, so it is also the floor that
-// bound must stay under: were XidMaxGap ever raised to it, these self-tests would report no
-// violation and would say so.
 const rigInjectedGap = xidwindowtest.XidFaultGap
 
 // The rig's own work on a statement - classifying its text, reading whether it wrote - is done
@@ -190,10 +180,6 @@ func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
 				xidwindowtest.RequireXidGapJudgment(t)
 			}
 			_, database, tracer := xidService(t)
-			// Blind for the whole operation: no poll is sent while the transaction is open, so
-			// nothing but its own statements says it held an xid. Measure stops the poller when the
-			// operation ends, so the blindness ends on that, bounded only by the test binary's
-			// deadline less roomWaitMargin.
 			tracer.BlindPoller(testwait.Remaining(t, roomWaitMargin))
 			report := tracer.Measure(t, database.Pool, func() {
 				runRigTransaction(t, database, probe.gap)
@@ -227,15 +213,11 @@ func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
 	}
 }
 
-// runRigTransaction runs, under a marked context, a transaction that reads, spends 20 ms in Go
-// before its first write, writes, waits gap, reads twice more and commits.
 func runRigTransaction(t *testing.T, database *store.Store, gap time.Duration) {
 	t.Helper()
 	runRigTransactionDoing(t, database, func() { time.Sleep(gap) })
 }
 
-// runRigTransactionDoing is runRigTransaction with between run after the write instead of a
-// sleep: what the transaction does in Go while it holds its transaction id.
 func runRigTransactionDoing(t *testing.T, database *store.Store, between func()) {
 	t.Helper()
 	if err := rigTransactionDoing(database, func() error { between(); return nil }); err != nil {
@@ -243,8 +225,6 @@ func runRigTransactionDoing(t *testing.T, database *store.Store, between func())
 	}
 }
 
-// rigTransactionDoing is runRigTransactionDoing answering its failure, for a goroutine other than
-// the test's, which may not stop the test; between's error fails it too.
 func rigTransactionDoing(database *store.Store, between func() error) error {
 	ctx := xidwindowtest.MarkXid(context.Background())
 	tx, err := database.Pool.Begin(ctx)
@@ -336,12 +316,6 @@ func TestXidWindowClosedIssueSettlementVersionWrite(t *testing.T) {
 		"the write phase's one batch - the pending row's delete keeping the closed edit source, the version and its anchors, the edit notice's delete and the version's event - and its COMMIT"))
 }
 
-// settlementFixture is the document the settlement window tests settle: one of the load harness's
-// large specs on issue DOC-1 with 20 open anchored asks, on a clone of the template that holds
-// them (settlementTemplate), live in a room of the test's own document service, where editor's
-// browser has bumped the revision token and the room has stored that update durably. It answers
-// that service on a traced pool of the clone and the pool's tracer, as xidService does, and the
-// document, its latest version and the room generation a settlement of it runs at.
 func settlementFixture(t *testing.T, editor model.Actor) (service *Service, database *store.Store, tracer *xidwindowtest.XidTracer, artifactID string, before int, generation uint64) {
 	t.Helper()
 	service, database, tracer = xidServiceOn(t, storetest.OpenFilled(t, settlementTemplate(t)))
@@ -355,25 +329,9 @@ func settlementFixture(t *testing.T, editor model.Actor) (service *Service, data
 	return service, database, tracer, artifactID, before, generation
 }
 
-// settlementTemplate is the template settlementFixture clones: the load harness's large spec on
-// issue DOC-1 with 20 open anchored asks, written through a document service of the Fill's own on
-// the template (xidDeps, untraced), as each test's own service wrote them before there was a
-// template, and left as that service stored them: the document at version 1, its text and the
-// asks' marks durable in its history, and the settlement they owe still owed (its
-// pending-settlement row). Fill runs on the goroutine of the test that asks first, so the seed
-// helpers fail that test, t, on an error.
-//
-// Before it returns, Fill waits for that service's own work to end and shuts it down: Postgres
-// refuses to clone a database another session holds. Shutdown settles each resident room whose
-// document owes a settlement, which would leave the template at version 2 and each test's
-// settlement only the peer's one-run edit to version, so Fill first closes the room unsettled
-// (Quiesce). The pending row stays, and the room each test loads arms its settlement from it
-// (onLoadDocument), as the seeding's own edits armed it.
 func settlementTemplate(t *testing.T) storetest.Filled {
 	return storetest.Filled{Key: settlementTemplateKey, Fill: func(ctx context.Context, database *store.Store) (err error) {
 		service := New(xidDeps(database))
-		// Deferred, so a seed helper that fails t (t.Fatal) shuts the service down as well. The
-		// shutdown is waited for through the shared wait, as every wait of the Fill is.
 		defer func() {
 			var shutdownErr error
 			testwait.Returns(t, "the seeding's document service to shut down", func() { shutdownErr = service.Shutdown(ctx) })
@@ -388,8 +346,6 @@ func settlementTemplate(t *testing.T) storetest.Filled {
 		for i := range 20 {
 			seedAnchoredAsk(t, service, artifactID, fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), quotes[i*step], quotes[i*step])
 		}
-		// The room's updates are durable once roomGeneration has read its generation, which this
-		// template keeps no use for; the room then closes unsettled and the service's work ends.
 		roomGeneration(t, service, artifactID)
 		wait := testwait.Context(t)
 		for _, step := range []struct {
@@ -487,18 +443,12 @@ func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 	ctx := context.Background()
 	spec, _ := xidwindowtest.XidSpec("DOC", 1)
 	document := createIssueDocument(t, database, 1, spec)
-	// The live text, which the index and the window arm both read: a document whose room holds
-	// none is indexed with no block, and a block index with no block owes no window.
 	seedServiceText(t, service, document, spec)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values ('DOC-1', '{"kind":"user","id":"alice"}', $1)
 	`, spec); err != nil {
 		t.Fatalf("write the comment: %v", err)
 	}
-	// Ticks until nothing is owed index the blocks of both and write their windows. Owedness is
-	// the marker the write of the windows cleared (windows_owed_at, INFRA-988), so dropping the
-	// window rows and marking each owner again leaves each owed its windows and nothing else,
-	// which is what the arm repairs.
 	for range 5 {
 		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
 		if err != nil {

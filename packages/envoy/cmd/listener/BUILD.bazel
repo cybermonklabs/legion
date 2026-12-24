@@ -7,30 +7,19 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
 
-# These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
 
-# The listener's test of the event store (event_store_route_test.go): the listener on the NATS
-# server of an event store whose ClickHouse, NATS server and reader each run in a container of the
-# test's own. It needs Docker, so event_store_containers_test runs it.
 # keep
 EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
-# The listener's test that walks every Go file of packages/envoy for the callers of
-# bus.WithCredentialWait and bus.WithStartClock (start_credential_wait_test.go):
-# listener_walk_test runs it, the one target that holds those files.
 # keep
 WALK = [
     "TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits",
 ]
 
-# The writer inventory's tests (production_terms_test.go): they run go list -deps -export over the
-# listener's packages and type-check internal/session, internal/store and cmd/listener from source,
-# so listener_writer_inventory_test runs them with the declared go and module proxy over the tree
-# of the declared files.
 # keep
 WRITER_INVENTORY = [
     "TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm",
@@ -181,7 +170,6 @@ go_binary(
     ],
 )
 
-# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -228,10 +216,6 @@ go_binary(
     race = "off",
 )
 
-# The listener e2e-refill.sh's interrupt(stop) phase starts (//packages/envoy/scripts:e2e_refill):
-# its session registry ends a read that delivers nothing for 2 s as timed out, not 10 s, and reads
-# the bucket again 500 ms later, not 5 s, so the phase does not wait out the production waits for
-# the read it stops.
 # keep
 go_binary(
     name = "listener_test_quick_reread",
@@ -335,14 +319,11 @@ _LISTENER_BINARIES = [
     for name, defs in _LISTENER_DEFS.items()
 ]
 
-# ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
 _ENVOY_TEST_BINARIES = json.encode({
     "command": "envoy-listener",
     "binaries": _LISTENER_BINARIES,
 })
 
-# listener_test's data, which event_store_containers_test takes too, beside the store image
-# helper: a part given data takes none of its base's (go_test_part).
 _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     ":listener_test_default",
     ":listener_test_alone",
@@ -362,14 +343,9 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
-    # event_store_route_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
-    # Compose file.
     "//packages/envoy:deploy_compose",
-    # TestEveryRepairLeftToTheNextRegistrationHasACause reads the non-test Go files of cmd/listener,
-    # internal/session, internal/store and internal/bus (repairMentionPackages).
     "//packages/envoy/cmd/listener:go_files",
     "//packages/envoy/internal/bus:go_files",
     "//packages/envoy/internal/session:go_files",
@@ -859,10 +835,6 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs, WALK, which listener_walk_test runs, and
-    # WRITER_INVENTORY, which listener_writer_inventory_test runs; the other groups are
-    # listener_group1_test's to listener_group4_test's.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WALK + WRITER_INVENTORY),
@@ -873,14 +845,8 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # Its inner keeps no args, so the groups and listener_writer_inventory_test (go_test_part's
-    # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
-    # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
@@ -968,10 +934,6 @@ go_test(
     ],
 )
 
-# The tests of listener_test's //go:build natslive files, in its build with that tag. They test
-# the deployed NATS image through the host Docker daemon, so they run outside the sandbox and start
-# no server of listener_test's: they read the job's Postgres, and cmdtest builds the listener with
-# the host go (no ENVOY_TEST_BINARIES).
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
@@ -987,10 +949,6 @@ go_tagged_test(
     ],
 )
 
-# The tests of listener_test's //go:build serverchange files, in its build with that tag. They
-# start their NATS servers in the process, take the listener from ENVOY_TEST_BINARIES and read no
-# database, so they run in the sandbox and start none of listener_test's servers. The empty tags
-# keep listener_test's race-build memory reservation off this plain build.
 # keep
 go_tagged_test(
     name = "listener_serverchange_test",
@@ -1001,10 +959,6 @@ go_tagged_test(
     tags = [],
 )
 
-# The first four race groups (test_groups.bzl), each running listener_test's race binary (shared).
-# listener_test runs the last group and every test no group names but EVENT_STORE and
-# WRITER_INVENTORY, which event_store_containers_test and listener_writer_inventory_test run; the go
-# list guards compile in listener_source_guards_test.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -1053,11 +1007,6 @@ go_test_part(
     shared = True,
 )
 
-# WALK, on listener_test's race binary (shared), with every Go file of packages/envoy: its go_tree,
-# and packages/envoy/infra's tree, a module of its own below it that the walk reads too. It is the
-# one listener target a change to any of them reruns.
-# It reads no database, so it starts none of listener_test's servers, and its empty tags keep
-# listener_test's reservation, measured over that target's whole race run, off it.
 # keep
 go_test_part(
     name = "listener_walk_test",
@@ -1076,11 +1025,6 @@ go_test_part(
     tags = [],
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
-# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
-# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
-# names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
-# listener_test's, and listener_test's declared binaries and data, with the helper.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -1107,12 +1051,6 @@ go_test_part(
     tags = ["requires-docker"],
 )
 
-# These guards read the listener's dependency graph with go list -deps, which they run with the
-# declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout): the listener's sources (guards_go_srcs) and the workspace and module files (the go
-# tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and
-# Bazel can reuse its result. They run apart from listener_test, under race as main's race unit ran
-# them (#9561).
 # keep
 go_test(
     name = "listener_source_guards_test",
@@ -1130,13 +1068,6 @@ go_test(
     deps = ["//packages/envoy/testcheckout"],
 )
 
-# WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy
-# in the tree of the declared files (source_tree, testcheckout): listener_test's data, the
-# listener's sources (guards_go_srcs) and the workspace and module files (the go tool's
-# //:go_work). Run in listener_test, these tests ran the runner's go over the runner's module
-# cache and the live checkout, so a module the runner had not downloaded (a raised ygo replace)
-# failed them in the sandbox. Here the tree of @go_module_proxy is their one module source, and a
-# change to a go.mod or go.sum re-keys them. They start no server.
 # keep
 go_test_part(
     name = "listener_writer_inventory_test",
@@ -1149,11 +1080,6 @@ go_test_part(
     deadline = 900,
     services = [],
     shared = True,
-    # resources:memory: in three uncached runs on a 4-CPU build pod, a hosted runner's size, the
-    # test, the five copies of its binary it starts and their go list compiles raised the pod's used
-    # memory (MemTotal less MemAvailable, the page cache of the files they copy and write included)
-    # by at most 3,524 MiB; this is that and a tenth more, rounded up. listener_test's 5000 is its
-    # own run of the race binary over its other tests.
     tags = ["resources:memory:3900"],
     tools = [
         "go",
@@ -1161,15 +1087,12 @@ go_test_part(
     ],
 )
 
-# The listener's sources and those of every package of this repository it imports, which
-# listener_source_guards_test's go list -deps reads (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "guards_go_srcs",
     deps = [":listener"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -1180,7 +1103,6 @@ exports_files(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["merge_state.go"],

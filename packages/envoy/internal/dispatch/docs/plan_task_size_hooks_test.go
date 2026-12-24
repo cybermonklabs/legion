@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// useTheBuildBeforeTheRaise makes the process the build of block schema 18, which reads plan_task's
-// size and writes it as the version-16 build of the release before does, until t ends: a test of
-// what a build before the raise to 19 does with a size installs it, since this build creates size.
-// The manifest is the process's, so a test that calls it is not parallel.
 func useTheBuildBeforeTheRaise(t *testing.T) {
 	t.Helper()
 	manifest, err := pmdoc.ManifestAsOfForTest(18)
@@ -299,13 +295,9 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 		seed        func(*testing.T, *Service, string)
 		quote, with string
 		beforeRaise bool
-		// says is the whole refusal, or "" when the accept is taken; blocks are then the
-		// types of the document's top-level blocks after it, and sizes the count each task holds,
-		// "" for none. A count is compared as its digits: a value the accept wrote reaches the
-		// room through its Yjs encoding, which narrows a float64 that fits to a float32.
-		says   string
-		blocks []string
-		sizes  []string
+		says        string
+		blocks      []string
+		sizes       []string
 	}{
 		{name: "a heading splitting a sized task", seed: splitTask(float64(90)), quote: "Beta.", with: split, beforeRaise: true,
 			blocks: splitBlocks, sizes: []string{"90", "90"}},

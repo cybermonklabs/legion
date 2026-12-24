@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// requireOneWriteBatch finds, among the committed transactions the request ran (XidTracer.Record),
-// the one whose statements append an event, and requires that everything it ran from its first
-// write on is one pipelined batch carrying every statement of writes, then COMMIT: the server ran
-// the write phase back to back, and the client waited on it once.
 func requireOneWriteBatch(t *testing.T, transactions []xidwindowtest.XidTransaction, writes ...string) {
 	t.Helper()
 	var appending []xidwindowtest.XidTransaction

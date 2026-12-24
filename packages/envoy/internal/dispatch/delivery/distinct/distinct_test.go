@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// references is the 10,943 distinct bare references (#10 to #10952) a 64 KiB pull request body of
-// references carries.
 func references() []string {
 	values := make([]string, 0, 10943)
 	for n := 10; len(values) < 10943; n++ {
@@ -53,13 +51,8 @@ func TestAddingEachValueThreeTimesKeepsItOnce(t *testing.T) {
 	}
 }
 
-// stepsAValue is the most steps adding one value may take: the statement blocks of this package
-// and of the slices package that run, counted by coverage. Add runs its loop's block and one of
-// the two blocks after its lookup for each value, and one more block for each call.
 const stepsAValue = 4
 
-// childMargin is how long before the test binary's deadline the counting child must have ended:
-// the time the row needs to read its profile and fail by name before Go's alarm panics the binary.
 const childMargin = 30 * time.Second
 
 // TestAddingCostsAConstantNumberOfStepsAValue counts the work of adding values rather than timing
@@ -102,7 +95,6 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	var ownBlocks, slicesBlocks, own, inSlices int
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
-		// file:start,end statements count
 		fields := strings.Fields(lines.Text())
 		if len(fields) != 3 {
 			continue

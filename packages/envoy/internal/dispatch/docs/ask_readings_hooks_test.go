@@ -39,8 +39,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			if path.table {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
-			// The hook appends its tree while no room holds the document, so the seeding
-			// service stops first.
 			seeder := New(testServiceDeps(database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
@@ -51,7 +49,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := newTestServiceOnTo(t, database, nil)
-			// A settlement stamps the callout's id, which repairs the document.
 			service.settle = time.Hour
 			if _, err := service.Text(ctx, document); !errors.Is(err, ErrDocOutsideSchema) {
 				t.Fatalf("a read of the fixture = %v, want the renderer's refusal", err)
@@ -70,7 +67,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "More context."})
 			var precondition *model.EditPrecondition
 			if path.guarded {
-				// No read answers this document's token; a stale guard's refusal names it.
 				_, err := joinedApplyOps(service, document, nil, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
 				var stale *ErrPreconditionFailed
 				if !errors.As(err, &stale) || stale.CurrentDocument == "" {
@@ -107,8 +103,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	if _, err := database.Pool.Exec(ctx, `update artifacts set slug = 'spec', is_primary = true where id = $1`, document); err != nil {
 		t.Fatal(err)
 	}
-	// The check's pointer is written while its requirement stands, and stays once the requirement
-	// goes, since a removal introduces no pointer.
 	seeder := New(testServiceDeps(database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, ":::requirement{#r13}\nThe read succeeds.\n:::\n\n"+
@@ -125,7 +119,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 		t.Fatal(err)
 	}
 	service := newTestServiceOnTo(t, database, nil)
-	// A settlement stamps the callout's id, which repairs the document.
 	service.settle = time.Hour
 	prior := liveTree(t, service, document)
 	if blockByID(prior, "k9") == nil || blockByID(prior, "r13") != nil {

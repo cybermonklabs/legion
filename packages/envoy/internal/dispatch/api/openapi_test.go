@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
-// openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
 var openAPIVersions = []apiVersion{apiV1, apiV2}
 
-// openAPIDocumentForTest is as much of a document as these tests read: the operations by path
-// and lower-cased method, the schemas it declares, and the /api/v2 document's code list.
 type openAPIDocumentForTest struct {
 	Paths      map[string]map[string]openAPIOperationForTest `json:"paths"`
 	Components struct {
@@ -42,11 +39,8 @@ type openAPIOperationForTest struct {
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }
 
-// renderedOpenAPI is RenderOpenAPI's answer, rendered once for the tests that read a document
-// rather than the emit itself (TestOpenAPIDocumentIsTheSameBytesEveryRun renders its own).
 var renderedOpenAPI = sync.OnceValues(RenderOpenAPI)
 
-// renderOpenAPI renders the documents and hands back the bytes of version's.
 func renderOpenAPI(t testing.TB, version apiVersion) []byte {
 	t.Helper()
 	files, err := renderedOpenAPI()
@@ -62,7 +56,6 @@ func renderOpenAPI(t testing.TB, version apiVersion) []byte {
 	return nil
 }
 
-// readOpenAPI renders version's document and reads back what these tests assert on.
 func readOpenAPI(t testing.TB, version apiVersion) ([]byte, openAPIDocumentForTest) {
 	t.Helper()
 	raw := renderOpenAPI(t, version)
@@ -73,7 +66,6 @@ func readOpenAPI(t testing.TB, version apiVersion) ([]byte, openAPIDocumentForTe
 	return raw, document
 }
 
-// eachOpenAPIVersion runs check once per document, as a subtest named for its version.
 func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersion)) {
 	for _, version := range openAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { check(t, version) })
@@ -174,14 +166,11 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	})
 }
 
-// readOpenAPITree renders the /api/v1 document and hands back every node of it beside the few
-// fields openAPIDocumentForTest names, for the readers that walk the whole tree.
 func readOpenAPITree(t testing.TB) (any, openAPIDocumentForTest) {
 	t.Helper()
 	return readOpenAPITreeOf(t, apiV1)
 }
 
-// readOpenAPITreeOf is readOpenAPITree for the document of version.
 func readOpenAPITreeOf(t testing.TB, version apiVersion) (any, openAPIDocumentForTest) {
 	t.Helper()
 	raw, document := readOpenAPI(t, version)
@@ -192,10 +181,6 @@ func readOpenAPITreeOf(t testing.TB, version apiVersion) (any, openAPIDocumentFo
 	return tree, document
 }
 
-// walkOpenAPI calls visit for every object the document holds, wherever it holds it - a component
-// schema, a property of a nested object, a query parameter's schema - with the JSON path the
-// object sits at. Its readers say what they look for and nothing of the recursion, and a node one
-// of them reaches is a node they all reach.
 func walkOpenAPI(node any, path string, visit func(path string, m map[string]any)) {
 	switch value := node.(type) {
 	case map[string]any:
@@ -248,7 +233,6 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 // body to match exactly one of them, since the rich body carries code and error as well.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	// Each version's routes are read in its own document.
 	documents := map[apiVersion]map[string]any{}
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		tree, _ := readOpenAPITreeOf(t, version)
@@ -278,7 +262,6 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no route declares a refusal, so this test read nothing")
 	}
-	// The issue PATCH's 409 is the case that showed it: its rich body and the plain one.
 	patch, _ := documents[apiV1]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
 	conflict, _ := patch["responses"].(map[string]any)["409"].(map[string]any)
 	encoded, err := json.Marshal(conflict)
@@ -344,16 +327,11 @@ func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
 	})
 }
 
-// committedOpenAPI reads the /api/v1 document this repository holds, which is what every
-// generated client of /api/v1 is written from and so what a test about the contract a client is
-// given reads.
 func committedOpenAPI(t testing.TB) []byte {
 	t.Helper()
 	return committedOpenAPIOf(t, apiV1)
 }
 
-// Each test reads the same snapshot. Assemble its entries once, not once per
-// assertion or parallel test, so the split does not multiply filesystem reads.
 var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
 	documents := make(map[apiVersion][]byte, len(openAPIVersions))
 	for _, version := range openAPIVersions {
@@ -367,7 +345,6 @@ var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, err
 	return documents, nil
 })
 
-// committedOpenAPIOf reads the committed document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
 	documents, err := committedOpenAPIEntries()
@@ -405,9 +382,6 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 			Get *operation `json:"get"`
 		} `json:"paths"`
 	}
-	// Every answers route is a /api/v1 route but the one /api/v2 row that answers as_of (decision 18
-	// of dispatch://INFRA-1152/artifact/plan-md, GET /api/v2/me/inbox), so each version's document
-	// is read.
 	documents := map[apiVersion]document{}
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		var read document
@@ -424,8 +398,6 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 		}
 		return documents[version].Paths[path].Get
 	}
-	// declaredElsewhere names, for a route that answers as_of and does not declare it, the route
-	// whose operation declares it for the same handler.
 	declaredElsewhere := map[string]string{"GET /api/v1/search": "GET /api/v1/search/results"}
 	asOf := parameter{Name: asOfParameter, In: "query"}
 	answers := 0
@@ -492,8 +464,6 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 		for _, body := range sortedOpenAPITypes(bodies) {
 			name := openAPISchemaName(body)
 			if name == "" {
-				// An unnamed struct is written where it stands, and is held against its tags by
-				// the walk of the named body that holds it.
 				continue
 			}
 			declared, inDocument := document.Components.Schemas[name]
@@ -601,8 +571,6 @@ func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	})
 }
 
-// openAPITypeHolds answers whether a schema's `type`, which is one name or a list of them, holds
-// the one named.
 func openAPITypeHolds(declared any, want string) bool {
 	switch value := declared.(type) {
 	case string:
@@ -613,10 +581,6 @@ func openAPITypeHolds(declared any, want string) bool {
 	return false
 }
 
-// holdOpenAPIRequiredToTags holds one request body's schema to its Go fields' tags, and every
-// unnamed struct it holds to theirs: those are written where they stand rather than declared, so
-// nothing else reaches them. It answers how many schemas it read, so a walk that silently found
-// nothing cannot pass for a walk that found everything right.
 func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[string]any) int {
 	t.Helper()
 	name := openAPIGoTypeName(body)
@@ -643,7 +607,6 @@ func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[strin
 				name, property)
 			continue
 		}
-		// A slice of unnamed structs is an array of them, and the struct is under `items`.
 		for element := field.Type; written && element.Kind() != reflect.Struct; element = element.Elem() {
 			if element.Kind() != reflect.Slice && element.Kind() != reflect.Array {
 				continue
@@ -659,8 +622,6 @@ func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[strin
 	return read
 }
 
-// sortedOpenAPITypes orders a set of Go types by the name their package writes, so a failure
-// names the same type whichever run reads it.
 func sortedOpenAPITypes(types map[reflect.Type]bool) []reflect.Type {
 	ordered := make([]reflect.Type, 0, len(types))
 	for goType := range types {
@@ -672,7 +633,6 @@ func sortedOpenAPITypes(types map[reflect.Type]bool) []reflect.Type {
 	return ordered
 }
 
-// openAPIRequiredOf is one schema's `required`, sorted.
 func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []string {
 	t.Helper()
 	held, carried := schema["required"].([]any)
@@ -692,9 +652,6 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	return required
 }
 
-// openAPITaggedRequired is the json names of one Go type's fields tagged `required:"true"`, the
-// tag jsonschema-go reads (reflect.go, ReadBoolTag), sorted. An embedded struct carries its own
-// fields into the object, so its tags are read as the outer type's.
 func openAPITaggedRequired(goType reflect.Type) []string {
 	var required []string
 	for index := range goType.NumField() {
@@ -772,9 +729,6 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 		t.Fatalf("held %d answer schemas to their types, and the /api/v2 document declares hundreds: the walk found next to nothing", held)
 	}
 
-	// An ask shape is a schema whose type holds model.Ask, embedded at any depth (askV2 through
-	// shapedAsk), or one that holds the member: each must require opened_event_id, so a shape that
-	// drops the member fails as one that leaves it optional does.
 	asks := 0
 	for _, name := range slices.Sorted(maps.Keys(document.Components.Schemas)) {
 		schema := schemaOf(name)
@@ -819,8 +773,6 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 	}
 }
 
-// embedsAsk reports whether goType, or what it points to, embeds model.Ask at any depth: the
-// members of an ask are promoted into it, so its schema is an ask shape.
 func embedsAsk(goType reflect.Type) bool {
 	for goType.Kind() == reflect.Pointer {
 		goType = goType.Elem()
@@ -837,11 +789,6 @@ func embedsAsk(goType reflect.Type) bool {
 	return false
 }
 
-// holdWriteRecipientsMember holds the write_recipients member that a write's answer declares in
-// place on a shared component (recipientAnswer) to its shape: optional, and the WriteRecipients
-// schema. No field of the component's Go type writes it, since the write's handler adds it to the
-// encoded answer (writeRecipientWriter), so it is taken out of schema before the walk of the type's
-// fields, which would otherwise count it a member the type does not declare.
 func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any) {
 	t.Helper()
 	properties, _ := schema["properties"].(map[string]any)
@@ -854,11 +801,6 @@ func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any)
 	delete(properties, "write_recipients")
 }
 
-// holdV2SchemaToFields holds one answer schema of the /api/v2 document to its Go type's fields as
-// encoding/json writes them (openAPIJSONFields): each a property, required exactly when its tag
-// carries neither omitempty nor omitzero and no embedded pointer carries it, nullable where it is
-// a pointer the marshaller always writes and never null where it is a value; and no other
-// property, the schema closed.
 func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema map[string]any) {
 	t.Helper()
 	if open, isBool := schema["additionalProperties"].(bool); !isBool || open {
@@ -876,8 +818,6 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 			t.Errorf("%s declares no property %s, which %s.%s writes", name, field.name, openAPIGoTypeName(goType), field.field.Name)
 			continue
 		}
-		// A field an embedded pointer carries is left out while that pointer is nil, so it is
-		// optional however it is tagged.
 		always := !openAPIOmitsEmpty(field.field.Tag.Get("json")) && !field.throughPointer
 		if always != slices.Contains(required, any(field.name)) {
 			t.Errorf("%s: %s.%s is tagged %q, so %s is %s, and the document says otherwise", name,
@@ -906,9 +846,6 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	}
 }
 
-// openAPIJSONField is one member encoding/json writes for a struct: its name, the field that
-// holds it, how deep in embedded structs that field stands, whether its tag names it, and whether
-// an embedded pointer carries it, which leaves it out while the pointer is nil.
 type openAPIJSONField struct {
 	name           string
 	field          reflect.StructField
@@ -917,10 +854,6 @@ type openAPIJSONField struct {
 	throughPointer bool
 }
 
-// openAPIJSONFields are the members encoding/json writes for a struct, in field order: its own
-// exported fields, and those an embedded struct with no json name carries into it, a field of one
-// name the shallowest wins, a tagged one among the shallowest, and none where two untagged share
-// the shallowest depth (encoding/json's typeFields).
 func openAPIJSONFields(goType reflect.Type) []openAPIJSONField {
 	var candidates []openAPIJSONField
 	var walk func(structure reflect.Type, depth int, throughPointer bool)
@@ -974,8 +907,6 @@ func openAPIJSONFields(goType reflect.Type) []openAPIJSONField {
 	return fields
 }
 
-// openAPIAllowsNull reports whether a schema takes the JSON literal null: a type that names it, a
-// const of it, or an arm of an anyOf or oneOf that does.
 func openAPIAllowsNull(node any) bool {
 	schema, isObject := node.(map[string]any)
 	if !isObject {
@@ -993,7 +924,6 @@ func openAPIAllowsNull(node any) bool {
 	return false
 }
 
-// openAPIAt is the object at path in a decoded document, and nil where path names none.
 func openAPIAt(node map[string]any, path ...string) map[string]any {
 	for _, key := range path {
 		node, _ = node[key].(map[string]any)
@@ -1001,8 +931,6 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 	return node
 }
 
-// openAPIAnyOfRefs are the $refs among the alternatives of schema's anyOf, in its order, and none
-// where schema holds no anyOf.
 func openAPIAnyOfRefs(schema map[string]any) []string {
 	alternatives, _ := schema["anyOf"].([]any)
 	refs := make([]string, 0, len(alternatives))
@@ -1205,10 +1133,6 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	})
 }
 
-// The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
-// rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
-// rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag
-// and index, so the match cannot tell the two apart.
 type (
 	rawFieldTwiceE struct {
 		X json.RawMessage `json:"x"`
@@ -1286,7 +1210,6 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 				t.Fatalf("attempt %d changed %s beyond its optional write_recipients member: got %v, want %v",
 					attempt, name, components.Schemas[name], want)
 			}
-			// A different root reflects Project again and must keep the added property.
 			if _, err := emitter.schema([]model.Project{}); err != nil {
 				t.Fatal(err)
 			}
@@ -1297,8 +1220,6 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 	})
 }
 
-// The roots TestALaterRootRefersToWhatAnEarlierRootDeclared reflects: each reaches
-// openAPISharedLeaf, the first through a field and the second through a list and a pointer.
 type (
 	openAPISharedLeaf struct {
 		Name string `json:"name"`
@@ -1334,9 +1255,6 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			}
 			return emitter.reflector.SpecEns().ComponentsEns().Schemas
 		}
-		// walks counts each completed walk of a type: the reflector calls a schema interceptor
-		// with Processed once it has reflected the type's fields, and not for a type it answers a
-		// reference for.
 		emitter, walks := fresh(), map[reflect.Type]int{}
 		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 			jsonschema.InterceptSchema(func(params jsonschema.InterceptSchemaParams) (bool, error) {

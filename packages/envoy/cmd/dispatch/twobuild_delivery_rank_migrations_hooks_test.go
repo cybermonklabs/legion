@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// migrateAllButDeliveryRank applies every up file but deliveryRankForwardFiles to the database url
-// names, through this tree's store runner, while no session of the test holds a lock. On a
-// database the earlier binary migrated, those are the migrations that release lacks, so only this
-// change's two are left for the measured runner. Its store's Deadline is the one storetest gives a
-// template's build (withBuildDeadline in storetest/migration_deadline.go): the moment a wait in
-// TestMain gives up.
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
@@ -40,12 +34,6 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	return database.MigrateSet(ctx, set)
 }
 
-// runDeliveryRankMigrationsHoldingProjects uses the real store runner, including its first locks,
-// pinning, version reconciliation and transactional apply. EXCLUSIVE conflicts with every table
-// lock above ACCESS SHARE. Only RetryBudget is shortened: production's Timeout lets the watch
-// capture the relation, and a bad migration returns its typed lock timeout without a three-minute
-// retry. The holder is checked again before it releases its lock, even when the runner fails; a
-// failed check leaves the release to holdInTransaction's cleanup.
 func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Store, set fs.FS) error {
 	t.Helper()
 	database.SetLockingRetryBudgetForTest(time.Second)
@@ -69,15 +57,6 @@ func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Stor
 	return err
 }
 
-// proveDeliveryRankMigrationLocks is the two-build row's measurement before its normal roll and
-// rollback, on a database of its own. The earlier binary migrates a template first, just as
-// laneDatabase does, and this tree's runner then applies every other migration that release lacks
-// (migrateAllButDeliveryRank), so only this change's two run under projects EXCLUSIVE, even where
-// the previous build is a release older than unrelated migrations of main. No branch binary boots
-// on this copy before the measured runner. The forward-file read runs before the runner, because
-// FirstLockTables reads the database as it stands before a migration applies. The runner then
-// applies both pending versions while another session holds projects EXCLUSIVE, and the read's
-// findings are judged once it has returned.
 func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 	t.Helper()
 	database := storetest.OpenFrom(t, "delivery-rank locks after "+earlier.commit, func(url string) error {
@@ -99,10 +78,6 @@ func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 	}
 }
 
-// deliveryRankPendingFixture is an empty-project database with every migration but this change's
-// additions, which migrateAllButDeliveryRank applies once per binary to the template the controls
-// share. Each control mutates and migrates a copy of its own. The positive measurement above
-// instead starts from the actual earlier binary's migration runner.
 func deliveryRankPendingFixture(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenFrom(t, "delivery-rank controls before the additions", func(url string) error {
@@ -172,11 +147,6 @@ insert into project_controllers (project_key) select key from projects where fal
 `, "project_controllers")
 }
 
-// checkDeliveryRankForwardReadControl reads the control's forward file through
-// deliveryRankForwardRisks, the helper proveDeliveryRankMigrationLocks reads its forward files
-// through, on the catalog as it stands before the migrations apply. It then applies the pending
-// migrations under projects EXCLUSIVE, which an empty fixture lets the control pass, and requires
-// the read to have found wantRisk.
 func checkDeliveryRankForwardReadControl(t *testing.T, added, wantRisk string) {
 	t.Helper()
 	database, set, forward := deliveryRankControl(t, added)

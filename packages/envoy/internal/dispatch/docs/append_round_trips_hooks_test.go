@@ -47,8 +47,6 @@ func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	if head < 2 {
 		t.Fatalf("the document stands at version %d, want at least 2", head)
 	}
-	// The checkpoint a crashed prune left, with rows above its ceiling for the recovery queued
-	// with the append's writes to delete.
 	ceiling := int64(head) - 1
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)
@@ -80,15 +78,6 @@ func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	}
 }
 
-// appendXidWindowFailure judges, over the round trips one room append sent, what the xid rig
-// would assert of a route: the transaction's first writing statement and its commit are in the
-// same round trip, that trip is the writes pipeline, and nothing of the append's runs between
-// them. It answers the failure to report, or "" when the shape holds.
-//
-// It is a function rather than a run of assertions inside the test so a test can feed it a
-// sequence no appendRoomTx sends and watch it red (TestTheRoomAppendXidCheckRedsOnAFedSequence),
-// which the test above cannot show of itself: a guard whose rule is never seen to fail guards
-// nothing.
 func appendXidWindowFailure(trips []roundTrip) string {
 	labels := roundTripLabels(trips)
 	writing, committing := -1, -1
@@ -140,9 +129,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 		what  string
 		trips []roundTrip
 		red   bool
-		// says is what the check must name when it reds on the sequence: a guard that reds
-		// without naming where the window ran says nothing the next reader can act on.
-		says string
+		says  string
 	}{
 		{"the shape the append sends", []roundTrip{opening, writesAndCommit, unlock}, false, ""},
 		{"a commit sent a round trip after the writes", []roundTrip{opening, writes, commit, unlock}, true, "holds a transaction id across"},

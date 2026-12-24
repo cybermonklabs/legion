@@ -39,28 +39,18 @@ import (
 func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBind(t *testing.T) {
 	logs, logger := captureTestLogs(t)
 	_, uri := testnats.Start(t)
-	// Provision before the intake's first-connect callback is held. The observer reads the
-	// durable and publishes for the row.
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	observer := reconnectTestClient(t, uri)
 
 	gate := make(chan struct{})
 	t.Cleanup(bus.HoldFirstConnectForTest(gate))
-	// The intake's client connects in the background, as every NATS client of envoy-dispatch does
-	// (cmd/dispatch serverBus).
 	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground(), bus.WithLogger(logger))
 	if err != nil {
 		t.Fatalf("connect the intake's client in the background: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	openGate := sync.OnceFunc(func() { close(gate) })
-	// After the client's Close in registration, so it runs first: a row that fails before the
-	// bind does not leave the callback held.
 	t.Cleanup(openGate)
-	// The client's connected flag is moved only by the connection's own callbacks
-	// (bus.Client.Connected, noteConnection), and nats.go runs ConnectedCB asynchronously after
-	// Connect returns, so the connection reads connected only once that callback has run; the held
-	// gate sits after it, so the flag rises while onConnect is held.
 	testwait.Until(t, "the intake's client to read connected while its first-connect callback is held", func() (string, bool) {
 		return fmt.Sprintf("connected = %t, awaiting its first-connect callback = %t", client.Connected(), client.AwaitingConnectionForTest()), client.Connected()
 	})
@@ -72,11 +62,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	// The row's moves bring the hold's first renewal (dayLongHoldRows).
 	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
-	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of
-	// them is armed relative to that moment.
 	ticks := fakeIntakeClock()
 	start := ticks.Now()
 	intake.holdClock = ticks
@@ -88,9 +74,6 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		}
 	}
 	tuning.checked.Store(&check)
-	// The first bind's subject, sent from the run loop: boundHook runs there after the take-over
-	// set the subject, so it reads it there. Only the first bind is the row's, and only it waits
-	// for the row to have seen the callback run.
 	bound := make(chan string, 1)
 	landed := make(chan struct{})
 	letBindReturn := sync.OnceFunc(func() { close(landed) })
@@ -103,8 +86,6 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		})
 	}
 	runIntake(t, intake)
-	// After runIntake in registration, so it runs before the intake's stop: a row that fails
-	// before the callback lands does not leave the take-over held.
 	t.Cleanup(letBindReturn)
 
 	firstSubject := testwait.Receive(t, "the intake to bind its durable", bound)
@@ -113,8 +94,6 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	})
 	letBindReturn()
 	boundAt, boundLogged := loggedAt(logs(), "dispatch delivery: NATS consumer bound")
-	// The client hands its "envoy nats connected" line to its connection's writer, which writes it
-	// on a goroutine of its own once the first-connect callback has handed it over.
 	connectedAt := testwait.Until(t, `the client's "envoy nats connected" line`, func() (time.Time, bool) {
 		return loggedAt(logs(), "envoy nats connected")
 	})
@@ -124,8 +103,6 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	}
 	t.Logf("bound at %s, the client's first-connect callback logged at %s, %s later",
 		boundAt.Format(time.RFC3339Nano), connectedAt.Format(time.RFC3339Nano), connectedAt.Sub(boundAt))
-	// keptTheDurable fails the row on any line saying the intake stopped delivering, naming how
-	// long after the bind it was logged.
 	keptTheDurable := func(when string) {
 		t.Helper()
 		for _, record := range logs() {
@@ -140,22 +117,15 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		}
 	}
 
-	// A moment of the database's clock before the moves, which the hold's renewal the last of them
-	// brings must stamp the expiry holdRowDay past (dayLongHoldRows), as the take stamped it before.
 	var renewing time.Time
 	if err := pool.QueryRow(ctx, "select clock_timestamp()").Scan(&renewing); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	// Two bind ticks. The loop arms each tick only once it has handled the one before (clock.Ticker),
-	// so the tick after each move is armed once the loop has handled the tick the move fired: an
-	// intake that delivers tries nothing at a bind tick (heldDurable.run).
 	for tick := 1; tick <= 2; tick++ {
 		ticks.Advance(durableBindInterval)
 		next := start.Add(time.Duration(tick+1) * durableBindInterval)
 		ticks.AwaitArmedAt(t, fmt.Sprintf("the run loop's bind tick after its tick %d after the callback", tick), next)
 	}
-	// The loop's first check of the durable and the hold's first renewal, both intakeHoldRenew into
-	// the run, once both are armed.
 	ticks.AwaitArmedCountAt(t, "the run loop's first check of the durable and the hold's first renewal", start.Add(intakeHoldRenew), 2)
 	ticks.Advance(intakeHoldRenew - 2*durableBindInterval)
 	testwait.Receive(t, "the run loop's first check of the durable after the callback", checked)

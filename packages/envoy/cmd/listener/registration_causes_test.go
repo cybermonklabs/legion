@@ -1,10 +1,5 @@
 package main
 
-// The rows of TestEveryCauseOfAFullRegistrationTakesTheFullPath: each cause of a full registration
-// (registrationCauses) planted where it arises, on the listener that answers the session and holds
-// its machine's durable binding, and, for a cause another listener can meet, on a second listener
-// of the same server.
-
 import "testing"
 
 // TestEveryCauseOfAFullRegistrationTakesTheFullPath runs one row for each member of

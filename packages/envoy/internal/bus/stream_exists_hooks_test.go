@@ -73,13 +73,10 @@ func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T)
 	closed := func(t *testing.T, client *Client) { client.Connection().Close() }
 	stop := func(t *testing.T, client *Client) { client.Close() }
 	for _, row := range []struct {
-		name string
-		arm  streamReadArm
-		// cut cuts the read's request off once its reply is withheld.
-		cut func(t *testing.T, client *Client)
-		// before closes the client's connection, with every reconnect refused, before the read.
-		before bool
-		// stopped is a client stopped by the cut, whose close lasts.
+		name    string
+		arm     streamReadArm
+		cut     func(t *testing.T, client *Client)
+		before  bool
 		stopped bool
 	}{
 		{name: "a forced reconnect, the answer read first", arm: answerFirst, cut: forced},
@@ -137,8 +134,6 @@ func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T)
 	}
 }
 
-// holdStreamReadArm sets streamReadStepHook, for client's stream read, to the order arm
-// (streamReadArm), and restores the hook at the test's end. Each hold ends at ctx's end too.
 func holdStreamReadArm(t *testing.T, ctx context.Context, client *Client, arm streamReadArm) {
 	t.Helper()
 	if arm == noArm {
@@ -231,8 +226,6 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// observeStreamReadStep signals the first time client reaches step. Other steps and later calls
-// do not block the goroutine the hook runs on.
 func observeStreamReadStep(t *testing.T, client *Client, step streamReadStep) <-chan struct{} {
 	t.Helper()
 	entered := make(chan struct{})

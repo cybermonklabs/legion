@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// readyReviewAnsweringApprovalRequest drives POST /api/v1/artifacts/{id}/reviews on a spec with
-// an approval request open, so the person's review answers that request (closeAskTx) and
-// reviews the document at the version the request named.
 func readyReviewAnsweringApprovalRequest(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Review answering a request")
@@ -45,16 +42,12 @@ func readyReviewAnsweringApprovalRequest(t *testing.T, base routeFixture) locked
 		})
 }
 
-// readyProjectDocumentUpload drives POST /api/v1/projects/{key}/artifacts naming a document the
-// project already has, the harness's large spec, which writes its next version through the
-// document service (storeArtifact).
 func readyProjectDocumentUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Project document upload")
 	document := createProjectDocument(t, fixture.handler, "LOCK", "Design notes", base.spec)
 	waitForArtifactVersion(t, fixture.handler, document.ID, 1)
 	revised := strings.Replace(base.spec, "Revision token r0", "Revision token r1", 1)
-	// The upload replaces the document, so it names the token of the version it replaces.
 	replaced := uploadBase(t, fixture.handler, document.ID)
 	return fixture.routeWrite(t, "the document's next version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -73,9 +66,6 @@ func readyProjectDocumentUpload(t *testing.T, base routeFixture) lockedItemWrite
 		})
 }
 
-// readyConvertingUpload drives POST /api/v1/issues/{key}/artifacts storing the harness's large spec
-// under verification.md, which the issue holds as a picture: the upload makes the picture the
-// issue's Verification document, as its version 2 (storeArtifact's conversion, then SeedText).
 func readyConvertingUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Converting upload")
@@ -102,9 +92,6 @@ func readyConvertingUpload(t *testing.T, base routeFixture) lockedItemWrite {
 		})
 }
 
-// readyAgentArtifactUpload drives POST /api/v1/agents/{session_id}/artifacts naming a file the
-// conversation already has, which writes its next version under the conversation's lock
-// (uploadAgentArtifact, storeArtifact).
 func readyAgentArtifactUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	base.options.files = filestest.NewMemory()
@@ -132,9 +119,6 @@ func readyAgentArtifactUpload(t *testing.T, base routeFixture) lockedItemWrite {
 		})
 }
 
-// requireApprovalRequestMovedTo2 fails t unless the approval request askID is still open, names
-// version 2 of its document - the version the measured write wrote - and still names version 1 as
-// the one its agent handed a person, reworded by the move (edited_at).
 func requireApprovalRequestMovedTo2(t *testing.T, fixture itemRowFixture, askID string) {
 	t.Helper()
 	if moved := fixture.rowCount(t, `
@@ -146,16 +130,12 @@ func requireApprovalRequestMovedTo2(t *testing.T, fixture itemRowFixture, askID 
 	}
 }
 
-// readyUploadUnderApprovalRequest drives POST /api/v1/issues/{key}/artifacts replacing the spec
-// while an approval request is open on it, so the version the upload writes moves the request
-// (storeArtifact, docs.MoveApprovalAsk, RewriteApprovalAsk).
 func readyUploadUnderApprovalRequest(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Upload under a request")
 	waitForArtifactVersion(t, fixture.handler, fixture.artifactID, 1)
 	request := requestApproval(t, fixture.handler, fixture.artifactID)
 	revised := strings.Replace(base.spec, "Revision token r0", "Revision token r1", 1)
-	// The upload replaces the spec, so it names the token of the version it replaces.
 	replaced := uploadBase(t, fixture.handler, fixture.artifactID)
 	return fixture.routeWrite(t, "the spec's next version and the request it moves",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -172,10 +152,6 @@ func readyUploadUnderApprovalRequest(t *testing.T, base routeFixture) lockedItem
 		})
 }
 
-// readyEditUnderApprovalRequest drives POST /api/v1/artifacts/{id}/edits on the spec while an
-// approval request is open on it: the edit versions the document in its own transaction through
-// the document service, whose version write moves the request (docs' writeVersionTx,
-// MoveApprovalAsk, RewriteApprovalAsk).
 func readyEditUnderApprovalRequest(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Edit under a request")
@@ -195,9 +171,6 @@ func readyEditUnderApprovalRequest(t *testing.T, base routeFixture) lockedItemWr
 		})
 }
 
-// approvedThenRequested has alice approve the fixture's spec at version 1, the agent edit it to
-// version 2, which stales that approval, and the agent open an approval request at version 2,
-// which follows the approval of version 1. It answers the request's ask.
 func approvedThenRequested(t *testing.T, fixture itemRowFixture) carriedAsk {
 	t.Helper()
 	waitForArtifactVersion(t, fixture.handler, fixture.artifactID, 1)
@@ -212,9 +185,6 @@ func approvedThenRequested(t *testing.T, fixture itemRowFixture) carriedAsk {
 	return request
 }
 
-// requireRequestAnsweredByTheCarry fails t unless the request is answered Approve in alice's name
-// at version 3, the version the measured write restored, and that version carries her approval
-// of version 1 against the request.
 func requireRequestAnsweredByTheCarry(t *testing.T, fixture itemRowFixture, askID string) {
 	t.Helper()
 	waitForArtifactVersion(t, fixture.handler, fixture.artifactID, 3)
@@ -226,11 +196,6 @@ func requireRequestAnsweredByTheCarry(t *testing.T, fixture itemRowFixture, askI
 	}
 }
 
-// readyEditRestoringTheApprovedText drives POST /api/v1/artifacts/{id}/edits undoing the agent's
-// edit under an open approval request: the version holds the approved text again, so the
-// document service's version write moves the request to it and then carries alice's approval,
-// which answers the request (docs' writeVersionTx, carryApproval, writeCarriedReview,
-// answerApprovalAsk).
 func readyEditRestoringTheApprovedText(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Edit restoring the approved text")
@@ -249,16 +214,11 @@ func readyEditRestoringTheApprovedText(t *testing.T, base routeFixture) lockedIt
 		})
 }
 
-// readyUploadRestoringTheApprovedText drives POST /api/v1/issues/{key}/artifacts uploading the
-// approved version's text under an open approval request: the upload moves the request to its
-// version and then carries alice's approval, which answers the request
-// (docs.CarryUploadedApproval, writeCarriedReview, answerApprovalAsk).
 func readyUploadRestoringTheApprovedText(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Upload restoring the approved text")
 	request := approvedThenRequested(t, fixture)
 	approved := versionMarkdown(t, fixture.handler, fixture.artifactID, 1)
-	// The upload replaces the spec, so it names the token of the version it replaces.
 	replaced := uploadBase(t, fixture.handler, fixture.artifactID)
 	return fixture.routeWrite(t, "the restoring version and the request its carry answers",
 		func(handler http.Handler) *httptest.ResponseRecorder {

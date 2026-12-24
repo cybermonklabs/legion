@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rebuildRetiredIndexes builds each retired index again on database, whose template's retirement
-// dropped it, as a rollback's rebuild does, so a test has one to retire.
 func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {

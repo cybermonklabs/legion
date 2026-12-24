@@ -54,7 +54,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 		t.Fatal("the resident room holds no rendering state its load made")
 	}
 
-	// The browser's commit's update observer waits here, before it drains the room's log.
 	held := make(chan struct{})
 	proceed := make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
@@ -67,7 +66,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 			<-proceed
 		}
 	}
-	// draining is set once a read point has been read and its drain is about to run.
 	var draining, marked atomic.Bool
 	rendering.deliver.Lock()
 	classify := rendering.classify

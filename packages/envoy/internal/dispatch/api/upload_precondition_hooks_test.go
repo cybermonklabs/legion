@@ -54,9 +54,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 			if conflict.Code != "PRECONDITION_FAILED" {
 				t.Fatalf("the refusal's code = %q, want PRECONDITION_FAILED: %s", conflict.Code, refused.Body.String())
 			}
-			// The document holds no token, so the refusal says so and asks for an upload
-			// naming none, rather than sending the caller to `dispatch doc-read` for a token
-			// nothing can print.
 			if !strings.Contains(conflict.Error, "send it again naming no token") {
 				t.Fatalf("the refusal reads %q, want it to say the document has no token and the repair names none", conflict.Error)
 			}

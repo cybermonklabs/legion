@@ -17,56 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// xidSpec is the fixture spec, xidwindowtest.XidSpec on the fixture's project: about 40 KB of tables
-// and prose as the harness's large specs, and its requirement cells.
 func xidSpec(seed uint64) (string, []string) { return xidwindowtest.XidSpec(xidProject, seed) }
 
-// xidFixture is a server on a traced pool holding one issue whose spec is xidSpec with twenty open
-// anchors on it, written by a session through the API as the harness's seed writes them.
 type xidFixture struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	tracer   *xidwindowtest.XidTracer
-	issueKey string
-	specID   string
-	// spec is the spec's text as the steps run on the fixture have left it (revise, accepted).
-	spec   string
-	quotes []string
-	// spare are requirement cells no fixture anchor quotes, for the measured request's own;
-	// takeSpare hands each out once.
-	spare      []string
-	spareTaken int
-	comments   []string
-	asks       []string
-	// revision is the number the spec's revision token stands at (revise).
-	revision int
-	// verification is set once the issue's Verification document is uploaded
-	// (uploadVerification).
+	handler      http.Handler
+	database     *store.Store
+	deps         Deps
+	tracer       *xidwindowtest.XidTracer
+	issueKey     string
+	specID       string
+	spec         string
+	quotes       []string
+	spare        []string
+	spareTaken   int
+	comments     []string
+	asks         []string
+	revision     int
 	verification bool
 }
 
-// newXidFixture builds the fixture on a server with options, whose tracer it sets, and with spec
-// as the issue's spec (xidSpec(1) when empty). Its database is a clone of a template seeded once
-// per test binary for spec and the options the seeding reads (xidFixtureKey, seedXidTemplate),
-// and the fields its steps address are the seed's (xidSeeds). Its server is the row's own, on the
-// clone and with the row's options: its tracer, its document store, its listener.
-//
-// Each write arms its document's settlement and loads no room of it (docs.Service's
-// publishLiveWrite). Under xidFixtureSettlesNothing, the default, the settlement the seed's last
-// write armed stays armed through the test, and no room of the spec is resident. Under twenty
-// milliseconds' it runs, and loads the spec's room as it settles, which the requests after it meet
-// resident; each caller of such a fixture waits for it before it measures (newBlockAskFixture's
-// awaitSettledDocuments, runXidSteps with settled). The clone's server has made no write, so once
-// its own boot's work has ended (awaitQuietDatabase), the fixture arms the spec's settlement on it
-// as that last write armed it on the seed's server (docs.Service.ScheduleSettlement), and the
-// measured request meets the spec as it would on the server that seeded it. Where twenty
-// milliseconds' settlements ran, the template holds the spec settled, so the one armed here
-// writes nothing.
-//
-// The log line says how long this test took to get its fixture - the clone (and the templates,
-// for the first test of a key), the server and that wait - and from which template; the test
-// that seeded the template also says how long the seeding took.
 func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFixture {
 	t.Helper()
 	started := time.Now()
@@ -97,8 +66,6 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	return fixture
 }
 
-// takeSpare hands out a spare cell no step on f has anchored yet, so each anchored write of a run
-// lands on a cell of its own, as on a fixture of its own.
 func (f *xidFixture) takeSpare(t *testing.T) string {
 	t.Helper()
 	if f.spareTaken == len(f.spare) {
@@ -109,7 +76,6 @@ func (f *xidFixture) takeSpare(t *testing.T) string {
 	return quote
 }
 
-// suggest opens a session's anchored suggestion on a spare requirement cell.
 func (f *xidFixture) suggest(t *testing.T) xidSuggestion {
 	t.Helper()
 	quote := f.takeSpare(t)

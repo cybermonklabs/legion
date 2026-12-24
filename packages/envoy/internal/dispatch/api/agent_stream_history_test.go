@@ -35,8 +35,6 @@ func requireHistoryPage(t *testing.T, response *httptest.ResponseRecorder, page 
 	}
 }
 
-// historyRequest serves GET target as alice, sending each of probeHeader as one value of the
-// history probe header (contracts.DispatchAgentHistoryProbeHeader), and none where it is empty.
 func historyRequest(t *testing.T, handler http.Handler, target string, probeHeader ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")

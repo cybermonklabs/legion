@@ -31,8 +31,6 @@ import (
 func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
-	// hold names the document whose next settlement is held once it holds its owner lock (its
-	// issue's), until release.
 	var hold atomic.Pointer[string]
 	held := make(chan struct{})
 	release := make(chan struct{})
@@ -47,8 +45,6 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 			}
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-		// Registered after the shutdown, so it runs before it: a test that fails while the
-		// settlement is held still lets it finish.
 		testcleanup.Add(t, releaseSettlement)
 		return documents
 	})
@@ -79,11 +75,6 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 		defer close(closing)
 		closed = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	}()
-	// The close waits for the issue's owner lock, which the held settlement holds. lockWaiters
-	// counts any backend of this database that waits on a lock, not the close's alone, and that is
-	// enough here: in 15 runs that logged the waiter, the one waiter ran owner_lock('exclusive', …),
-	// and with the close never sent no backend waited in 20 of 20 runs. A close that does not wait
-	// fails the test anyway, at the select below or at the end-state checks after it.
 	awaitLockWaiters(t, database, 1)
 	select {
 	case <-closing:
@@ -127,12 +118,9 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 // settlement afterwards, whatever becomes of the close.
 func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	t.Parallel()
-	// cancelOn names the document whose next settlement cancels the close's request once it holds
-	// the issue's row.
 	var cancelOn atomic.Pointer[string]
 	var cancelClose atomic.Pointer[context.CancelFunc]
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlement is the close's own.
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := cancelOn.Load(); target != nil && *target == room && cancelOn.CompareAndSwap(target, nil) {

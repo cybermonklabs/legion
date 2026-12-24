@@ -49,8 +49,6 @@ func TestAMeasureInAParallelTestStopsBeforeItMeasures(t *testing.T) {
 			})
 		}},
 	} {
-		// Each row is judged inside the subtest that measures, so a run that filters a row out
-		// judges nothing of it.
 		t.Run(test.name, func(t *testing.T) {
 			test.under(t, func(t *testing.T) {
 				stopped, ran := measure(t)

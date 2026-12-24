@@ -67,17 +67,10 @@ func TestNodesDecodeToTheirData(t *testing.T) {
 	}
 }
 
-// updateFixtures is this package's one -update flag: it rewrites decodedFixtures from the YAML
-// fixtures, `go test ./internal/dispatch/specgraph -run TestEachYAMLFixtureDecodesAsItsData
-// -update`, after which `bunx biome format --write` gives the file biome's form.
 var updateFixtures = flag.Bool("update", false, "rewrite testdata/fixtures.decoded.json from the YAML fixtures of testdata")
 
-// decodedFixtures is the data of each document of each YAML fixture of testdata, by the path of
-// the fixture under testdata, as yaml.v3 reads it, and whether the schema takes it. The TypeScript
-// test of the schema holds yaml's reading of each of those files to it (R5).
 const decodedFixtures = "testdata/fixtures.decoded.json"
 
-// decodedDocument is one document of decodedFixtures: its data, and whether the schema takes it.
 type decodedDocument struct {
 	Data   json.RawMessage `json:"data"`
 	Schema bool            `json:"schema"`
@@ -176,8 +169,6 @@ func TestReadReadsEachNodeKind(t *testing.T) {
 		t.Errorf("Parse:\n got %+v\nwant %+v", tree, want)
 	}
 
-	// The control: the same documents in the reverse order read with no problem and keep each
-	// digest.
 	documents := splitDocuments(all)
 	slices.Reverse(documents)
 	other, problems := Parse(map[string][]byte{"reversed.yaml": []byte(strings.Join(documents, ""))})
@@ -223,8 +214,8 @@ func TestReadRefuses(t *testing.T) {
 		name  string
 		text  string
 		want  Problem
-		also  *Problem // a second problem, after want
-		nodes int      // how many nodes the tree holds
+		also  *Problem
+		nodes int
 	}{
 		{name: "an open flow list", text: "---\ntype: [\n",
 			want: Problem{Pos: Position{"x.yaml", 2}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: line 2: did not find expected node content", Effect: LosesNode}},
@@ -232,15 +223,10 @@ func TestReadRefuses(t *testing.T) {
 			want: Problem{Pos: Position{"x.yaml", 4}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: invalid trailing UTF-8 octet", Effect: LosesNode}},
 		{name: "a NUL byte", text: strings.Replace(term, "work unit\n", "work\x00unit\n", 1),
 			want: Problem{Pos: Position{"x.yaml", 4}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: control characters are not allowed", Effect: LosesNode}},
-		// The reader of yaml.v3 names no line for a byte it refuses; the problem is at the line of
-		// that byte, also in a later document of a file larger than one read of the reader. The
-		// reader reads ahead of the parser, so the tree keeps the 24 nodes the parser had finished.
 		{name: "a byte that is not UTF-8 in the 30th document", text: strings.Repeat(term, 29) + strings.Replace(term, "work unit\n", "caf\xe9 unit\n", 1), nodes: 24,
 			want: Problem{Pos: Position{"x.yaml", 178}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: invalid trailing UTF-8 octet", Effect: LosesNode}},
 		{name: "a control character in the 30th document", text: strings.Repeat(term, 29) + strings.Replace(term, "work unit\n", "work\x01unit\n", 1), nodes: 24,
 			want: Problem{Pos: Position{"x.yaml", 178}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: control characters are not allowed", Effect: LosesNode}},
-		// A fault of the YAML on line 1, which yaml.v3 names with no line, keeps line 1 when a byte
-		// far after it is not UTF-8: only a fault of the reader takes the line of that byte.
 		{name: "a fault on line 1 before a byte that is not UTF-8", text: "@x\n" + strings.Repeat(term, 29) + strings.Replace(term, "work unit\n", "caf\xe9 unit\n", 1),
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: found character that cannot start any token", Effect: LosesNode}},
 		{name: "a key written two times", text: strings.Replace(term, "type: term\n", "type: term\ntype: term\n", 1),
@@ -255,8 +241,6 @@ func TestReadRefuses(t *testing.T) {
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "work-unit", Rule: "schema", Detail: "schema: /type: value must be one of 'requirement', 'check', 'component', 'term'", Effect: LosesNode}},
 		{name: "a text that is a string", text: "---\ntype: requirement\nid: a-claim-survives-a-restart\nkind: behavior\ntext: Legion keeps each claim.\n",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "schema", Detail: "schema: /text: got string, want array", Effect: LosesNode}},
-		// A null says nothing, and yaml.v3 reads it as the zero value of its place: the reader refuses
-		// it at each place, the document itself included, before the schema, and gives no node.
 		{name: "a document that is only its --- line", text: "---\n",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: the document is null", Effect: LosesNode}},
 		{name: "a value that is null", text: strings.Replace(term, "name: work unit", "name: null", 1),
@@ -309,8 +293,6 @@ func TestReadRefuses(t *testing.T) {
 			want: notPrinted(4, "work-unit", "name: &n work unit\n", "name: work unit\n", "another spelling")},
 		{name: "an anchor with no alias", text: strings.Replace(term, "name: work unit", "name: &n work unit", 1), nodes: 1,
 			want: notPrinted(4, "work-unit", "name: &n work unit\n", "name: work unit\n", "another spelling")},
-		// A problem that keeps each node in one document does not hide a document of the file that is
-		// not in its printed form: the file gets the problem that loses a node too.
 		{name: "a plain date beside an id that breaks its pattern", text: strings.Replace(term, "id: work-unit", "id: Work-Unit", 1) +
 			strings.Replace(strings.Replace(term, "id: work-unit", "id: work-item", 1), "name: work unit", "name: 2026-11-16", 1), nodes: 2,
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "Work-Unit", Rule: "schema", Detail: "schema: /id: 'Work-Unit' does not match pattern '^[a-z0-9]+(-[a-z0-9]+)*$'", Effect: KeepsEachNode},
@@ -329,9 +311,6 @@ func TestReadRefuses(t *testing.T) {
 			want: notPrinted(1, "work-unit", "---\r", "---\n", "a carriage return: print ends each line with a line feed only")},
 		{name: "a line separator in a quoted name", text: strings.Replace(term, "name: work unit", "name: 'work\u2028  unit'", 1), nodes: 1,
 			want: notPrinted(4, "work-unit", "name: 'work\u2028", "name: \"work\\Lunit\"\n", "the character U+2028, which YAML reads as a line break")},
-		// A problem that keeps each node is no reason to trust a file that is not in its printed form:
-		// the file gets the not-printed problem too, in the document of that problem and in a file
-		// of no node.
 		{name: "a space at the end of a line beside an id that breaks its pattern", text: strings.Replace(strings.Replace(term, "id: work-unit", "id: Work-Unit", 1), "name: work unit", "name: work unit ", 1), nodes: 1,
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "Work-Unit", Rule: "schema", Detail: "schema: /id: 'Work-Unit' does not match pattern '^[a-z0-9]+(-[a-z0-9]+)*$'", Effect: KeepsEachNode},
 			also: new(notPrinted(4, "Work-Unit", "name: work unit \n", "name: work unit\n", "a space at the end of the line"))},
@@ -360,8 +339,6 @@ func TestReadRefuses(t *testing.T) {
 	}
 }
 
-// readerRow is one input of the table of the reader's problems: the kind of problem that it gives,
-// its Effect, the Detail that it gives, and the file.
 type readerRow struct {
 	kind         problemKind
 	effect       Effect
@@ -397,9 +374,6 @@ func TestEachProblemOfTheReaderSaysWhetherItLosesANode(t *testing.T) {
 		{schemaKept, KeepsEachNode, "schema: node: missing property 'failing_example'", strings.Replace(check, "failing_example:\n  - A daemon with no store.\n", "", 1)},
 		{schemaKept, KeepsEachNode, "schema: /id: 'Work-Unit' does not match pattern '^[a-z0-9]+(-[a-z0-9]+)*$'", strings.Replace(term, "id: work-unit", "id: Work-Unit", 1)},
 		{timeLimitDropped, LosesNode, `bad-time-limit: "soon" is not a positive Go duration`, strings.Replace(check, "procedure: agent\n", "procedure: agent\ntime_limit: soon\n", 1)},
-		// A file that is not in its printed form loses a node, whatever the reason: two YAML libraries
-		// can read it as two texts, as for a raw U+2028, U+2029 or U+0085, which YAML 1.1 reads as a
-		// line break and YAML 1.2 as a character, in any style of text.
 		{notPrinted, LosesNode, `not-printed: line 4 is "name: 'work unit'\n", and print writes "name: work unit\n" there (other quotes); spec-check print writes each node in that form`,
 			strings.Replace(term, "name: work unit", "name: 'work unit'", 1)},
 		{notPrinted, LosesNode, `not-printed: line 4 is "name: 2026-11-16\n", and print writes "name: \"2026-11-16T00:00:00Z\"\n" there (another spelling); spec-check print writes each node in that form`,
@@ -556,8 +530,6 @@ func TestTheReaderLosesANodeAtEachPlainTextThatThePrinterQuotes(t *testing.T) {
 	}
 }
 
-// readsAsPlainName reports whether yaml.v3 reads file as one document of the four keys of a term,
-// whose name is the plain scalar text.
 func readsAsPlainName(file, text string) bool {
 	var doc yaml.Node
 	if yaml.Unmarshal([]byte(file), &doc) != nil || len(doc.Content) != 1 {
@@ -602,8 +574,6 @@ func TestFirstUnprintedNamesTheLineAndTheNode(t *testing.T) {
 	}
 }
 
-// splitDocuments is each document of text, a file that starts with its first "---" line: the text
-// from each line that is exactly "---" to the next.
 func splitDocuments(text string) []string {
 	var documents []string
 	for line := range strings.Lines(text) {
@@ -751,7 +721,6 @@ func TestReadLayoutCutsEachDocumentWhereYAMLReadsIt(t *testing.T) {
 	})
 }
 
-// readFiles reads every file directly in dir, by name, as Parse takes them.
 func readFiles(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -772,7 +741,6 @@ func readFiles(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// digests is the digest of every node of tree, by its kind and id.
 func digests(tree Tree) map[string]string {
 	all := map[string]string{}
 	for _, n := range Nodes(tree) {
@@ -781,7 +749,6 @@ func digests(tree Tree) map[string]string {
 	return all
 }
 
-// specFile is the spec file of nodes: the document that Print writes for each, in order.
 func specFile(t *testing.T, nodes ...Node) []byte {
 	t.Helper()
 	var b strings.Builder

@@ -90,26 +90,18 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 	var absent []string
 	var held, grown []xidTracerRange
 	var named bool
-	// The page checks read the pages the hold made present, so this test keeps the hold's own
-	// read of the mappings (xidFindTracerMemory) and takes none of its own for them.
 	search := xidFindTracerMemory
 	xidFindTracerMemory = func(maps []byte) []xidTracerRange {
 		held, named = search(maps), xidRuntimeNamesMappings(maps)
 		return held
 	}
 	testcleanup.Add(t, func() { xidFindTracerMemory = search })
-	// As Measure does, with the collector held off, so none of its workers writes events.
 	runWithoutCollector(func() {
 		var err error
 		if traced, err = startXidTrace(); err != nil {
 			t.Fatalf("start the execution tracer: %v", err)
 		}
 		defer traced.stop()
-		// The burst runs in the trace's first generation, as every window of Measure does, and one
-		// call site writes every event, so the first event puts the burst's category and stack in
-		// the generation's tables before the hold, as a window's statements before a gap do. A
-		// generation that begins from that event on remakes the tables, so the check below covers
-		// the event too.
 		warmed = time.Now()
 		for i := range xidBurstLogs + 1 {
 			if i == 1 {
@@ -140,14 +132,10 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 			to.Sub(warmed), began)
 	}
 	faults := after.Minflt - before.Minflt
-	// By name, a mapping added for the burst is the tracer's. Found as what was mapped since the
-	// trace started, it may be anything another thread mapped meanwhile, so there a buffer mapped
-	// for the burst shows as the fault its header's first write is.
 	if len(absent) > 0 || faults != 0 || (named && !slices.Equal(grown, held)) {
 		t.Fatalf("after the hold %d pages of the tracer's memory were not present (%v); the thread took %d page faults writing %d trace events; the tracer's mappings (%s) were %v when the hold made them present and %v after the events",
 			len(absent), absent, faults, xidBurstLogs, xidTracerFound(named), held, grown)
 	}
-	// The log says only what was checked: the mappings were compared only where found by name.
 	compared := "the same after the events"
 	if !named {
 		compared = fmt.Sprintf("%v after the events, not compared: found that way, they may hold what another thread mapped meanwhile", grown)
@@ -155,8 +143,6 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 	t.Logf("%d trace events in %s, begun %s after the trace started: 0 page faults, the tracer's mappings (%s) %v when the hold made them present, %s", xidBurstLogs, to.Sub(from), began, xidTracerFound(named), held, compared)
 }
 
-// xidTracerMappings lists the execution tracer's memory as the hold finds it (xidTracerRanges), in
-// a read of the mappings this test takes itself: the one after the burst's events.
 func xidTracerMappings(t *testing.T) []xidTracerRange {
 	t.Helper()
 	maps, err := os.ReadFile("/proc/self/maps")
@@ -166,7 +152,6 @@ func xidTracerMappings(t *testing.T) []xidTracerRange {
 	return xidTracerRanges(maps)
 }
 
-// xidAbsentPages names each page of ranges that is not present (mincore).
 func xidAbsentPages(ranges []xidTracerRange) []string {
 	page := uintptr(os.Getpagesize())
 	var absent []string
@@ -235,12 +220,6 @@ func TestABeginThatFindsNoTracerMemoryIsUnknown(t *testing.T) {
 	}
 }
 
-// xidStallTheCalibration plants a 50 ms stall into the trace's calibration (xidTieClocks), once,
-// right after its first read of the process's clock: as a thread switched out there, or a debugger,
-// would stall it. A calibration that took that read would place every moment 50 ms late on the
-// trace. A reviewer planted the same stall into the lone pair of reads the calibration took before
-// it was bracketed, and a gap of 6.020 ms of the code's CPU then read 0.000 ms made: its stretch of
-// the trace fell 60 ms late, where the goroutine was runnable on the runtime.
 func xidStallTheCalibration(t *testing.T) {
 	stalled := false
 	xidTraceNow = func() time.Time {
@@ -310,8 +289,6 @@ func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	}
 }
 
-// xidOneGapWindow is a window of two statements and the one gap between them, its statements
-// taking 3 ms, as analyzeXidWindows would build it from gap.
 func xidOneGapWindow(gap XidGap) XidWindow {
 	return XidWindow{
 		Transaction:   XidTransaction{PID: 7},
@@ -449,9 +426,6 @@ func TestASleepAfterARuntimeHandoffIsNotErasedByIt(t *testing.T) {
 	}
 }
 
-// xidLockedRunsFrom is a trace in which goroutine 1, locked to thread 7, is first seen running at
-// from ms, and is runnable on the runtime, its thread asleep, over each of runnable's [start, end]
-// stretches; it runs again after each, until it waits at 14 ms.
 func xidLockedRunsFrom(base time.Time, from float64, runnable ...[2]float64) *xidTraceReading {
 	at := func(ms float64) exptrace.Time { return exptrace.Time(ms * float64(time.Millisecond)) }
 	reading := &xidTraceReading{

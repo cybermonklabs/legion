@@ -24,8 +24,6 @@ func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool
-	// The installed schema is process-wide. The hook puts back the one this binary booted
-	// with once the test is over.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
 	built := pmdoc.BuiltSchemaVersion()

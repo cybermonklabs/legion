@@ -112,8 +112,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	if at := blockIndexAt(t, database, unindexed); at != nil && *at >= 2 {
 		t.Fatalf("the upload of the second document's version 2 indexed its blocks in its request (at %d), want them owed to the block index", *at)
 	}
-	// readable writes a document whose version 1 the block index indexes and, with versions 2, a
-	// version 2 of the same text that no pass indexes, so a read of it is its latest version's text.
 	readable := func(slug string, versions int) string {
 		t.Helper()
 		document := writeIndexedDocument(t, database, service, slug, first)
@@ -137,8 +135,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		{name: "the sixth document", id: readable("retired-store-forms", 1), versions: 1, forms: refs.RefsStoreFormsOwed},
 		raced,
 	}
-	// oweForms owes each document that names a forms queue a row of it, as a write of the release
-	// before leaves it, whose index of the text reads no form of this build's.
 	oweForms := func(when string) {
 		t.Helper()
 		for _, document := range documents {
@@ -174,7 +170,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 		switch {
 		case document == raced:
-			// Retired below, once the tick's listing has listed it.
 		case document.typing:
 			live, _, err := service.TextWithBlocks(ctx, document.id)
 			if err != nil {
@@ -186,9 +181,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 	}
 
-	// The forced order: the tick's listing lists the seventh document while it stands, the
-	// document is retired after that listing, and the pass for it as listed then takes its owner's
-	// lock.
 	listing, err := service.owedDocuments(ctx, "")
 	if err != nil {
 		t.Fatalf("list the documents owed a block index: %v", err)
@@ -209,8 +201,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			racedPass, raced.name, racedStand, stand)
 	}
 
-	// The eighth document is retired holding no block row and no indexed version, as a build
-	// without the block index leaves a document it wrote, its window marker set.
 	blockless := &retiredDocument{name: "the eighth document",
 		id: createOwedDocument(t, database, service, "CORE-1", "", "retired-no-block-index", first, "")}
 	oweWindows(t, database, blockless.id, blockless.name)
@@ -226,8 +216,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error", blockless.name, windowed, err)
 	}
 	blockless.assertWindowSettled(t, database, blocklessWindows, "the window pass", false)
-	// formsDocuments is every retired document a forms pass settles a row of: the eighth's version
-	// owed it to the forms queue.
 	formsDocuments := append(slices.Clone(documents), blockless)
 
 	var marked []string
@@ -246,8 +234,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 	}
 
-	// standRows is each document's document_block_versions row as text, which a forms pass that
-	// owes no block index leaves as it is.
 	standRows := func() map[string]string {
 		t.Helper()
 		stands := make(map[string]string, len(documents))
@@ -320,12 +306,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	windowEachRetiredState(t, database, service, first)
 }
 
-// windowEachRetiredState is the window pass (windowDocument) over a retired document in each
-// state of its document_block_versions row and block rows, a subtest each, on database, whose
-// documents service writes, each version 1 holding first
-// (TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog): B, its latest
-// version not indexed and holding version 1's block rows; C, indexed at a version that holds no
-// block; and D, never indexed and holding no block row, for each outcome of a read of its text.
 func windowEachRetiredState(t *testing.T, database *store.Store, service *Service, first string) {
 	t.Helper()
 	ctx := context.Background()
@@ -361,13 +341,10 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	undecodable := fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, decodeErr)
 	storeFailure := errors.New("the store cannot read this document")
 	outcomes := []struct {
-		name string
-		// answer is what the second service's store answers a read of the document with.
+		name   string
 		answer readAnswer
-		// ready, where the store's own read is the outcome, leaves the document's stored state so.
-		ready func(document string)
-		// is reports whether a read answered the outcome, stored being the latest version's markdown.
-		is func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, stored string) bool
+		ready  func(document string)
+		is     func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, stored string) bool
 	}{
 		{name: "newer content", ready: func(document string) {
 			t.Helper()
@@ -427,7 +404,6 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 		}
 		unindexed[index], answers[d.id] = d, outcome.answer
 	}
-	// B's read answers the stored state of D's document holding newer content.
 	answers[b.id] = readAnswer{from: unindexed[0].id}
 	reads := &answeredReads{VersionedStore: NewPgVersioned(database), answers: answers, reads: map[string]int{}}
 	deps := testServiceDeps(database)

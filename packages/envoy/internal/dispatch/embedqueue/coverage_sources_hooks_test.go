@@ -48,8 +48,6 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	if err := Cover(ctx, deps); err != nil {
 		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
 	}
-	// The first pass has returned, with the lock still held: the bound is production's again for
-	// the second pass, which must finish its report.
 	restore()
 	failed := passRecords(records, slog.LevelWarn, "dispatch embedqueue: coverage pass report failed")
 	if len(failed) != 1 {

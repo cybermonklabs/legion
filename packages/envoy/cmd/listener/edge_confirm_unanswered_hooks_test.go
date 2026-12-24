@@ -46,8 +46,6 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	const role, issue, roleToken = "legion-priv-priv-11-tester", "PRIV-12", "legion-priv-priv-12-tester"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	// The foreign session's cached record lists PRIV, as a record the server re-published there
-	// does; the seam below makes its leader read the server-written record it is.
 	rig.placeElsewhere(t, foreign, "PRIV")
 	rig.placeElsewhere(t, older, "PRIV")
 	if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{SessionID: foreign, MachineID: "shared-listener", Role: role}); err != nil {
@@ -66,10 +64,8 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 
 	for _, route := range []struct {
 		name, method, path, body string
-		// control checks the answer with the foreign session's leader read answering.
-		control func(t *testing.T, recorder *httptest.ResponseRecorder)
-		// prefix is the 503's own wording under the fault, "" for a route that answers it none.
-		prefix string
+		control                  func(t *testing.T, recorder *httptest.ResponseRecorder)
+		prefix                   string
 	}{
 		{"the role read", http.MethodGet, "/v1/roles/" + role, "", func(t *testing.T, rec *httptest.ResponseRecorder) {
 			requireStatus(t, rec, http.StatusNotFound, "the role read of a role a server-written record holds")

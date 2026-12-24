@@ -132,34 +132,14 @@ const (
 // Warning is one stall warning, as a wait on a Dispatch process reads it, or one holder a wait read
 // itself (readHolder), which the wait judges as it would a warning naming that holder.
 type Warning struct {
-	// PendingFor is the age of the oldest pending observation the warning reports. It is zero
-	// when the warning carries none, or none that reads as a duration, and the own-hold rule
-	// then takes the warning as the plain stall it also is.
-	PendingFor time.Duration
-	// Database is the database of the holder the warning names, and Named whether it names one
-	// at all: warnStall's diagnosis_error arm and its "none open now" arm carry no database, and
-	// a warning naming none is not one naming the empty database.
-	Database string
-	Named    bool
-	// Client names the holder by its application_name and pid, for the own-hold failure: a
-	// transaction in the test's own database can be anyone's - Dispatch's own, an operator's
-	// psql session, another test's fixture - so the failure says which.
-	Client string
-	// At is when the warning was logged and HolderSince the named holder's xact_start, both
-	// read off the warning, so their difference is how long that holder had stood when it was
-	// named. Either is zero when the warning carries none.
+	PendingFor      time.Duration
+	Database        string
+	Named           bool
+	Client          string
 	At, HolderSince time.Time
-	// Text is the warning as written, for a failure to print: it names the holder's kind, pid,
-	// database and query.
-	Text string
+	Text            string
 }
 
-// heldFor is how long the holder the warning names has held the horizon back, by the warning's
-// own account: the age of the oldest pending observation, but no more than the holder's own
-// transaction had stood when it was named. pending_for alone is the oldest observation's age,
-// which an earlier holder, released since, can have carried past OwnHoldBound while the
-// transaction named is a young one that arrived after it. A warning that dates neither its holder
-// nor itself holds for zero, which the own-hold rule reads as the plain stall it also is.
 func (w Warning) heldFor() time.Duration {
 	if w.At.IsZero() || w.HolderSince.IsZero() {
 		return 0
@@ -167,8 +147,6 @@ func (w Warning) heldFor() time.Duration {
 	return min(w.PendingFor, w.At.Sub(w.HolderSince))
 }
 
-// ownHold is whether the warning names a holder in ownDatabase that has held the horizon back at
-// least OwnHoldBound (heldFor). Both waits fail on such a hold rather than waiting it out.
 func (w Warning) ownHold(ownDatabase string) bool {
 	return w.heldFor() >= OwnHoldBound && w.Named && w.Database == ownDatabase
 }
@@ -177,10 +155,8 @@ func (w Warning) ownHold(ownDatabase string) bool {
 func FromLine(line string) Warning {
 	warning := Warning{Text: line}
 	if pendingFor, found := Field(line, "pending_for"); found {
-		// A pending_for that will not parse leaves this at zero, below the bound.
 		warning.PendingFor, _ = time.ParseDuration(pendingFor)
 	}
-	// A time that will not parse leaves its field zero, so the warning holds for zero (heldFor).
 	if at, found := Field(line, "time"); found {
 		warning.At, _ = time.Parse(time.RFC3339Nano, at)
 	}
@@ -194,9 +170,6 @@ func FromLine(line string) Warning {
 	return warning
 }
 
-// clientOf names a holder by its application_name and pid. A client that set no application_name,
-// which is what Dispatch's own connections look like, is said to have set none rather than printed
-// as a blank.
 func clientOf(application, pid string) string {
 	if application == "" {
 		application = "(none set)"
@@ -239,14 +212,10 @@ func Field(line, key string) (string, bool) {
 		if !found {
 			return "", false
 		}
-		// The unquoted read, which is also where a value no quoted read takes whole ends up:
-		// the token from the "=" to the next space or the line's end.
 		var value string
 		value, rest, _ = strings.Cut(after, " ")
 		if strings.HasPrefix(after, `"`) {
 			if literal, err := strconv.QuotedPrefix(after); err == nil {
-				// A literal QuotedPrefix has already parsed cannot fail to unquote, and a
-				// value that is no literal keeps the unquoted read above.
 				if unquoted, err := strconv.Unquote(literal); err == nil {
 					value, rest = unquoted, strings.TrimPrefix(after[len(literal):], " ")
 				}
@@ -288,14 +257,10 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 	return wait(t, what, arrived, NewWatch(t, warnings, ownDatabase, probe), detail)
 }
 
-// judge is what wait and poll ask after each try whether the wait must end: a Watch on a Dispatch
-// process or an InProcessWatch. Failure answers why, or "" while the wait goes on.
 type judge interface {
 	Failure(what string) string
 }
 
-// wait returns the one result arrived delivers, asking watch every Poll whether the wait may go
-// on, and fails t naming what, with detail after it when not nil, once watch says it must end.
 func wait[T any](t *testing.T, what string, arrived <-chan T, watch judge, detail func() string) T {
 	t.Helper()
 	ticker := time.NewTicker(Poll)
@@ -309,10 +274,6 @@ func wait[T any](t *testing.T, what string, arrived <-chan T, watch judge, detai
 			if failure == "" {
 				continue
 			}
-			// A result already delivered wins over a failing verdict: the ticker and the
-			// result can be ready at the same select, which chooses among ready arms at
-			// random, so a result delivered in the same tick would otherwise fail a run that
-			// had it.
 			select {
 			case result := <-arrived:
 				return result
@@ -328,14 +289,10 @@ func wait[T any](t *testing.T, what string, arrived <-chan T, watch judge, detai
 	}
 }
 
-// poll asks condition every every until it holds, for as long as watch lets the wait go on, and
-// fails t naming what, with detail after it when not nil, when watch ends the wait first.
 func poll(t *testing.T, watch judge, what string, every time.Duration, detail func() string, condition func() bool) {
 	t.Helper()
 	for !condition() {
 		if failure := watch.Failure(what); failure != "" {
-			// The condition may have come true since it was last asked; a run that has it is
-			// not failed for the order of two reads.
 			if condition() {
 				return
 			}
@@ -348,8 +305,6 @@ func poll(t *testing.T, watch judge, what string, every time.Duration, detail fu
 	}
 }
 
-// drainOf is Drain before t's own deadline, and zero for a run given none (go test -timeout 0),
-// which has no drain to fail on.
 func drainOf(t *testing.T) time.Time {
 	if deadline, ok := t.Deadline(); ok {
 		return deadline.Add(-Drain)
@@ -372,17 +327,11 @@ type Watch struct {
 	warnings func() []Warning
 	probe    Querier
 	began    time.Time
-	// before is how many warnings were logged before the watch began: they belong to a hold
-	// before it, perhaps one long over, so the watch counts only what the horizon says from then.
-	before int
-	// seen is how many of the warnings since the watch began it has counted.
-	seen int
-	// rose is when the watch last counted a warning or a holder it read itself, or began while it
-	// has counted neither.
-	rose time.Time
-	// drain is drainOf the watch's test.
-	drain   time.Time
-	current state
+	before   int
+	seen     int
+	rose     time.Time
+	drain    time.Time
+	current  state
 }
 
 // Querier is what a watch reads the holder through: the pool of the test's own server, or a
@@ -406,9 +355,6 @@ func NewWatch(t *testing.T, warnings func() []Warning, ownDatabase string, probe
 // horizon's account lets it go on (verdictOf).
 func (w *Watch) Failure(what string) string {
 	now := time.Now()
-	// A count of the warnings since the watch began, never whether one was seen: a check that
-	// latched on the first warning would extend the wait for ever on a horizon that has stopped
-	// warning.
 	if since := w.warnings()[w.before:]; len(since) > w.seen {
 		w.current.warnings += len(since) - w.seen
 		w.seen = len(since)
@@ -430,7 +376,6 @@ func (w *Watch) Failure(what string) string {
 		case !found:
 			probed = "; and no event write of the database is open now"
 		default:
-			// A holder stands, whether or not the horizon's warning about it has come yet.
 			held.Text = "(read by the wait itself, the horizon's warning not yet logged) " + held.Text
 			w.current.warnings++
 			w.current.last = held
@@ -453,7 +398,6 @@ func (w *Watch) Failure(what string) string {
 	return ""
 }
 
-// observe sets the watch's clocks at now.
 func (w *Watch) observe(now time.Time) {
 	w.current.elapsed = now.Sub(w.began)
 	w.current.sinceNewWarning = now.Sub(w.rose)
@@ -478,16 +422,11 @@ type InProcessWatch struct {
 	probe       Querier
 	ownDatabase string
 	began       time.Time
-	// drain is drainOf the watch's test.
-	drain time.Time
-	// read is when the watch last read the holder, zero before its first read, and readErr what
-	// that read failed with, or nil when it did not fail.
-	read    time.Time
-	readErr error
-	// held is the newest holder a read found, and heldAt when that read was, zero while no read
-	// has found one.
-	held   Warning
-	heldAt time.Time
+	drain       time.Time
+	read        time.Time
+	readErr     error
+	held        Warning
+	heldAt      time.Time
 }
 
 // NewWatchInProcess starts a watch now on a server of the test's own process, on own's store: it
@@ -498,8 +437,6 @@ func NewWatchInProcess(t *testing.T, own *store.Store) *InProcessWatch {
 	return newInProcessWatch(t, own.Pool.Config().ConnConfig.Database, own.Pool)
 }
 
-// newInProcessWatch starts a watch now on a server whose horizon's pool reads ownDatabase, reading
-// the holder through probe.
 func newInProcessWatch(t *testing.T, ownDatabase string, probe Querier) *InProcessWatch {
 	return &InProcessWatch{probe: probe, ownDatabase: ownDatabase, began: time.Now(), drain: drainOf(t)}
 }
@@ -527,8 +464,6 @@ func (w *InProcessWatch) Failure(what string) string {
 		}
 		return failure
 	}
-	// PollInProcess asks every 10 ms for as long as the run has, so the reads keep a pace of
-	// their own.
 	if now.Sub(w.began) < Base || now.Sub(w.read) < Poll || (!w.heldAt.IsZero() && now.Sub(w.heldAt) < Extension) {
 		return ""
 	}
@@ -546,14 +481,8 @@ func (w *InProcessWatch) Failure(what string) string {
 		what, elapsed, w.ownDatabase, held.Client, held.heldFor(), held.Text)
 }
 
-// probeTimeout bounds the watch's own read of the holder, as horizonDiagnosisTimeout bounds the
-// horizon's.
 const probeTimeout = 2 * time.Second
 
-// readHolder reads the database's oldest event writer through db, with the query the
-// horizon's diagnosis runs, as a warning: dated by the database's own clock, so its holder's age
-// is read on one clock, and holding for that age (pending_for), since a watch that reads it has
-// been waiting at least as long as the holder it finds has stood.
 func readHolder(db Querier) (Warning, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
@@ -599,12 +528,10 @@ func (d dialed) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return closingRow{conn: conn, row: conn.QueryRow(ctx, sql, args...)}
 }
 
-// failedRow is a row whose read fails with the connection's error.
 type failedRow struct{ err error }
 
 func (r failedRow) Scan(...any) error { return r.err }
 
-// closingRow closes its connection once it has been read.
 type closingRow struct {
 	conn *pgx.Conn
 	row  pgx.Row
@@ -625,16 +552,14 @@ func WaitInProcess[T any](t *testing.T, what string, arrived <-chan T, own *stor
 	return wait(t, what, arrived, NewWatchInProcess(t, own), nil)
 }
 
-// state is what the wait knows at one poll.
 type state struct {
-	elapsed         time.Duration // since the wait began
-	sinceNewWarning time.Duration // since the warning count last rose; meaningless while warnings is 0
-	warnings        int           // stall warnings, and holders the wait read itself, since the wait began
-	last            Warning       // the newest of them; the zero Warning while warnings is 0
-	ownDatabase     string        // the database the horizon's pool reads
+	elapsed         time.Duration
+	sinceNewWarning time.Duration
+	warnings        int
+	last            Warning
+	ownDatabase     string
 }
 
-// lastText is the newest warning for a failure to print.
 func (s state) lastText() string {
 	if s.warnings == 0 {
 		return "(none since the wait began)"
@@ -642,38 +567,17 @@ func (s state) lastText() string {
 	return s.last.Text
 }
 
-// verdict is what the wait does with one state: wait on, or fail with the reason the state gives.
 type verdict int
 
 const (
-	waitOn        verdict = iota
-	noSignal              // nothing arrived and the horizon never said it was held
-	signalStopped         // the horizon stopped saying it was held, and nothing arrived
-	ownHold               // the stall is a hold in the test's own database, not a foreign one
+	waitOn verdict = iota
+	noSignal
+	signalStopped
+	ownHold
 )
 
-// verdictOf judges one poll of the wait. It is a function of the state alone, so it can be driven
-// with no server and no Postgres.
-//
-// Three readings fall out of the rules, and all three are the safe ones. A warning whose diagnosis
-// failed names no database (horizon.go's diagnosis_error arm), and neither does one that found no
-// holder ("none open now"); since neither names the test's own database, each counts as a stall
-// and extends the wait. A warning that dates neither its holder nor itself holds for zero
-// (heldFor), so the own-hold rule takes it as the plain stall it also is. The known limit is the
-// other way about: the warning names only the oldest holder at diagnosis time, so a foreign holder
-// can mask one of Dispatch's own.
-//
-// The own-hold rule is judged on how long the holder named has held the horizon (heldFor), not on
-// pending_for alone, which is the age of the oldest pending observation: a foreign holder that has
-// since released can carry that past OwnHoldBound while the holder now named is a transaction of
-// the test's own database that began a moment ago. Such a warning extends the wait as any short
-// hold does; a transaction of that database that has itself stood OwnHoldBound still fails it.
 func verdictOf(s state) verdict {
 	switch {
-	// A hold in the test's own database that has stood the bound is the defect, whatever the
-	// elapsed time: waiting it out would pass a test whose job is to fail on it.
-	// A shorter one is some client's ordinary transaction and extends
-	// the wait, exactly as a foreign warning does.
 	case s.warnings > 0 && s.last.ownHold(s.ownDatabase):
 		return ownHold
 	case s.warnings == 0 && s.elapsed >= Base:
@@ -731,9 +635,6 @@ func AwaitPersisted(t *testing.T, horizon *events.Horizon, newest int64, own *st
 	}
 }
 
-// persistedThrough proves horizon's H on a goroutine of its own, as often as it can, until the H
-// some process persisted reaches newest, and then sends nil, or sends the error that stopped it. It
-// stops when ctx ends, which t.Context does as the test ends, failed or not.
 func persistedThrough(ctx context.Context, horizon *events.Horizon, newest int64) <-chan error {
 	done := make(chan error, 1)
 	go func() {

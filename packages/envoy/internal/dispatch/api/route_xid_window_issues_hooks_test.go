@@ -11,20 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
-// routes that write an issue or a project: the reopen, the design gates, the role holders, the
-// project's settings, the handoff, the claim's release, the creates and patches that name a
-// repository, an advances relation or a blocker in another project, the create of a near copy
-// the gate's refusal of which could not be recorded, and a session's move between equal
-// neighbours, alone and with a close.
 var issueRouteXidWindows = []routeXidWindowCase{
-	// The reopen's document work - the withdrawn asks read back, their blocks and copies written
-	// open into the spec (prepareRestoration, docs.WriteIssueAskStates), the mark of the documents
-	// whose ask blocks wait for the reopen (docs.MarkReopenOwedAskDocuments), the restored asks'
-	// parts (recordRestoredAsksTx, queueAskParts) and the follow of the versions a settlement wrote
-	// while the issue was closed (docs.FollowClosedIssueVersions) - runs before the issue's update
-	// and queues its writes, so none of its reads is inside the window, however many asks the
-	// reopen restores; this fixture restores two.
 	{
 		name: "the issue reopen", route: "PATCH /api/v1/issues/{key} reopening a closed issue (patchIssue, prepareRestoration)",
 		ready: readyIssueReopen, closedIssue: true, window: xidwindowtest.XidWindowOf(5,
@@ -33,25 +20,15 @@ var issueRouteXidWindows = []routeXidWindowCase{
 				"their blocks, marking its owed documents, indexing the asks' parts and appending "+
 				"ask.opened for each, and the COMMIT ending them"),
 	},
-	// The delete of the gates a publish no longer names writes nothing on this fixture's first
-	// publish, so the window opens at the upsert; a publish that drops a gate opens it at the
-	// delete, and the shape counts it.
 	{
 		name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)",
 		ready: readyDesignGates, window: xidwindowtest.XidWindowOf(3,
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
-	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
-	// change, so the write reaches both tables and appends issue.role_holders_changed. The route does
-	// every read — the issue, the by-session set it replaces and the v1 fold the event names — before
-	// its first write, so the window opens at the clear of the two tables and holds no read
-	// (roleHolderWriteWindow).
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
 		ready: readyRoleHolders, window: xidwindowtest.XidWindowOf(4, roleHolderWriteWindow),
 	},
-	// The role-holder-set and role-holder-session-set routes write as the /api/v1 route does, through
-	// putIssueRoleHoldersFrom, so each holds its writes and the COMMIT to the window and no read.
 	{
 		name: "the role-holder-set route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)",
 		ready: readyRoleHolderSet, window: xidwindowtest.XidWindowOf(4, roleHolderWriteWindow),
@@ -70,8 +47,6 @@ var issueRouteXidWindows = []routeXidWindowCase{
 		ready: readyProjectGatedSteps, window: xidwindowtest.XidWindowOf(3,
 			"the project row's update, the batch appending project.updated and the COMMIT ending them"),
 	},
-	// The read of the project the two proven-sessions routes answer with runs after their
-	// transaction has ended, so it is outside the window.
 	{
 		name: "the project proven sessions on route", route: "PUT /api/v1/projects/{key}/proven-sessions (putProjectProvenSessions)",
 		ready: readyProjectProvenSessionsOn, window: xidwindowtest.XidWindowOf(3,
@@ -91,57 +66,31 @@ var issueRouteXidWindows = []routeXidWindowCase{
 		name: "the claim release route", route: "DELETE /api/v1/issues/{key}/claim (releaseIssueClaim, claimWrite)",
 		ready: readyClaimRelease, window: xidwindowtest.XidBatchedWindow,
 	},
-	// A patch naming a repository writes it in the issue row's own update and reads or locks no
-	// other row for it: an issue's own repository is any owner/name GitHub could hold
-	// (parseIssueRepo), so this one names a repository no project names as its default. It
-	// closes the issue too, so its read phase holds the close's document work - the block ask
-	// withdrawn and its block written resolved into the spec (prepareWithdrawal) - and a session's
-	// write advice, none of it inside the window.
 	{
 		name: "the issue patch setting its repository while closing it", route: "PATCH /api/v1/issues/{key} naming a repository (patchIssue, prepareWithdrawal)",
 		ready: readyIssuePatchNamingRepository, window: xidwindowtest.XidWindowOf(5,
 			"the issue row's own update, the two reads that load the issue it answers with, "+
 				"the batch withdrawing its asks and its COMMIT"),
 	},
-	// A create naming a repository writes it in the issue row's insert and reads or locks no other
-	// row for it. Its read phase, under the project's owner lock, holds its spec's seed, task count
-	// and reference index, all of the harness's size, and its write advice.
 	{
 		name: "the issue create naming a repository", route: "POST /api/v1/issues naming a repository (createIssue)",
 		ready: readyIssueCreateNamingRepository, window: xidwindowtest.XidWindowOf(10,
 			"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, whose batch carries the issue's and the spec's node, its blocked_by links and its artifact row - "+
 				"the two reads that load the issue it answers with, the queued batch and its COMMIT"),
 	},
-	// A near copy whose refusal's near_copy_checks row could not be written goes in unchecked
-	// (nearCopyOutcome.unrecorded) and writes its own row in its transaction (recordInTx,
-	// writeNearCopyCheck): one inline write more, after its first write and so after the owner
-	// lock it takes in its read phase, where its spec's seed, task count and reference index, all
-	// of the harness's size, and its write advice run. The refusal's own write, which errs, is a
-	// transaction of its own before the create's opens (recordNearCopyRefusal,
-	// writeNearCopyCheckApart), and holds no transaction id of the create's.
 	{
 		name: "the issue create of a near copy whose refusal was not recorded", route: "POST /api/v1/issues past an unrecorded refusal (createIssue, writeNearCopyCheck)",
 		ready: readyIssueCreateUnrecordedNearCopy, window: xidwindowtest.XidWindowOf(11,
 			"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, whose batch carries the issue's and the spec's node, its blocked_by links and its artifact row - "+
 				"the two reads that load the issue it answers with, its near_copy_checks row, the queued batch and its COMMIT"),
 	},
-	// A patch stating a relation to a priority decides the revision rule on the issue it read
 	// under its owner lock (refuseAdvancesRevision) and writes the relation after the row's own
-	// update (writeIssueAdvances), whose reads of the issue and of the priority's state are its
-	// write phase's.
 	{
 		name: "the issue patch stating an advances relation", route: "PATCH /api/v1/issues/{key} naming advances (patchIssue, writeIssueAdvances)",
 		ready: readyIssuePatchStatingAdvances, window: xidwindowtest.XidWindowOf(8,
 			"the issue row's own update, the reads of the issue and of the priority it advances, the relation's tuple, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
-	// A create naming a blocker in another project takes the dependency locks of both
-	// projects and the deployment's own before its project's owner lock, by plain reads and
-	// advisory locks (lockIssueDependencyWrite), so its read phase - the spec's seed, task count,
-	// reference index and the write advice - still holds no transaction id; writeBlockedBy reads
-	// the target's project and walks the wait graph inside the write phase, under those locks,
-	// and the event it appends names the blocker among its changed references, which one more read
-	// resolves (refs.resolveIssueTargets). A window with one blocker and a wait graph one link deep.
 	{
 		name: "the issue create naming a blocker in another project", route: "POST /api/v1/issues naming a blocked_by target in another project (createIssue, lockIssueDependencyWrite, writeBlockedBy)",
 		ready: readyIssueCreateBlockedAcrossProjects, window: xidwindowtest.XidWindowOf(14,
@@ -150,8 +99,6 @@ var issueRouteXidWindows = []routeXidWindowCase{
 				"the two reads that load the issue it answers with, the read resolving the blocker its event names, "+
 				"the queued batch and its COMMIT"),
 	},
-	// A patch naming a blocker in another project takes the same locks before the issue's owner
-	// lock, and its write phase is the row's update and writeBlockedBy's reads and writes.
 	{
 		name: "the issue patch naming a blocker in another project", route: "PATCH /api/v1/issues/{key} naming a blocked_by target in another project (patchIssue, lockIssueDependencyWrite, writeBlockedBy)",
 		ready: readyIssuePatchBlockedAcrossProjects, window: xidwindowtest.XidWindowOf(10,
@@ -159,23 +106,13 @@ var issueRouteXidWindows = []routeXidWindowCase{
 				"the two reads that load the issue it answers with, the read resolving the blocker its event names, "+
 				"the batch appending issue.updated and its COMMIT"),
 	},
-	// A patch naming external links reads their owners before its first write, in one statement
 	// (refuseTakenExternalLinks), and rewrites them in one batch (writeExternalLinks): the delete
-	// of the links it held and the insert of every link it names. The patch names twenty, so a
-	// write phase that read or wrote a link at a time - a select and an insert for each - holds
-	// forty more statements in its window.
 	{
 		name: "the issue patch setting twenty external links", route: "PATCH /api/v1/issues/{key} naming external_links (patchIssue, refuseTakenExternalLinks, writeExternalLinks)",
 		ready: readyIssuePatchSettingExternalLinks, window: xidwindowtest.XidWindowOf(5,
 			"the batch deleting the issue's links and inserting the twenty it names, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
-	// A session's move between two issues of two other projects that share a rank, a move between
-	// equal neighbours, rewrites the rank of the second neighbour and of the issue after it
-	// (boardrank.Plan.Run). It reads their new ranks under its locks and writes them in the write
-	// phase, before the issue row's own update (boardrank.WriteRun), so its window opens there and
-	// holds neither its write advice nor, with a close, the close's document work; it reads the
-	// run's two payloads, ancestors included, in one statement (loadIssueEventPayloads).
 	{
 		name: "the issue patch moving it between equal neighbours", route: "PATCH /api/v1/issues/{key} naming rank between equal neighbours (patchIssue, boardrank.WriteRun)",
 		ready: readyIssuePatchEqualMove(false), window: xidwindowtest.XidWindowOf(7, equalMoveWindow),
@@ -186,9 +123,6 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	},
 }
 
-// readyIssueReopen drives PATCH /api/v1/issues/{key} reopening a closed issue whose close
-// withdrew an anchored ask and the ask settlement opened from the spec's `:::ask` block, so the
-// reopen restores both and writes the block's state back into the spec (prepareRestoration).
 func readyIssueReopen(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	base.spec += "\n" + transportAsk
@@ -221,10 +155,6 @@ func readyIssueReopen(t *testing.T, base routeFixture) lockedItemWrite {
 		})
 }
 
-// readyIssueCreateNamingRepository drives POST /api/v1/issues by a session naming a repository no
-// project names as its default as the new issue's repository, with a spec of the harness's size,
-// whose seed, task count and reference index are the create's document work, read before its
-// first write with the session's write advice.
 func readyIssueCreateNamingRepository(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Create naming a repository")
@@ -246,9 +176,6 @@ func readyIssueCreateNamingRepository(t *testing.T, base routeFixture) lockedIte
 		})
 }
 
-// readyIssueCreateBlockedAcrossProjects drives POST /api/v1/issues by a session filing an issue of
-// the fixture's project with a spec of the harness's size, blocked by an issue of another project
-// (lockIssueDependencyWrite, writeBlockedBy).
 func readyIssueCreateBlockedAcrossProjects(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Create blocked across projects")

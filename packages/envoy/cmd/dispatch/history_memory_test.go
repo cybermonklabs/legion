@@ -43,11 +43,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
-		// holds reports what the compacted document should still hold beyond its text.
 		holds func(t *testing.T, marks map[string]any)
-		// live is a history whose stored bytes are the live document's, so a cold read is held to
-		// no bound here.
-		live bool
+		live  bool
 	}{
 		{
 			name: "five hundred 400-byte replies to one anchored comment",
@@ -119,8 +116,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			live: true,
 		},
 	}
-	// The parent builds every history's log, one after another, before any row starts, because a
-	// row waits for its go test slot behind the other tests.
 	templates := make([]memoryTemplate[createdIssue], len(histories))
 	for index, history := range histories {
 		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
@@ -210,7 +205,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
-// comment posts a comment on the issue as alice, and requires it stored.
 func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) response {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -224,7 +218,6 @@ func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) 
 	return answer
 }
 
-// kill ends the server at once, as a crash does: its shutdown runs nothing, so it compacts no room.
 func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
 	if err := p.tryEnd(t, true); err != nil {
@@ -232,7 +225,6 @@ func (p *memoryServer) kill(t *testing.T) {
 	}
 }
 
-// storedUpdateBytes is the size of the document's stored update log.
 func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	t.Helper()
 	var stored int
@@ -244,8 +236,6 @@ func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	return stored
 }
 
-// backdateUpdates ages the document's stored rows past the tail a compaction leaves as written
-// (two minutes), as a document left at rest is, so the compaction of a stop folds all of them.
 func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	t.Helper()
 	if _, err := h.database.Pool.Exec(context.Background(),
@@ -255,8 +245,6 @@ func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	}
 }
 
-// foldedState applies the document's stored updates in order to one document and reports the size
-// of that document's state and its margin records: what the stored log holds that a reader sees.
 func (h *memoryHarness) foldedState(t *testing.T, artifactID string) (int, map[string]any) {
 	t.Helper()
 	rows, err := h.database.Pool.Query(context.Background(),

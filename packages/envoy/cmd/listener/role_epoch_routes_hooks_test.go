@@ -1,10 +1,5 @@
 //go:build testhooks
 
-// The holder epoch at each Envoy route on the list of role effects: an effect a holder's request
-// makes on a role it names in holder_epochs is refused superseded where the claim its conditional
-// write would be made over carries a later epoch, and writes nothing for that role, while the
-// request's other effects go on.
-
 package main
 
 import (
@@ -53,22 +48,6 @@ func TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded(t *testing.T) {
 	})
 }
 
-// At an edge listener a stated holder epoch is weighed only against a claim whose holder the edge
-// shows the request (epochHolderShown): the request's own session, or a session whose record the
-// stream's leader holds as a registration under one of the token's projects. A role of the token's
-// own project whose holder the edge hides - a session registered under another project here - is
-// one GET /v1/roles/<role> answers unclaimed, with no epoch; a refusal as superseded, or none, at a
-// stated epoch below the claim's and at one above it, would tell the reader whether that claim
-// exists and, stated at value after value, its epoch. So the reader's unsubscribe naming the
-// role's lane answers byte for byte what the same request stating no epoch answers, its
-// registration naming the lane answers no role_refusals and the same topics, and the claim stands
-// as it was. A holder whose record the edge cannot confirm, because the leader's read does not
-// answer, counts as one it hides (epochHolderShown fails closed): the same answers, no 503, and no
-// renewal failure recorded against the reader for a claim it never held. Control: over the claim
-// of a holder the edge shows, the same unsubscribe and registration stating the older epoch are
-// refused superseded.
-//
-// It runs as an edge subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
 func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 	const reader, role = "ses_epoch_route_edge_reader", "legion-priv-priv-9-tester"
 	lane := contracts.RoleTopicPrefix + role
@@ -89,8 +68,6 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 			case row.shown:
 				requireStatus(t, rig.subscribe(t, rig.personToken(row.holder, "PRIV"), row.holder), http.StatusOK, "the shown holder's registration")
 			case row.unconfirmed:
-				// The cache shows the holder to a PRIV token, so the edge asks the stream's
-				// leader, and that read does not answer.
 				rig.placeElsewhere(t, row.holder, "PRIV")
 				t.Cleanup(rig.deps.sessions.SetStoredByWriterSeamForTest(row.holder, session.SessionEntry{}, false,
 					fmt.Errorf("read session %s from the bucket's stream leader: %w", row.holder, errors.New("nats: no responders available for request"))))

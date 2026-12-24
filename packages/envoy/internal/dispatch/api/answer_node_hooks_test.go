@@ -51,8 +51,6 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		}
 		requireTheAnswerOnTheNode(t, database, "the decline route", declined.ID, "ask.resolved")
 
-		// PUT /api/v2/asks/{id}/state, the successor of the answer, resolve and decline routes, writes
-		// through the same writers (recordAnswer, recordResolution, recordDecline), on the node first.
 		state := func(what, askID string, body map[string]any) model.Ask {
 			t.Helper()
 			response := dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, "alice")
@@ -92,11 +90,6 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	})
 
 	t.Run("a reopen that leaves an approval request resolved for the form of The Spec", func(t *testing.T) {
-		// The request opens over a clean spec, and a browser edit breaks the form of the spec while
-		// the issue is closed, at version 2. The reopen judges the request at version 2 and leaves
-		// it resolved, with the findings as its reason, in the reopener's name
-		// (prepareRestoration): its node holds that resolution under the reopen's ask.resolved,
-		// and no answer.
 		fault := formFaults[0]
 		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
 		documents := tree.deps.Docs.(*docs.Service)
@@ -127,9 +120,6 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	})
 
 	t.Run("the approval carry", func(t *testing.T) {
-		// The carry that answers an open approval request here is the restore's: the agent's undo
-		// of its edit holds the approved text. (A person's answer writes one version, its block's
-		// kept state alone, which R5's case carries; this document holds no ask block.)
 		handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 		issue := createInteractionIssue(t, handler, "TEST", "The carry's answer on the node", "A spec\n")
 		reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")

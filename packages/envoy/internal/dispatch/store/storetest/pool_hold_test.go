@@ -21,16 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// poolHoldEnv runs TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool when set.
 const poolHoldEnv = "STORETEST_POOL_HOLD"
 
-// stopsOnFatal is t with its Fatal and Fatalf recorded rather than failing t, for a call the row
-// runs in a goroutine of its own and whose failure it reads: until returned is closed, which the
-// row does when that call returns, each sends its message and ends that goroutine. Every other
-// method is t's, Deadline among them, so testdb.ConnectEnd reads t's. A cleanup the call
-// registered through it runs once t ends, after the call returned and its failure was read, so a
-// Fatal or Fatalf after returned is closed fails t itself, by name: recorded, it would be read by
-// no one, and the cleanup's failure lost.
 type stopsOnFatal struct {
 	*testing.T
 	failed   chan<- string
@@ -59,9 +51,6 @@ func (s stopsOnFatal) Fatal(args ...any) {
 	runtime.Goexit()
 }
 
-// fatalOf runs call with t's Fatal and Fatalf recorded (stopsOnFatal), in a goroutine of its own,
-// waits for it to end, and answers what it recorded: "" where call returned. The wait has no bound
-// of its own: a call that never ends is bounded by go test's alarm.
 func fatalOf(t *testing.T, call func(t testing.TB)) string {
 	failed := make(chan string, 1)
 	done := make(chan struct{})
@@ -134,9 +123,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
 		_ = control.Close(context.Background())
 	})
-	// Held until 20 s past the connect end: past the row's give-up, half the margin past it, and
-	// before go test's alarm, the margin past it, so a statement that waits for a drop's connection
-	// is still waiting when the row gives up, and returns before the alarm.
 	hold := time.Until(end) + 20*time.Second
 	if hold >= testdb.NoDeadlineConnectTimeout {
 		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
@@ -168,9 +154,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
 	}()
-	// A hang guard, not the bound this row proves: Empty's wait ends at the connect end, whole
-	// seconds rounded down, so up to a second before it, and a shared wait gives up at that end
-	// itself; correct code reaches this timer, testwait.Margin/2 past the end, only by stalling.
 	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
 	defer giveUp.Stop()
 	select {
@@ -179,9 +162,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		select {
 		case message := <-failed:
 			t.Logf("Empty's statement ended %s after it began, %s before the connect end: %s", time.Since(began).Round(time.Second), left.Round(time.Second), message)
-			// A reading of the clock that load cannot fail: a loaded machine ends the statement
-			// later, so with less left, and only a bound that ended for another reason, well before
-			// the connect end, leaves more than 5 s.
 			if left > 5*time.Second {
 				t.Fatalf("Empty's statement ended %s before the connect end; want it to end at that end, its bound", left.Round(time.Second))
 			}
@@ -190,10 +170,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		}
 	case <-giveUp.C:
 		t.Errorf("Empty's statement had not ended %s after it began, %s past the connect end: its wait for one of the admin pool's connections outlasts that end", time.Since(began).Round(time.Second), time.Since(end).Round(time.Second))
-		// The verdict is given; the statement returns once a held login is let go, which this
-		// waits for so it does not register a cleanup on a finished test. A hang guard only, past
-		// the connect end, where every shared wait gives up, and before go test's alarm, so the
-		// cleanups still drop the hold.
 		guard := time.NewTimer(time.Until(hangGuardAt(end)))
 		defer guard.Stop()
 		select {
@@ -203,12 +179,8 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 	}
 }
 
-// poolHeldChildEnv selects TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild
-// in a child of this test binary.
 const poolHeldChildEnv = "STORETEST_POOL_HELD_CHILD"
 
-// poolHeldChildTimeout is the child's -timeout: its connect end (testdb.ConnectEnd) is 5 s into
-// the run, and go test's alarm testwait.Margin past that end.
 const poolHeldChildTimeout = 35 * time.Second
 
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs
@@ -224,7 +196,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(
 	if os.Getenv(poolHeldChildEnv) != "" {
 		t.Skip("this is the child's binary")
 	}
-	// It only waits on its child, so it runs beside this package's other such rows.
 	t.Parallel()
 	ready(t)
 	ctx := testwait.Context(t)
@@ -255,9 +226,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 	if !bounded {
 		t.Fatal("the child runs with no -test.timeout, so it has no connect end")
 	}
-	// Every connection the pool may make, each made at once and held. Each acquire makes a new
-	// connection, whose connect is bounded by the seconds left before the connect end (openAdmin),
-	// so none of these waits outlasts that end by more than a second.
 	slots := int(shared.admin.Config().MaxConns)
 	type acquired struct {
 		connection *pgxpool.Conn
@@ -303,9 +271,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
 	}()
-	// A hang guard, not the bound this row proves: Empty's wait ends at the connect end, whole
-	// seconds rounded down, so up to a second before it, and a shared wait gives up at that end
-	// itself; correct code reaches this timer, testwait.Margin/2 past the end, only by stalling.
 	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
 	defer giveUp.Stop()
 	select {
@@ -321,9 +286,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		}
 	case <-giveUp.C:
 		t.Errorf("Empty had not ended %s after it began, %s past the connect end: its wait for one of the admin pool's connections outlasts that end", time.Since(began).Round(time.Second), time.Since(end).Round(time.Second))
-		// The verdict is given. The held connections are let go so the wait ends, and the row waits
-		// for Empty so it does not register a cleanup on a finished test. A hang guard only, past
-		// the connect end, where every shared wait gives up, and before go test's alarm.
 		letGo()
 		guard := time.NewTimer(time.Until(hangGuardAt(end)))
 		defer guard.Stop()
@@ -334,5 +296,4 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 	}
 }
 
-// adminWait reads how long a failed wait of adminExec's waited, and its bound.
 var adminWait = regexp.MustCompile(`wait for an admin connection \(waited (\S+) of a (\S+) bound\): `)

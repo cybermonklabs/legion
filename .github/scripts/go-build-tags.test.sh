@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for go_build_tags.py's cross-platform tag sets and the commands of bazel/go/defs.bzl's
-# go_vet_darwin and go_code_rules_vet, which run a vet for each tag set the helper prints, in the
-# loop both take from _vet_each_tag_set.
-#
-# Each case builds a miniature module under a temporary directory and runs the real helper, or
-# each macro's real command, over it.
-#
-# Run from anywhere: .github/scripts/go-build-tags.test.sh
-# CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -251,10 +242,6 @@ PY
 check "six required sets need no more listings than the 32 possible tag choices" \
   "$(is "$cost" '6 True')"
 
-# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the vets run, and
-# <root>/<target>.sh for go_vet_darwin and code_rules_vet, which runs the command that macro of
-# bazel/go/defs.bzl gives its test for that directory. The module's cmd/code-rules,
-# which go_code_rules_vet's command builds, stands in for packages/envoy's: it runs cmd/vet.
 vet_fixture() {
   local root=$1 vet
   mkdir -p "$root/.github/scripts" "$root/deep/module/cmd/code-rules" "$root/tmp"
@@ -314,11 +301,6 @@ for target in go_vet_darwin code_rules_vet; do
   check "$target names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
 done
 
-# go-vet-tool.sh keeps the tag set out of the cache key of each package's vet (that script says
-# how). -x prints the vet.cfg of each run of the vet tool, which go vet writes only on a miss of
-# that key (cmd/go/internal/work/exec.go, vet) and which names the package's directory; it prints
-# a `cd` only where the directory changes, so a compile before the vet can hide the vet's. Each
-# target's build cache is its own, so its first set finds none.
 echo "case: each vet command vets a package that both tag sets build alike once"
 root=$(fixture vet-shared)
 vet_fixture "$root"

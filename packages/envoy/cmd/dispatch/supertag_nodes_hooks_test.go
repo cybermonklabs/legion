@@ -23,8 +23,6 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool
-	// The installed schema is process-wide, and this test installs the store's. The hook puts
-	// back the schema this binary booted with once the test is over.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
 	file := readBlockSchemaFile(t)

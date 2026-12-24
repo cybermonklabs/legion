@@ -34,7 +34,6 @@ import (
 // approved.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()
-	// edited sets the text of the first paragraph of the first requirement or check block to edit.
 	edited := func(edit string) func(document *pmdoc.Node) error {
 		return func(document *pmdoc.Node) error {
 			pmdoc.Walk(document, func(node *pmdoc.Node) bool {
@@ -78,8 +77,6 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 						t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 					}
 				} else {
-					// A release older than the restore reopens the issue and leaves its asks withdrawn
-					// (reopenWithoutRestoring, less its wait for a room sync that this server runs none of).
 					repair := repairFixture{handler: tree.handler, database: tree.database, documents: documents, deps: tree.deps}
 					actor = repairActor("session-reopener")
 					if _, err := tree.database.Pool.Exec(context.Background(), `update issues set status = 'todo', closed_at = null, updated_at = now() where key = $1`, issue.Key); err != nil {
@@ -113,8 +110,6 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
-				// Drive settlement explicitly so the timer cannot move the approval
-				// before the test reads the version selected by the reopen.
 				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour}, nil)
 				documents := tree.deps.Docs.(*docs.Service)
 				body := fault.document(fault.clean)

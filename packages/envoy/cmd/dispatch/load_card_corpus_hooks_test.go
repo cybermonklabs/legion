@@ -122,14 +122,11 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 	ctx := context.Background()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
-	// A plan step of DDL is refused, so the deferred constraint the commit-error row's insert breaks
-	// at commit is the database's before the plan runs.
 	if _, err := database.Pool.Exec(ctx, `create table load_deferred (x int unique deferrable initially deferred)`); err != nil {
 		t.Fatalf("make the table whose constraint is checked at commit: %v", err)
 	}
 	text := "# Pager\n\nThe night watch hands the pager over.\n"
 	sql := func(statement string) any { return map[string]string{"sql": statement} }
-	// plan is the statements that make the row's document and its project, then more.
 	plan := func(project, document string, more ...any) []any {
 		return append(loadPlanDocument(project, document), more...)
 	}
@@ -140,18 +137,13 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 	const lost = `insert into projects (key, name, default_assignee) values ('LSTB', 'Lost', 'a@example.test')`
 	for _, row := range []struct {
 		name, project, document string
-		// steps is the row's plan, built from its project and document alone.
-		steps func(project, document string) []any
-		// loseReplyTo sends the load through a proxy that drops the reply to this statement.
-		loseReplyTo string
-		// trackCountsOff turns track_counts off for the load's session.
-		trackCountsOff bool
-		// sequence names a sequence whose value the load must leave as it found it.
-		sequence string
-		code     int
-		says     []string
-		// kept is how many of the plan's projects, documents and versions the database holds after it.
-		kept [3]int
+		steps                   func(project, document string) []any
+		loseReplyTo             string
+		trackCountsOff          bool
+		sequence                string
+		code                    int
+		says                    []string
+		kept                    [3]int
 	}{
 		{
 			name: "a statement whose relation does not exist", project: "ERR", document: "2f4a6c8e-1b3d-4f5a-9c7e-0d2f4a6c8e1b",
@@ -167,7 +159,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{"step 4, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
-			// Through the simple protocol, an EXPLAIN of this step would run its commit.
 			name: "an insert and a commit in one step", project: "ICM", document: "4b6d8f0a-3c5e-4a7b-9d0f-2a4c6e8b0d3f",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
@@ -200,8 +191,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "savepoint"`},
 		},
 		{
-			// The truncate would take the version's form row and reset the transaction's count of the
-			// table, so the forged row the next step inserts would read as the version's own.
 			name: "a truncate step", project: "TRN", document: "0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`truncate artifact_version_forms`),
@@ -211,14 +200,11 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "truncate"`},
 		},
 		{
-			// A COPY from the client waits for copy data, which the loader never sends.
 			name: "a copy from stdin step", project: "CPY", document: "5c7e9a1b-4d6f-4b8c-8a0e-3c5e7a9b1d4f",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`copy load_deferred from stdin`)) },
 			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "copy"`},
 		},
 		{
-			// Prefixed with a bare `explain `, this step would be EXPLAIN ANALYZE, which runs the setval,
-			// and no rollback undoes a sequence's move.
 			name: "an analyze step", project: "ANL", document: "8e0a2c4d-7f9b-4d1e-9c3a-6e8f0a2c4d7b",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`analyze select setval('merge_window_queue_requests', 42)`))
@@ -293,7 +279,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 					t.Fatalf("parse the test database's URL: %v", err)
 				}
 				query := target.Query()
-				// No space after -c: pgx reads the + that Encode writes for a space as a +.
 				query.Set("options", "-ctrack_counts=off")
 				target.RawQuery = query.Encode()
 				loadURL = target.String()
@@ -309,7 +294,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			if row.sequence != "" {
 				sequenceBefore = sequenceValue()
 			}
-			// A step that hangs fails the row at this deadline rather than holding the test.
 			rowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			var out, errOut bytes.Buffer

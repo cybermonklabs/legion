@@ -1,32 +1,5 @@
 //go:build modellive
 
-// This file is the package's live proof: one real model call on each protocol Run serves, and one
-// real decision, against a model gateway an operator names. It sits behind the modellive build
-// tag, so no ordinary test run and no CI job makes a model call; CI vets this file and never runs
-// it.
-//
-// The operator names the gateway in the environment, and every test here skips unless each of its
-// own inputs is set, since nothing is compiled in: a base URL is a deployment's address and a
-// model id is a deployment's name, and neither belongs in this repository.
-//
-//	AGENTLOOP_LIVE_BASE_URL             the gateway's base URL, the root its API paths hang off
-//	AGENTLOOP_LIVE_KEY_FILE             a file holding the gateway's key, read on every attempt
-//	AGENTLOOP_LIVE_MODEL                the model id the gateway knows the model by
-//	AGENTLOOP_LIVE_SYSTEMONE_BASE_URL   the System One API's base URL, for the decision
-//	AGENTLOOP_LIVE_SYSTEMONE_KEY_FILE   a file holding that API's key
-//	AGENTLOOP_LIVE_SYSTEMONE_MODEL      the model id that API knows its model by
-//
-// The key is never in an environment variable of the test's own: the endpoint's Token reads the
-// named file on every attempt, as a caller holding a rotated key does.
-//
-// Run the proof with:
-//
-//	go test -count=1 -tags modellive ./agentloop/ -run TestLive -v
-//
-// What the run prints is the evidence a person reads, so each test logs the reply it got, how many
-// model calls it took, what it consumed and what it cost. None of them logs the key, the gateway's
-// address or the model id.
-
 package agentloop
 
 import (
@@ -43,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// liveTimeCap is a live request's time bound where the test binary has no deadline (-timeout 0):
-// the two minutes the live proof gave a real model call before runnerTime, never runnerTime's day.
 const liveTimeCap = 2 * time.Minute
 
-// liveTime is a live request's time bound: runnerTime where the test binary has a deadline, read
-// as runnerTime reads it (testwait.GiveUpAt), and liveTimeCap where it has none, so a real call is
-// never left a day.
 func liveTime(t *testing.T) time.Duration {
 	t.Helper()
 	if _, bounded := testwait.GiveUpAt(t); !bounded {
@@ -58,7 +26,6 @@ func liveTime(t *testing.T) time.Duration {
 	return runnerTime(t)
 }
 
-// The environment the operator names the gateway and the System One API in.
 const (
 	liveBaseURLEnv = "AGENTLOOP_LIVE_BASE_URL"
 	liveKeyFileEnv = "AGENTLOOP_LIVE_KEY_FILE"
@@ -69,28 +36,20 @@ const (
 	liveDecideModelEnv   = "AGENTLOOP_LIVE_SYSTEMONE_MODEL"
 )
 
-// The item the live proof asks about and the two facts only its tool holds. No model knows this
-// item's stock or its aisle, so an answer carrying both is an answer the model called the tool
-// for, and an answer that did not call the tool is wrong.
 const (
 	liveItem  = "left-handed brass grommet"
 	liveStock = 1374
 	liveAisle = "C7"
 )
 
-// liveFinal is the object the live reply must be: the item asked about, what the tool said is in
-// stock and where the tool said it is.
 const liveFinal = `{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"aisle":{"type":"string"}},"required":["item","count","aisle"],"additionalProperties":false}`
 
-// liveAnswer is that object read back.
 type liveAnswer struct {
 	Item  string `json:"item"`
 	Count int    `json:"count"`
 	Aisle string `json:"aisle"`
 }
 
-// livePrice is a price of the caller's own, in USD per million tokens, so that the cost the proof
-// reports is computed rather than zero. It is no gateway's tariff and is not meant to be one.
 var livePrice = Price{Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3}
 
 // A live anthropic-messages run calls the tool it is given and answers with the object it is
@@ -103,9 +62,6 @@ func TestLiveOpenAIResponses(t *testing.T) { liveProof(t, OpenAIResponses) }
 // A live openai-chat run does the same on the Chat Completions API.
 func TestLiveOpenAIChat(t *testing.T) { liveProof(t, OpenAIChat) }
 
-// liveProof is one real run of the loop on kind: the model is given one tool holding a fact it
-// cannot know and is asked for an object carrying that fact, so the run proves the whole path,
-// the tool call and the final object included, rather than that a request was accepted.
 func liveProof(t *testing.T, kind Kind) {
 	t.Helper()
 	base, keyFile, id := liveInputs(t, liveBaseURLEnv, liveKeyFileEnv, liveModelEnv)
@@ -207,9 +163,6 @@ func TestLiveDecide(t *testing.T) {
 		result.Usage.Input, result.Usage.Output, result.Usage.CostUSD)
 }
 
-// liveInputs are the base URL, the key file and the model id the named variables hold, or a skip
-// naming the ones that are unset, so a run with no gateway reports why it made no call. It names
-// the variables and never prints what they hold.
 func liveInputs(t *testing.T, baseEnv, keyFileEnv, modelEnv string) (base, keyFile, id string) {
 	t.Helper()
 	var unset []string
@@ -224,10 +177,6 @@ func liveInputs(t *testing.T, baseEnv, keyFileEnv, modelEnv string) (base, keyFi
 	return os.Getenv(baseEnv), os.Getenv(keyFileEnv), os.Getenv(modelEnv)
 }
 
-// liveBaseURL is the endpoint base one protocol's own paths hang off, from the gateway's base URL:
-// the Anthropic provider posts to <base>/v1/messages, while the two OpenAI providers post to
-// <base>/responses and <base>/chat/completions, so those two are given the gateway's /v1. A base
-// URL written with that /v1 already on it, or with a trailing slash, names the same gateway.
 func liveBaseURL(base string, kind Kind) string {
 	root := strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1")
 	if kind == AnthropicMessages {
@@ -236,9 +185,6 @@ func liveBaseURL(base string, kind Kind) string {
 	return root + "/v1"
 }
 
-// liveInventory is the one tool the live run registers. It answers how many of the item are in
-// stock and where, which is the fact the model cannot hold without calling it, and records every
-// call it is given.
 type liveInventory struct {
 	mu    sync.Mutex
 	calls []ToolCall
@@ -258,7 +204,6 @@ func (l *liveInventory) register() Tool {
 	}
 }
 
-// made are the calls the tool was given, in order.
 func (l *liveInventory) made() []ToolCall {
 	l.mu.Lock()
 	defer l.mu.Unlock()

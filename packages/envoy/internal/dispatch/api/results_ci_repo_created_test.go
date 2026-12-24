@@ -14,13 +14,10 @@ import (
 	"testing"
 )
 
-// ciRepoCreatedRead is GET /api/v1/issues/{key}/results with only the members this file reads.
 type ciRepoCreatedRead struct {
 	Checks []ciRepoCreatedCheck `json:"checks"`
 }
 
-// ciRepoCreatedCheck is one check of the results read: its block id, its ci_repo as served, and
-// its pass_stands.
 type ciRepoCreatedCheck struct {
 	BlockID    string `json:"block_id"`
 	CIRepo     string `json:"ci_repo"`
@@ -31,8 +28,6 @@ type ciRepoCreatedCheck struct {
 	} `json:"pass_stands"`
 }
 
-// ciRepoCreatedSubject is one subject of a check's pass_stands: the head it is at and the CI read
-// at that head.
 type ciRepoCreatedSubject struct {
 	Basis struct {
 		Commit      string `json:"commit"`

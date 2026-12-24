@@ -1,19 +1,5 @@
 //go:build capture
 
-// The program that captures the two STREAM.INFO answers TestStoredKeysTakesThePageOfTheLeaderAlone
-// reads, run by hand, and only when the module's nats-server changes, from packages/envoy:
-//
-//	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
-//
-// The test target //.github/scripts:check_biome_tree (.github/scripts/check-biome-tree.sh) holds
-// every JSON file of the repository to Biome's layout, and the server sends an answer on one line,
-// so the two files are laid out before they are checked in, from the repository's root after
-// `bun install`:
-//
-//	bunx biome format --write packages/envoy/internal/bus/testdata/stream-info-leader.json packages/envoy/internal/bus/testdata/stream-info-member.json
-//
-// which changes their whitespace and nothing a decode reads.
-
 package bus
 
 import (
@@ -82,9 +68,6 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("read the bucket's stream for its leader: %+v, %v", info, err)
 	}
 	member := (cluster.Member(info.Cluster.Leader) + 1) % len(cluster.Servers)
-	// The connection to the member is made while every member runs: a connection's open waits for
-	// JetStream to answer an account info (testnats.Connect), which a member with no leader of the
-	// metadata group never does.
 	memberConn, _ := memberJetStream(t, cluster, member)
 	subject, request, err := subjectsRequest(captureBucket, ">", 0)
 	if err != nil {
@@ -143,10 +126,6 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	}
 }
 
-// answerTo sends request to subject on conn at every ask of a wait and returns the first answer,
-// with its page, that accept takes (accept answers nil), through awaitAnswer. An answer that does
-// not decode as a page with its state (decodeSubjectsPage), or that accept refuses, is passed over,
-// and the wait's failure prints the last one and why.
 func answerTo(t *testing.T, conn *nats.Conn, subject string, request []byte, what string, accept func(subjectsPage) error) ([]byte, subjectsPage) {
 	t.Helper()
 	var page subjectsPage

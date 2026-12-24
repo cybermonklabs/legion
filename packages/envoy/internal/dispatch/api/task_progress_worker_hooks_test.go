@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// taskProgressWorkerHook is the path of the task progress worker's state hook, and
-// taskProgressPauseHook that of its pause, at /api/v1; each answers at /api/v2/_test too.
 const (
 	taskProgressWorkerHook = "/api/v1/issues/_test/task-progress-worker"
 	taskProgressPauseHook  = taskProgressWorkerHook + "/pause"

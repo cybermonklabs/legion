@@ -2,16 +2,6 @@
 
 package docs
 
-// The document service's test seams that only tests name, this package's and package api's tagged
-// tests, build only under testhooks: the hooks a test sets on settlement, read-point drains and
-// resident builds, the resumption of owed settlements, and the counts of resident read joins and
-// reused notes.
-// testhooks.go keeps the hooks the API's test-hook routes reach (API, documentTestHooks in package
-// api), the counters production code calls, the seams cmd/dispatch's tests and package api's quiet
-// wait call (IdleForTest, StoredTreeForTest, DocumentReadWeightForTest, AppendStoredChangeForTest,
-// RoomCapsForTest), and the ones this package's tests reach by name (headMethod), which a run
-// without the tag would fail as a base build without them fails.
-
 import (
 	"context"
 	"time"

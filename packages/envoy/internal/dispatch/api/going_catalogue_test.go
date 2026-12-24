@@ -26,76 +26,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
-// performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names,
-// dispatch_api aside, are not, nor are the document header's review route and the command bar's
-// own report of an opened hit, and their rows say why.
-// TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
-// named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
-	// Settings' Disconnect GitHub, which ends the signed-in person's own GitHub account link and
-	// revokes the access token it holds. goingToolRoutes gives it no row on purpose: only that
-	// person ends their own link, and the loop that proposes operations on Dispatch's graph must
-	// never propose that. Keep it here; never give it a row.
 	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
-	// Who may see a project, and the members: an owner's or an administrator's own decision, which
-	// the loop that proposes operations on Dispatch's graph must never propose. Keep these and
-	// their PUTs below here; never give any a row.
 	"DELETE /api/v1/projects/{key}/access/persons/{email}",
-	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
-	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
-	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
-	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
-	// The proven-sessions setting's two routes, which dispatch_project_update performs.
-	// goingToolRoutes gives neither a row on purpose: each turns a check of a project on or off,
-	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
-	// both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
-	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
-	// gives neither a row on purpose: each names which repositories' approved spec a project
-	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
-	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
-	// goingToolsLeftOut gives. Keep it here; never give it a row.
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
-	// The stop belongs to the live view, not the command bar's graph operations.
 	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/rebuild",
-	// The two review routes: this one, the document header's, and the one dispatch_review
-	// performs (below). goingToolRoutes gives neither a row on purpose: a review records an
-	// approval or a changes request in a person's name, and the loop that proposes operations on
-	// Dispatch's graph must never propose one. Keep both here; never give either a row.
 	"POST /api/v1/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions",
-	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
-	// a person's answer in their name, and an approval request's answer is a review of its
-	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
-	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
-	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reject",
-	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reopen",
 	"POST /api/v1/comments/{id}/reply",
 	"POST /api/v1/credential-grants/{id}/revoke",
@@ -104,32 +64,14 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
 	"POST /api/v1/definitions",
-	// A read sent as a POST: it answers the delivery rank of issues of several projects and
-	// writes nothing, so no tool of the catalogue performs it.
 	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
-	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
-	// turning it into a lens and its risks (spec requirement r-premortem-nodes), so the
-	// loop that proposes operations on the graph must never propose it, and goingToolRoutes gives
-	// it no row for that reason, as it gives dispatch_review's routes none. Keep it here; never
-	// give it a row.
 	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions",
-	// The settle dispatch_settle performs: a settle written by a person's credential records that
-	// the person settled a proposal, which is the person's own call
-	// (spec requirement r-proposed), so goingToolRoutes gives it no row for the reason
-	// it gives the review routes none. Keep it here; never give it a row.
 	"POST /api/v1/issues/{key}/nodes/{id}/settle",
-	// The write of a node's state dispatch_state performs: it moves a node out of settled, undoing
-	// a settle, and into gone, which is final, and a person's credential passes the settle's caller
-	// rule for both (spec requirement r-proposed), so goingToolRoutes gives it no row for
-	// the reason it gives the settle none. Keep it here; never give it a row.
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
-	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
-	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
-	// write stores on its event, which no agent's command makes.
 	"POST /api/v1/issues/{key}/status-writes",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/markdown/file-round-trip",
@@ -145,23 +87,13 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/projects/{key}/architecture-source/sync",
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions",
-	// A read sent as a POST: the daemon asks it for its waiting line's order, and it writes
-	// nothing, so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/delivery-rank",
 	"POST /api/v1/projects/{key}/related",
-	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
-	// so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/results",
-	// The command bar's own report of a hit a person opened from a search's answer: no agent tool
-	// opens a hit, so no tool of the catalogue performs it.
 	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
-	// A person's agree mark, kept here for the reason the answer above is: a mark is the person's
-	// own word that an answer given for them was right, which no proposed operation may give.
 	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/asks/{id}/asked-of",
-	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
-	// step records below: no agent's command makes it.
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
@@ -178,25 +110,17 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/members/{email}",
 	"PUT /api/v1/projects/{key}/access",
 	"PUT /api/v1/projects/{key}/access/persons/{email}",
-	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
 	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",
-	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
-	// The spec sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PUT /api/v1/settings/delivery",
 }
 
-// withThrowawayToolRoutes gives one tool a set of rows for the length of a test, so a build is
-// shown failing on a row that is no write of the table. It writes those rows into goingToolRoutes,
-// the package's own map that every server reads at Register, and takes them out at the test's
-// end, so a test that calls it does not run in parallel.
 func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) {
 	t.Helper()
 	if _, held := goingToolRoutes[tool]; held {
@@ -391,8 +315,6 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 }
 
-// countingDoer is an HTTP client that records what it was asked to send, so a test can prove
-// nothing was sent at all.
 type countingDoer struct {
 	requests []*http.Request
 }
@@ -423,13 +345,11 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		t.Fatalf("the caller sent %d request(s) for an action the catalogue does not hold", len(doer.requests))
 	}
 
-	// A read tool is no action of the catalogue either: the catalogue is the tools that write.
 	_, err = caller.Do(context.Background(), "dispatch_search", map[string]any{"query": "astrolabe"})
 	if !errors.As(err, &unknown) || unknown.Action != "dispatch_search" {
 		t.Fatalf("the caller answered %v, want the read tool refused by name", err)
 	}
 
-	// A call the action's own schema refuses is the same: refused before anything is sent.
 	_, err = caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "INFRA"})
 	var refused GoingArgumentError
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, `argument "title" is required`) {
@@ -475,8 +395,6 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
-	// Each option of the status change is the argument that picks its route: the PATCH takes no
-	// option and would drop it. A status change with no option still takes the PATCH.
 	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
 		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren} {
 			doer := &countingDoer{}
@@ -520,8 +438,6 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 			t.Fatalf("the caller sent %s %s", sent.Method, sent.URL.Path)
 		}
 
-		// A caller that is no session fills no such row, and the refusal says what each row
-		// wanted rather than sending a request to a path with a hole in it.
 		doer = &countingDoer{}
 		caller = GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 		_, err := caller.Do(context.Background(), "dispatch_follow", arguments)
@@ -712,8 +628,6 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
 		}
 		body := decodeBody[page[goingActionV2]](t, response)
-		// A tool whose /api/v2 rows await their routes names none, and the catalogue serves no
-		// action for it.
 		actions := map[string]goingActionV2{}
 		for _, action := range body.Items {
 			actions[action.Action] = action
@@ -832,8 +746,6 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	})
 }
 
-// handlerDoer performs a caller's request against a handler as a person at a browser, recording
-// the body each request sent.
 type handlerDoer struct {
 	handler http.Handler
 	login   string
@@ -859,8 +771,6 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
-// jsonMembersOf is every top-level JSON member a route's body declares, over its type or each of
-// its union's arms, an embedded struct's members included (membersDeclaredBy).
 func jsonMembersOf(body requestBody) map[string]bool {
 	members := map[string]bool{}
 	types := []any{body.Type}

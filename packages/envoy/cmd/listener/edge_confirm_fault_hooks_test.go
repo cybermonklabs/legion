@@ -33,9 +33,6 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	const outside, peer = "ses_confirm_fault_outside", "ses_confirm_fault_peer"
 	rig.placeElsewhere(t, peer, "PRIV")
 
-	// The instrument's control is each route's own working-context call below: it must answer 200,
-	// so a 503 under the fault is the confirmation read's and not a session the edge never shows.
-
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	sendBody := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"from the edge","source":"agent"}`, peer, outside)
@@ -46,12 +43,7 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 		path    string
 		body    string
 		handler http.Handler
-		// seam drives the fault through the registry's leader-read seam, with a working request
-		// context, rather than through a cancelled context. The registration view reads the bucket
-		// itself (bucketSessionEntry) before its confirmation, so a cancelled context would fail
-		// that read, not the confirmation; the seam fails only the confirmation's leader read
-		// (edgeScope.showsConfirmed), so the row reaches the confirmation's own 503 branch.
-		seam bool
+		seam    bool
 	}{
 		{"the full registry view", http.MethodGet, "/v1/registry/" + peer, "", sessionEntryHandler(rig.deps), false},
 		{"the registration view", http.MethodGet, "/v1/registry/" + peer + "?view=registration", "", sessionEntryHandler(rig.deps), true},
@@ -59,7 +51,6 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A working leader read answers this peer as a session the edge shows: 200, never 503.
 			ok := httptest.NewRecorder()
 			tc.handler.ServeHTTP(ok, edgeConfirmRequest(context.Background(), outside, []string{"PRIV"}, tc.method, tc.path, tc.body))
 			if ok.Code != http.StatusOK {
@@ -69,10 +60,6 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 				t.Fatalf("with a working leader read the list leaves out %s: %s", peer, ok.Body.String())
 			}
 
-			// A leader read that does not answer is the bus-unavailable 503, with Retry-After: 1 and
-			// the bus's own unanswered wording, not the 404 of a session the server wrote nor a
-			// partial 200, and its body names no session: the confirmation's own error names the
-			// session it read (edgeScope.confirmUnanswered).
 			fault := httptest.NewRecorder()
 			faultCtx := cancelled
 			if tc.seam {

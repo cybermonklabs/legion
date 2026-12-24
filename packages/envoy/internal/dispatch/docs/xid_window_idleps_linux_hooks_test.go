@@ -43,7 +43,6 @@ func TestXidWindowKeepsD6WhenTheLoadHoldsThePs(t *testing.T) {
 			spinners.Add(1)
 			go func() {
 				defer spinners.Done()
-				// Never unlocked: the goroutine ends locked, and the runtime ends its thread with it.
 				runtime.LockOSThread()
 				if err := crowded.pinThread(); err != nil {
 					failed <- err

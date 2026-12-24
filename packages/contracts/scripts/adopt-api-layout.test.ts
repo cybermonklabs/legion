@@ -3,14 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-// adopt-api-layout.sh run in scratch repositories that hold the shape of a branch made before main
-// stopped committing the generated modules: a base commit that tracks both modules, a main that
-// ignores and deletes them, and a branch that changed them, each side also changing one other file
-// so a conflict is left for the person. The generator is a stand-in that writes a known render,
-// since the script's own work is the version control, not the render.
-
 const script = resolve(import.meta.dir, "adopt-api-layout.sh");
-/** The module of each version of the API, as scripts/gen-api.ts renders them. */
 const MODULE = "packages/contracts/src/dispatch-api.generated.ts";
 const MODULE_V2 = "packages/contracts/src/dispatch-api-v2.generated.ts";
 const MODULES = [MODULE, MODULE_V2];
@@ -19,8 +12,6 @@ const DOCUMENTS = [
   "packages/contracts/schemas/dispatch-openapi-v2.json",
 ];
 const RENDER = "// rendered by the stand-in\n";
-/** The real jj on PATH, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not `CI`,
- * which agent harnesses on the devbox export), as pi-shared's jj test reads them. */
 const JJ = Bun.which("jj");
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === "true";
 
@@ -57,8 +48,6 @@ function write(root: string, path: string, text: string) {
   writeFileSync(join(root, path), text);
 }
 
-/** The scratch repository, on branch `branch`, with `main` beside it. `branchFiles` are written
- * into the branch's commit beside its change to the modules. */
 function scratch(branchFiles: Record<string, string> = {}, changedDocument?: string) {
   const root = mkdtempSync(join(tmpdir(), "adopt-api-layout-"));
   roots.push(root);
@@ -173,9 +162,6 @@ done
     }
   }, 60_000);
 
-  // The control for step 5: the branch re-includes the /api/v1 module through a nested
-  // .gitignore, so jj refuses to untrack it, and the script names that module and fails rather
-  // than reporting success; the /api/v2 module, which nothing re-includes, leaves the commit.
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "fails while the merge commit still holds a module",
     () => {
