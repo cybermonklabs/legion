@@ -42,15 +42,6 @@ func servedRef(t *testing.T, routes []apiRoute, name string) RouteRef {
 	return RouteRef{}
 }
 
-func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) string {
-	for _, route := range routes {
-		if route.ref == row.Route && route.Version == version {
-			return route.Method + " " + route.Pattern
-		}
-	}
-	return ""
-}
-
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
@@ -509,7 +500,7 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
 		table := maps.Clone(v2)
 		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
+		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
 		}
@@ -519,7 +510,7 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 		table["dispatch_search"] = []goingtools.Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
+		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}

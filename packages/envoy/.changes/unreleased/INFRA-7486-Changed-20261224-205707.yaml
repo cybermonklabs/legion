@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's server states each path and route fact once. The document socket's path is read off
+  its mount, and both sockets pass the limited-token gate one route. The starting gate mounts
+  `/livez`, `/readyz` and `/metrics` through their declared paths, so an edit of a declared path
+  reaches it. The `/api/v1` going table and its resolver are a file of their own, and the test of
+  the writes it binds reads that resolver. No answer, status, error code, mount or OpenAPI document
+  changes.
+time: 2026-12-24T20:57:07Z
+custom:
+    Issue: INFRA-7486

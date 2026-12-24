@@ -33,9 +33,9 @@ func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
 func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 	t.Parallel()
 	writes, routes := composedWritesAtV1(t)
-	bound, unresolved := api.GoingBoundWrites(routes)
-	for _, tool := range unresolved {
-		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
+	bound, refusals := api.GoingBoundWrites(routes)
+	for _, refusal := range refusals {
+		t.Errorf("the going table against the composed server: %s", refusal)
 	}
 	leftOut := api.GoingToolsLeftOut()
 	for _, route := range slices.Sorted(maps.Keys(bound)) {

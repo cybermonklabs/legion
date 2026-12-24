@@ -23,30 +23,20 @@ func GoingToolsLeftOut() []string {
 func RouteDescription(route Route) string { return route.route.Description }
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
-// sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
-// route of routes there. Every tool of a route shared by two is kept, so a check of the tools is
-// the same whatever order the table's map gives them in.
-func GoingBoundWrites(routes []Route) (bound map[string][]string, unresolved []string) {
-	served := map[RouteRef]apiRoute{}
-	for _, route := range routes {
-		if route.route.Version == apiV1 {
-			served[route.route.ref] = route.route
-		}
-	}
+// sorted, by the "<method> <pattern>" of that route at /api/v1, and the catalogue's refusal of each
+// row that names no route of routes there (resolveGoingToolRoutes). Every tool of a route shared by
+// two is kept, so a check of the tools is the same whatever order the table's map gives them in.
+func GoingBoundWrites(routes []Route) (bound map[string][]string, refusals []string) {
+	resolved, refusals := resolveGoingToolRoutes(composedRoutes(routes, nil), apiV1, goingToolRoutes)
 	bound = map[string][]string{}
-	for _, tool := range slices.Sorted(maps.Keys(goingToolRoutes)) {
-		for _, row := range goingToolRoutes[tool] {
-			route, held := served[row.Route]
-			if !held {
-				unresolved = append(unresolved, tool)
-				continue
-			}
+	for _, tool := range slices.Sorted(maps.Keys(resolved)) {
+		for _, route := range resolved[tool] {
 			if name := route.Method + " " + route.Pattern; !slices.Contains(bound[name], tool) {
 				bound[name] = append(bound[name], tool)
 			}
 		}
 	}
-	return bound, unresolved
+	return bound, refusals
 }
 
 func declarationsOf(routes []apiRoute) []routeDecl {
