@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -483,32 +481,20 @@ type issueMergeWait struct {
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
-		if issue.MergeWait != nil {
-			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
-				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
-				}
+		before := len(waits)
+		for _, task := range issue.Tasks {
+			if task.MergeWait != nil {
+				waits = append(waits, issueMergeWait{issue: key, wait: *task.MergeWait, pull: task.PullRequest, own: issue.PullRequest})
 			}
-			if pull == nil {
-				pull = issue.PullRequest
-				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-					pull = &issue.PullRequests[i].PullRequestView
-				}
-			}
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 		}
+		if len(waits) != before || issue.MergeWait == nil {
+			continue
+		}
+		pull := issue.PullRequest
+		if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+			pull = &issue.PullRequests[i].PullRequestView
+		}
+		waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 	}
 	slices.SortFunc(waits, func(a, b issueMergeWait) int {
 		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
