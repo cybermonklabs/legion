@@ -1,4 +1,4 @@
-"""The registry test's comparison inputs, keyed on CI's selection, not the checkout tree."""
+"""Project registry comparisons from the selected Git commits, using pinned Git on Linux."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
@@ -20,7 +20,6 @@ def _registry_inputs_impl(rctx):
         value = rctx.getenv(name, None)
         if value != None:
             environment[name] = value
-    workspace = rctx.path(rctx.attr._workspace).dirname
     if not environment.get("LEGION_BASE_SHA"):
         kind = environment.get("CI_COMPARISON_KIND")
         if kind != None and kind != "none":
@@ -30,7 +29,7 @@ def _registry_inputs_impl(rctx):
     else:
         if "CI_COMPARISON_KIND" in environment:
             fail("registry_inputs: a run has either LEGION_BASE_SHA or CI_COMPARISON_KIND=none")
-        _project(rctx, workspace, environment)
+        _project(rctx, environment)
     build = [_BUILD]
     has_moves = "object_format" in json.decode(rctx.read("comparison.json"))
     rctx.file("unused", "", executable = False)
@@ -47,11 +46,23 @@ def _registry_inputs_impl(rctx):
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
-def _project(rctx, workspace, environment):
+def _project(rctx, environment):
     source = rctx.path(rctx.attr._source)
     rctx.watch(source)
     goroot = rctx.path(rctx.attr._sdk_root).dirname
     go = goroot.get_child("bin").get_child("go.exe" if rctx.os.name.startswith("windows") else "go")
+    if rctx.os.name == "linux":
+        arch = {
+            "aarch64": "arm64",
+            "amd64": "amd64",
+            "arm64": "arm64",
+            "x86_64": "amd64",
+        }.get(rctx.os.arch)
+        if arch:
+            git = rctx.path(Label("@alpine_tools_linux_%s//:bin/git" % arch))
+            rctx.watch(git)
+            rctx.watch(Label("//bazel/tools:alpine-tools.lock.json"))
+            environment["LEGION_REGISTRY_GIT"] = str(git)
     environment.update({
         "CGO_ENABLED": "0",
         "GOARCH": "",
@@ -65,7 +76,7 @@ def _project(rctx, workspace, environment):
         "GOTOOLCHAIN": "local",
         "GOWORK": "off",
     })
-    result = rctx.execute([go, "run", source, workspace, rctx.path(".")], environment = environment, timeout = 600)
+    result = rctx.execute([go, "run", source, rctx.workspace_root, rctx.path(".")], environment = environment, timeout = 600)
     if result.return_code != 0:
         fail("registry_inputs: %s" % result.stderr.strip())
     for path in result.stdout.splitlines():
@@ -78,7 +89,6 @@ registry_inputs = repository_rule(
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
-        "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
     doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
 )

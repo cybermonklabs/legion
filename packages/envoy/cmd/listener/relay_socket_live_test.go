@@ -48,7 +48,7 @@ const (
 	relayLiveOtherPerson = "bob@example.com"
 	relayLiveTokenLife   = 20 * time.Second
 	relayLiveCheck       = time.Second
-	relayLiveCloseBound  = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
+	relayLiveCloseBound  = relayLiveCheck + oauthwire.MaxValidFor + time.Second
 )
 
 type relayLiveRig struct {
@@ -193,7 +193,7 @@ func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...st
 	}
 	return ciphertoken.Introspection{
 		Active: true, Session: s.id, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 	}
 }
 
@@ -751,6 +751,9 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	until := func(token string, s *relayLiveSession, person string, deadline int64) {
 		answer := stubAnswer(t, s, person, relayLiveProject)
 		answer.NotHeldUntil = deadline
+		if deadline == oauthwire.NotHeldUntilPassed {
+			answer.ValidFor = new(int64(0))
+		}
 		rig.stub.Says(token, answer)
 	}
 	ahead := time.Now().Add(time.Hour).Unix()
