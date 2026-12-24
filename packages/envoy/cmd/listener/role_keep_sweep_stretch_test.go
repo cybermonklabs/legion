@@ -131,3 +131,52 @@ func TestAWalkThatFailsPartWayKeepsWhatItRead(t *testing.T) {
 		t.Errorf("the pass after the failed walk read %d copies, want 1, the copy at %d: it reads on from %d", got, second, first+1)
 	}
 }
+
+// TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState: a drain finds the next copy in a
+// lane's open stretch after a pass published it; the next pass's walk then fails part way, so the
+// sweep has read past the published state. The pass after that must still take the drain's
+// finding and read on past it, not read the drain's copy again.
+func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	cfg.keptScanMax = 1
+	ctx := testwait.Context(t)
+	const role = "sweep-found-after-failed-walk"
+	lane := keptLane{role: role}
+	copies := make([]uint64, 4)
+	for i := range copies {
+		copies[i] = keepUnended(t, harness.client, role)
+	}
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	open, ok := sweep.held.open[lane]
+	if !ok || open.from != copies[0]+1 {
+		t.Fatalf("after the first pass the stretch is %+v (open %v), want it to start at %d", open, ok, copies[0]+1)
+	}
+
+	stored, err := harness.client.StoredMessageAt(ctx, copies[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.keptIndex.noteFound(lane, open.from, stored)
+
+	// A walk that read one new copy and then lost its connection leaves the sweep through that
+	// copy, as keptRoleSweep.keepProgress sets it.
+	other := keepUnended(t, harness.client, role+"-other")
+	keepUnended(t, harness.client, role+"-other")
+	read, err := harness.client.StoredMessageAt(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweep.through, sweep.throughAt = read.Sequence, read.Time
+
+	sweepAgain(t, cfg, sweep)
+	var named []uint64
+	for _, walked := range sweep.held.lanes[role][0] {
+		named = append(named, walked.seq)
+	}
+	if len(named) == 0 || named[len(named)-1] < copies[2] {
+		t.Fatalf("after the pass the sweep names %v of %v, want the copy at %d: the drain had found the copy at %d, so the pass reads on past it", named, copies, copies[2], copies[1])
+	}
+}
