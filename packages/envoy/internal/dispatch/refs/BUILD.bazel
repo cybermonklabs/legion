@@ -161,6 +161,7 @@ go_test(
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
         "refs_one_source_indexer_oracle_test.go",
+        "refs_one_source_moved_test.go",
         "refs_one_source_owed_test.go",
         "refs_one_source_predicate_test.go",
         "refs_one_source_seed_test.go",
