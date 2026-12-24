@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -1327,9 +1328,9 @@ func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, typ
 // an external URL, write none. next's blocks are top-level, apart and in body order, and located
 // is in offset order, so blockPairs' innermost holder is the one block holding each start.
 func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Located) []blockPair {
-	nodes := make([]model.ArtifactBlock, len(next))
+	nodes := make([]pmdoc.BlockOffset, len(next))
 	for index, block := range next {
-		nodes[index] = model.ArtifactBlock{ID: ids[index], From: block.From, To: block.To}
+		nodes[index] = pmdoc.BlockOffset{ID: ids[index], From: block.From, To: block.To}
 	}
 	return blockPairs(everyBlock(nodes), located, nil)
 }

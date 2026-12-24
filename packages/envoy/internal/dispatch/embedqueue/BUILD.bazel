@@ -100,6 +100,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",

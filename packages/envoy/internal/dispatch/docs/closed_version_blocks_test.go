@@ -26,7 +26,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 			}
 			sum := refs.BlockTextSum(live[liveBlocks[0].From:liveBlocks[0].To])
 			indexed := []indexedBlock{{id: "p1", typ: "paragraph", sum: sum}, {id: "p2", typ: "paragraph", sum: sum}}
-			markdown, blocks, err := closedVersionBlocks("Foo.\n\nFoo.\n", live, liveBlocks, indexed)
+			markdown, blocks, err := closedVersionBlocks("Foo.\n\nFoo.\n", live, blockOffsetsOf(liveBlocks), indexed)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
@@ -44,7 +44,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 	}
 }
 
-func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []model.ArtifactBlock) {
+func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	ctx := context.Background()
 	live, liveBlocks, err := service.TextWithBlocks(ctx, artifactID)
@@ -69,7 +69,7 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 	if live == stored {
 		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, live)
 	}
-	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, live, liveBlocks,
+	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, live, blockOffsetsOf(liveBlocks),
 		"test: cannot read back a document version")
 	if err != nil {
 		t.Fatalf("render the latest version of %s: %v", artifactID, err)
@@ -77,7 +77,7 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 	return markdown, blocks
 }
 
-func heldParagraphs(markdown string, blocks []model.ArtifactBlock) (ids, texts []string) {
+func heldParagraphs(markdown string, blocks []pmdoc.BlockOffset) (ids, texts []string) {
 	for _, block := range blocks {
 		if block.Type == "paragraph" {
 			ids = append(ids, block.ID)
@@ -191,7 +191,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the live document: %v", err)
 	}
-	held, _ := heldParagraphs(first, firstBlocks)
+	held, _ := heldParagraphs(first, blockOffsetsOf(firstBlocks))
 	if len(held) != 4 {
 		t.Fatalf("version 1's paragraphs %#v, want 4", firstBlocks)
 	}
@@ -212,7 +212,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the live document: %v", err)
 	}
-	order, _ := heldParagraphs(live, liveBlocks)
+	order, _ := heldParagraphs(live, blockOffsetsOf(liveBlocks))
 	if want := []string{held[0], held[1], held[2], inserted, held[3]}; !slices.Equal(order, want) {
 		t.Fatalf("live paragraphs %v, want %v", order, want)
 	}
@@ -259,7 +259,7 @@ func TestClosedVersionBlocksMatchesRepeatedTextWithNoRowOnlyWhenItsCountsAgree(t
 			if len(liveBlocks) != len(test.live) {
 				t.Fatalf("the live document renders blocks %#v, want %d", liveBlocks, len(test.live))
 			}
-			markdown, blocks, err := closedVersionBlocks(stored, live, liveBlocks, nil)
+			markdown, blocks, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), nil)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
@@ -286,7 +286,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the live document: %v", err)
 			}
-			held, _ := heldParagraphs(first, firstBlocks)
+			held, _ := heldParagraphs(first, blockOffsetsOf(firstBlocks))
 			if len(held) != 8 {
 				t.Fatalf("version 1's paragraphs %#v, want 8", firstBlocks)
 			}
@@ -345,7 +345,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the live document: %v", err)
 			}
-			order, orderTexts := heldParagraphs(live, liveBlocks)
+			order, orderTexts := heldParagraphs(live, blockOffsetsOf(liveBlocks))
 			liveTexts := make(map[string]string, len(order))
 			for index, id := range order {
 				liveTexts[id] = orderTexts[index]

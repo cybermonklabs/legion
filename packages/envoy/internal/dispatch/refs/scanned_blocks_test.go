@@ -5,21 +5,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // scannedFixture is the blocks of markdown as a version lists them: each listed text a block of its
 // own, with the id given beside it and the range its text takes in markdown.
-func scannedFixture(t *testing.T, markdown string, listed ...[2]string) []model.ArtifactBlock {
+func scannedFixture(t *testing.T, markdown string, listed ...[2]string) []pmdoc.BlockOffset {
 	t.Helper()
-	blocks := make([]model.ArtifactBlock, 0, len(listed))
+	blocks := make([]pmdoc.BlockOffset, 0, len(listed))
 	for _, block := range listed {
 		from := strings.Index(markdown, block[1])
 		if from < 0 {
 			t.Fatalf("the markdown holds no %q", block[1])
 		}
-		blocks = append(blocks, model.ArtifactBlock{ID: block[0], From: from, To: from + len(block[1])})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: block[0], From: from, To: from + len(block[1])})
 	}
 	return blocks
 }
@@ -61,7 +61,7 @@ func TestScannedBlocksReadEveryBlockThatWritesAReference(t *testing.T) {
 	for _, refused := range []struct {
 		name   string
 		index  BlockIndex
-		blocks []model.ArtifactBlock
+		blocks []pmdoc.BlockOffset
 		held   []Target
 	}{
 		{"a whole read, which compared nothing", BlockIndex{links: index.links}, blocks, []Target{cite}},

@@ -195,7 +195,7 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 // A caller that holds no block list - a document this build cannot read, which the reconciliation
 // indexes from its stored markdown with no block at all - reads the index whole instead
 // (ReadBlockIndexOver): there is nothing to compare the rows with.
-func DeriveBlockIndex(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) (BlockIndex, error) {
+func DeriveBlockIndex(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []pmdoc.BlockOffset, queued BlockIndex) (BlockIndex, error) {
 	// The rows an earlier indexing of this transaction wrote travel on: the pass that reads this
 	// index writes what it changes over them and leaves both for the indexing after it (Held).
 	// What that indexing left of the document as a whole - the links its blocks hold, where its
@@ -416,7 +416,7 @@ type VersionBlocks struct {
 	Number     int
 	At         time.Time
 	Markdown   string
-	Blocks     []model.ArtifactBlock
+	Blocks     []pmdoc.BlockOffset
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
@@ -722,7 +722,7 @@ func droppedWith(dropped map[string]struct{}, deleted []string, held map[string]
 // holds no copy of them and no set of their ids: the ids a version repeats are the only ones it
 // keeps, and almost every version repeats none.
 type versionNodes struct {
-	blocks []model.ArtifactBlock
+	blocks []pmdoc.BlockOffset
 	refKey string
 	// repeated is, for each id more than one block of the version holds, the position of the
 	// first block holding it (BlockIndex.repeatedBlocks).
@@ -735,7 +735,7 @@ type versionNodes struct {
 
 // everyBlock is the view in which every block of a version counts, the nodes of the index and
 // the blocks it keys no row for alike.
-func everyBlock(blocks []model.ArtifactBlock) versionNodes {
+func everyBlock(blocks []pmdoc.BlockOffset) versionNodes {
 	return versionNodes{blocks: blocks, every: true}
 }
 
@@ -768,7 +768,7 @@ func (n versionNodes) id(position int) string {
 // naming the document and the version for the blocks past either bound. index is what the
 // document's block index holds, which answers the ids more than one block of the version holds
 // where a derived read of it found them already (BlockIndex.repeatedBlocks).
-func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBlock) versionNodes {
+func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []pmdoc.BlockOffset) versionNodes {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
 	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: index.repeatedBlocks(blocks)}
 	long, longest, unaddressable := blockBoundCounts(nodes)
@@ -819,7 +819,7 @@ func blockBoundCounts(nodes versionNodes) (long, longest, unaddressable int) {
 // top-level block that carries no id is not among them), which no position here reads; and a
 // document whose own edges (held, HeldTargets) name a target no block of it holds a link to. Its
 // caller then reads the whole markdown, as the whole pass does.
-func (i BlockIndex) ScannedBlocks(blocks []model.ArtifactBlock, held []Target, candidates []int) ([]int, bool) {
+func (i BlockIndex) ScannedBlocks(blocks []pmdoc.BlockOffset, held []Target, candidates []int) ([]int, bool) {
 	if i.derived == nil {
 		return nil, false
 	}
@@ -871,7 +871,7 @@ func (i BlockIndex) ScannedBlocks(blocks []model.ArtifactBlock, held []Target, c
 // (DeriveBlockIndex), so it takes them from there and orders the same blocks no second time. A
 // whole read compared no block of the version, and a plan over it builds the permutation it needs
 // itself (repeatedBlockIDs).
-func (i BlockIndex) repeatedBlocks(blocks []model.ArtifactBlock) map[string]int {
+func (i BlockIndex) repeatedBlocks(blocks []pmdoc.BlockOffset) map[string]int {
 	if i.derived != nil {
 		return i.derived.repeated
 	}
@@ -885,7 +885,7 @@ func (i BlockIndex) repeatedBlocks(blocks []model.ArtifactBlock) map[string]int 
 // derived index takes what that read's merge found instead of ordering the blocks again
 // (BlockIndex.repeatedBlocks). The permutation is written into the passes' shared buffer
 // (takeBlockPositions).
-func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
+func repeatedBlockIDs(blocks []pmdoc.BlockOffset) map[string]int {
 	buffer := takeBlockPositions(len(blocks))
 	defer putBlockPositions(buffer)
 	_, repeated := blockIDOrder(versionNodes{blocks: blocks}, buffer[:0])
@@ -1313,7 +1313,7 @@ func IndexBlocks(
 	version int,
 	versionAt time.Time,
 	markdown string,
-	blocks []model.ArtifactBlock,
+	blocks []pmdoc.BlockOffset,
 	located []text.Located,
 	pointers []Pointer,
 	origins text.Origins,
@@ -1567,7 +1567,7 @@ const EmbeddedTextVersion = 1
 // The title the windows embed is read first, and the one statement that writes them is the only
 // one after it, so the transaction takes its transaction id at that statement and holds it only
 // to the commit.
-func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
+func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error {
 	title, err := documentTitle(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -1618,7 +1618,7 @@ const settleUnindexedDocumentWindowsStatement = `
 
 // DocumentWindows builds the windows for a document in the same order as its block index.
 // Blocks with ids the index does not use are omitted.
-func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
+func DocumentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
 	nodes := uniqueBlocks(blocks)
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }
@@ -1638,7 +1638,7 @@ func documentTitle(ctx context.Context, q store.Queryer, artifactID string) (str
 // parent already holds its text and no window should embed one passage twice. nodes are in
 // document order, each parent before its children, so a block starting before the last kept one
 // ended is inside it.
-func documentBlockTexts(markdown string, nodes []model.ArtifactBlock) []itemblocks.WindowBlock {
+func documentBlockTexts(markdown string, nodes []pmdoc.BlockOffset) []itemblocks.WindowBlock {
 	blocks := make([]itemblocks.WindowBlock, 0, len(nodes))
 	end := 0
 	for _, node := range nodes {
@@ -2790,9 +2790,9 @@ func firstWrittenHolders(written []pmdoc.BlockOffset, holders map[string]int) {
 // versionNodes.node takes, the first block of each id the index can key (blockIDIndexable), as
 // the node GET …/blocks addresses by that id (a rendered version can repeat an id,
 // pmdoc/block_ids.go, and document_blocks holds one row per id).
-func uniqueBlocks(blocks []model.ArtifactBlock) []model.ArtifactBlock {
+func uniqueBlocks(blocks []pmdoc.BlockOffset) []pmdoc.BlockOffset {
 	view := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
-	nodes := make([]model.ArtifactBlock, 0, len(blocks))
+	nodes := make([]pmdoc.BlockOffset, 0, len(blocks))
 	for position, block := range blocks {
 		if view.node(position) {
 			nodes = append(nodes, block)

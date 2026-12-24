@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -121,7 +120,7 @@ type blockTextChange struct {
 
 type placedVersion struct {
 	markdown        string
-	blocks          []model.ArtifactBlock
+	blocks          []pmdoc.BlockOffset
 	placed, parents []int
 }
 
@@ -137,9 +136,9 @@ func placeVersion(refKey string, markdown *string, declared int) *placedVersion 
 	if err != nil {
 		return nil
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, len(offsets))
 	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+		blocks[index] = pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
 	nodes, placed, parents := refs.PlaceBlocks(refKey, blocks)
 	return &placedVersion{markdown: rendered, blocks: nodes, placed: placed, parents: parents}

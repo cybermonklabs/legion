@@ -23,7 +23,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -116,9 +118,10 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 }
 
 // editIndexAllocStand is the stored work one measured index pass runs over: the version the edit
-// wrote, the markdown and the blocks that version holds, and the fixture whose database and
-// service hold them. The row above and BenchmarkAnEditsIndex (index_alloc_head_test.go) stand on
-// the same one, so what the benchmark times is the pass the row measures the allocation of.
+// wrote, the markdown and the block offsets that version holds, the pass itself over them, and the
+// fixture whose database and service hold them. The row above and BenchmarkAnEditsIndex
+// (index_alloc_head_test.go) stand on the same one, so what the benchmark times is the pass the
+// row measures the allocation of.
 type editIndexAllocStand struct {
 	fixture    *editIndexFixture
 	artifactID string
@@ -128,7 +131,8 @@ type editIndexAllocStand struct {
 	version    int
 	versionAt  time.Time
 	markdown   string
-	blocks     []model.ArtifactBlock
+	offsets    []pmdoc.BlockOffset
+	pass       func(ctx context.Context, tx pgx.Tx) error
 }
 
 // editIndexAllocStandOn makes on f's document the one edit the measurement is of, and reads back
@@ -152,9 +156,30 @@ func editIndexAllocStandOn(tb testing.TB, f *editIndexFixture, artifactID string
 		tb.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
 	}
 	version, versionAt := editIndexLatestVersion(tb, f, artifactID)
+	offsets := blockOffsetsOf(blocks)
 	return editIndexAllocStand{
 		fixture: f, artifactID: artifactID, paragraphs: paragraphs,
-		version: version, versionAt: versionAt, markdown: markdown, blocks: blocks,
+		version: version, versionAt: versionAt, markdown: markdown, offsets: offsets,
+		pass: editIndexPass(tb, f.service, artifactID, version, versionAt, markdown, blocks, offsets),
+	}
+}
+
+func editIndexPass(tb testing.TB, service *Service, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset) func(ctx context.Context, tx pgx.Tx) error {
+	tb.Helper()
+	switch index := any(service.indexRenderedVersion).(type) {
+	case func(context.Context, pgx.Tx, string, int, time.Time, string, []pmdoc.BlockOffset, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := index(ctx, tx, artifactID, version, versionAt, markdown, offsets, nil, nil, nil)
+			return err
+		}
+	case func(context.Context, pgx.Tx, string, int, time.Time, string, []model.ArtifactBlock, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := index(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil, nil)
+			return err
+		}
+	default:
+		tb.Fatalf("the tree's indexRenderedVersion is a %T, which editIndexPass does not know", index)
+		return nil
 	}
 }
 
@@ -177,7 +202,7 @@ func (stand editIndexAllocStand) inTransaction(tb testing.TB, run func(ctx conte
 // planBlockIndex through the rows it writes.
 func (stand editIndexAllocStand) index(tb testing.TB, ctx context.Context, tx pgx.Tx) {
 	tb.Helper()
-	if _, _, err := stand.fixture.service.indexRenderedVersion(ctx, tx, stand.artifactID, stand.version, stand.versionAt, stand.markdown, stand.blocks, nil, nil, nil); err != nil {
+	if err := stand.pass(ctx, tx); err != nil {
 		tb.Fatalf("index version %d of the %d-paragraph document: %v", stand.version, stand.paragraphs, err)
 	}
 }
@@ -359,6 +384,7 @@ func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 		t.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
 	}
 	version, versionAt := editIndexLatestVersion(t, f, artifactID)
+	pass := editIndexPass(t, f.service, artifactID, version, versionAt, markdown, blocks, blockOffsetsOf(blocks))
 	index := func() {
 		ctx := context.Background()
 		tx, err := f.database.Pool.Begin(ctx)
@@ -366,7 +392,7 @@ func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil, nil); err != nil {
+		if err := pass(ctx, tx); err != nil {
 			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
 		}
 		var indexed bool

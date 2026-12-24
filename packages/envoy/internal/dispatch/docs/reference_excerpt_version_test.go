@@ -209,7 +209,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target, cut := range before {
 		if cuts[target].Text == cut.text {
 			t.Fatalf("version %d cuts the mention of %v as version %d did, %q; want every cut changed", listed, target, older, cut.text)
@@ -679,7 +679,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target := range owedRows {
 		if cuts[target].Text == "" {
 			t.Fatalf("version %d cuts no excerpt for the mention of %v; want one for every mention", listed, target)

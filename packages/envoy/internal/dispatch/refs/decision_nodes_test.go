@@ -25,7 +25,7 @@ import (
 type typedVersion struct {
 	markdown string
 	tree     *pmdoc.Node
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 	located  []text.Located
 	pointers []Pointer
 }
@@ -48,7 +48,7 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	}
 	version := typedVersion{markdown: rendered, tree: tree, located: text.ExtractAt(rendered, testOrigins)}
 	for _, offset := range offsets {
-		version.blocks = append(version.blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
+		version.blocks = append(version.blocks, pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	for _, pointer := range pmdoc.BlockPointers(tree) {
 		version.pointers = append(version.pointers, Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets})
@@ -374,7 +374,7 @@ func TestTheTypedFactsReadTheVersionsBlocksWhereTheyStand(t *testing.T) {
 		"::::ask{#a1}\nWhich transport?\n\n:::reading{#g2}\nThe agent reads the answer as REST.\n:::\n::::\n")
 	version := renderTypedVersion(t, markdown.String())
 	end := version.blocks[len(version.blocks)-1].To
-	version.blocks = append(version.blocks, model.ArtifactBlock{ID: "d1", Type: "paragraph", From: end, To: end})
+	version.blocks = append(version.blocks, pmdoc.BlockOffset{ID: "d1", Type: "paragraph", From: end, To: end})
 	document.writeVersion(t, 1, version.markdown, alice)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

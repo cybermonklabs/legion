@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  An agent's edit allocates less in proportion to the document. Its block index reads the block
+  offsets the rendering already holds, rather than first copying every block of the document
+  into the API's block type, which cost about 810 KB on each edit of a 1 MiB document. The
+  refresh of a document's open anchors decodes the marks only of text that carries a mark type
+  one of its anchors names. The unified diff a named version's event carries is unchanged byte
+  for byte, but it no longer keeps tables over every line of the two versions: on a
+  one-paragraph edit of a 1 MiB document it allocates about 125 KB rather than 344 KB.
+
+  A whole-text write that indexes its version in its own request (a creation, an upload or a
+  replacement within the write's block bound) stores that version's parser totals with the
+  index, so the first agent edit of the document no longer measures every block as an owed index.
+time: 2026-12-24T19:35:00Z
+custom:
+  Issue: pr8985

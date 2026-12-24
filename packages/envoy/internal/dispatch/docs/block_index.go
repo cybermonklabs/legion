@@ -492,7 +492,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	markdown, blocks, _, hasState, err := s.indexedRead(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -931,23 +931,27 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-// indexedRead is the text the owed-document pass indexes, as textWithBlocksAndState reads it, its
-// blocks, and the tree that read took it from where the read holds one: a cold read that folded
-// the stored history hands its tree over beside its rendering, so the pass measures the version's
-// totals over it (recordVersionTotals) rather than loading the document a second time
+// indexedRead is the text an index pass reads of a document (the owed-document pass, the window
+// arm, the excerpt reconciliation), as textWithBlocksAndState reads it, the offsets of its blocks,
+// and the tree that read took it from where the read holds one: a cold read that folded the stored
+// history hands its tree over beside its rendering, so the owed-document pass measures the
+// version's totals over it (recordVersionTotals) rather than loading the document a second time
 // (indexedTree). A rendering from the read cache or the resident room comes with no tree.
-func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, hasState bool, err error) {
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
 		return "", nil, nil, false, err
 	case read != nil:
-		return read.markdown, modelArtifactBlocks(read.blocks), tree, true, nil
+		return read.markdown, renderedBlockOffsets(read.blocks), tree, true, nil
 	case tree == nil:
 		return "", nil, nil, false, nil
 	}
-	markdown, blocks, err = documentBlocks(tree)
-	return markdown, blocks, tree, err == nil, err
+	rendered, err := renderDocumentTree(tree)
+	if err != nil {
+		return "", nil, tree, false, err
+	}
+	return rendered.markdown, rendered.offsets, tree, true, nil
 }
 
 // indexedTree is the tree of artifactID the server serves, as the owed-document pass reads its
@@ -1059,7 +1063,7 @@ func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (b
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree, totalsTree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree, totalsTree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err

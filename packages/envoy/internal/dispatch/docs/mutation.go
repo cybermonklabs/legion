@@ -1683,6 +1683,18 @@ func modelArtifactBlocks(blocks []renderedBlock) []model.ArtifactBlock {
 	return out
 }
 
+func renderedBlockOffsets(blocks []renderedBlock) []pmdoc.BlockOffset {
+	if blocks == nil {
+		return nil
+	}
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index := range blocks {
+		block := &blocks[index]
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
+}
+
 type renderedDocument struct {
 	markdown      string
 	offsets       []pmdoc.BlockOffset

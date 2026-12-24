@@ -954,6 +954,79 @@ func testOwedIndexEdit(t *testing.T, deferred bool) {
 	}
 }
 
+// A version written past the write's block bound leaves its blocks to the reconciliation
+// (indexDeferredVersion), and still states in its own transaction that the decision it removed and
+// the reading inside that decision are gone, while the decision and reading it kept stay live. An
+// agent edit's own version never defers its blocks (its versionWrite sets no deferBlockIndex), so
+// the edit here is versioned by its settlement, whose version write does.
+func TestASettledVersionPastTheBoundStatesOnlyItsRemovedDecisionAndReadingGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newEditIndexFixture(t)
+	artifactID := f.document(t, "Alpha paragraph holds the words the edit rewrites.\n\n"+
+		"::::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"The check passed.\" replaced=\"true\"}\nShip on Friday.\n\n"+
+		":::reading{#r1}\nFriday morning.\n:::\n::::\n\n"+
+		"::::decision{#d2 uncertainty=\"low\" uncertainty_reason=\"The review passed.\" replaced=\"false\"}\nShip from Lisbon.\n\n"+
+		":::reading{#r2}\nLisbon first.\n:::\n::::\n\n"+
+		"Bravo paragraph closes the document.\n")
+	var refKey string
+	if err := f.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatalf("read the ref key of %s: %v", artifactID, err)
+	}
+	_, blocks, err := f.service.TextWithBlocks(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read %s: %v", artifactID, err)
+	}
+	typed := map[string][]string{}
+	for _, block := range blocks {
+		if block.Type == "decision" || block.Type == "reading" {
+			typed[block.Type] = append(typed[block.Type], block.ID)
+		}
+	}
+	if len(typed["decision"]) != 2 || len(typed["reading"]) != 2 {
+		t.Fatalf("the document holds decisions %v and readings %v, want two of each", typed["decision"], typed["reading"])
+	}
+	removed := map[string]string{"decision": typed["decision"][0], "reading": typed["reading"][0]}
+	kept := map[string]string{"decision": typed["decision"][1], "reading": typed["reading"][1]}
+	for _, ids := range []map[string]string{removed, kept} {
+		for _, kind := range []string{"decision", "reading"} {
+			if state := nodeState(t, f.database, refKey+"#"+ids[kind]); state != graphstore.StateLive {
+				t.Fatalf("before the edit the %s %q stands %q, want %q", kind, ids[kind], state, graphstore.StateLive)
+			}
+		}
+	}
+	f.service.blockIndexBound = 0
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		_, err := f.service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "delete", Block: removed["decision"]}}, editCostActor, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("delete the decision of %s: %v", artifactID, err)
+	}
+	before, _ := editIndexLatestVersion(t, f, artifactID)
+	settleCurrentGeneration(t, f.service, artifactID)
+	if after, _ := editIndexLatestVersion(t, f, artifactID); after != before+1 {
+		t.Fatalf("the settlement left the latest version at %d, want its own version %d", after, before+1)
+	}
+	var owed bool
+	if err := f.database.Pool.QueryRow(ctx, `
+		select version is null or store_owed_at is not null
+		from document_block_versions where artifact_id = $1
+	`, artifactID).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if !owed {
+		t.Fatal("the settled version left no block index owed: it indexed its blocks rather than leaving them past the bound")
+	}
+	for _, kind := range []string{"decision", "reading"} {
+		if state := nodeState(t, f.database, refKey+"#"+removed[kind]); state != graphstore.StateGone {
+			t.Errorf("before any reconciliation the removed %s %q stands %q, want %q", kind, removed[kind], state, graphstore.StateGone)
+		}
+		if state := nodeState(t, f.database, refKey+"#"+kept[kind]); state != graphstore.StateLive {
+			t.Errorf("before any reconciliation the kept %s %q stands %q, want %q", kind, kept[kind], state, graphstore.StateLive)
+		}
+	}
+}
+
 // editIndexOwedIndexEdit is the owed-index row's own writes: the document left owing its block
 // index to a pass after the commit, the agent edit after that, and the pass that owes the
 // index, which indexes the document's latest version - the edited one - whole.
@@ -1061,6 +1134,14 @@ func editIndexLatestVersion(t testing.TB, f *editIndexFixture, artifactID string
 		t.Fatalf("read the latest version of %s: %v", artifactID, err)
 	}
 	return number, at
+}
+
+func blockOffsetsOf(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
 }
 
 // editIndexLongIDBlock is a typed block whose id exceeds text.MaxBlockIDBytes.

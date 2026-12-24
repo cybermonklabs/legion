@@ -20,16 +20,16 @@ import (
 
 type part struct{ id, nodeType, text string }
 
-func documentOf(parts []part) (string, []model.ArtifactBlock) {
+func documentOf(parts []part) (string, []pmdoc.BlockOffset) {
 	var markdown strings.Builder
-	blocks := make([]model.ArtifactBlock, len(parts))
+	blocks := make([]pmdoc.BlockOffset, len(parts))
 	for i, p := range parts {
 		if i > 0 {
 			markdown.WriteString("\n\n")
 		}
 		from := markdown.Len()
 		markdown.WriteString(p.text)
-		blocks[i] = model.ArtifactBlock{ID: p.id, Type: p.nodeType, From: from, To: markdown.Len()}
+		blocks[i] = pmdoc.BlockOffset{ID: p.id, Type: p.nodeType, From: from, To: markdown.Len()}
 	}
 	return markdown.String(), blocks
 }
@@ -83,7 +83,7 @@ func windowFixture(t *testing.T) pgx.Tx {
 	return tx
 }
 
-func indexVersionAndWindow(t *testing.T, tx pgx.Tx, artifact string, version int, markdown string, blocks []model.ArtifactBlock, what string) {
+func indexVersionAndWindow(t *testing.T, tx pgx.Tx, artifact string, version int, markdown string, blocks []pmdoc.BlockOffset, what string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
@@ -273,7 +273,7 @@ var respelledDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "Closing paragraph."},
 }
 
-func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cuts []struct{ nodeType, text string }) []model.ArtifactBlock {
+func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cuts []struct{ nodeType, text string }) []pmdoc.BlockOffset {
 	t.Helper()
 	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -282,7 +282,7 @@ func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cut
 	if len(offsets) != len(cuts) {
 		t.Fatalf("the tree of %q holds %d blocks (%+v), want %d", markdown, len(offsets), offsets, len(cuts))
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, len(offsets))
 	from := 0
 	for index, offset := range offsets {
 		want := cuts[index]
@@ -291,7 +291,7 @@ func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cut
 			t.Fatalf("block %d of the tree of %q is a %s, want a %s whose text %q follows offset %d", index, markdown, offset.Type, want.nodeType, want.text, from)
 		}
 		from += at
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: from, To: from + len(want.text)}
+		blocks[index] = pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: from, To: from + len(want.text)}
 	}
 	return blocks
 }
@@ -308,7 +308,7 @@ func insertRenderedVersion(t *testing.T, tx pgx.Tx, artifact string, number int,
 
 var versionOneAt = time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
 
-func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []model.ArtifactBlock) {
+func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []pmdoc.BlockOffset) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -322,7 +322,7 @@ func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown st
 	return tree, stored
 }
 
-func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks []model.ArtifactBlock) (time.Time, []Target) {
+func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks []pmdoc.BlockOffset) (time.Time, []Target) {
 	t.Helper()
 	versionTwoAt := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, versionTwoAt)
@@ -597,15 +597,15 @@ func indexedChange(t *testing.T, tx pgx.Tx, artifact, blockID string, version in
 	return changedVersion, changedAt, sum, texts
 }
 
-func renderedBlocks(t *testing.T, tree *pmdoc.Node) (string, []model.ArtifactBlock) {
+func renderedBlocks(t *testing.T, tree *pmdoc.Node) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
 		t.Fatalf("render %+v: %v", tree, err)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, len(offsets))
 	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+		blocks[index] = pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
 	return markdown, blocks
 }
@@ -686,7 +686,7 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 
 func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	t.Parallel()
-	blocks := []model.ArtifactBlock{{ID: "a", From: 0, To: 100}, {ID: "b", From: 10, To: 20}, {ID: "c", From: 30, To: 40}, {ID: "d", From: 120, To: 130}}
+	blocks := []pmdoc.BlockOffset{{ID: "a", From: 0, To: 100}, {ID: "b", From: 10, To: 20}, {ID: "c", From: 30, To: 40}, {ID: "d", From: 120, To: 130}}
 	got := innermostBlocks(everyBlock(blocks), []int{5, 15, 20, 25, 35, 50, 110, 125, 200})
 	want := []int{0, 1, 0, 0, 2, 0, -1, 3, -1}
 	if !slices.Equal(got, want) {
@@ -696,38 +696,38 @@ func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 
 func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 	t.Parallel()
-	block := func(id, nodeType string, from, to int) model.ArtifactBlock {
-		return model.ArtifactBlock{ID: id, Type: nodeType, From: from, To: to}
+	block := func(id, nodeType string, from, to int) pmdoc.BlockOffset {
+		return pmdoc.BlockOffset{ID: id, Type: nodeType, From: from, To: to}
 	}
 	for _, test := range []struct {
 		name   string
-		blocks []model.ArtifactBlock
+		blocks []pmdoc.BlockOffset
 		kept   []string
 	}{
-		{"a top-level block", []model.ArtifactBlock{block("p", "paragraph", 0, 10)}, []string{"p"}},
+		{"a top-level block", []pmdoc.BlockOffset{block("p", "paragraph", 0, 10)}, []string{"p"}},
 		{"a block inside a callout",
-			[]model.ArtifactBlock{block("c", "callout", 0, 40), block("p", "paragraph", 30, 36)}, []string{"c", "p"}},
+			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p", "paragraph", 30, 36)}, []string{"c", "p"}},
 		{"a block inside a callout inside a callout",
-			[]model.ArtifactBlock{block("c1", "callout", 0, 90), block("c2", "callout", 30, 80), block("p", "paragraph", 60, 66)},
+			[]pmdoc.BlockOffset{block("c1", "callout", 0, 90), block("c2", "callout", 30, 80), block("p", "paragraph", 60, 66)},
 			[]string{"c1", "c2", "p"}},
 		{"a block inside a callout inside a blockquote",
-			[]model.ArtifactBlock{block("q", "blockquote", 0, 70), block("c", "callout", 2, 70), block("p", "paragraph", 34, 40)},
+			[]pmdoc.BlockOffset{block("q", "blockquote", 0, 70), block("c", "callout", 2, 70), block("p", "paragraph", 34, 40)},
 			[]string{"q"}},
 		{"a block inside a bullet_list inside a callout",
-			[]model.ArtifactBlock{block("c", "callout", 0, 60), block("l", "bullet_list", 30, 50), block("p", "paragraph", 32, 50)},
+			[]pmdoc.BlockOffset{block("c", "callout", 0, 60), block("l", "bullet_list", 30, 50), block("p", "paragraph", 32, 50)},
 			[]string{"c", "l"}},
 		{"an empty block whose From is its callout's To",
-			[]model.ArtifactBlock{block("c", "callout", 0, 40), block("p", "paragraph", 40, 40)}, []string{"c", "p"}},
+			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p", "paragraph", 40, 40)}, []string{"c", "p"}},
 		{"an empty block whose From is its bullet_list's To",
-			[]model.ArtifactBlock{block("l", "bullet_list", 0, 10), block("p", "paragraph", 10, 10)}, []string{"l"}},
+			[]pmdoc.BlockOffset{block("l", "bullet_list", 0, 10), block("p", "paragraph", 10, 10)}, []string{"l"}},
 		{"a top-level block after a callout's end",
-			[]model.ArtifactBlock{block("c", "callout", 0, 40), block("p1", "paragraph", 30, 36), block("p2", "paragraph", 42, 50)},
+			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p1", "paragraph", 30, 36), block("p2", "paragraph", 42, 50)},
 			[]string{"c", "p1", "p2"}},
 		{"a top-level block after a blockquote's end",
-			[]model.ArtifactBlock{block("q", "blockquote", 0, 20), block("p1", "paragraph", 2, 20), block("p2", "paragraph", 22, 30)},
+			[]pmdoc.BlockOffset{block("q", "blockquote", 0, 20), block("p1", "paragraph", 2, 20), block("p2", "paragraph", 22, 30)},
 			[]string{"q", "p2"}},
 		{"a block inside a footnote_definition",
-			[]model.ArtifactBlock{block("f", "footnote_definition", 0, 20), block("p", "paragraph", 6, 20)}, []string{"f"}},
+			[]pmdoc.BlockOffset{block("f", "footnote_definition", 0, 20), block("p", "paragraph", 6, 20)}, []string{"f"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			every := make([]respellCandidate, len(test.blocks))
@@ -753,7 +753,7 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	t.Parallel()
 	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)
-	blocks := []model.ArtifactBlock{
+	blocks := []pmdoc.BlockOffset{
 		{ID: "a", From: 0, To: 10},
 		{ID: "a", From: 20, To: 30},
 		{ID: "", From: 40, To: 50},

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -82,13 +82,13 @@ func statesRequirement(id string) string {
 func indexStatesVersion(t *testing.T, database *store.Store, document preStoreDocument, version int, markdown string, ids []string) {
 	t.Helper()
 	ctx := context.Background()
-	blocks := make([]model.ArtifactBlock, len(ids))
+	blocks := make([]pmdoc.BlockOffset, len(ids))
 	for index, id := range ids {
 		from := strings.Index(markdown, statesRequirement(id))
 		if from < 0 {
 			t.Fatalf("version %d of %s holds no block %s", version, document.refKey, id)
 		}
-		blocks[index] = model.ArtifactBlock{ID: id, Type: "requirement", From: from, To: from + len(statesRequirement(id))}
+		blocks[index] = pmdoc.BlockOffset{ID: id, Type: "requirement", From: from, To: from + len(statesRequirement(id))}
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

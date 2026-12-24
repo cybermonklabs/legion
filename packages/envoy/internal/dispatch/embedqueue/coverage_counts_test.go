@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -477,16 +477,16 @@ func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim str
 
 // documentOf is a document's markdown made of blocks, each (id, type, text), one blank line apart,
 // and the blocks with their places in it, as the version write's parser reports them.
-func documentOf(blocks ...[3]string) (string, []model.ArtifactBlock) {
+func documentOf(blocks ...[3]string) (string, []pmdoc.BlockOffset) {
 	var markdown strings.Builder
-	parsed := make([]model.ArtifactBlock, 0, len(blocks))
+	parsed := make([]pmdoc.BlockOffset, 0, len(blocks))
 	for _, block := range blocks {
 		if markdown.Len() > 0 {
 			markdown.WriteString("\n\n")
 		}
 		from := markdown.Len()
 		markdown.WriteString(block[2])
-		parsed = append(parsed, model.ArtifactBlock{ID: block[0], Type: block[1], From: from, To: markdown.Len()})
+		parsed = append(parsed, pmdoc.BlockOffset{ID: block[0], Type: block[1], From: from, To: markdown.Len()})
 	}
 	return markdown.String(), parsed
 }
@@ -637,7 +637,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		[3]string{"h1", "heading", "# Survey"}, [3]string{"p1", "paragraph", "The first section's paragraph, rewritten."})
 	for _, write := range []struct {
 		name, markdown string
-		blocks         []model.ArtifactBlock
+		blocks         []pmdoc.BlockOffset
 	}{
 		{"a document's windows inserted (refs.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
 		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},

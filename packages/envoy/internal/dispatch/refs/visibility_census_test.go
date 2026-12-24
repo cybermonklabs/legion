@@ -585,7 +585,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	artifact, _ := createReferenceArtifact(t, tx, "", "LINK", "links-md")
 	const source = "See dispatch://LINK/artifact/links-md#b-target.\n"
 	markdown := source + "The target.\n"
-	blocks := []model.ArtifactBlock{
+	blocks := []pmdoc.BlockOffset{
 		{ID: "source", Type: "paragraph", From: 0, To: len(source)},
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}

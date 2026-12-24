@@ -43,10 +43,11 @@ func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID stri
 	t.Helper()
 	ctx := context.Background()
 	editIndexLayoutWrite(t, f, artifactID)
-	markdown, blocks, err := f.service.TextWithBlocks(ctx, artifactID)
+	markdown, artifactBlocks, err := f.service.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read %s: %v", artifactID, err)
 	}
+	blocks := blockOffsetsOf(artifactBlocks)
 	editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 as the browser left it."
 		return tree
@@ -90,7 +91,7 @@ func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID stri
 func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx pgx.Tx) time.Duration {
 	tb.Helper()
 	started := time.Now()
-	_, err := refs.DeriveBlockIndex(ctx, tx, stand.artifactID, stand.markdown, stand.blocks, refs.BlockIndex{})
+	_, err := refs.DeriveBlockIndex(ctx, tx, stand.artifactID, stand.markdown, stand.offsets, refs.BlockIndex{})
 	streamed := time.Since(started)
 	if err != nil {
 		tb.Fatalf("stream the stored blocks of the %d-paragraph document: %v", stand.paragraphs, err)
@@ -260,12 +261,11 @@ func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
 				if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
 					t.Fatal(err)
 				}
-				blocks := offsetBlocks(offsets)
-				scan := make([]int, len(blocks))
+				scan := make([]int, len(offsets))
 				for at := range scan {
 					scan[at] = at
 				}
-				read := scannedBlocks(markdown, blocks, scan)
+				read := scannedBlocks(markdown, offsets, scan)
 				ctx := context.Background()
 				writer := model.Actor{Kind: "user", ID: "alice"}
 				want := refs.NewReader(ctx, f.database.Pool, writer, "artifact", "", f.service.origins).Mentions(markdown)
@@ -314,8 +314,7 @@ func TestAnUnmeasuredLayoutsMentionScanAllocatesNothing(t *testing.T) {
 	if layout.BlocksMeasured() {
 		t.Fatal("the render measured its blocks: the test reads nothing of an unmeasured layout")
 	}
-	blocks := offsetBlocks(offsets)
-	read := scannedBlocks(markdown, blocks, []int{0, 1})
+	read := scannedBlocks(markdown, offsets, []int{0, 1})
 	reader := refs.NewReader(context.Background(), nil, model.Actor{Kind: "user", ID: "alice"}, "artifact", "", text.Origins{})
 	var ok bool
 	allocations := testing.AllocsPerRun(10, func() {

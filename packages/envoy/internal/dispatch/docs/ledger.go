@@ -59,7 +59,6 @@ type Ledger struct {
 	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
-	indexBuffers []*indexBlockBuffer
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
@@ -1054,11 +1053,6 @@ func (l *Ledger) Discard() {
 	// the next transaction takes: it reaches no room (joinRereads took the committed ones).
 	l.rereads = nil
 	l.blockIndexes = nil
-	for _, buffer := range l.indexBuffers {
-		clear(buffer.blocks)
-		indexBlockBuffers.Put(buffer)
-	}
-	l.indexBuffers = nil
 	l.referenced = nil
 	l.askParts = nil
 	l.askBlocks = nil

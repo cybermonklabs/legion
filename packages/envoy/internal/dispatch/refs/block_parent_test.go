@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -22,7 +23,7 @@ import (
 
 type blockDoc struct {
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 }
 
 func parentProject(name string) string { return "BLK" + name }
@@ -308,7 +309,7 @@ func (d parentDocument) changes(t *testing.T) map[string]blockChange {
 
 func nestedDocument(tail string) blockDoc {
 	const head = "AAAABBC\n"
-	return blockDoc{markdown: head + tail, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: head + tail, blocks: []pmdoc.BlockOffset{
 		{ID: "top1", Type: "paragraph", From: 0, To: len(head)},
 		{ID: "mid", Type: "paragraph", From: 4, To: len(head)},
 		{ID: "leaf", Type: "paragraph", From: 6, To: len(head)},
@@ -319,7 +320,7 @@ func nestedDocument(tail string) blockDoc {
 const moverMarkdown = "xy\nxy\n"
 
 func moverUnderLeft() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: moverMarkdown, blocks: []pmdoc.BlockOffset{
 		{ID: "left", Type: "paragraph", From: 0, To: 3},
 		{ID: "mover", Type: "paragraph", From: 0, To: 2},
 		{ID: "right", Type: "paragraph", From: 3, To: 6},
@@ -327,7 +328,7 @@ func moverUnderLeft() blockDoc {
 }
 
 func moverUnderRight() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: moverMarkdown, blocks: []pmdoc.BlockOffset{
 		{ID: "left", Type: "paragraph", From: 0, To: 3},
 		{ID: "right", Type: "paragraph", From: 3, To: 6},
 		{ID: "mover", Type: "paragraph", From: 3, To: 5},
@@ -398,7 +399,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 
 	added := nestedDocument("tail one\n")
-	added.blocks = append(added.blocks, model.ArtifactBlock{
+	added.blocks = append(added.blocks, pmdoc.BlockOffset{
 		ID: "extra", Type: "paragraph", From: len(added.markdown), To: len(added.markdown),
 	})
 	added.markdown += "extra\n"
@@ -473,7 +474,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	restorer := model.Actor{Kind: "user", ID: "bob"}
 	firstMembership := nested.currentMembership(t, "leaf")
 	withoutLeaf := nestedDocument("tail two\n")
-	withoutLeaf.blocks = slices.DeleteFunc(withoutLeaf.blocks, func(block model.ArtifactBlock) bool { return block.ID == "leaf" })
+	withoutLeaf.blocks = slices.DeleteFunc(withoutLeaf.blocks, func(block pmdoc.BlockOffset) bool { return block.ID == "leaf" })
 	dropping := nested.writeVersion(t, 4, withoutLeaf.markdown, restorer)
 	if won, _ := nested.indexVersion(t, 4, withoutLeaf, dropping); !won {
 		t.Fatalf("the version that drops leaf did not become the version the document's blocks stand at")
@@ -797,7 +798,7 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 	}
 	const extra = "extra\n"
 	added := nestedDocument("tail two\n")
-	added.blocks = append(added.blocks, model.ArtifactBlock{
+	added.blocks = append(added.blocks, pmdoc.BlockOffset{
 		ID: "extra", Type: "paragraph", From: len(added.markdown), To: len(added.markdown) + len(extra),
 	})
 	added.markdown += extra

@@ -315,7 +315,7 @@ const sizedServerURL = "https://dispatch.sizing.invalid"
 // stores and the index reads each block's text out of (markdown[From:To]), and each block of that
 // render under the id this test gives it: a callout's own id, and a paragraph's first word after
 // `p-`, since a version's markdown names no paragraph's id.
-func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBlock) {
+func renderedBlocks(t *testing.T, markdown string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -325,13 +325,13 @@ func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBloc
 	if err != nil {
 		t.Fatalf("render %q: %v", markdown, err)
 	}
-	blocks := make([]model.ArtifactBlock, 0, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, 0, len(offsets))
 	for _, offset := range offsets {
 		id := offset.ID
 		if offset.Type == "paragraph" {
 			id = "p-" + strings.TrimRight(strings.Fields(rendered[offset.From:offset.To])[0], ".")
 		}
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	return rendered, blocks
 }

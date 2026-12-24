@@ -63,12 +63,11 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if len(r.opened) == 0 {
 		return nil
 	}
-	blocks := offsetBlocks(offsets)
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, blockPointers(blocks, tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(offsets, tree),
 		typedSources(ctx, tx, artifactID, tree, &r.sources))
 	if err != nil {
 		return err

@@ -31,7 +31,7 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 type indexedVersion struct {
 	number   int
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 }
 
 type drawnDocument struct {
@@ -246,7 +246,7 @@ func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version i
 
 const versionStep = 36 * time.Hour
 
-func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, *pmdoc.Node, error) {
+func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset, string, *pmdoc.Node, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
@@ -263,11 +263,11 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		return "", nil, "", nil, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, len(offsets))
 	tables := 0
 	firstTable := ""
 	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+		blocks[index] = pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 		if offset.Type == "table" {
 			tables++
 			if firstTable == "" {

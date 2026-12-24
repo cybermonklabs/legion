@@ -48,7 +48,7 @@ var decisionValues = [...]string{ValueUncertainty, ValueUncertaintyReason, Value
 type TypedFacts struct {
 	read          bool
 	bare          bool
-	unread        []model.ArtifactBlock
+	unread        []pmdoc.BlockOffset
 	document      IndexedVersion
 	nodes         versionNodes
 	supertags     map[string]string
@@ -96,7 +96,7 @@ type heldTie struct {
 	asserted     bool
 }
 
-func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
+func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
 	if tree == nil {
 		return TypedFacts{}, nil
 	}
@@ -204,7 +204,7 @@ func typedBlockTypes(nodes versionNodes) map[string]string {
 	return types
 }
 
-func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
+func HoldsTypedBlocks(blocks []pmdoc.BlockOffset) bool {
 	for _, block := range blocks {
 		if block.Type == decisionType || block.Type == readingType || pmdoc.TypeWaitsOnPerson(block.Type) {
 			return true

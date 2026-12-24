@@ -29,12 +29,11 @@ func TestADerivedMentionScanKeepsLaterLeadingContentMarks(t *testing.T) {
 	if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
 		t.Fatal(err)
 	}
-	blocks := offsetBlocks(offsets)
-	scan := make([]int, len(blocks))
+	scan := make([]int, len(offsets))
 	for index := range scan {
 		scan[index] = index
 	}
-	read := scannedBlocks(markdown, blocks, scan)
+	read := scannedBlocks(markdown, offsets, scan)
 	ctx := context.Background()
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	reader := refs.NewReader(ctx, f.database.Pool, writer, "artifact", "", f.service.origins)

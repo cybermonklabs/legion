@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -100,8 +99,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	blocks := indexOffsetBlocks(ctx, tx, rendered.offsets)
-	typedTree, err := s.versionTree(ctx, artifactID, markdown, blocks, rendered.tree, rendered.offsets, rendered.layout)
+	typedTree, err := s.versionTree(ctx, artifactID, markdown, rendered.offsets, rendered.tree, rendered.offsets, rendered.layout)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -109,7 +107,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, typedTree, blockPointers(blocks, rendered.tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, typedTree, blockPointers(rendered.offsets, rendered.tree),
 		typedSources(ctx, tx, artifactID, typedTree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -169,48 +167,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, indexOffsetBlocks(ctx, tx, rendered.offsets), &rendered, owed, settled, nil)
-}
-
-func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	return fillOffsetBlocks(make([]model.ArtifactBlock, len(offsets)), offsets)
-}
-
-// indexBlockBuffer is one reusable projection of a version's block offsets (indexOffsetBlocks),
-// pooled in indexBlockBuffers only while requests need it. The pool may discard idle buffers,
-// and returned buffers hold no document strings.
-type indexBlockBuffer struct {
-	blocks []model.ArtifactBlock
-}
-
-var indexBlockBuffers = sync.Pool{New: func() any { return new(indexBlockBuffer) }}
-
-// indexOffsetBlocks borrows a projection until the ledger ends. In particular,
-// queued parent writes hold pointers into these entries, so returning it at the
-// end of indexVersion would let a later plan overwrite an earlier plan's parent.
-func indexOffsetBlocks(ctx context.Context, tx pgx.Tx, offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return offsetBlocks(offsets)
-	}
-	buffer := indexBlockBuffers.Get().(*indexBlockBuffer)
-	if cap(buffer.blocks) < len(offsets) {
-		buffer.blocks = make([]model.ArtifactBlock, len(offsets))
-	} else {
-		buffer.blocks = buffer.blocks[:len(offsets)]
-	}
-	ledger.indexBuffers = append(ledger.indexBuffers, buffer)
-	return fillOffsetBlocks(buffer.blocks, offsets)
-}
-
-func fillOffsetBlocks(blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{
-			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
-			Attributes: offset.Attributes,
-		}
-	}
-	return blocks
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.offsets, &rendered, owed, settled, nil)
 }
 
 var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
@@ -270,7 +227,7 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 	}, nil
 }
 
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, &renderedTree{tree: tree}, false, settled, publicationSeq)
 }
 
@@ -279,7 +236,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 // owes its block index to a pass after the commit (indexDocument), whose stored rows are the
 // rows of a version no pass has filled the index for and so say nothing of what this version
 // changed.
-func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered *renderedTree, whole bool, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, rendered *renderedTree, whole bool, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -350,7 +307,7 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 // list - a document this build cannot read, which the reconciliation indexes from its stored
 // markdown alone - which has nothing to compare the rows with, and one over a document that owes
 // its block index (whole), whose rows no pass has filled.
-func (s *Service) versionBlockIndex(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock, whole bool) (refs.BlockIndex, error) {
+func (s *Service) versionBlockIndex(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset, whole bool) (refs.BlockIndex, error) {
 	var queued refs.BlockIndex
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		queued = ledger.blockIndexes[artifactID]
@@ -391,7 +348,7 @@ func versionHeldTargets(ctx context.Context, tx pgx.Tx, artifactID string) ([]re
 // (versionLayout), and nil otherwise. Where it is not the layout of this markdown - the blocks it
 // records do not stand where the version's blocks stand - the scan reads each block's code
 // context from the markdown itself.
-func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []model.ArtifactBlock, index refs.BlockIndex, held []refs.Target, layout *pmdoc.Layout) []text.Located {
+func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []pmdoc.BlockOffset, index refs.BlockIndex, held []refs.Target, layout *pmdoc.Layout) []text.Located {
 	scan, derived := index.ScannedBlocks(blocks, held, mentions.CandidateOffsets(markdown))
 	if !derived {
 		return r.Mentions(markdown)
@@ -415,7 +372,7 @@ func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []mode
 // before its end (refs' aloneCandidates: an empty block at the end of its container starts
 // where the container ends), so a block starting past the last top-level block's end starts a
 // top-level block of its own.
-func scannedBlocks(markdown string, blocks []model.ArtifactBlock, scan []int) scannedRead {
+func scannedBlocks(markdown string, blocks []pmdoc.BlockOffset, scan []int) scannedRead {
 	read := scannedRead{blocks: make([]scannedBlock, 0, len(scan)), tiles: true}
 	next, end := 0, 0
 	var walk topLevelBlockWalk
@@ -441,7 +398,7 @@ func scannedBlocks(markdown string, blocks []model.ArtifactBlock, scan []int) sc
 	return read
 }
 
-func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
+func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
 	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
 		return nil
 	}
@@ -461,7 +418,7 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 // versionTree supplies the typed-node pass's inputs. A sparse version takes the layout's
 // immutable facts, including ask wording for copied-answer matching, without reading live blocks.
 // A rendering with no layout reads the top-level holders the edit left unread instead.
-func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
+func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
 	if tree == nil {
 		// blockPointers reads block[] links straight from blocks when tree is nil
 		// (blockPointersOfBlocks), so a version with no tree parses markdown only
@@ -524,7 +481,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 // spelling (pmdoc.ParseBlockPointerValue) and every other value stands as it is written: only a
 // pointer attribute's value is read, and a pointer value no reader can read lists no pointer, as
 // a value that is no canonical reference lists none.
-func blockPointersOfBlocks(blocks []model.ArtifactBlock) []pmdoc.BlockPointer {
+func blockPointersOfBlocks(blocks []pmdoc.BlockOffset) []pmdoc.BlockPointer {
 	var found []pmdoc.BlockPointer
 	var held map[string]struct{}
 	var attrs pmdoc.BlockValues
@@ -1002,7 +959,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
-		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
+		markdown, blocks, _, hasState, err := s.indexedRead(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()

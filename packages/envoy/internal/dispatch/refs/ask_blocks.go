@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -264,7 +265,7 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 		if len(located) == 0 {
 			continue
 		}
-		node := []model.ArtifactBlock{{ID: ids[index], From: 0, To: len(part.Text)}}
+		node := []pmdoc.BlockOffset{{ID: ids[index], From: 0, To: len(part.Text)}}
 		pairs = append(pairs, blockPairs(everyBlock(node), located, nil)...)
 	}
 	return pairs

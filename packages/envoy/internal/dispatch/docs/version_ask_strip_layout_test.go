@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -26,9 +25,9 @@ func TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders(t *testi
 	}
 	var boundary bool
 	var listEnd int
-	blocks := make([]model.ArtifactBlock, 0, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, 0, len(offsets))
 	for _, offset := range offsets {
-		blocks = append(blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 		if offset.ID == list.ID() {
 			listEnd = offset.To
 		}
