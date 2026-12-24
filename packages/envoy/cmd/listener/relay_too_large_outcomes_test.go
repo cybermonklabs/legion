@@ -265,14 +265,16 @@ func TestALateDoneToAForgottenTooLargeNoticeCountsItsRefusal(t *testing.T) {
 // sent is still unanswered and nothing settled the message; the end here is the session's move to
 // another machine (not_ours), which also takes the message off the awaited count. The relay's nak
 // delay, set past relayNakDelayMax, keeps the server's next copy 30 s off, so none comes before the
-// end.
+// end. A fence reads the answer before the counts: a later message's frame, which the stand-in
+// answers done alone on the same connection after it (onReply runs one at a time).
 //   - No answer: no refusal while the relay lasts, one at its end. Control: a refusal counted at
 //     the notice's publish counts one before the end.
 //   - A nak: one nak and no refusal, since the copy sent after it decides. Control: a nak that
 //     leaves the notice pending counts its refusal at the end.
 //   - A nak that reaches the relay before the notice's publish returns: the relay's logger holds
 //     the relay at the notice's WARN line, which publishTooLargeNotice writes after the publish,
-//     until the nak has counted (pausedLine). No refusal at the end. Control: a notice recorded as
+//     until the nak has counted (pausedLine); while the relay is held it sends no fence, so the nak's
+//     own count shows the relay read it. No refusal at the end. Control: a notice recorded as
 //     pending after its publish, which the nak no longer clears.
 //   - A late nak to an earlier notice, forgotten when a registration of a new delivery epoch
 //     restarted the relay, while the notice the restart sent is unanswered: one refusal at the end.
@@ -320,11 +322,16 @@ func TestANoticeCountsItsRefusalAtTheRelaysEndOnlyWhileItIsUnanswered(t *testing
 			if row.answer != "" {
 				rig.standIn.reply(notice, row.answer)
 				nak = 1
-				awaitCounts(t, met, outcomeCounts{nakOutcome: rig.warmedUp[nakOutcome] + nak})
+				if row.early {
+					awaitCounts(t, met, outcomeCounts{nakOutcome: rig.warmedUp[nakOutcome] + nak})
+				}
 			}
 			if row.early {
 				paused.letGo()
 			}
+			fence, _ := rig.storeNext(t)
+			rig.standIn.reply(fence, bus.RelayReplyDone)
+			awaitCounts(t, met, outcomeCounts{doneOutcome: rig.warmedUp[doneOutcome] + 1})
 			requireCounts(t, met, rig.after(outcomeCounts{nakOutcome: nak}).of(refusedOutcome, tooLargeRefusal, nakOutcome))
 
 			moveElsewhere(t, rig.counted, rig.sessionID)

@@ -7,9 +7,9 @@ except the cases that BUILD.bazel reserves for other targets.
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent JetStream accounts can run in separate
-CI jobs. _ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md,
-are appended to the third group whatever a deal moves, because only its
-target, listener_group3_test, has that document as data.
+CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
+apart in listener_docs_test, the one target with that document as data, so an
+edit of the document reruns only them.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -26,7 +26,7 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = {}):
             shared = True,
         )
 
-_ARCHITECTURE_DOC_READERS = [
+ARCHITECTURE_DOC_READERS = [
     "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
     "TestTheRefusalCausesAreTheDocsList",
 ]
@@ -627,7 +627,7 @@ GROUPS = [
     ],
     [
         "TestACopiedBucketDeletedUnderARunningListenerStaysMissing",
-    ] + _ARCHITECTURE_DOC_READERS,
+    ],
     [
         "TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker",
         "TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart",

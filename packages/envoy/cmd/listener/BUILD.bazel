@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
@@ -966,7 +966,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + ARCHITECTURE_DOC_READERS),
     ],  # keep
     case_caps = {
         "listener_test": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
@@ -1163,7 +1163,22 @@ go_test_part(
         anchored(GROUPS[2]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_docs_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_DOC_READERS),
+    ],
     data = ["//packages/envoy:docs/architecture.md"],
+    deadline = 60,
+    services = [],
     shared = True,
 )
 

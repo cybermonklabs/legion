@@ -188,7 +188,7 @@ type relayView struct {
 	started, reading         bool
 	boundary, priorDelivered uint64
 	open, awaiting, sends    int
-	identities               []uint64
+	identities, kept         []uint64
 	done                     []seqRange
 	pending                  relayConsumerFloor
 	generation               time.Time
@@ -206,12 +206,14 @@ func viewOf(record *relayRecord) relayView {
 	}
 	for key, identity := range record.identities {
 		if identity.settled {
+			view.kept = append(view.kept, key.seq)
 			continue
 		}
 		view.identities = append(view.identities, key.seq)
 		view.sends += identity.sends
 	}
 	slices.Sort(view.identities)
+	slices.Sort(view.kept)
 	for _, done := range record.done {
 		view.done = append(view.done, *done...)
 	}
@@ -1887,6 +1889,50 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	withinOneRound(view)
 	if owner := rig.ownerOf(t, sessionID); owner != run || run.restartedAt.Load() != restartedAt {
 		t.Fatalf("the relay of %s is held by run %s, last started at mark %d; want run %s from mark %d: no new run and no restart", sessionID, owner.id, run.restartedAt.Load(), run.id, restartedAt)
+	}
+}
+
+// A message a done marked withheld settles keeps its record until the floor passes it, and adjacent
+// settled sequences join one done range, so the relay's read of its consumer counts the records it
+// keeps beside its done ranges. The bound is set low, and the session answers each of a bound and
+// one adjacent messages done, marked withheld by its answer alone, as an edge socket that holds the
+// message's project does: past the bound the relay starts a read of its consumer, and the next
+// message's frame applies the floor that read offers, which drops every kept record. Control: a read
+// that counts the done ranges alone starts none.
+func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) {
+	t.Parallel()
+	const sessionID, bound = "ses_floor_kept_withheld", 2
+	rig := newOutcomeRig(t)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return nil })
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	for range bound + 1 {
+		item, _ := storeAs(t, rig.relayRig, sessionID, "held-")
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, item)
+		withheld := &natsgo.Msg{Subject: frame.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyDone)}
+		withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+		withheld.Header.Set(relayHeaderAnswerReason, withheldProjectNotHeld)
+		if err := standIn.conn.PublishMsg(withheld); err != nil {
+			t.Fatalf("answer the frame done, marked withheld: %v", err)
+		}
+	}
+	awaitCounts(t, rig.met, outcomeCounts{refusedOutcome: bound + 1})
+	view, _ := rig.relayOf(sessionID)
+	if len(view.done) != 1 {
+		t.Fatalf("UNKNOWN: the relay of %s holds done ranges %v, want the %d adjacent settled sequences in one", sessionID, view.done, bound+1)
+	}
+	if !view.reading && view.pending.created.IsZero() {
+		t.Fatalf("after %d adjacent withheld dones the relay of %s keeps the records %v in one done range and neither reads its consumer nor holds a floor from a read; want a read begun past the bound %d",
+			bound+1, sessionID, view.kept, bound)
+	}
+	rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading })
+	item, _ := storeAs(t, rig.relayRig, sessionID, "held-")
+	requireFrames(t, standIn.receive(t, 1), item)
+	if view, _ := rig.relayOf(sessionID); len(view.kept) != 0 {
+		t.Fatalf("once the next frame applied the floor its read offered, the relay of %s keeps the records %v, want none", sessionID, view.kept)
 	}
 }
 

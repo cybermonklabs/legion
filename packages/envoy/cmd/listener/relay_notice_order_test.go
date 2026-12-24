@@ -146,73 +146,51 @@ func (r noticeOrderRig) requireNoReceipt(t *testing.T) {
 	}
 }
 
-// One message goes out both as its too-large notice and as a whole copy, and the session answers
-// received to each copy and then done to each in the order they reached it, as the client does
-// (packages/envoy-client/src/consumer-delivery.ts: one entry per stream sequence, handed to the
-// host as its first copy, done sent to each reply subject in arrival order). The first done names
-// the copy the host was handed, and decides. Whole copy first: one receipt, one completion, no
-// refusal, open receipts back to 0 and the owed role receipt sent. Notice first: one receipt (the
-// client received the whole copy's bytes), no completion, one refusal under too_large, open
-// receipts back to 0 and no role receipt. A later message's frame, answered on the same
-// connection after both dones, fences the counts (requireSettledBeforeFence) and adds one receipt
-// and one completion. Controls: a whole copy's receipt deciding the notice's done counts a
-// completion in the notice-first row; a refusal counted at the notice's publish counts one in the
-// whole-first row.
-func TestTheFirstDoneDecidesAMessageSentAsANoticeAndAsAWholeCopy(t *testing.T) {
+// The client hands its host the first copy of a message that reaches it and answers done to each
+// copy in arrival order (packages/envoy-client/src/consumer-delivery.ts: one entry per stream
+// sequence, done sent to each reply subject in arrival order), so the first done decides. The
+// task's row (b), the whole copy first, through the relay's own paths: a near-limit message goes
+// out whole and is left unanswered, so the relay pauses on it, and its pause probe sends it again
+// under a repository gap mark it now owes, which leaves the frame no room, so the probe's copy goes
+// out as its notice. The whole copy's received ends the pause and restarts the relay at the ack
+// floor, which forgets the whole copy's frame and sends the message again whole. The session
+// answers received to each copy and then done to each in the order they reached it: the whole
+// copy's done comes first and decides. One receipt, one completion, no refusal, no open receipt,
+// and the owed role receipt, which the completion through the forgotten token leaves to the
+// restart's live frame. A later message's frame, answered on the same connection after every done,
+// fences the counts (requireSettledBeforeFence) and adds one receipt and one completion. Control: a
+// refusal counted at the notice's publish counts one.
+func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name        string
-		noticeFirst bool
-	}{
-		{"the whole copy reaches the session first", false},
-		{"the notice reaches the session first", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			holder, role, key := "ses_notice_order_"+id.New(), "no"+id.New(), "k"
-			r := newNoticeOrderRig(t, holder, role, key)
-			if row.noticeFirst {
-				oweRepositoryGap(r.relays, holder)
-			}
-			seq := storeOwed(t, r.relayRig, holder, r.message.item, r.message.header)
-			first := r.session.receive(t, 1)[0]
-			var notice, whole relayedFrame
-			if row.noticeFirst {
-				notice = first
-				requireNoticeOf(t, notice, seq)
-				whole = resendUnderFrame(t, r.relayRig, r.session, first, seq, false)
-			} else {
-				whole = first
-				notice = resendUnderFrame(t, r.relayRig, r.session, first, seq, true)
-				requireNoticeOf(t, notice, seq)
-			}
-			r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
-			if notice.msg.Reply == whole.msg.Reply {
-				t.Fatalf("the notice went out under the whole copy's reply subject %s, so no done can say which form it answers", whole.msg.Reply)
-			}
-			arrived := []relayedFrame{whole, notice}
-			if row.noticeFirst {
-				arrived = []relayedFrame{notice, whole}
-			}
-			for _, sent := range arrived {
-				r.session.reply(sent, bus.RelayReplyReceived)
-			}
-			for _, sent := range arrived {
-				r.session.reply(sent, bus.RelayReplyDone)
-			}
-			r.requireSettledBeforeFence(t, r.session, holder, seq)
-			want := outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 0, doneOutcome: 2, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
-			if row.noticeFirst {
-				want[doneOutcome], want[refusedOutcome], want[tooLargeRefusal] = 1, 1, 1
-			}
-			requireCounts(t, r.met, want)
-			if row.noticeFirst {
-				r.requireNoReceipt(t)
-			} else {
-				requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
-			}
-		})
+	holder, role, key := "ses_notice_order_whole_first", "nwf", "k"
+	r := newNoticeOrderRig(t, holder, role, key)
+	seq := storeOwed(t, r.relayRig, holder, r.message.item, r.message.header)
+	whole := r.session.receive(t, 1)[0]
+	r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
+	awaitSessionConsumerStored(t, r.harness.client.Conn, holder)
+	expireReceiptWait(t, r.fake)
+	backoff := r.fake.Now().Add(relayPauseFirst)
+	r.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	oweRepositoryGap(r.relays, holder)
+	r.fake.Set(backoff)
+	notice := r.session.receive(t, 1)[0]
+	requireNoticeOf(t, notice, seq)
+	r.session.reply(whole, bus.RelayReplyReceived)
+	again := r.session.receive(t, 1)[0]
+	r.message.requireWholeFitsAndMarkedDoesNot(t, again)
+	if live, kept := r.tokenHeld(whole); live || !kept {
+		t.Fatalf("UNKNOWN: after the restart the whole copy's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
 	}
+	arrived := []relayedFrame{whole, notice, again}
+	for _, sent := range arrived[1:] {
+		r.session.reply(sent, bus.RelayReplyReceived)
+	}
+	for _, sent := range arrived {
+		r.session.reply(sent, bus.RelayReplyDone)
+	}
+	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 0, doneOutcome: 2, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
+	requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
 }
 
 // A message whose first copy is its notice (its frame carries a gap mark it has no room for) and
@@ -224,15 +202,17 @@ func TestTheFirstDoneDecidesAMessageSentAsANoticeAndAsAWholeCopy(t *testing.T) {
 // the message, and adds one that arrives before to the notice's entry. Every receipt here counts
 // after a hand-over, since the restart's recreation of the consumer raised the relay's boundary
 // past the message, and the notice's refusal counts once.
-//   - Received before the notice's done: one receipt, no completion, no role receipt, though the
-//     whole copy's frame is live when its done comes. Control: a role receipt owed whatever
-//     settled the message sends one.
-//   - Received after it: one receipt, one completion, the owed role receipt. Control: a copy's
-//     first answer after the settlement counts nothing (no reopening of the message's record).
+//   - Received before the notice's done, the task's row (a), the notice first: one receipt, no
+//     completion, no role receipt, though the whole copy's frame is live when its done comes.
+//     Controls: a role receipt owed whatever settled the message sends one; a whole copy's receipt
+//     deciding the notice's done, the rule before the ruling, counts a completion and no refusal.
+//   - Received after it: one receipt, one completion, the owed role receipt. Controls: a copy's
+//     first answer after the settlement counts nothing (no reopening of the message's record); a
+//     reopened message's role receipt dropped, with its counts kept, sends none.
 //   - Answered done alone after it, as the client answers a copy it settles without handing it to
 //     its host (an identity its ledger already wrote, an unfollowed subject, or a failure it
 //     reports): the done counts the receipt and the completion and sends the role receipt. Same
-//     control.
+//     controls.
 func TestAWholeCopyFramedBeforeItsNoticeSettledIsANewDeliveryOnlyIfItsFirstAnswerComesAfter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -302,14 +282,15 @@ func (r noticeOrderRig) noticeThenWholeAfterARestart(t *testing.T, holder string
 // completion and the owed role receipt, and the notice's refusal stays counted once. The earlier
 // message's copy after the restart counts its own receipt after a hand-over and its completion.
 //   - The notice was the message's first copy: the copy after the restart counts the receipt.
-//     Control: a copy framed after its notice settled the message counts nothing (the message's
-//     record not kept at the notice's done).
+//     Controls: a copy framed after its notice settled the message counts nothing (the message's
+//     record not kept at the notice's done); a reopened message's role receipt dropped, with its
+//     counts kept, sends none.
 //   - Its first copy went out whole and the notice under the same frame, and the session answered
 //     the whole copy received, the notice done and the whole copy done: the whole copy's received
 //     counted the receipt, so the copy after the restart counts none. Control: a record reopened
 //     for a new delivery forgets the receipt it counted, which counts a second.
 //   - The copy after the restart is answered done alone, as the client answers a copy it settles
-//     without handing it to its host: its done counts the receipt and the completion. Control: as
+//     without handing it to its host: its done counts the receipt and the completion. Controls: as
 //     in the first row.
 func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 	t.Parallel()
@@ -345,7 +326,7 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 				r.session.reply(first, bus.RelayReplyReceived)
 				r.session.reply(first, bus.RelayReplyDone)
 			}
-			awaitCounts(t, r.met, outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1})
+			awaitAckState(t, r.consumers, row.holder, 1, 0)
 			r.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
 			again := requireEventuallyDelivered(t, r.session, earlier, listenerWaitBound(t))
 			whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))
@@ -426,11 +407,17 @@ func TestANewDeliveryAfterANoticesDoneIsOwedUntilItsDone(t *testing.T) {
 }
 
 // A message its notice's done settled, whose whole copy, framed before that done and received
-// after it, makes it a new delivery, goes out again as its notice: the whole copy's frame sent
-// again under a repository gap mark it has no room for. The message's one record keeps the refusal
-// the first notice's done counted, so the second notice counts none, and the refusal stays one
-// under too_large. The whole copy's received counts its receipt after a hand-over, as in the rows
-// above, and nothing counts a completion or sends a role receipt.
+// after it, makes it a new delivery, goes out again as its notice: the row forces the second notice
+// under the whole copy's frame with a repository gap mark it has no room for (resendUnderFrame), so
+// it holds the record's rule rather than a relay path. The relay itself sends such a message again
+// on no path: the notice's done acknowledged it, a received copy awaits no receipt and so meets no
+// pause probe, and a restart held below it by an earlier unanswered message sends that earlier
+// message first, which takes the owed mark, and then this one whole. The message's one record
+// keeps the refusal the first notice's done counted, so the second notice counts none, and the
+// refusal stays one under too_large. The whole copy's received counts its receipt after a
+// hand-over, as in the rows above, and a fence reads it (requireSettledBeforeFence, whose frame
+// counts its own receipt and completion); nothing counts a completion of the message or sends a
+// role receipt.
 //   - The session answers the second notice done, which settles the message again and closes the
 //     whole copy's open receipt.
 //   - The second notice is unanswered when the relay ends at the session's move to another
@@ -455,14 +442,18 @@ func TestAReopenedMessageSentAgainAsItsNoticeCountsNoSecondRefusal(t *testing.T)
 			r.session.reply(notice, bus.RelayReplyReceived)
 			r.session.reply(notice, bus.RelayReplyDone)
 			r.session.reply(whole, bus.RelayReplyReceived)
-			awaitCounts(t, r.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1, refusedOutcome: 1})
+			fence, _ := r.storeEvent(t, contracts.LegacyAgentSubject(row.holder))
+			fenced := r.session.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{fenced}, fence)
+			r.session.reply(fenced, bus.RelayReplyDone)
+			awaitCounts(t, r.met, outcomeCounts{doneOutcome: 1})
 			again := resendUnderFrame(t, r.relayRig, r.session, whole, seq, true)
 			requireNoticeOf(t, again, seq)
-			want := outcomeCounts{receivedOutcome: 0, handoverReceiptsMetric: 1, doneOutcome: 0, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
+			want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
 			if row.answered {
 				r.session.reply(again, bus.RelayReplyDone)
 				r.requireSettledBeforeFence(t, r.session, row.holder, seq)
-				want[receivedOutcome], want[doneOutcome] = 1, 1
+				want[receivedOutcome], want[doneOutcome] = 2, 2
 			} else {
 				moveElsewhere(t, r.outcomeRig, row.holder)
 				awaitCounts(t, r.met, want.of(openReceiptsMetric))

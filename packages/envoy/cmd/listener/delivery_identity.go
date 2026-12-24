@@ -377,11 +377,21 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 	if !keep {
 		m.dropIdentityLocked(record, identity)
 	}
-	m.floorReadDueLocked(record, identity.key.streamID, len(*done))
+	m.floorReadDueLocked(record, identity.key.streamID, len(*done)+keptOn(record, identity.key.streamID))
 }
 
-func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string, ranges int) {
-	if m.doneRangesBound == 0 || ranges <= m.doneRangesBound || record.endFloorRead != nil ||
+func keptOn(record *relayRecord, streamID string) int {
+	kept := 0
+	for key, identity := range record.identities {
+		if identity.settled && key.streamID == streamID {
+			kept++
+		}
+	}
+	return kept
+}
+
+func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string, held int) {
+	if m.doneRangesBound == 0 || held <= m.doneRangesBound || record.endFloorRead != nil ||
 		!record.pending.created.IsZero() && record.pending.streamID == streamID {
 		return
 	}
