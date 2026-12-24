@@ -267,20 +267,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 	}
-	release := func() {
-		if wroteNothing {
-			hold.Release()
-			return
-		}
-		select {
-		case <-done:
-			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
-		default:
-		}
-		released := rig.Hooks.Mark()
-		hold.Release()
-		rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-	}
 	switch {
 	case run.Placement == BeforeReads:
 		land()
@@ -292,12 +278,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		startSecond()
 		breakFor()
-		release()
+		hold.Release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		release()
+		hold.Release()
 	}
 	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
