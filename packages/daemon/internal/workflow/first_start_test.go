@@ -21,14 +21,12 @@ func TestAnAttestersFirstStartIsAStartNotARejoin(t *testing.T) {
 		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 	})
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitJoin || c.Counts.Pass != 0 ||
-		c.WaitedStart.StartMovedBack || strings.Contains(c.WaitedStart.StartReason, "corrected joined inputs") {
-		t.Fatalf("C after A passed = %+v; want it at its first step waiting for its join, no pass counted, not moved back, "+
-			"and no rejoin's reason", c)
+	if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone || c.Counts.Pass != 0 ||
+		c.JoinAttempt != 0 || c.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("C after A passed = %+v; want its first step reading head-a, no wait, no restart attempt or pass counted", c)
 	}
-	for _, start := range startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "c") {
-		if strings.Contains(start.Task, "corrected joined inputs") {
-			t.Fatalf("C's first start is a rejoin's: %+v", start)
-		}
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "c"); len(starts) != 1 ||
+		strings.Contains(starts[0].Task, "Check that the recorded pull request's head contains every pinned input commit.") {
+		t.Fatalf("C's first starts = %+v, want one fresh start and no restart instructions", starts)
 	}
 }

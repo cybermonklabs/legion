@@ -71,7 +71,7 @@ esac
 cd "$root/packages/envoy/cmd/dispatch"
 log=$TEST_TMPDIR/issue-create.log
 status=0
-"$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" "${@:2}" -test.v -test.run "^$1\$" -test.timeout 12m >"$log" 2>&1 || status=$?
+"$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" "${@:2}" -test.run "^$1\$" -test.timeout 12m >"$log" 2>&1 || status=$?
 print_log "$log"
 [ "$status" = 0 ] || exit "$status"
-go_tests_passed "$log" "$1"
+go_tests_passed "$log" "$case_name"

@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,40 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestATaskBranchRowNamesItsTask(t *testing.T) {
+func TestATaskAttestationReadNamesItsRun(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
-	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
+	read := TaskAttestationRead{Generation: 2, Task: "b", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}
+	row, err := NewOutboxRow("LEGION-208", read, now)
 	must(t, err)
-	if row.Kind != OutboxKindTaskBranch || string(row.Kind) != "task_branch" {
-		t.Fatalf("row kind = %q, want task_branch", row.Kind)
-	}
 	payload, err := DecodeOutboxPayload(row)
 	must(t, err)
-	if want := (TaskBranch{Generation: 2, Task: "b"}); !reflect.DeepEqual(payload, want) {
-		t.Fatalf("decoded %#v, want %#v", payload, want)
+	if payload != read {
+		t.Fatalf("decoded %#v, want %#v", payload, read)
 	}
-	if lane := LaneOf(OutboxKindTaskBranch); lane != LaneLifecycle {
-		t.Fatalf("LaneOf(task_branch) = %q, want the lifecycle lane, beside issue_branch", lane)
-	}
-	if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2}, now); err == nil {
-		t.Fatal("a task_branch row that names no task was queued, want it refused")
-	}
-	const head = "0123456789abcdef0123456789abcdef01234567"
-	kept := TaskBranch{Generation: 2, Task: "d", Heads: map[string]string{"legion/LEGION-208.a": head}}
-	row, err = NewOutboxRow("LEGION-208", kept, now)
-	must(t, err)
-	if payload, err := DecodeOutboxPayload(row); err != nil || !reflect.DeepEqual(payload, kept) {
-		t.Fatalf("decoded %#v, %v; want %#v with the need's head it keeps", payload, err, kept)
-	}
-	for _, heads := range []map[string]string{{"legion/LEGION-208.a": "main"}, {"legion/LEGION-208.a": strings.ToUpper(head)}, {"": head}} {
-		if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "d", Heads: heads}, now); err == nil {
-			t.Errorf("a task_branch row keeping heads %v was queued, want it refused: each is a need's branch and the full commit id it stood at", heads)
-		}
+	if _, err := NewOutboxRow("LEGION-208", TaskAttestationRead{Generation: 2}, now); err == nil {
+		t.Fatal("an ancestry read that names no task was queued, want it refused")
 	}
 }
 
-func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
+func TestAStartWaitsForAnAncestryReadOnlyWhileItRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -61,37 +43,37 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 		return SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", TaskBranch{Generation: 1, Task: "b"})
+		enqueue(tx, "LEGION-208", TaskAttestationRead{Generation: 1, Task: "b"})
 		enqueue(tx, "LEGION-208", start("LEGION-208"))
 		enqueue(tx, "LEGION-209", start("LEGION-209"))
 	})
-	var branch OutboxRow
+	var read OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
 		must(t, err)
-		if keys, want := outboxKeys(due), []string{"task_branch:LEGION-208", "supervise:LEGION-208:start", "supervise:LEGION-209:start"}; !reflect.DeepEqual(keys, want) {
-			t.Fatalf("due rows = %v, want %v: LEGION-208's start waits for no task's branch row", keys, want)
+		if keys, want := outboxKeys(due), []string{"task_attestation_read:LEGION-208", "supervise:LEGION-208:start", "supervise:LEGION-209:start"}; !reflect.DeepEqual(keys, want) {
+			t.Fatalf("due rows = %v, want %v: a queued read holds no start", keys, want)
 		}
 		leased, ok, err := records.ClaimRow(ctx, tx, due[0].ID, now, time.Minute)
 		must(t, err)
 		if !ok {
-			t.Fatal("the task_branch row was not claimed")
+			t.Fatal("the ancestry read was not claimed")
 		}
-		branch = leased
+		read = leased
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		held, err := records.HeldRows(ctx, tx, "LEGION", "LEGION-208", now)
 		must(t, err)
-		if len(held) != 1 || held[0].Kind != OutboxKindSupervise || held[0].WaitsOn != branch.ID {
-			t.Fatalf("held rows of LEGION-208 = %#v, want its start, waiting on the running task_branch row %d", held, branch.ID)
+		if len(held) != 1 || held[0].Kind != OutboxKindSupervise || held[0].WaitsOn != read.ID {
+			t.Fatalf("held rows of LEGION-208 = %#v, want its start, waiting on the running ancestry read %d", held, read.ID)
 		}
-		must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
+		must(t, records.RetryOutbox(ctx, tx, read.ID, read.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
 		must(t, err)
 		if keys, want := outboxKeys(due), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(keys, want) {
-			t.Fatalf("due rows of LEGION-208 while its task's branch row waits on its backoff = %v, want %v", keys, want)
+			t.Fatalf("due rows of LEGION-208 while its ancestry read waits to retry = %v, want %v", keys, want)
 		}
 	})
 }
