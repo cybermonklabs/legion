@@ -10,20 +10,10 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// CheckVersions reads what schema_migrations, on the database databaseURL names, records of each
-// version against the migrations this binary embeds, and what the runner's next boot would do
-// with each row (pgmigrate.CheckVersions). It holds one connection of its own (ConnConfig), in a
-// read-only transaction, and writes nothing. It refuses and names a DSN as Open does (pgdsn).
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	return checkVersions(ctx, databaseURL, false)
 }
 
-// CheckRequiredVersions keeps identity checks for every migration, but keeps in Pending only the
-// required migrations the table lacks (requiredUnrecorded), for an operator read that needs the
-// schema a step-off boot serves with: it leaves out the optional index migrations
-// (deferredIndexVersion), and, as it leaves them out, each baseline that waits for one
-// (waitsForDeferredIndex), which a server builds and records once it serves
-// (MigrateDeferredIndexes).
 func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	return checkVersions(ctx, databaseURL, true)
 }
@@ -67,13 +57,6 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	return check, nil
 }
 
-// UnappliedRequiredMigrations answers the version of every required migration this binary embeds
-// that schema_migrations, read in tx, records no row of, in version order (requiredUnrecorded); a
-// table that does not exist yet records none (pgmigrate.RecordedVersions). It leaves out the
-// optional index migrations (deferredIndexVersion), and, as it leaves them out, each baseline that
-// waits for one (waitsForDeferredIndex): a store census needs the required migrations' schema, not
-// those indexes. It writes nothing, so the census asks it in its own read-only snapshot rather than
-// probing a table or a column of one migration.
 func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
