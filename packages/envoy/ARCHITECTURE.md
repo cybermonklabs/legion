@@ -195,6 +195,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
 
+- An issue runs in one of two modes, which Dispatch keeps with its run and mode epochs (`issue_engine_state`).
+  In A1 the daemon's workflow decides each step; in A2 the issue's architect decides, through the work record Dispatch keeps (`internal/dispatch/workrecord` and the work-record routes), and Dispatch commits each decision only after the request's run epoch, mode epoch, custody and record revision still hold.
+  So an A2 issue closes only through its architect's verified close, which commits only while the close basis holds, and an A1 path never decides for it.
+
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
