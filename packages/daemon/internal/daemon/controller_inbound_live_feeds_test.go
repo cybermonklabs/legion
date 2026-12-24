@@ -158,8 +158,6 @@ func TestControllerFeedsLive(t *testing.T) {
 	kept := createControllerFeedIssue(t, a, "FEEDA", keptTitle, nil)
 	awaitControllerFeedRow(t, db, baseline, "FEEDA", "unclaimed-role", true)
 	through = controllerFeedHorizon(t, db)
-	// Forget the stopped session without launching another. Retiring the claim lets
-	// the daemon's keeper start its replacement instead of resuming the old session.
 	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
 	if held, found := a.heldClaim(a.controller); !found || held.State != string(supervise.StateSuspended) || held.Session != "" {
 		t.Fatalf("release: forgetting the old session did not leave a suspended claim with no session: %+v", held)
@@ -439,7 +437,6 @@ func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, observer c
 				return false
 			}
 			if replayed {
-				// A retained card can be read in the startup turn without starting a separate turn.
 				return r.standin.turnsHolding("id: "+feed.eventID()+`\n`) > 0
 			}
 			return input.StartedTurn

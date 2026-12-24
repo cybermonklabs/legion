@@ -61,7 +61,6 @@ func (r *controllerInboundRig) keepPersonContact() {
 		observer.await(r.t, controllerInboundTurnWith(markers[2]))
 	})
 	r.step("keep-copies-are-not-repeated", func() {
-		// Give Dispatch's five-second outbox poll a chance to send a second copy.
 		deadline := time.Now().Add(6 * time.Second)
 		for {
 			inputs := observer.snapshot(r.t)

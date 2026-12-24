@@ -483,9 +483,25 @@ func routes() []apiRoute {
 		// name stays bound to that account, as it is for good. Mounted only when the broker runs
 		// its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", serviceAuth((*server).releasePodSessions)},
+		// Register that the tmux pane of a box proving one key may trade under one session name,
+		// the role's: the row the token exchange reads before it admits the pane's trade, which
+		// names the answer's machine as its subject (the pane-session subject token type) and
+		// carries no machine token, written by the box's own daemon as it starts the pane. The
+		// caller presents the box's machine subject token as its bearer and its type in
+		// X-Subject-Token-Type, verified as the exchange verifies a subject token, and must be
+		// listed in BROKER_PANE_REGISTRARS. A name's first registration binds it, for good, to the
+		// machine that wrote it, and another machine's registration of the name is 409
+		// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. Mounted only when the broker runs its OAuth
+		// provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions", public((*server).registerPaneSession)},
+		// Release the caller's machine's registration of one pane session name at a generation
+		// at most the one named, so the token exchange admits no pane's trade under it; a
+		// registration of a later generation stays live. The caller authenticates as at the
+		// registration. Mounted only when the broker runs its OAuth provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
-		// Describe the calling session's enrollment and its live grants.
+		// Describe the caller's enrollment, pending requests and live grants.
 		{http.MethodGet, "/v1/enrollments/self", sessionAuth((*server).readSelf)},
 		// Request secrets: the policy grants or denies them at once, or a person must approve them.
 		// Where BROKER_PROJECT_ACCESS_URL is set, a session whose person Dispatch calls a
@@ -504,8 +520,8 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
-		// Cancel a pending request the calling session's owner made. Authorization is the same
-		// as for a read, including its private-project visibility check.
+		// Cancel a pending request of the same owner. A body also checks the caller's session
+		// when known. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},
 		// Release a live grant's values to the session that holds it. Every other session is 403
 		// NOT_YOURS, but one the grant's private project hides it from, as the read's rule says, is
@@ -519,9 +535,9 @@ func routes() []apiRoute {
 		// or an upstream that does not answer is the broker's failure, with its line, before they
 		// give up.
 		{http.MethodPost, "/v1/grants/{id}/values", bounded(wire.ReleaseDeadline, sessionAuth((*server).grantValues))},
-		// End a grant the calling session holds. Every other session is 403 NOT_YOURS, but one the
-		// grant's private project hides it from, as the read's rule says, is answered 404 NOT_FOUND,
-		// as for an id no grant has, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say;
+		// End a grant of the caller's enrollment. A body also checks the caller's session when
+		// known (403 NOT_YOURS on mismatch). A grant the read's private-project rule hides is
+		// answered 404 NOT_FOUND, as for an unknown grant. Dispatch access failures return 503;
 		// neither revokes anything.
 		{http.MethodPost, "/v1/grants/{id}/revoke", sessionEndAuth((*server).revokeGrant)},
 		// List the undecided requests and machine logins the named person is asked to decide, each
@@ -851,7 +867,9 @@ func routes() []apiRoute {
 		{http.MethodGet, "/approve/assets/approve.css", public((*server).approvalStylesheet)},
 		// Report whether the broker can reach its database, and, where it runs the proxy, whether
 		// the proxy holds an intermediate to sign with: 503 NO_INTERMEDIATE while it does not
-		// (Deps.ProxyReady). From SIGTERM onward it answers 503 SHUTTING_DOWN instead
+		// (Deps.ProxyReady); and 503 POLICY_STALE once the committed policy head is one this process
+		// cannot reach, whose every decision it would refuse (Deps.PolicyReady). From SIGTERM
+		// onward it answers 503 SHUTTING_DOWN instead
 		// (Deps.Draining) while the process goes on serving every other route, which is what takes
 		// a stopping pod out of its Service's endpoints before it stops accepting connections. So
 		// this is a readiness probe and must never be used as a liveness probe: a liveness probe on

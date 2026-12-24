@@ -14,24 +14,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskCopiesRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
-// refusedBy says whether err is the refusal of a statement by constraint, with the SQLSTATE code.
 func refusedBy(err error, code, constraint string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code && pgErr.ConstraintName == constraint
 }
 
-// laneKindsThroughOutboxKinds is the lane scan used at the historical task-copy boundary,
-// excluding kinds introduced after that schema. It is not the current daemon's kind catalog.
 func laneKindsThroughOutboxKinds() []record.OutboxKind {
 	later := []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt,
 		record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint,
-		record.OutboxKindGatewayClass, record.OutboxKindAttestationRecord}
+		record.OutboxKindGatewayClass, record.OutboxKindWorkerEvent, record.OutboxKindAttestationRecord}
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -43,30 +38,6 @@ func laneKindsThroughOutboxKinds() []record.OutboxKind {
 	return kinds
 }
 
-// 20261202072600 gives each task of a plan its branch and the needs whose join conflicted, keeps
-// the names a generation gave to its tasks, and lets the outbox queue a task's branch. The test
-// migrates through migrations.TaskCopies-1 and seeds a plan by plain SQL in that schema's
-// columns. The new columns and table are unknown before the migration, which is what shows the
-// fixture's schema is below it. No release before gave a task a
-// branch of its own, so each task the migration finds reads no branch, which is the issue's own
-// (record.PlanTask.BranchOf), and no conflicted join, and the migration gives the issue's branch to
-// the generation that holds those tasks, as to the one task of a plan of one, since a task of the
-// release before worked on it.
-//
-// The outbox refuses a task_branch row before the migration and queues it after. Every kind the
-// check admitted before, read off the schema by queueing each kind of laneKindsThroughOutboxKinds,
-// is still queued after, including close_read and merge_read on record.LaneDocuments and
-// close_wait_publish on record.LaneBoard. The migration writes the list whole: a list that leaves
-// out one kind of the list it stands above
-// (20261201223438_merged_new_work) refuses that kind's rows from the migration on. The kinds a
-// later migration adds are no kind of the release before. The test asks each kind of the check
-// migrated through migrations.TaskCopies and no later migration: migrations.OutboxKinds fills
-// a list of its own, so a kind this list leaves out is admitted again afterward. Its foreign-key
-// refusal is checked at that boundary, before the later migration retires the SQL kind catalog.
-// Each supported kind is queued again after Migrate. A name given twice is refused by the key.
-//
-// The control: this migration's list without merge_read, whose merge_read row is refused migrated
-// through migrations.TaskCopies, though migrations.OutboxKinds admits the kind again.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,9 +75,6 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
-	// Every kind the check admits before the migration, asked of the schema by queueing each kind
-	// the lanes run that a kind check at or below migrations.OutboxKinds can name
-	// (laneKindsThroughOutboxKinds), including the three close kinds.
 	kinds := laneKindsThroughOutboxKinds()
 	var before []string
 	for _, kind := range kinds {
@@ -119,17 +87,10 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
-	// The rows queued to ask the schema go before the migration: gated_steps_publish
-	// (20261106041346_gated_steps_publish) and project_controller_publish
-	// (20261201022639_project_controller_publish) are each one row per project, so a second row of
-	// either after the migration would be refused for its unique index, not for its kind.
 	if err := exec("delete from outbox"); err != nil {
 		t.Fatalf("clear the rows queued before the migration: %v", err)
 	}
 
-	// Migrated through migrations.TaskCopies and no later migration, the check is this migration's
-	// list alone: migrations.OutboxKinds, above it, fills outbox_kinds with a list of its own, which
-	// admits again any kind this one leaves out.
 	migrateThrough(t, store, migrations.TaskCopies)
 	admitted := append(before, string(record.OutboxKindTaskBranch))
 	for _, kind := range admitted {
@@ -138,8 +99,6 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 				kind, migrations.TaskCopies, err)
 		}
 	}
-	// The rows queued at the migration go before the migrations above it, for the same one row per
-	// project of gated_steps_publish and project_controller_publish.
 	if _, err := store.Pool().Exec(ctx, `delete from outbox where issue = 'LEGION-208' and kind = any($1)`, admitted); err != nil {
 		t.Fatalf("clear the rows queued at the migration: %v", err)
 	}
@@ -194,25 +153,6 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	}
 }
 
-// The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), restores
-// the schema built from every lower-stamped migration (schemaShape), including the kind check
-// of 20261201223438_merged_new_work. The test migrates through migrations.TaskCopies and never
-// applies a migration above it before the way back. Both the test and comparison databases keep
-// the lower-stamped claim backstop and idle decline migrations; this does not model the guide's
-// full release rollback. The fixture holds a task_branch row and an issue_branch row, a task
-// with its branch and conflicted needs, and the names its generation gave. The way back deletes
-// task_branch and keeps issue_branch, and restores the earlier kind check, which refuses
-// task_branch and admits every other kind of laneKindsThroughOutboxKinds, including close_read and
-// merge_read on record.LaneDocuments and close_wait_publish on record.LaneBoard. It drops
-// plan_tasks.branch, plan_tasks.join_conflicts and plan_branches, keeps the task, and deletes the
-// version row.
-// The roll forward's Migrate then
-// applies the file again over the rows queued meanwhile: the task reads no branch and no
-// conflicted join, the generation that holds it has given the issue's branch alone, as to the one
-// task of a plan of one, and the outbox queues a task_branch row again.
-//
-// The control: a way back that writes the kind check again with task_branch still in it, where a
-// task_branch row is queued after the way back.
 func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -253,9 +193,6 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			t.Fatalf("%s after the way back = %v, want none", check.what, got)
 		}
 	}
-	// Compare against every stamp below migrations.TaskCopies, not a prior shipped release.
-	// This retains the lower-stamped claim backstop and idle decline migrations, and neither
-	// fixture has applied any migration above TaskCopies before this comparison.
 	released := emptyStore(t)
 	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
@@ -278,8 +215,6 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// A row of each kind the check the way back wrote admits, read off that check
-	// (admittedOutboxKinds), for the roll forward to run over.
 	for _, kind := range admittedOutboxKinds(t, store) {
 		if err := queue(kind); err != nil {
 			t.Errorf("queue a %s row after the way back: %v, want every kind the check admits taken", kind, err)

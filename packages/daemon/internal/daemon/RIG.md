@@ -18,7 +18,7 @@ Each file's header says what it holds.
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
 | Envoy | The listener release production pins (`testenvoy.PinnedRelease`), or the checkout's listener when the script selects `LIVE_RIG_LISTENER=checkout`. The rig provisions the latter's copied buckets before it starts. Both use the pinned grants and production's configured session age (`rigSessionAge`). | `testenvoy.PinnedBinary`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
-| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
+| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | The daemon reads a stand-in by default. `rigOptions.dispatch` or `LIVE_RIG_DISPATCH=checkout` also starts a scratch Dispatch on the rig's NATS. The controller inbound rig points the daemon and its panes at that scratch server. | `r.board`, `r.scratch`, `startControllerInboundRig` |
@@ -66,7 +66,7 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
-An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. These live proofs run outside Bazel. Configured Bazel tests use binaries built from their own tree and refuse `LEGION_E2E_REPO_ROOT` and `LEGION_E2E_PREBUILT_ENVOY` overrides.
+An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
 The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another; without either root input, it uses four directories above the working directory.
 An explicit `scratchDispatchOptions.binary`, including the one passed for checkout mode, uses an empty private database and migrates it on its first start.
 Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
@@ -151,8 +151,8 @@ Its checkout is one commit deep, so `pinned-listener` fetches both pinned commit
 ## Starting the rig in Go
 
 ```go
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startRig(t, rigOptions{script: "scripts/e2e/<proof>.sh", model: rigModelEither})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
@@ -302,6 +302,7 @@ A seam of the daemon's boot goes on `rigOptions`, as an optional field that leav
 | A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
 | The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |
 | The daemon's log with each record's level: a JSON handler beside the rig's recording log (`slog.NewMultiHandler` over `r.daemon.inner`), which the proof sets as `r.daemon` before `boot` | `message_refused_live_test.go` |
+| The relay's drop of the next plain `agent_end` line one claim's shims send the daemon, armed once per run, and its record of each later plain `agent_end` line of that claim it carried; an `agent_end` sent as an `rpc_chunk` sequence passes through, neither dropped nor recorded: `r.relay.dropTurnEnd(t, token)`, whose channel receives when it dropped the line and the connection that sent it, and `r.relay.endsCarried(token)` | `missed_turn_end_live_test.go`, the driver of `scripts/e2e/missed-turn-end.sh` |
 
 ## The controls
 

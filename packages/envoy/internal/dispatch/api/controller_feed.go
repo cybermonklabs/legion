@@ -49,7 +49,6 @@ func issueSubtree(ctx context.Context, q queryer, key string) ([]string, error) 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// The deferred priority_members triggers cannot show this transaction's uncommitted graph edits.
 func issueServes(ctx context.Context, q queryer, keys []string) (map[string]map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -79,7 +78,6 @@ func issueServes(ctx context.Context, q queryer, keys []string) (map[string]map[
 }
 
 func (s *server) priorityMemberProjects(ctx context.Context, q queryer, priorityID string, filled bool) ([]string, error) {
-	// The projection retains gone priorities, so both readings need the live-state check.
 	statement := `with recursive ` + priorityStoredMemberTerms
 	if !filled {
 		statement = `with recursive ` + priorityMemberTerms
@@ -133,7 +131,6 @@ func (s *server) queueControllerFeed(batch *store.WriteBatch, write model.Contro
 			writeControllerFeedLine(&text, change, feed.created)
 		}
 		payload := model.ControllerFeedEventPayload{Project: project, Write: write, Changes: changes, Text: text.String()}
-		// Origin and credential fields can name private paths or sessions outside the destination.
 		if sourceProject != project || write.Actor.Project == nil || *write.Actor.Project != project {
 			payload.Write.Actor = model.Actor{Kind: write.Actor.Kind, ID: write.Actor.ID, Proven: write.Actor.Proven}
 		}

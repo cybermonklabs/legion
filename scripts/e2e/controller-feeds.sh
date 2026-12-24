@@ -59,7 +59,6 @@ python3 "$root/scripts/e2e/controller-feeds/mutate.py" "$kit/source" "$control" 
 (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
 
 status=0
-# The pipe drains the rig's transcript writer before the checks read its file.
 (
   root=$kit/source
   export LEGION_E2E_REPO_ROOT="$root"

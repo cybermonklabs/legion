@@ -12,30 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session's two stop requests are carried out once the listener holds them, whether or not
-// their caller is still there for the answer. That caller is a plugin whose process is exiting:
-// it hands back its role claims (POST /v1/interests/unsubscribe, naming its process), then sends
-// its deregistration (DELETE /v1/sessions/<id>), waits a bounded moment for the answers, and
-// goes, and each request's context ends with it. While the broker-token check ran on that
-// context, a stop whose caller went before the spent-proof create answered was refused 503 with
-// reason=check_failed (or with reason=unavailable before the introspection answered): the record
-// stood, so the session read live for the whole live window with nothing behind it, and the role
-// claim stood until its last renewal was as old.
-//
-// Each row cancels the request's context before the listener reads the request, which is the
-// earliest a caller can go. In a warm row the verifier holds the token's introspection already,
-// so the call the check makes on the request's context is the spent-proof create alone: the
-// refusal reason=check_failed a deployed listener logged for a plugin's stop. In the cold row the
-// introspection runs on that context too. The control is a write that is no stop, with a warm
-// token and the same cancelled context: it is still refused check_failed, so the rows'
-// cancellation reaches the check, and the stop requests are the ones carried past it
-// (stopOutlivesItsCaller).
 func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
 
-	// hungUp serves the request a caller that has already gone sent, whose context is cancelled,
-	// and answers what the listener wrote to it.
 	hungUp := func(t *testing.T, method, token, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -44,9 +24,6 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 		rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, rig.caller, method, path, token, body).WithContext(ctx))
 		return recorder
 	}
-	// session registers a session whose token the broker answers for, and answers that token;
-	// with warm, the verifier introspects the token once, on a request whose caller waits for its
-	// answer, so the cache holds the answer the next request on the token reads.
 	session := func(t *testing.T, id string, warm bool) string {
 		t.Helper()
 		token := "access-token-of-" + id
@@ -59,7 +36,6 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 		}
 		return token
 	}
-	// carriedOut fails unless the stop answered 200 and wrote no rejection line.
 	carriedOut := func(t *testing.T, what string, answer *httptest.ResponseRecorder, logged, token string) {
 		t.Helper()
 		if answer.Code != http.StatusOK {
@@ -96,7 +72,7 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 			instance = "process-of-the-hung-up-release"
 		)
 		token := session(t, id, true)
-		if _, err := rig.deps.registry.SetRoleWithPrevious(testwait.Context(t),
+		if _, _, err := rig.deps.registry.SetRoleWithPrevious(testwait.Context(t),
 			store.RoleClaimRequest{SessionID: id, MachineID: "test-machine", ClientInstanceID: instance, Role: role}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, id, err)
 		}

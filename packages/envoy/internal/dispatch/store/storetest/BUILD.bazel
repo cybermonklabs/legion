@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "storetest",
@@ -7,6 +10,7 @@ go_library(
         "check_rows.go",
         "clones.go",
         "document_storage.go",
+        "elsewhere.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
@@ -26,6 +30,7 @@ go_library(
         "storetest.go",
         "text_tree_partitions.go",
         "traced.go",
+        "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
@@ -34,6 +39,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

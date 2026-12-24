@@ -17,11 +17,13 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
 go_test(
     name = "roles_test",
+    size = "small",  # keep
     srcs = [
         "buckets_handshake_test.go",
         "buckets_loss_test.go",

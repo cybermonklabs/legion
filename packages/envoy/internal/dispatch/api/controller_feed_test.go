@@ -431,7 +431,6 @@ func TestAFeedPatchAndAMovingThreadReadDoNotDeadlock(t *testing.T) {
 		}
 		return waiters, waiters >= 1
 	})
-	// Limit the mark's wait rather than letting PostgreSQL select which writer to abort.
 	if _, err := mark.Exec(ctx, `set local lock_timeout = '150ms'`); err != nil {
 		t.Fatal(err)
 	}
@@ -718,8 +717,6 @@ func TestAnOutageWriteTakesTheSameMixedOwnerLockOrder(t *testing.T) {
 				return answer
 			}
 			if c.key == "end" {
-				// The close settles documents before taking its transaction's owner locks.
-				// Pause after settlement so the probe cannot mistake it for the close.
 				ready := make(chan struct{})
 				resume := make(chan struct{})
 				release := sync.OnceFunc(func() { close(resume) })

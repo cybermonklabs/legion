@@ -29,7 +29,6 @@ type controllerInboundObserver struct {
 	model   string
 }
 
-// Bind to the actual session, so a replacement cannot make an old session look quiet.
 func (r *controllerInboundRig) observe(token claim.Token) controllerInboundObserver {
 	r.t.Helper()
 	c, ok := r.heldClaim(token)
@@ -80,7 +79,6 @@ func (o controllerInboundObserver) await(t *testing.T, match func(controllerInbo
 	return found
 }
 
-// Read the feed's scalar field, not decoded text from an unrelated notification.
 func controllerInboundFeedText(card string) string {
 	inPayload := false
 	for line := range strings.SplitSeq(card, "\n") {
@@ -110,8 +108,6 @@ func controllerInboundFeedText(card string) string {
 	return ""
 }
 
-// A turn is evidenced by a reply from this run's model on the input's branch. An unread
-// card, a hidden wake, or a later reply on a different branch is not enough.
 func readControllerInboundTranscript(body []byte, session, model string) ([]controllerInboundInput, error) {
 	type node struct {
 		parent    string
@@ -145,14 +141,12 @@ func readControllerInboundTranscript(body []byte, session, model string) ([]cont
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &entry); err != nil {
-			// The live writer can leave the last line incomplete during this read.
 			if len(body) != 0 && body[len(body)-1] != '\n' && bytes.HasSuffix(body, line) {
 				break
 			}
 			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
 		if !header {
-			// Oh My Pi reserves its first line for mutable title metadata.
 			if lineNumber == 1 && entry.Type == "title" && entry.Version == 1 {
 				continue
 			}

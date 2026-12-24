@@ -211,7 +211,6 @@ func (r *controllerInboundRig) agent(session string) controllerInboundClient {
 	if session == "" {
 		r.t.Fatal("cannot mint a credential for an empty session")
 	}
-	// Dispatch and the daemon use the same scratch broker, so Dispatch verifies both credentials.
 	credentials := rankCredentials{t: r.t}
 	_, present := credentials.mint(ciphertest.Introspection{
 		Session: session, Person: controllerInboundPerson, ProjectScope: "named", Projects: []string{r.cfg.Project},

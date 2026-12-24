@@ -24,12 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// benchCommitEnv names the commit the measured build comes from. The Job that runs the two
-// measurements below has no git, so it sets the variable, and each measurement fails without it:
-// a number that does not say which commit read it cannot go into a pull request.
 const benchCommitEnv = "DISPATCH_BENCH_COMMIT"
 
-// benchCommit is the commit benchCommitEnv names, and fails t where it is unset.
 func benchCommit(t *testing.T) string {
 	t.Helper()
 	commit := os.Getenv(benchCommitEnv)
@@ -39,30 +35,18 @@ func benchCommit(t *testing.T) string {
 	return commit
 }
 
-// The two messages of the issue_sessions fill's own log (store/issue_sessions_fill.go) this test
-// reads its batches from: one for each committed batch, with the rows it read, the retries it
-// made for the table lock and its own duration, and one once the whole fill has ended.
 const (
 	fillBatchMessage    = "dispatch: issue_sessions fill committed a batch"
 	fillFinishedMessage = "dispatch: issue_sessions fill finished"
 )
 
-// measuredRead is one of the four statements this change rewrites: main's frozen text
-// (testdata/main-6fe28d84), the head's text as ReadIssues sends it, and the comparison of what the
-// two answer.
 type measuredRead struct {
-	name string
-	// mainFile is main's text in mainStatementsDir, and headSQL the head's, normalized as the
-	// traced statement is matched (normalizedSQL).
+	name              string
 	mainFile, headSQL string
-	// mainTakesTypes is whether main's text takes askTurnEventTypes as its $2.
-	mainTakesTypes bool
-	// answers runs main's text and the head's with their own arguments and answers the rows of
-	// main's answer and a description of how the head's differs from it, empty where it does not.
-	answers func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string)
+	mainTakesTypes    bool
+	answers           func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string)
 }
 
-// answerDiff runs main's text and the head's with scan and compares the two lists with differs.
 func answerDiff[T comparable](
 	t *testing.T, ctx context.Context, q rowsQueryer,
 	scan func(*testing.T, context.Context, rowsQueryer, string, ...any) []T,
@@ -75,8 +59,6 @@ func answerDiff[T comparable](
 	return len(want), differs(got, want)
 }
 
-// measuredReads are the four statements TestStatementTimings measures, in the order ReadIssues
-// reads them.
 func measuredReads() []measuredRead {
 	return []measuredRead{
 		{
@@ -110,21 +92,15 @@ func measuredReads() []measuredRead {
 	}
 }
 
-// measuredPlan is one plan of a reading: its name as the summary table prints it and benchtime's
-// reading of it.
 type measuredPlan struct {
 	name string
 	benchtime.PlanBuffers
 }
 
-// plansOf names the two plans of a reading in the order benchtime holds them.
 func plansOf(buffers benchtime.Buffers) []measuredPlan {
 	return []measuredPlan{{"custom", buffers.ForValues}, {"generic", buffers.Generic}}
 }
 
-// buffersNotBelow describes each plan under which the new statement's top node does not read fewer
-// shared buffers than main's text did, one line each, and none where it reads fewer under both:
-// the gate of TestStatementTimings, as benchtime.Runner.PairBuffers holds a pair of texts to it.
 func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
 	var failures []string
 	mainPlans := plansOf(main)
@@ -137,8 +113,6 @@ func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
 	return failures
 }
 
-// logReading prints one plan of one statement as it was measured, with the place, the moment (UTC)
-// and the commit, and the whole plan under it.
 func logReading(t *testing.T, side, statement, place, commit string, plan measuredPlan) {
 	t.Helper()
 	t.Logf("%s: %s, %s plan, at %s: %d shared buffers at the top node (%d hit, %d read), %d rows, execution %.3f ms; place %s, commit %s; its plan:\n%s",
@@ -146,34 +120,8 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 		float64(plan.Execution)/float64(time.Millisecond), place, commit, plan.Explained)
 }
 
-// TestStatementTimings measures the four statements of ReadIssues this change rewrites on the
-// seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The
-// database is one that
-// cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it starts at main's
-// schema, holds about 1.25 million events and no issue_sessions; the test fails at once on a
-// database that already holds any of this change's tables or indexes. The commit it measures is
-// DISPATCH_BENCH_COMMIT. It runs once, in this order, and logs each line as it is measured:
-//
-//  1. The before side, on main's schema: the largest tree of the busiest project (the most issues
-//     by the parent chain over issues.parent_key, ties broken by the root's key), and main's four
-//     texts with every key of the tree as `$1`, which makes it both P and Q, and `askTurnEventTypes`
-//     as the ask read's `$2`. Each is timed (benchtime.Runner.Before) and read under EXPLAIN
-//     (ANALYZE, BUFFERS) under its custom plan and its generic plan: the top node's shared
-//     buffers, its rows, the execution time and the whole plan.
-//  2. This head's migrations, each applied by itself (Store.MigrateThrough in version order) and
-//     timed, and then store.FillIssueSessions at N = 5,000 with its own log lines captured: the
-//     whole fill's wall time, its batches, its rows written and its longest batch. Then `analyze
-//     events, issue_sessions`.
-//  3. The after side: the four new statements as ReadIssues sends them, taken from a traced pool
-//     while a real ReadIssues runs with every key of the tree as both the keys and the scope (the
-//     seed holds no filing), each timed (benchtime.Runner.After) and read as in step 1. The test
-//     fails where a new statement answers other rows than main's text does on the same keys, and
-//     where a new statement's buffers are not below main's under either plan.
-//  4. One summary table, in the markdown the pull request body takes, printed without the
-//     indentation the log gives a line.
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	// Not parallel: its assertions compare two readings, and one beside another test's work is
-	// that test's reading too.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	runner := benchtime.Open(t, databaseURL)
 	commit := benchCommit(t)
@@ -186,7 +134,6 @@ func TestStatementTimings(t *testing.T) {
 	place := fmt.Sprintf("seed %s %s", project, root)
 	reads := measuredReads()
 
-	// 1. The before side, on main's schema.
 	mains := make([]benchtime.Buffers, len(reads))
 	mainTexts := make([]string, len(reads))
 	for i, read := range reads {
@@ -203,7 +150,6 @@ func TestStatementTimings(t *testing.T) {
 		}
 	}
 
-	// 2. This head's migrations, one by one, and the fill.
 	applyHeadMigrations(t, ctx, database)
 	fillIssueSessionsTimed(t, ctx, database)
 	started := time.Now()
@@ -212,7 +158,6 @@ func TestStatementTimings(t *testing.T) {
 	}
 	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))
 
-	// 3. The after side.
 	tracer := &metricsStatementTracer{}
 	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
 	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC(), nil); err != nil {
@@ -252,7 +197,6 @@ func TestStatementTimings(t *testing.T) {
 		}
 	}
 
-	// 4. The summary.
 	t.Logf("the summary table follows, unindented, as the pull request body takes it")
 	fmt.Println()
 	fmt.Println("| statement | place | plan | main's buffers | main's rows | new buffers | new rows | main's execution ms | new execution ms | measured (UTC) | commit |")
@@ -269,10 +213,6 @@ func TestStatementTimings(t *testing.T) {
 	fmt.Println()
 }
 
-// requireMainSchema fails t unless the database is at main's schema as far as this change goes:
-// none of its two tables and two indexes is there. The before side reads main's four texts on the
-// schema main has, and on a database that already holds an index of this change the planner may
-// answer a text of main's by it.
 func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -299,10 +239,6 @@ func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// largestTree is the tree of project with the most issues by the parent chain over
-// issues.parent_key, a root being an issue of the project with no parent, and the keys of every
-// issue of it, root included, sorted. Ties go to the lower root key. The root and the count are
-// logged.
 func largestTree(t *testing.T, ctx context.Context, pool *store.Pool, project string) (string, []string) {
 	t.Helper()
 	var root string
@@ -321,9 +257,6 @@ func largestTree(t *testing.T, ctx context.Context, pool *store.Pool, project st
 	return root, keys
 }
 
-// requireSameKeys fails t unless sent holds the keys of want, in any order: the after side reads
-// the keys ReadIssues sent, and the before side read the tree's, so the two compare only where they
-// are the same keys.
 func requireSameKeys(t *testing.T, what string, sent, want []string) {
 	t.Helper()
 	got, wanted := slices.Clone(sent), slices.Clone(want)
@@ -334,15 +267,11 @@ func requireSameKeys(t *testing.T, what string, sent, want []string) {
 	}
 }
 
-// headMigration is one migration file of this head's schema at or after this change's first.
 type headMigration struct {
 	version int
 	name    string
 }
 
-// headMigrations are the embedded migrations from firstIssueSessionsMigration on, in version
-// order, read from the migrations directory as versionBeforeIssueSessions reads it: the five this
-// change adds, and each later migration of this head.
 func headMigrations(t *testing.T) []headMigration {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
@@ -371,13 +300,6 @@ func headMigrations(t *testing.T) []headMigration {
 	return found
 }
 
-// applyHeadMigrations applies this head's migrations on database and logs the wall time of each.
-// The runner logs nothing for a single migration, so each is applied by itself, in version order,
-// with Store.MigrateThrough, which applies what is not recorded up to the version and no more; the
-// time of a call includes the runner's own preparation of its version table, a few milliseconds.
-// A migration before the first of this change's that the database has not recorded is applied
-// first and is not timed: on a seed of main 6fe28d84, these are the migrations main added after
-// that commit with a version below the first of this change's.
 func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {
@@ -397,10 +319,6 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 	t.Logf("this head's %d migrations: %v wall in all", len(migrations), total.Round(time.Millisecond))
 }
 
-// fillLog is the slog handler the fill's log goes to while it runs: it keeps each record, which
-// fillBatches reads back, and logs the line as it arrives, so an interrupted run leaves the
-// batches it reached in the log. The fill logs through the default logger without With or
-// WithGroup, so the derived handlers are the handler itself.
 type fillLog struct {
 	t        *testing.T
 	recorder logtest.Recorder
@@ -426,14 +344,11 @@ func (h *fillLog) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *fillLog) WithGroup(string) slog.Handler { return h }
 
-// fillBatch is one committed batch of the fill as its log line gives it: the retries it made for
-// the table lock and its own duration.
 type fillBatch struct {
 	retries  int64
 	duration time.Duration
 }
 
-// fillBatches are the committed batches the records hold, in order.
 func fillBatches(records []slog.Record) []fillBatch {
 	var batches []fillBatch
 	for _, record := range records {
@@ -455,13 +370,6 @@ func fillBatches(records []slog.Record) []fillBatch {
 	return batches
 }
 
-// fillIssueSessionsTimed runs store.FillIssueSessions at N = 5,000 and logs the whole fill's wall
-// time, its rows written, its batches and its longest batch. The fill's own log line for each
-// committed batch gives that batch's duration and its retries for the table lock (the lines are
-// printed as they arrive, fillLog); the last batch, which reads no row and deletes the progress
-// row, is not one of them, so the batches counted are the ones that read rows of events. A run
-// whose fill wrote no row fails: the fill-row migration writes its progress row only where events
-// held a row, and the seed holds about 1.25 million.
 func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	database.IssueSessionsFillRows = store.IssueSessionsFillBatch
@@ -499,36 +407,24 @@ func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.S
 		store.IssueSessionsFillBatch, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
 }
 
-// insertCostSessionPrefix starts the id of every session TestEventInsertCost writes as, so that its
-// cleanup finds the events of every run, an interrupted one's too.
 const insertCostSessionPrefix = "bench-insert-cost-"
 
-// insertTrigger is the trigger this change adds to events for a session's event, whose cost
-// TestEventInsertCost measures.
 const insertTrigger = "events_issue_sessions_inserted"
 
-// insertCostRounds is how many events each case of TestEventInsertCost writes and measures, and
-// insertCostWarmup how many it writes first and leaves out, so the first call of a statement on the
-// connection (its parse and the trigger function's first plan) is not counted.
 const (
 	insertCostRounds = 200
 	insertCostWarmup = 5
 )
 
-// insertCostNeeds is the one sentence TestEventInsertCost fails with where the server does not
-// record the statements a trigger runs.
 const insertCostNeeds = "TestEventInsertCost needs the server to run pg_stat_statements with pg_stat_statements.track = all: " +
 	"shared_preload_libraries must hold pg_stat_statements and pg_stat_statements.track must be all, so that every statement a trigger runs is recorded"
 
-// insertCostCase is one of the four measurements of TestEventInsertCost: the first event of a
-// session on an issue, or a later one, with the trigger enabled or disabled.
 type insertCostCase struct {
 	name     string
 	later    bool
 	triggers bool
 }
 
-// statementStats is one row of pg_stat_statements for the database measured.
 type statementStats struct {
 	query                    string
 	toplevel                 bool
@@ -537,12 +433,10 @@ type statementStats struct {
 	meanExecutionMillisecond float64
 }
 
-// buffersPerCall is the shared buffers one call hit and read, on average.
 func (s statementStats) buffersPerCall() float64 {
 	return float64(s.hit+s.read) / float64(s.calls)
 }
 
-// rowsPerCall is the rows one call answered or wrote, on average.
 func (s statementStats) rowsPerCall() float64 {
 	return float64(s.rows) / float64(s.calls)
 }
@@ -552,7 +446,6 @@ var (
 	triggerUpsertPattern   = regexp.MustCompile(`(?is)^\s*insert into public\.issue_sessions\b`)
 )
 
-// insertCostResult is what one case measured.
 type insertCostResult struct {
 	insertCostCase
 	appendTimes, commitTimes []time.Duration
@@ -562,33 +455,8 @@ type insertCostResult struct {
 	upsert                   *statementStats
 }
 
-// TestEventInsertCost (ca-insert-cost) measures what this change's trigger adds to the write of an
-// event, on the database TestStatementTimings leaves (or any database at this head's schema), which
-// DISPATCH_BENCH_DATABASE_URL names; CI never sets it. It needs pg_stat_statements with
-// pg_stat_statements.track = all, and fails with insertCostNeeds without it.
-//
-// It writes events through events.Broker.Append itself, each in a transaction of its own that it
-// commits, on one issue of the busiest project (the one with the fewest events), in four cases of
-// insertCostRounds rounds each: the first event of a session on the issue and a later event of a
-// session that already wrote on it, each with events_issue_sessions_inserted enabled and with it
-// disabled (alter table events disable trigger, committed, and enabled again when the case ends,
-// however it ends). It reads pg_stat_statements, reset before the rounds that count, for the
-// buffers, the rows and the calls of the insert, the commit and every statement a trigger ran,
-// and it times the Append and the Commit of each round on the client for their median and 95th
-// percentile: the deferred trigger runs after the COMMIT statement returns inside the server, so the
-// commit's cost is the client's, which also holds the flush of the log.
-//
-// It fails where the table holds no row of the trigger's statement, where that statement ran
-// other than once for each event, where it wrote more than one row a call, where it wrote any row
-// for a later event (a later event's guard leaves the row as it is), and where a case with the
-// trigger disabled ran it at all.
-//
-// Everything it wrote is deleted at the end, the events of every session whose id starts with
-// insertCostSessionPrefix, and the issue's row is put back as it was (Append moves its last_seq,
-// last_event_at and updated_at): a rerun reads the same database. The test compares the issue's
-// events and its pairs in issue_sessions with what it found, and fails where they differ.
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too (TestStatementTimings).
 func TestEventInsertCost(t *testing.T) {
-	// Not parallel, for the reason TestStatementTimings gives.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	if databaseURL == "" {
 		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed) at this build's schema, which TestStatementTimings leaves; CI leaves it unset")
@@ -639,11 +507,6 @@ func TestEventInsertCost(t *testing.T) {
 	fmt.Println()
 }
 
-// requireStatementStatistics fails t with insertCostNeeds unless the server tracks nested
-// statements (pg_stat_statements.track = all, which is set only where the library is loaded) and
-// pg_stat_statements can be created in the database and reset. The setting is read first, so a
-// server that does not load the library is refused for that, not for the extension it cannot
-// create. It leaves the counters of the database cleared.
 func requireStatementStatistics(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	var track *string
@@ -665,7 +528,6 @@ func requireStatementStatistics(t *testing.T, ctx context.Context, pool *store.P
 	}
 }
 
-// resetStatementStatistics clears pg_stat_statements' counters of this database alone.
 func resetStatementStatistics(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, `select pg_stat_statements_reset(0, (select oid from pg_database where datname = current_database()), 0)`); err != nil {
 		return fmt.Errorf("reset pg_stat_statements: %w", err)
@@ -673,9 +535,6 @@ func resetStatementStatistics(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-// requireInsertTrigger fails t unless events holds insertTrigger, enabled. A database at main's
-// schema holds none; one a run of this test left disabled is told how to repair it, since the test
-// cannot tell a trigger it disabled from one a person did.
 func requireInsertTrigger(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	var enabled string
@@ -693,8 +552,6 @@ func requireInsertTrigger(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// insertCostIssue is the issue TestEventInsertCost writes on, with what its row and its tables held
-// before the first event.
 type insertCostIssue struct {
 	key            string
 	lastSeq        int32
@@ -704,8 +561,6 @@ type insertCostIssue struct {
 	events, pairs  int64
 }
 
-// chooseInsertCostIssue is the issue of the project with the most issues (benchtime's rule for the
-// project) that holds the fewest events, ties to the lower key.
 func chooseInsertCostIssue(t *testing.T, ctx context.Context, pool *store.Pool) insertCostIssue {
 	t.Helper()
 	var issue insertCostIssue
@@ -726,11 +581,6 @@ func chooseInsertCostIssue(t *testing.T, ctx context.Context, pool *store.Pool) 
 	return issue
 }
 
-// restoreInsertCostIssue registers the cleanup that leaves the database as TestEventInsertCost found
-// it, which runs however the test ends: the trigger enabled, every event of the sessions it wrote as
-// gone (with the trigger enabled, so issue_sessions follows through events_issue_sessions_deleted),
-// and the issue's row as it was. It runs on a context of its own, since the test's is cancelled
-// before a cleanup runs.
 func restoreInsertCostIssue(t *testing.T, pool *store.Pool, issue insertCostIssue) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -772,9 +622,6 @@ func restoreInsertCostIssue(t *testing.T, pool *store.Pool, issue insertCostIssu
 	})
 }
 
-// appendRound writes one event of a session on issue in a transaction of its own, as
-// events.Broker.Append does, commits it, and answers the time of the Append and of the Commit on
-// the client. The transaction's begin is outside both.
 func appendRound(ctx context.Context, pool *store.Pool, broker *events.Broker, issue, session string) (appendTook, commitTook time.Duration, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -797,10 +644,6 @@ func appendRound(ctx context.Context, pool *store.Pool, broker *events.Broker, i
 	return appendTook, time.Since(started), nil
 }
 
-// measureInsertCost runs one case: the events it writes on issue are those of insertCostWarmup +
-// insertCostRounds sessions of its own. For a later event each session first writes an event that
-// the measurement leaves out, so the pair is there; the rounds that count then write the later one.
-// pg_stat_statements is reset between the warm-up and the counted rounds, and read after them.
 func measureInsertCost(t *testing.T, ctx context.Context, pool *store.Pool, broker *events.Broker, issue, run string, c insertCostCase) insertCostResult {
 	t.Helper()
 	if !c.triggers {
@@ -893,10 +736,6 @@ func measureInsertCost(t *testing.T, ctx context.Context, pool *store.Pool, brok
 	return result
 }
 
-// checkInsertCost fails t where the case's rows of pg_stat_statements say it did not measure what it
-// names: no row of the insert, a trigger's statement with no row, one that ran other than once for
-// each event, one that wrote more than a row a call or any row for a later event, or one that ran
-// with the trigger disabled.
 func checkInsertCost(t *testing.T, r insertCostResult) {
 	t.Helper()
 	what := fmt.Sprintf("%s, trigger %s", r.name, triggerState(r.triggers))
@@ -930,10 +769,8 @@ func checkInsertCost(t *testing.T, r insertCostResult) {
 	}
 }
 
-// milliseconds is d in milliseconds.
 func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// triggerState names whether a case runs with the trigger enabled or disabled.
 func triggerState(enabled bool) string {
 	if enabled {
 		return "enabled"
@@ -941,7 +778,6 @@ func triggerState(enabled bool) string {
 	return "disabled"
 }
 
-// medianTime is the median of times, the mean of the two in the middle where their number is even.
 func medianTime(times []time.Duration) time.Duration {
 	sorted := slices.Clone(times)
 	slices.Sort(sorted)
@@ -952,8 +788,6 @@ func medianTime(times []time.Duration) time.Duration {
 	return (sorted[middle-1] + sorted[middle]) / 2
 }
 
-// percentileTime is the nearest-rank percentile of times: the smallest time at or above percent of
-// them.
 func percentileTime(times []time.Duration, percent int) time.Duration {
 	sorted := slices.Clone(times)
 	slices.Sort(sorted)
@@ -961,8 +795,6 @@ func percentileTime(times []time.Duration, percent int) time.Duration {
 	return sorted[max(rank, 1)-1]
 }
 
-// logInsertCost prints one case's readings: the Append and the Commit on the client, and the rows
-// of pg_stat_statements for the insert, the commit and each statement a trigger ran.
 func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	t.Helper()
 	state := triggerState(r.triggers)
@@ -985,9 +817,6 @@ func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	}
 }
 
-// The median and the 95th percentile the insert-cost table prints are the nearest-rank and the
-// middle ones: a list of 200 readings has its 95th percentile at the 190th, and its median is the
-// mean of the 100th and 101st.
 func TestInsertCostQuantiles(t *testing.T) {
 	t.Parallel()
 	times := make([]time.Duration, 0, 200)
@@ -1011,11 +840,6 @@ func TestInsertCostQuantiles(t *testing.T) {
 	}
 }
 
-// TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains holds TestStatementTimings' gate to
-// its words: the new statement must read fewer shared buffers at its top node than main's text
-// under each plan, so a plan where it reads as many, or more, is a failure of its own, and one plan
-// below main's does not cover the other. The controls are those readings: equal, above, and one
-// plan below with the other not, each of which must be reported.
 func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
 	t.Parallel()
 	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }
