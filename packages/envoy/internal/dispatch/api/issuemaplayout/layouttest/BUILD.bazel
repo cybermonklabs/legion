@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "layouttest",
+    testonly = True,  # keep
+    srcs = ["arrows.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issuemaplayout/layouttest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/api/issuemaplayout"],
+)

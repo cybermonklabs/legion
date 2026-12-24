@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+go_library(
+    name = "issuemaplayout",
+    srcs = ["issue_map_layout.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issuemaplayout",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
+go_test(
+    name = "issuemaplayout_test",
+    size = "medium",  # keep
+    srcs = ["issue_map_layout_test.go"],
+    args = [
+        "-test.run",
+        anchored([
+            "TestLayoutIssueMapFanInUsesLatestColumn",
+            "TestLayoutIssueMapLaneCardAlwaysEncodesColumn",
+            "TestLayoutIssueMapLeafChildren",
+            "TestLayoutIssueMapLinkUnderOneCard",
+            "TestLayoutIssueMapLinksAdd",
+            "TestLayoutIssueMapLoop",
+            "TestLayoutIssueMapLoopFollowsItsPrerequisite",
+            "TestLayoutIssueMapOrder",
+            "TestLayoutIssueMapOutsideSibling",
+            "TestLayoutIssueMapSeed",
+        ]),
+    ],  # keep
+    check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":issuemaplayout"],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GO_TEST_WRAP_TESTV": "1",
+    },  # keep
+    race = "on",  # keep
+    tags = ["resources:memory:4000"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
+        "//packages/envoy/internal/dispatch/model",
+    ],
+)

@@ -1,4 +1,4 @@
-package api
+package issuemaplayout
 
 import (
 	"cmp"
@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	issueMapCardBound = 200
-	issueMapWalkBound = 10000
+	IssueMapCardBound = 200
+	IssueMapWalkBound = 10000
 )
 
-type issueMapNode struct {
+type IssueMapNode struct {
 	Key              string
 	Parent           string
 	Title            string
@@ -27,27 +27,27 @@ type issueMapNode struct {
 	UpdatedAt        time.Time
 }
 
-type issueMapLink struct {
+type IssueMapLink struct {
 	Waiter, Target string
 }
 
-type issueMapOutsideIssue struct {
+type IssueMapOutsideIssue struct {
 	Key, Title, Status string
 }
 
-type issueMapResponse struct {
-	Lanes   []issueMapLane    `json:"lanes"`
-	Arrows  []issueMapArrow   `json:"arrows"`
-	Outside []issueMapOutside `json:"outside"`
-	TooMany *issueMapTooMany  `json:"too_many,omitempty"`
+type IssueMapResponse struct {
+	Lanes   []IssueMapLane    `json:"lanes"`
+	Arrows  []IssueMapArrow   `json:"arrows"`
+	Outside []IssueMapOutside `json:"outside"`
+	TooMany *IssueMapTooMany  `json:"too_many,omitempty"`
 }
 
-type issueMapLane struct {
-	Head  *issueMapHead  `json:"head"`
-	Cards []issueMapCard `json:"cards"`
+type IssueMapLane struct {
+	Head  *IssueMapHead  `json:"head"`
+	Cards []IssueMapCard `json:"cards"`
 }
 
-type issueMapHead struct {
+type IssueMapHead struct {
 	Key              string            `json:"key"`
 	Title            string            `json:"title"`
 	Status           string            `json:"status"`
@@ -60,26 +60,26 @@ type issueMapHead struct {
 	Claim            *model.IssueClaim `json:"claim,omitempty"`
 }
 
-type issueMapCard struct {
-	issueMapHead
+type IssueMapCard struct {
+	IssueMapHead
 	Column int      `json:"column"`
 	Group  []string `json:"group,omitempty"`
 }
 
-type issueMapArrow struct {
+type IssueMapArrow struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Links int    `json:"links"`
 }
 
-type issueMapOutside struct {
+type IssueMapOutside struct {
 	Key        string   `json:"key"`
 	Title      string   `json:"title"`
 	Status     string   `json:"status"`
 	WaitedOnBy []string `json:"waited_on_by"`
 }
 
-type issueMapTooMany struct {
+type IssueMapTooMany struct {
 	Cards int `json:"cards"`
 }
 
@@ -88,8 +88,8 @@ type issueMapPlace struct {
 	child, card string
 }
 
-func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, outside map[string]issueMapOutsideIssue) issueMapResponse {
-	answer := issueMapResponse{Lanes: []issueMapLane{}, Arrows: []issueMapArrow{}, Outside: []issueMapOutside{}}
+func LayoutIssueMap(root string, nodes []IssueMapNode, links []IssueMapLink, outside map[string]IssueMapOutsideIssue) IssueMapResponse {
+	answer := IssueMapResponse{Lanes: []IssueMapLane{}, Arrows: []IssueMapArrow{}, Outside: []IssueMapOutside{}}
 	places, reached := placeIssueMapNodes(root, nodes)
 	drawn := 0
 	for _, i := range reached {
@@ -97,21 +97,21 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 			drawn++
 		}
 	}
-	if drawn > issueMapCardBound {
-		answer.TooMany = &issueMapTooMany{Cards: drawn}
+	if drawn > IssueMapCardBound {
+		answer.TooMany = &IssueMapTooMany{Cards: drawn}
 		return answer
 	}
 
-	cards := make(map[string]*issueMapCard, drawn)
+	cards := make(map[string]*IssueMapCard, drawn)
 	ranks := make(map[string]string, drawn)
-	laneCards := map[string][]*issueMapCard{}
+	laneCards := map[string][]*IssueMapCard{}
 	laneOf := make(map[string]string, drawn)
 	var children []string
 	for _, i := range reached {
 		node := nodes[i]
 		place := places[node.Key]
 		if place.depth <= 2 {
-			card := &issueMapCard{issueMapHead: issueMapHead{Key: node.Key, Title: node.Title, Status: node.Status,
+			card := &IssueMapCard{IssueMapHead: IssueMapHead{Key: node.Key, Title: node.Title, Status: node.Status,
 				Priority: node.Priority, ResolvedPriority: node.ResolvedPriority, PriorityFrom: node.PriorityFrom, Claim: node.Claim}}
 			cards[node.Key], ranks[node.Key] = card, node.Rank
 			if place.depth == 1 {
@@ -137,7 +137,7 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	}
 
 	answer.Arrows, answer.Outside = liftIssueMapLinks(places, links, outside)
-	laneArrows := map[string][]issueMapArrow{}
+	laneArrows := map[string][]IssueMapArrow{}
 	for _, arrow := range answer.Arrows {
 		from, fromInLane := laneOf[arrow.From]
 		if to, toInLane := laneOf[arrow.To]; fromInLane && toInLane && from == to {
@@ -146,7 +146,7 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	}
 	for key, lane := range laneCards {
 		placeIssueMapColumns(lane, laneArrows[key])
-		slices.SortFunc(lane, func(a, b *issueMapCard) int {
+		slices.SortFunc(lane, func(a, b *IssueMapCard) int {
 			return cmp.Or(cmp.Compare(a.Column, b.Column),
 				compareIssueMapPriorities(a.ResolvedPriority, b.ResolvedPriority),
 				cmp.Compare(ranks[a.Key], ranks[b.Key]),
@@ -155,16 +155,16 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	}
 
 	if first := laneCards[""]; len(first) > 0 {
-		answer.Lanes = append(answer.Lanes, issueMapLane{Cards: derefIssueMapCards(first)})
+		answer.Lanes = append(answer.Lanes, IssueMapLane{Cards: derefIssueMapCards(first)})
 	}
 	slices.SortFunc(heads, func(a, b string) int { return cmp.Or(cmp.Compare(ranks[a], ranks[b]), cmp.Compare(a, b)) })
 	for _, head := range heads {
-		answer.Lanes = append(answer.Lanes, issueMapLane{Head: &cards[head].issueMapHead, Cards: derefIssueMapCards(laneCards[head])})
+		answer.Lanes = append(answer.Lanes, IssueMapLane{Head: &cards[head].IssueMapHead, Cards: derefIssueMapCards(laneCards[head])})
 	}
 	return answer
 }
 
-func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapPlace, []int) {
+func placeIssueMapNodes(root string, nodes []IssueMapNode) (map[string]issueMapPlace, []int) {
 	below := make(map[string][]int, len(nodes))
 	for i, node := range nodes {
 		below[node.Parent] = append(below[node.Parent], i)
@@ -196,7 +196,7 @@ func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapP
 	return places, reached
 }
 
-func countIssueMapNode(card *issueMapCard, node issueMapNode) {
+func countIssueMapNode(card *IssueMapCard, node IssueMapNode) {
 	card.SubtreeTotal++
 	if node.Status == "done" {
 		card.SubtreeDone++
@@ -206,7 +206,7 @@ func countIssueMapNode(card *issueMapCard, node issueMapNode) {
 	}
 }
 
-func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, outside map[string]issueMapOutsideIssue) ([]issueMapArrow, []issueMapOutside) {
+func liftIssueMapLinks(places map[string]issueMapPlace, links []IssueMapLink, outside map[string]IssueMapOutsideIssue) ([]IssueMapArrow, []IssueMapOutside) {
 	type arrowEnds struct{ from, to string }
 	counts := map[arrowEnds]int{}
 	waiters := map[string]map[string]bool{}
@@ -228,21 +228,21 @@ func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, ou
 			waiters[link.Target][waiter.card] = true
 		}
 	}
-	arrows := make([]issueMapArrow, 0, len(counts))
+	arrows := make([]IssueMapArrow, 0, len(counts))
 	for ends, count := range counts {
-		arrows = append(arrows, issueMapArrow{From: ends.from, To: ends.to, Links: count})
+		arrows = append(arrows, IssueMapArrow{From: ends.from, To: ends.to, Links: count})
 	}
-	slices.SortFunc(arrows, func(a, b issueMapArrow) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To)) })
-	named := make([]issueMapOutside, 0, len(waiters))
+	slices.SortFunc(arrows, func(a, b IssueMapArrow) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To)) })
+	named := make([]IssueMapOutside, 0, len(waiters))
 	for _, key := range slices.Sorted(maps.Keys(waiters)) {
 		issue := outside[key]
-		named = append(named, issueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
+		named = append(named, IssueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
 			WaitedOnBy: slices.Sorted(maps.Keys(waiters[key]))})
 	}
 	return arrows, named
 }
 
-func placeIssueMapColumns(lane []*issueMapCard, arrows []issueMapArrow) {
+func placeIssueMapColumns(lane []*IssueMapCard, arrows []IssueMapArrow) {
 	index := make(map[string]int, len(lane))
 	for i, card := range lane {
 		index[card.Key] = i
@@ -344,8 +344,8 @@ func compareIssueMapPriorities(a, b *int) int {
 	}
 }
 
-func derefIssueMapCards(lane []*issueMapCard) []issueMapCard {
-	copied := make([]issueMapCard, len(lane))
+func derefIssueMapCards(lane []*IssueMapCard) []IssueMapCard {
+	copied := make([]IssueMapCard, len(lane))
 	for i, card := range lane {
 		copied[i] = *card
 	}
