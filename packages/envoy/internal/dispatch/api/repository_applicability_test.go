@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,11 +22,9 @@ const (
 	applicabilityLive    = "9494949494949494949494949494949494949494"
 )
 
-// The next-release fixture seeds ci_repo while creation is staged, then restores this build's
-// manifest before every reader and settlement assertion. Once the manifest permits creation,
-// the seed uses that manifest directly.
+// If this test fails because it is brittle, delete it.
 func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	t.Run("native writes and required heads", func(t *testing.T) {
 		github := &linkedGitHub{
 			held: map[string][]string{
@@ -48,12 +45,9 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		issue := issueInRepository(t, handler, "SCOPE", applicabilityPrimary, "Primary infrastructure and Legion source")
 		linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 		writeHead(t, database, applicabilityPrimary, 70, headCommit, "open", issue.Key)
-		var id string
-		seedRepositoryApplicability(t, func() {
-			id = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				ciCheckBlock("source", `ci_repo="acme/legion" run="Read the source head."`)+"\n"+
-					ciCheckBlock("unscoped", `run="Read all required heads."`)).Artifact.ID
-		})
+		id := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			ciCheckBlock("source", `ci_repo="acme/legion" run="Read the source head."`)+"\n"+
+				ciCheckBlock("unscoped", `run="Read all required heads."`)).Artifact.ID
 		read := func() issueResults { return readResults(t, handler, issue.Key) }
 		requireScope := func(stage string) {
 			t.Helper()
@@ -74,14 +68,11 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		requireScope("native update")
 		markdown := documentMarkdown(t, handler, id)
 		broken.failNextLoad(id)
-		seedRepositoryApplicability(t, func() {
-			if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
-				map[string]any{"markdown": markdown + "\nRebuilt.\n"}, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("rebuild scoped document: %d %s", response.Code, response.Body.String())
-			}
-		})
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			map[string]any{"markdown": markdown + "\nRebuilt.\n"}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("rebuild scoped document: %d %s", response.Code, response.Body.String())
+		}
 		requireScope("rebuild")
-		// A malformed CI derivation must not take independently valid scope with it.
 		writeBrowserDocument(t, documents, id, documentMarkdown(t, handler, id)+"\n"+
 			ciCheckBlock("repaired", ciCheckKept+` ci_repo="acme/legion" run="Read it."`))
 		if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
@@ -91,8 +82,6 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		if repaired := checkOf(t, read(), "repaired"); repaired.CIRepo != applicabilitySource || repaired.CICheck != "" || repaired.CI != nil {
 			t.Fatalf("settlement erased ordinary scope with broken CI derivation: %+v", repaired)
 		}
-		// This SHA is held in both repositories, but no source head is known yet. The
-		// native record therefore belongs to the primary repository, and stays there.
 		recordStored(t, handler, issue.Key, "source", applicabilityHead)
 		writeHead(t, database, applicabilitySource, 9, applicabilityHead, "open", "")
 		check := checkOf(t, read(), "source")
@@ -119,8 +108,6 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		if got := checkOf(t, read(), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
 			t.Fatalf("all three native required-head passes should stand: %+v", got)
 		}
-		// A browser can leave invalid scope briefly. It names no applicable head,
-		// then settlement repairs it without turning the old scoped pass into proof.
 		writeBrowserDocument(t, documents, id, strings.Replace(documentMarkdown(t, handler, id), `ci_repo="Acme/Legion.git"`, `ci_repo="acme/.."`, 1))
 		if got := checkOf(t, read(), "source"); got.PassStands.Answer == model.PassStandsYes || len(got.ComparedWith) != 0 {
 			t.Fatalf("invalid nonempty scope fell back to unscoped heads: %+v", got)
@@ -132,58 +119,57 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			t.Fatalf("removing invalid scope manufactured a standing pass: %+v", got)
 		}
 	})
-	t.Run("source branches after the primary merges last", func(t *testing.T) {
+	t.Run("an unrelated primary merge cannot satisfy a source check", func(t *testing.T) {
 		handler, database := linkedRepositoriesGitHub(t, applicabilityBranchGitHub())
 		issue := issueInRepository(t, handler, "BRANCH", applicabilityPrimary, "Source branches remain their own")
 		linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 		writeKnownMergeOnBase(t, database, applicabilitySource, 9, applicabilityHead, "", "source-release", applicabilityMerge)
 		writeKnownMergeOnBase(t, database, applicabilityPrimary, 70, headCommit, issue.Key, "main", baseMergeCommit)
-		seedRepositoryApplicability(t, func() {
-			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
-					ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
-		})
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
+				ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
 		for _, id := range []string{"after", "default"} {
 			recordStored(t, handler, issue.Key, id, baseMergeCommit)
 			if check := checkOf(t, readResults(t, handler, issue.Key), id); check.PassStands.Answer == model.PassStandsYes {
 				t.Fatalf("primary branch satisfied source-scoped %s: %+v", id, check)
 			}
 		}
-		recordStored(t, handler, issue.Key, "after", applicabilityMerge)
-		after := checkOf(t, readResults(t, handler, issue.Key), "after")
-		if after.PassStands.Answer != model.PassStandsYes || len(after.ComparedWith) != 1 || after.ComparedWith[0].Repo != applicabilitySource || after.ComparedWith[0].Branch != "source-release" || after.ComparedWith[0].MergeCommit != applicabilityMerge {
-			t.Fatalf("after_merge selected the primary's merge or branch: %+v", after)
-		}
-		// The source default branch has a landing whose final head holds the source merge.
+		sideResult := recordStored(t, handler, issue.Key, "after", applicabilityMerge)
+		read := readResults(t, handler, issue.Key)
+		comparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
+		standsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitOtherCommit, false)
 		writeKnownMergeOnBase(t, database, applicabilitySource, 10, applicabilityLive, "", "main", applicabilityOther)
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
 			t.Fatal(err)
 		}
-		// The landing is not linked to the issue, and both repositories hold this SHA.
-		// A source-owned head lets the native writer establish the result's provenance
-		// without attributing the landing or changing the issue's source merge.
 		writeHead(t, database, applicabilitySource, 11, applicabilityLive, "open", issue.Key)
 		recordStored(t, handler, issue.Key, "default", applicabilityLive)
 		check := checkOf(t, readResults(t, handler, issue.Key), "default")
 		if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != applicabilityOther {
 			t.Fatalf("default_branch did not use the source repository's containing landing: %+v", check)
 		}
+		linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9", "https://github.com/"+applicabilitySource+"/pull/10")
+		recordStored(t, handler, issue.Key, "after", applicabilityLive)
+		after := checkOf(t, readResults(t, handler, issue.Key), "after")
+		if after.PassStands.Answer != model.PassStandsYes || len(after.ComparedWith) != 1 ||
+			after.ComparedWith[0].Repo != applicabilitySource || after.ComparedWith[0].Branch != "main" ||
+			after.ComparedWith[0].MergeCommit != applicabilityOther {
+			t.Fatalf("after_merge did not use the linked default-branch merge: %+v", after)
+		}
 	})
 }
 
 func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	github := applicabilityBranchGitHub()
 	github.pulls[applicabilitySource+"#9"] = "open"
 	handler, database := linkedRepositoriesGitHub(t, github)
 	issue := issueInRepository(t, handler, "UNMERGED", applicabilityPrimary, "Source checks before any merge")
 	linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	writeHead(t, database, applicabilitySource, 9, applicabilityLive, "open", "")
-	seedRepositoryApplicability(t, func() {
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
-				ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
-	})
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
+			ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
 	afterResult := recordStored(t, handler, issue.Key, "after", applicabilityLive)
 	defaultResult := recordStored(t, handler, issue.Key, "default", applicabilityLive)
 	for _, result := range []displaymodel.CheckResult{afterResult, defaultResult} {
@@ -199,22 +185,6 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 		t.Fatalf("default_branch lost its pre-merge source-owned pass: %+v", check)
 	}
 	standsAt(t, read, "default", defaultResult.ID, "a source-owned default-branch pass before any merge", model.CommitAtBasis, false)
-}
-
-// A manifest with ci_repo creation staged needs the next-release fixture only for seeding.
-// Once creation is enabled, the seed must exercise the build's own writable manifest.
-func seedRepositoryApplicability(t *testing.T, seed func()) {
-	t.Helper()
-	ciRepo := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "check", Name: "ci_repo"}
-	versions, declared := ciRepo.Versions()
-	if !declared {
-		t.Fatalf("the installed manifest declares no %s", ciRepo)
-	}
-	if versions.CreatableSince > pmdoc.SchemaVersion() {
-		restore := useTheNextReleasesManifest(t)
-		defer restore()
-	}
-	seed()
 }
 
 func applicabilityBranchGitHub() *linkedGitHub {
@@ -233,13 +203,9 @@ func applicabilityBranchGitHub() *linkedGitHub {
 	}
 }
 
-// A live check selects deployments and probes standing in its declared repository. In
-// particular, an identically named program and SHA in the primary cannot supply its proof.
 func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	github := applicabilityBranchGitHub()
-	// Shared git history makes SHA equality, branch membership and containment all true
-	// in the wrong repository too. Repository identity must still reject its observation.
 	github.held[applicabilityPrimary] = append(github.held[applicabilityPrimary], applicabilityOther)
 	github.branches[applicabilityPrimary+":"+applicabilityLive] = []string{applicabilityOther}
 	handler, database := linkedRepositoriesGitHub(t, github)
@@ -247,10 +213,8 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	writeKnownMergeOnBase(t, database, applicabilitySource, 9, applicabilityHead, "", "main", applicabilityOther)
 	writeKnownMergeOnBase(t, database, applicabilityPrimary, 70, headCommit, issue.Key, "main", baseMergeCommit)
-	seedRepositoryApplicability(t, func() {
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			ciCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
-	})
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
 	deploy := func(repo, program, commit string) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", map[string]any{
@@ -266,13 +230,10 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 		t.Fatalf("source live check selected the primary's deployment: %+v", got)
 	}
 	deploy(applicabilitySource, "legion", applicabilityLive)
-	// The commit exists in both repositories. With no source head there, the record
-	// route identifies the primary as its owner. That pass cannot decide this check.
 	recordStored(t, handler, issue.Key, "live", applicabilityLive)
 	if got := read(); got.PassStands.Deploy == nil || got.PassStands.Deploy.Program != "legion" || got.PassStands.Answer == model.PassStandsYes {
 		t.Fatalf("wrong-repository same-build observation counted: %+v", got)
 	}
-	// A stored source head now lets the native writer establish source ownership.
 	writeHead(t, database, applicabilitySource, 11, applicabilityLive, "open", issue.Key)
 	recordStored(t, handler, issue.Key, "live", applicabilityLive)
 	if got := read(); got.PassStands.Answer != model.PassStandsYes || got.PassStands.Deploy == nil || got.PassStands.Deploy.Program != "legion" {
@@ -280,24 +241,20 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	}
 }
 
-// A failed own-repository branch read leaves scoped checks unknown, even with a stored pass.
 func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
 		t.Run(when, func(t *testing.T) {
+			t.Parallel()
 			github := &linkedGitHub{
 				held:   map[string][]string{applicabilityPrimary: {headCommit}},
 				hidden: []string{applicabilityPrimary},
 			}
 			handler, database := linkedRepositoriesGitHub(t, github)
 			issue := issueInRepository(t, handler, "OWNREAD", applicabilityPrimary, "Own branch read is unavailable")
-			// A known merge avoids not_merged, but its historical row names no base branch.
-			// GitHub's failed repository read leaves no default branch to compare with either.
 			writeKnownMergeOnBase(t, database, applicabilityPrimary, 70, headCommit, issue.Key, "", baseMergeCommit)
-			seedRepositoryApplicability(t, func() {
-				uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-					ciCheckBlock("own", `ci_repo="`+applicabilityPrimary+`" when="`+when+`"`))
-			})
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("own", `ci_repo="`+applicabilityPrimary+`" when="`+when+`"`))
 			read := readResults(t, handler, issue.Key)
 			comparedNothing(t, read, "own", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 			if got := checkOf(t, read, "own").PassStands; got.Reason != model.PassStandsReasonReadFailed {

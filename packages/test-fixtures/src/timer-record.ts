@@ -1,51 +1,15 @@
-// A record of the timers a program arms, for a test that holds the program's way to a fact to the
-// delays the program chose on that way, rather than to how long the way took: a loaded machine
-// stretches a program's time as much as a test's, so no verdict compares two readings of a clock
-// (docs/testing.md, R2 and R4), while a delay a timer was armed with is a number the program
-// chose, and a load cannot change it. A defect that makes the program wait - a timer of its own
-// on the way, a sleep, a deadline - shows here with the delay it waits, whatever the machine does.
-//
-// It wraps `setTimeout`, `setInterval`, `Bun.sleep` and `AbortSignal.timeout` of the process it is
-// installed in. A timer is the program's own when the first frame of the arming stack that names
-// a file, past this module and past a compiled Bun executable's own bundle (Oh My Pi's host, which
-// arms a timer for the plugin that called it), lies under one of the roots the test names, and
-// is no test file by its path below that root. A library's timers (nats.js's pings, say), the
-// host's own and the test's are left out, since that frame of theirs is the library's, none or
-// the test's. An arming whose stack names no file at all is recorded as one the record cannot
-// place, and a window that holds one is refused (`timersBetween`): a sum the record builds never
-// leaves out a timer it could not read. One reading it cannot make: Bun's JavaScriptCore runs a
-// call in tail position of a strict-mode function (`return setTimeout(...)`, or a `const` returned
-// at once, which the transpiler folds into one) with that function's frame gone, so such an arming
-// reads as its caller's; program code that arms a timer that way for a test's direct call is read
-// as the test's and left out.
-
 import { appendFileSync } from "node:fs";
 
 export const TIMER_RECORD_FILE = "LEGION_TIMER_RECORD_FILE";
-/** The roots of the program's own code, for the preload: absolute directories, `:`-separated. */
 export const TIMER_RECORD_ROOTS = "LEGION_TIMER_RECORD_ROOTS";
 
-/** How often the preload's writer stamps the record as alive (`{ alive, canary }` steps). The
- *  stamp is how a reader tells a record still being written from one whose writer stopped: a
- *  window of no timers reads the same in both, and only a later stamp shows the writer was there to
- *  write one. The period sets how soon a wait for a stamp ends, never a verdict. */
 export const TIMER_RECORD_ALIVE_MS = 100;
 
 const WRAPPED_APIS = ["setTimeout", "setInterval", "Bun.sleep", "AbortSignal.timeout"] as const;
 type WrappedApi = (typeof WRAPPED_APIS)[number];
-/** The ways to a timer the canary goes, by the names it reports them: each wrapped call, and
- *  `node:timers/promises`, whose `setTimeout` keeps the global `setTimeout` it found when the
- *  module first loaded (measured on Bun 1.4.4), so a process that loaded it before the record holds
- *  a way to a timer the wrap never sees. */
 export const TIMER_APIS = [...WRAPPED_APIS, "node:timers/promises"] as const;
 export type TimerApi = (typeof TIMER_APIS)[number];
 
-/** One step of the record: a timer the program armed, with the delay it chose and the line that
- *  armed it; a timer whose arming stack named no file, with its delay; that timer's callback
- *  starting (an interval's, at each tick; a sleep's, as it resolves; a deadline's, as its signal
- *  aborts); the preload's writer stamping the record as alive, with the timer calls whose wrap saw
- *  its canary (`probeCanary`); or a mark a test wrote into the record (`markRecord`). Timers are
- *  numbered in the order they were armed; stamps, in the order they were written. */
 export type TimerStep =
   | { readonly timer: number; readonly delayMs: number; readonly from: string }
   | { readonly unplaced: number; readonly delayMs: number }
@@ -73,14 +37,6 @@ function canaryThrough(call: () => void): ReadonlySet<WrappedApi> {
   return new Set(canarySeen);
 }
 
-/**
- * Calls each timer API the record wraps once, through the process's globals as they stand now,
- * and `node:timers/promises`' `setTimeout`, and returns the ways whose call the wrap saw. A record
- * whose wrap was undone, or never installed, still has its writer and its stamps, and records no
- * timer: its window reads 0 ms whatever the program did. Only a call through each way tells that
- * apart, since a wrap that is gone, or one a way to a timer goes around, sees no call. Each call
- * is cleared or ends at once.
- */
 export function probeCanary(): TimerApi[] {
   const wrapped = canaryThrough(() => {
     globalThis.clearTimeout(globalThis.setTimeout(() => undefined, 0));
@@ -103,31 +59,14 @@ export function probeCanary(): TimerApi[] {
 
 const thisFile = new URL(import.meta.url).pathname;
 
-/** Where a compiled Bun executable's own sources live in its frames: Oh My Pi's host, say. */
 const COMPILED_BUNDLE = "/$bunfs/";
 
-/**
- * The patterns `frameLocation` runs over a frame of a stack, text this module does not control:
- * `tail` takes the frame's closing `:line` or `:line:column`, `fileUrlPath` finds the `///` that
- * opens a `file:` URL's path, and `pathStart` the first `/` of any other path.
- */
 const FRAME_PATTERNS = {
   tail: /:(\d+)(?::\d+)?\)?\s*$/,
   fileUrlPath: /^\/\/\/[^?]/,
   pathStart: /\/[^?]/,
 } as const;
 
-/**
- * The file and line of one frame of a stack, or undefined for a frame that names no file. A
- * module loaded with a query after its path (Oh My Pi loads an extension as `file.ts?mtime=…`, a
- * test imports `./envoy.ts?nats-stall`) names the file without it. A frame of one of the runtime's
- * own `node:` modules names no file either: `node:timers/promises`' `setTimeout` arms through the
- * global one, and its frame (`node:timers/promises:40:35`) lies between the wrap and the code that
- * called it, so it is passed over for that code's frame rather than read as a path of its own.
- * The frame is read from its end, at a cost linear in its length: a pattern that looked for the
- * path from every `/` of the frame took time quadratic in a frame of many `/` and no line after
- * them.
- */
 function frameLocation(frame: string): { readonly file: string; readonly at: string } | undefined {
   const tail = FRAME_PATTERNS.tail.exec(frame);
   const line = tail?.[1];
@@ -171,8 +110,6 @@ export function placeArming(
   return bundled ? "foreign" : "unplaced";
 }
 
-/** The stack of the arming call running now, every frame of it: a host's frames between the
- *  arming and the plugin that called it must not push the plugin's frame past the limit. */
 function armingStack(): string {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = Number.POSITIVE_INFINITY;
@@ -183,13 +120,6 @@ function armingStack(): string {
   }
 }
 
-/**
- * Installs the record in this process until the returned function is called: from then on each
- * timer whose arming code lies under one of `roots` (absolute directories) is handed to `write`
- * as it is armed, and again as its callback starts, and each arming whose stack names no file is
- * handed to it as unplaced. `write` runs synchronously inside the arming call, so a test that
- * appends its own steps to the same record reads one order of both.
- */
 export function recordTimers(
   roots: readonly string[],
   write: (step: TimerStep) => void
@@ -255,14 +185,8 @@ export function recordTimers(
 }
 
 const PRELOAD_FILE = "timer-record-preload.ts";
-/** The variable a compiled Bun program reads its runtime options from, the preload among them. */
 const BUN_OPTIONS = "BUN_OPTIONS";
 
-/**
- * Removes the record's two variables, and any `--preload` of `timer-record-preload.ts` from
- * `BUN_OPTIONS` (the variable itself once nothing else is left in it), from this process's
- * environment, which every child it starts inherits.
- */
 function forgetRecordEnvironment(): void {
   delete process.env[TIMER_RECORD_FILE];
   delete process.env[TIMER_RECORD_ROOTS];
@@ -283,30 +207,6 @@ function forgetRecordEnvironment(): void {
   else process.env[BUN_OPTIONS] = kept.join(" ");
 }
 
-/**
- * Installs the record as the preload does, when `env` names a file (`TIMER_RECORD_FILE`) and the
- * program's roots (`TIMER_RECORD_ROOTS`): each step is appended to the file as one JSON line. A
- * write that fails is dropped, so the record never changes what the program does. The writer also
- * stamps the record as alive every `TIMER_RECORD_ALIVE_MS`, with the timer calls whose wrap saw
- * its canary at that moment (`probeCanary`; `stampAfter` reads the stamps). The stamp runs on the
- * process's own `setInterval`, taken before the record wraps it, so it is never one of the
- * program's timers; the interval is unref'd, so it keeps no process alive.
- *
- * Each step it writes carries this process's id (`pid`), and once it has read them it removes
- * both variables, and its own `--preload` from `BUN_OPTIONS`, from `process.env`: a child the
- * program starts inherits none of them, so it writes nothing into the record, and a child that is
- * handed them anyway writes steps under its own id, which a reader that takes one process's steps
- * (`stepsOf`) leaves out.
- *
- * The writer is `@legion/envoy-client/json-line-record`'s `jsonLineRecord` written again, and the
- * copy stays: that one shared form sits in `@legion/envoy-client` because the program seams that
- * write it ship there, and a shipped package cannot import this private one. This package depends
- * on no workspace package, and every other Bun package of `packages/` devDepends on it. An import
- * of `jsonLineRecord` here would make it depend on `@legion/envoy-client`, and through that on
- * `@legion/contracts` and `@legion/cipher-client`: a cycle with each of the three. The writer could
- * be shared only from a package of its own, published as a runtime dependency of
- * `@legion/envoy-client`, for one write that drops its failure.
- */
 export function recordTimersFromEnvironment(env: Record<string, string | undefined>): void {
   const file = env[TIMER_RECORD_FILE];
   const roots = (env[TIMER_RECORD_ROOTS] ?? "").split(":").filter((root) => root !== "");
@@ -317,15 +217,9 @@ export function recordTimersFromEnvironment(env: Record<string, string | undefin
   const write = (step: TimerStep): void => {
     try {
       appendFileSync(file, `${JSON.stringify({ ...step, pid })}\n`);
-    } catch {
-      // The test's record only: a write it cannot make changes nothing the program does.
-    }
+    } catch {}
   };
   recordTimers(roots, write);
-  // Loaded here, after the wrap, and never by a static import, which would load it before the
-  // wrap: it keeps the global `setTimeout` it finds when it first loads. In a process that loaded
-  // it before the record, this returns that module, its timers go around the wrap, and the canary
-  // says so.
   void import("node:timers/promises").then((module) => {
     timersPromises = module;
   });
@@ -348,12 +242,6 @@ function isFiring(step: unknown): step is Extract<TimerStep, { fired: number }> 
   return typeof step === "object" && step !== null && "fired" in step;
 }
 
-/**
- * Appends a mark named `mark` to the record `file`, from the test's own process: the record is
- * appended to whole lines at a time by both, so a step the program wrote after the mark lies after
- * it in the file. A test marks the moments its window runs between, so it reads the window from a
- * later read of the record rather than from whatever an earlier read returned.
- */
 export function markRecord(file: string, mark: string): void {
   appendFileSync(file, `${JSON.stringify({ mark } satisfies TimerStep)}\n`);
 }
@@ -364,11 +252,6 @@ export function markIndex(steps: readonly unknown[], mark: string): number {
   );
 }
 
-/**
- * The first stamp of the record's writer in `steps` past index `index`, or undefined: that the
- * writer was alive, and the reader saw its writes, after the step at `index`. A record whose writer
- * stopped, or a read that returns an old copy, holds none however long one waits.
- */
 export function stampAfter(
   steps: readonly unknown[],
   index: number
@@ -385,13 +268,6 @@ export function stampAfter(
     );
 }
 
-/**
- * The timers of `steps` armed after the step at index `after` whose callback started before the
- * step at index `before`: the program's waits that can lie between the two, each with the delay
- * the program chose. A timer the program cleared, or one still pending at `before`, delayed
- * nothing on the way and is not among them. Throws where such a timer is one the record could
- * not place, since a sum without it could only read less than the way waited.
- */
 export function timersBetween(
   steps: readonly unknown[],
   after: number,

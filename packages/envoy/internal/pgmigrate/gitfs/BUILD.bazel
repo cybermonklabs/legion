@@ -1,8 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "gitfs",
     srcs = ["gitfs.go"],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/gitfs",
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "gitfs_test",
+    size = "small",  # keep
+    srcs = ["gitfs_test.go"],
+    embed = [":gitfs"],
+    deps = ["//packages/envoy/internal/fixtureenv"],
 )
