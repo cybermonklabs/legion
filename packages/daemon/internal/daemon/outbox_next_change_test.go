@@ -101,9 +101,11 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 			if writer != "person" {
 				payload := record.CloseStatusWrite("done", "testing", "", 1)
 				row := mustOutboxRow(t, issue, payload, now)
-				row.Payload = []byte(`{"kind":"close","status":"done","observedStatus":"testing","closeGeneration":1,"closedOnChecks":true}`)
+				if err := json.Unmarshal([]byte(`{"closedOnChecks":true}`), &payload); err != nil {
+					t.Fatal(err)
+				}
 				row = leasedOutboxRow(t, pool, records, row)
-				if err := runner.execute(ctx, row); err != nil {
+				if err := runner.status(ctx, row, payload); err != nil {
 					t.Fatalf("write checked close: %v", err)
 				}
 				if len(client.markedWrites) != 1 {
@@ -119,7 +121,7 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION"}
+			w := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", engineEvents: &engineTestJournal{wire}}
 			if writer == "close-on-checks after gap" {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -135,7 +137,8 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				w.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+				client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+				w.dispatch, w.engineEvents = client, client
 				if _, err := w.loadEngineSnapshot(ctx, 2); err != nil {
 					t.Fatal(err)
 				}

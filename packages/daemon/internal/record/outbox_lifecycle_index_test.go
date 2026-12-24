@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestLifecycleIndexKindsAreTheLifecycleLanesKinds(t *testing.T) {
+	t.Parallel()
+	want := kindNames(LaneKinds(LaneLifecycle))
+	got := kindNames(lifecycleIndexKinds)
+	sort.Strings(want)
+	sort.Strings(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("lifecycle index kinds = %v; want all lifecycle lane kinds %v", got, want)
+	}
+}
+
 func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
