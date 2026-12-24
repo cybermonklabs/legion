@@ -9,7 +9,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The exchange: presents a subject token, proves a key of its own, and renews the token in hand.
 
-- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
+- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, a device login for a machine with no platform identity, and a session's pod token from the identity issuer's socket on Envoy's one machine.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
@@ -18,7 +18,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 
-- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, apart from the device login's file and `PERSON_SIGNIN_TRADE`, so a deployment writes one set of values.
+- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, apart from the device login's file, the issuer socket's `AGENT_SECRETS_ISSUER_SOCKET` and `PERSON_SIGNIN_TRADE`, so a deployment writes one set of values.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
 
@@ -31,7 +31,7 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - Each exchange identity is read when it is traded, not once at start, because the grant issues no refresh token.
   A token-file session takes no part in the exchange or its renewal loop.
 
-- Only the public half of a DPoP key leaves the signer, except in a device login, which writes its key into the login's own file.
+- Only the public half of a DPoP key leaves the signer, except in a device login, which writes its key into the login's own file, and in the issuer socket's identity, which writes the session's key as `key.pem` in the directory `AGENT_SECRETS_KEY_DIR` names, made mode 0700, where no key is there.
 
 - This package reads a person's sign-in records and never writes one; the Go client is their only writer.
 
@@ -40,8 +40,12 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 ## Decisions
 
-- The device login is the one identity source the Go client has no counterpart of.
-  It makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one.
+- The Go client has no counterpart of the device login or of the issuer socket's identity.
+  The device login makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one.
+
+- The issuer socket's identity asks the socket for a pod token at each trade, for the session id that client trades under and the key it proves, and holds the token in memory alone.
+  A session's id changes while its process runs (`/clear`, `/new`), and `@legion/envoy-client` builds a token client for each id, so a token got once at a session's start would name an id the session no longer trades under.
+  It always trades as the session's pod, never as a person who signed in on the machine, since the one machine's auth service takes no sign-in.
 
 - The metadata source never uses `fetch` or a global agent: those can follow proxy variables, and a proxy would be handed the machine's identity token.
 

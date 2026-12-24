@@ -92,3 +92,9 @@ type Backend interface {
 	HelpRows() []HelpRow
 	ProfileHint() (ProfileHint, bool)
 }
+
+// Empty is a store that holds no secret whatever its settings, so it lists none and refuses every
+// secret it is asked for; backends.Holding leaves it out.
+type Empty interface {
+	HoldsNoSecret()
+}

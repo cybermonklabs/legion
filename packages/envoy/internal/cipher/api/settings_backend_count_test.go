@@ -73,7 +73,7 @@ func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
 			if got["google_exchange_audience"] != audience {
 				t.Fatalf("settings = %v; want google_exchange_audience %s", got, audience)
 			}
-			if got["store"] != b.Name() || got["secrets_prefix"] != store.prefix || got[store.keyField] != store.key {
+			if got["store"] != b.Name() || got["secrets_prefix"] != store.prefix || (store.keyField != "" && got[store.keyField] != store.key) {
 				t.Fatalf("settings = %v; want store %s, prefix %s and %s = %s beside the audience", got, b.Name(), store.prefix, store.keyField, store.key)
 			}
 			if _, present := got["kubernetes_exchange_audience"]; present {

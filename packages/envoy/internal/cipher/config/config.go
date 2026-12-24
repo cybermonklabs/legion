@@ -253,10 +253,15 @@ type Config struct {
 	// registry (internal/cipher/secretstore/backends): aws-secrets-manager (the default when unset,
 	// AWS Secrets Manager with the agent-secrets key in AWS KMS), gcp-secret-manager (Google Cloud
 	// Secret Manager with the agent-secrets key in Cloud KMS, read under Application Default
-	// Credentials: on GKE, Workload Identity for the broker's ServiceAccount, with no key file), or
-	// memory (the development store, for local runs and tests alone: the JSON file
-	// BROKER_MEMORY_SECRETS_FILE names). It decides BROKER_SECRETS_PREFIX's form and which of the
-	// stores' own variables is required; a variable of another store is refused.
+	// Credentials: on GKE, Workload Identity for the broker's ServiceAccount, with no key file),
+	// onepassword (a 1Password vault, BROKER_ONEPASSWORD_VAULT), memory (the development store, for
+	// local runs and tests alone: the JSON file BROKER_MEMORY_SECRETS_FILE names), or none, for a
+	// broker that runs only as the auth service, as the one-machine setup's does: it holds no
+	// secret, lists none, so the broker serves none, and answers a read or a write of any named
+	// secret with a refusal naming BROKER_SECRETS_STORE=none. none is chosen only by name, never
+	// as a default, and is no development store, so every production start check holds. It
+	// decides BROKER_SECRETS_PREFIX's form and which of the stores' own variables is required; a
+	// variable of another store is refused.
 	Secrets secretstore.Config
 	// BROKER_PROFILES_FILE: the path of the profiles file, profiles.json, whose kinds say which
 	// hosts a credential of each kind may reach and in which headers, and which names each

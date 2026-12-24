@@ -1,7 +1,8 @@
 # Deploy
 
 Compose definitions run the on-prem Envoy listener, the Dispatch server against an external
-database, and a single-node Envoy with its own NATS. All services use host networking. The
+database, and a single-node Envoy with its own NATS. The listener and Dispatch use host networking;
+the single-node setup runs on a Docker network of its own and publishes its ports on loopback. The
 listener serves `127.0.0.1:9020` for local session registration and webhook ingress; Dispatch
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
@@ -32,8 +33,9 @@ cp compose/dispatch.env.example compose/.env
 $EDITOR compose/.env
 ```
 
-`compose/single-node.env.example` is the template for `single-node.compose.yml`;
-the site's Envoy page ("Running Envoy on one machine") uses it.
+`compose/single-node.env.example` is the template for `single-node.compose.yml`, and
+`compose/single-node-install.sh` adds the installation's settings to `compose/.env`;
+the site's Envoy page ("Running Envoy on one machine") uses both.
 
 For browser access over the tailnet, bind Dispatch to the host's Tailscale
 IPv4 address and allow the plain-HTTP session cookie. The tailnet link is
@@ -99,10 +101,11 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 
 - `compose/listener.compose.yml` — host-network listener container, on a shared NATS whose
   key-value buckets the deployment's operator makes (Listener configuration, below).
-- `compose/single-node.compose.yml` — Envoy on one machine: a JetStream NATS of its own, a
-  one-shot `buckets` service that makes the key-value buckets the listener copies
-  (`envoy-infra buckets create`, built from this checkout by `compose/buckets.Dockerfile`), and
-  the listener, all on loopback, for sessions that need to reach only each other. The site's Envoy
+- `compose/single-node.compose.yml` — Envoy on one machine, behind the NATS auth callout: the auth
+  service on a Postgres of its own, the token issuer (`envoy-identity issuer`), a JetStream NATS
+  of its own, the one-shot `init`, database and provisioning jobs, and the listener, on a Docker
+  network of its own that publishes only the hub's, the auth service's and the listener's ports, on
+  `127.0.0.1`. `compose/single-node-install.sh` prepares the machine once, as root. The site's Envoy
   page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
@@ -360,7 +363,7 @@ waits, every route answering 503 and `/healthz` 503 `waiting` (its health check 
 the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
 a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
 WARN. `compose/single-node.compose.yml`
-runs that command itself, as its `buckets` one-shot, since its NATS is its own.
+runs that command itself, in its one-shot provisioning job, through the auth callout, since its NATS is its own.
 
 The base Compose files do not pass `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` or
 `ENVOY_PROXY_PORT` to the container. Setting either value only in `.env` does not enable it.
@@ -788,9 +791,10 @@ So `scripts/up-dispatch.sh` refuses to run, and the auto-deployer refuses a depl
 backup and leaves the image that serves in place, when Compose resolves neither setting (both read
 the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` count as unset, as
 the container would get them); started by hand,
-the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` (or
-`single-node.compose.yml`) passes the listener's verifier, principal and shared token from the
-same file. On a Google Cloud VM, whose service account is Dispatch's identity:
+the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` passes the
+listener's verifier, principal and shared token from the same file; `single-node.compose.yml`
+passes its verifier and principal, and no shared token, since its listener takes a session only
+on that session's broker token. On a Google Cloud VM, whose service account is Dispatch's identity:
 
 ```bash
 cd packages/envoy/deploy
@@ -832,5 +836,5 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 ```
 
 This ships only `deploy/`; the remote runs a pinned image and does not build
-the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
-for such a host: its `buckets` image builds from the whole checkout.
+the listener or Dispatch image locally. `compose/single-node.compose.yml` runs
+on such a host too: every image it runs is pinned.

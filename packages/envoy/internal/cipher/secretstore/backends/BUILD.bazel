@@ -7,6 +7,7 @@ go_library(
         "backends.go",
         "gcp.go",
         "memory.go",
+        "none.go",
         "onepassword.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/backends",
@@ -16,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/secretstore/none",
         "//packages/envoy/internal/cipher/secretstore/onepassword",
     ],
 )

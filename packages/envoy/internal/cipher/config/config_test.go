@@ -2287,7 +2287,7 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 		edit func(map[string]string)
 		want string
 	}{
-		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, `BROKER_SECRETS_STORE must be one of aws-secrets-manager, gcp-secret-manager, memory, onepassword, got "vault"`},
+		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, `BROKER_SECRETS_STORE must be one of aws-secrets-manager, gcp-secret-manager, memory, none, onepassword, got "vault"`},
 		"gcp with the ARN set": {func(e map[string]string) {
 			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
 		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
@@ -2333,6 +2333,33 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 	memoryEnv["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
 	if _, err := Load(env(memoryEnv)); err == nil || err.Error() != "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=memory; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager" {
 		t.Fatalf("Load(memory with the ARN set) = %v, want a refusal naming both stores", err)
+	}
+
+	noneEnv := func() map[string]string {
+		e := validEnv()
+		e["BROKER_SECRETS_STORE"] = "none"
+		e["BROKER_SECRETS_PREFIX"] = "none/"
+		delete(e, "BROKER_SECRETS_KMS_KEY_ARN")
+		return e
+	}
+	cfg, err = Load(env(noneEnv()))
+	if err != nil || cfg.Secrets.Store() != "none" || cfg.Secrets.Prefix() != "none/" {
+		t.Fatalf("Load(none) = %+v, %v; want the store of no secret under its placeholder prefix", cfg.Secrets, err)
+	}
+	for name, tc := range map[string]struct {
+		edit func(map[string]string)
+		want string
+	}{
+		"none with no prefix": {func(e map[string]string) { delete(e, "BROKER_SECRETS_PREFIX") }, "BROKER_SECRETS_PREFIX is required"},
+		"none with the ARN set": {func(e map[string]string) {
+			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
+		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=none; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
+	} {
+		e := noneEnv()
+		tc.edit(e)
+		if _, err := Load(env(e)); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Fatalf("Load(%s) = %v, want a refusal opening %q", name, err, tc.want)
+		}
 	}
 }
 

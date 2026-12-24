@@ -28,7 +28,7 @@ var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 }
 
 func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
-	stores := backends.All()
+	stores := backends.Holding()
 	if len(stores) == 0 {
 		t.Fatal("UNKNOWN: the registry holds no store, so no contract ran")
 	}

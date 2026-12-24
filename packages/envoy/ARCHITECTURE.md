@@ -155,6 +155,10 @@ The three share one module, which pins their dependency versions, and one image;
   `Advance` and `CreateAt` are written once, over the interface, and every backend and fake passes one conformance suite (`rolegeneration/authoritytest`).
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
 
+- The identity command (`cmd/envoy-identity`) signs identity tokens, and the auth service (`envoy-broker`) only verifies them: no binary does both.
+  A signer inside the verifier's binary would be a second way to trust a caller, which a missing setting could turn on in production.
+  So the signing code lives under `cmd/envoy-identity/internal`, which no other binary can import.
+
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
