@@ -12,7 +12,7 @@
 # parts or combine study (job-rowbench-parts.json and run-rowbench-parts.sh, or the combine ones).
 # With rowbench-pair, the pieces followed by rowbench-pair.sh (job-rowbench-pair.json and
 # run-rowbench-pair.sh): the pair study of the fixed head SOURCE and, where PREV is given, the head
-# before the fix (40-hex commits, given in the environment) against the base main 661f4488, for two
+# before the fix (40-hex commits, given in the environment) against the base main 77fef233, for two
 # readers, on the same copy and node shape.
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
@@ -43,7 +43,7 @@ case ${3:-} in
     name=rowbench-pair-not-a-reading file=rowbench-pair deadline=7200 tail=rowbench-pair.sh study=pair
     [[ ${SOURCE:-} =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: rowbench-pair needs SOURCE, the full commit id of the fixed head, not '${SOURCE:-}'" >&2; exit 1; }
     [[ ${PREV:-} =~ ^([0-9a-f]{40})?$ ]] || { echo "prepare-attribution.sh: PREV, the head before the fix, is optional but must be a full commit id, not '$PREV'" >&2; exit 1; }
-    source=$SOURCE base=661f4488c11ead22747c944c60f69a0f1e25e5e8
+    source=$SOURCE base=77fef23350cf0f03b3e85a0725c18fba665e13a3
     [ -z "${PREV:-}" ] || extra=(--env "PREV=$PREV") ;;
   *) echo "prepare-attribution.sh: '$3' is none of smoke, rowbench, rowbench-parts, rowbench-combine and rowbench-pair" >&2; exit 1 ;;
 esac
