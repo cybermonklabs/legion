@@ -103,6 +103,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.mergeStateRetry = time.Second
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	return r
 }

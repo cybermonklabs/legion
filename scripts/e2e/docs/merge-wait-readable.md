@@ -20,7 +20,7 @@ Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot r
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own, as for [`conflict-no-takeover.sh`](./conflict-no-takeover.md#conflict-no-takeoversh).
-A run takes about half a minute.
+The fixture uses a one-second interval between merge-state retries; the proof checks the results of those reads, not how long the daemon waits between them.
 The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
 
 | check | what it holds |

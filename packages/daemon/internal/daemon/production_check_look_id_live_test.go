@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,9 +34,11 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -72,7 +75,7 @@ type lookIDLive struct {
 	daemonLog string
 }
 
-//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
+//nolint:paralleltest // the archived-base control uses the shell's broker and transcript in order.
 func TestProductionCheckLookIDLive(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
@@ -80,60 +83,74 @@ func TestProductionCheckLookIDLive(t *testing.T) {
 	r := &lookIDLive{t: t, base: os.Getenv(lookIDBaseEnv) == "1", seen: &lookIDSeen{}, daemonLog: os.Getenv(liveDaemonLogEnv)}
 	if r.base {
 		fmt.Printf("   %s=1: the driver sends no lookId, reads no look id and runs the parts each negative control names\n", lookIDBaseEnv)
+		r.scenarios()
+	} else {
+		t.Run("scenarios", func(t *testing.T) {
+			r.on(t).scenarios()
+		})
 	}
-	r.run("late turn", r.lateTurn)
-	r.run("testing turn behind the close", r.testingTurnBehindTheClose)
-	r.run("ended look", r.endedLook)
-	r.run("task ends with its look", r.taskEndsWithItsLook)
-	r.run("upgrade", r.upgrade)
-	r.run("id hidden", r.idHidden)
+	r.run("id hidden", false, (*lookIDLive).idHidden)
 }
 
-func (r *lookIDLive) run(name string, body func()) {
-	parent := r.t
-	parent.Run(name, func(t *testing.T) {
-		r.t, r.at, r.failed = t, "", nil
+func (r *lookIDLive) scenarios() {
+	r.run("late turn", true, (*lookIDLive).lateTurn)
+	r.run("testing turn behind the close", true, (*lookIDLive).testingTurnBehindTheClose)
+	r.run("ended look", true, (*lookIDLive).endedLook)
+	r.run("task ends with its look", true, (*lookIDLive).taskEndsWithItsLook)
+	r.run("upgrade", true, (*lookIDLive).upgrade)
+}
+
+func (r *lookIDLive) on(t *testing.T) *lookIDLive {
+	return &lookIDLive{t: t, base: r.base, seen: r.seen, daemonLog: r.daemonLog}
+}
+
+func (r *lookIDLive) run(name string, parallel bool, body func(*lookIDLive)) {
+	r.t.Run(name, func(t *testing.T) {
+		if parallel && !r.base {
+			t.Parallel()
+		}
+		step := r.on(t)
 		started := time.Now()
-		defer func() {
-			r.t = parent
+		t.Cleanup(func() {
 			if t.Failed() {
-				at := strings.Join(r.failed, ", ")
+				at := strings.Join(step.failed, ", ")
 				if at == "" {
-					at = r.atOrWait()
+					at = step.atOrWait()
 				}
 				fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+			} else if !t.Skipped() {
+				fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 			}
-		}()
+		})
 		fmt.Printf("== %s\n", name)
-		body()
-		if !t.Failed() {
-			fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
-		}
+		body(step)
 	})
 }
 
-func (r *lookIDLive) part(n int, what string, body func()) {
+func (r *lookIDLive) part(n int, what string, body func(*lookIDLive)) {
 	r.partNamed(fmt.Sprintf("part %d", n), what, body)
 }
 
-func (r *lookIDLive) partNamed(label, what string, body func()) {
-	step := r.t
-	step.Run(label, func(t *testing.T) {
-		r.t, r.at = t, ""
-		started := time.Now()
-		defer func() {
-			r.t = step
-			if t.Failed() {
-				at := r.atOrWait()
-				r.failed = append(r.failed, label+" "+at)
-				fmt.Printf("FAIL %s at %s (%ds)\n", label, at, int(time.Since(started).Seconds()))
-			}
-		}()
-		fmt.Printf("-- %s: %s\n", label, what)
-		body()
-		if !t.Failed() {
-			fmt.Printf("ok %s (%ds)\n", label, int(time.Since(started).Seconds()))
+func (r *lookIDLive) partNamed(label, what string, body func(*lookIDLive)) {
+	r.t.Run(label, func(t *testing.T) {
+		if !r.base {
+			t.Parallel()
 		}
+		part := r.on(t)
+		started := time.Now()
+		t.Cleanup(func() {
+			if t.Failed() {
+				at := part.atOrWait()
+				if r.base {
+					r.failed = append(r.failed, label+" "+at)
+				}
+				fmt.Printf("FAIL %s at %s (%ds)\n", label, at, int(time.Since(started).Seconds()))
+			} else if !t.Skipped() {
+				fmt.Printf("ok %s (%ds)\n", label, int(time.Since(started).Seconds()))
+			}
+		})
+		fmt.Printf("-- %s: %s\n", label, what)
+		body(part)
 	})
 }
 
@@ -159,6 +176,7 @@ type lookIDSeen struct {
 	ids   []seenLookID
 	texts []string
 	reads []lookIDRead
+	logs  []string
 }
 
 type seenLookID struct {
@@ -198,15 +216,16 @@ func (s *lookIDSeen) read(moment, route string, body []byte) {
 
 type lookIDFixture struct {
 	liveIssueProof
-	r           *lookIDLive
-	where       string
-	root        string
-	rootGate    record.DesignGate
-	issues      map[string]*lookIDIssue
-	logged      *recordingLog
-	tune        func(*overrides)
-	live        []*lookIDAgent
-	implementer *liveClaimant
+	r            *lookIDLive
+	where        string
+	root         string
+	rootGate     record.DesignGate
+	issues       map[string]*lookIDIssue
+	logged       *recordingLog
+	daemonLogger *slog.Logger
+	tune         func(*overrides)
+	live         []*lookIDAgent
+	implementer  *liveClaimant
 }
 
 type lookIDIssue struct {
@@ -227,8 +246,37 @@ func (r *lookIDLive) rootFixture(where string) *lookIDFixture {
 
 func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overrides)) *lookIDFixture {
 	r.t.Helper()
-	p := newLiveIssueProof(r.t, lookIDScript, lookIDBranch, "the child whose production check a report names by its look id")
+	t := r.t
+	const title = "the child whose production check a report names by its look id"
+	natsURL := os.Getenv(liveNATSURLEnv)
+	if !r.base {
+		_, natsURL = testnats.StartInProcess(t)
+	}
+	proof := newLiveProofOn(t, natsURL)
+	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := liveIssueProof{liveProof: proof, rt: fake.NewRuntime(), built: &built{}, key: proof.cfg.Project + "-1",
+		number: int(number) + 1, base: lookIDBranch, title: title}
 	f := &lookIDFixture{liveIssueProof: p, r: r, where: where, root: p.cfg.Project + "-1", tune: tune}
+	if r.base || r.daemonLog == "" {
+		f.daemonLogger = f.log()
+	} else {
+		log, err := os.CreateTemp(filepath.Dir(r.daemonLog), "daemon-look-*.log")
+		if err != nil {
+			t.Fatalf("open the case's daemon log: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := log.Close(); err != nil {
+				t.Errorf("close the case's daemon log: %v", err)
+			}
+		})
+		f.daemonLogger = slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		r.seen.mu.Lock()
+		r.seen.logs = append(r.seen.logs, log.Name())
+		r.seen.mu.Unlock()
+	}
 	if rootChecked {
 		f.issues = map[string]*lookIDIssue{f.root: {title: f.title, rank: "U", handed: true, seq: 1}}
 	} else {
@@ -247,7 +295,9 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
-	r.t.Cleanup(f.leaveStreamEmpty)
+	if r.base {
+		r.t.Cleanup(f.leaveStreamEmpty)
+	}
 	return f
 }
 
@@ -463,7 +513,7 @@ func (f *lookIDFixture) boot() {
 	if f.tune != nil {
 		f.tune(&o)
 	}
-	f.logged = newRecordingLog(f.log())
+	f.logged = newRecordingLog(f.daemonLogger)
 	f.d = startDaemonLogging(f.t, f.cfg, o, slog.New(f.logged))
 }
 
@@ -642,7 +692,9 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	time.Sleep(time.Second)
+	if f.r.base {
+		time.Sleep(time.Second)
+	}
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -940,7 +992,7 @@ func lookTask(text string, n int) bool {
 }
 
 func (r *lookIDLive) lateTurn() {
-	r.part(1, "the look-2 send runs out of its deadline after the prompt reached the agent; later sends are answered busy, and the late turn reports look 2", func() {
+	r.part(1, "the look-2 send runs out of its deadline after the prompt reached the agent; later sends are answered busy, and the late turn reports look 2", func(r *lookIDLive) {
 		f, tester := r.secondLook("late turn part 1", nil)
 		task := tester.prompt("the look-2 task", checkTaskLeadText)
 		r.lateSend(f, tester, task)
@@ -949,7 +1001,7 @@ func (r *lookIDLive) lateTurn() {
 	if r.base {
 		r.note("part 2 does not run at the base commit: the check's negative control names no answer of it there")
 	} else {
-		r.part(2, "the daemon restarts after the look-2 prompt reached the agent and before its turn starts", func() {
+		r.part(2, "the daemon restarts after the look-2 prompt reached the agent and before its turn starts", func(r *lookIDLive) {
 			f, tester := r.secondLook("late turn part 2", nil)
 			task := tester.prompt("the look-2 task", checkTaskLeadText)
 			tester.ack(task)
@@ -969,7 +1021,7 @@ func (r *lookIDLive) lateTurn() {
 			r.lateTurnReport(f, tester, tester.readLook(task))
 		})
 	}
-	r.part(3, "an implementer's check, seeded as one opened before the rule that the tester checks production, at look 1, on a claim that served its implementing run", func() {
+	r.part(3, "an implementer's check, seeded as one opened before the rule that the tester checks production, at look 1, on a claim that served its implementing run", func(r *lookIDLive) {
 		f := r.fixture("late turn part 3", nil)
 		opened := f.seedImplementerCheck()
 		f.boot()
@@ -992,7 +1044,7 @@ func (r *lookIDLive) lateTurn() {
 		}
 		r.note("the check closed as %s, the pass", closed.Outcome)
 	})
-	r.part(4, "on the wall clock: the look-2 prompt is acknowledged, no turn starts within the daemon's wait, and the turn starts while the next send is in flight, which is answered busy", func() {
+	r.part(4, "on the wall clock: the look-2 prompt is acknowledged, no turn starts within the daemon's wait, and the turn starts while the next send is in flight, which is answered busy", func(r *lookIDLive) {
 		f, tester := r.secondLook("late turn part 4", func(o *overrides) { o.clock = nil })
 		task := tester.prompt("the look-2 task", checkTaskLeadText)
 		mark := f.logMark()
@@ -1389,22 +1441,22 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	if r.base {
 		r.note("parts 1, 5, 6, 7, 8, 9 and 10 and the ready after a fresh session do not run at the base commit: the check's negative control names no answer of them there")
 	} else {
-		r.part(1, "look 1 ends by its report, made in the late turn of its task", r.endsByReport)
+		r.part(1, "look 1 ends by its report, made in the late turn of its task", (*lookIDLive).endsByReport)
 	}
-	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
-	r.part(3, "the operator suspends the tester, look 1 ends by its bound, look 2's start meets the operator's hold, and the operator resumes the tester", r.endsByOperatorHold)
-	r.part(4, "look 1 ends with the tester's claim, failed once its prompt failures and its prompt retirements ran out", r.endsByFailedClaim)
+	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", (*lookIDLive).endsByBound)
+	r.part(3, "the operator suspends the tester, look 1 ends by its bound, look 2's start meets the operator's hold, and the operator resumes the tester", (*lookIDLive).endsByOperatorHold)
+	r.part(4, "look 1 ends with the tester's claim, failed once its prompt failures and its prompt retirements ran out", (*lookIDLive).endsByFailedClaim)
 	if r.base {
 		return
 	}
-	r.part(5, "a todo on the merged child, while the late turn of look 1's task runs, starts its next change, which closes the check, and the check of the change's next merge opens with a look 1 of its own", r.endsByTheNextChange)
-	r.part(6, "the next look's task takes the place of look 1's acknowledged prompt, is answered busy, and that prompt's turn starts late", r.nextTaskBehindALateTurn)
-	r.part(7, "a merged root set back to todo inside its tree's linger while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn is refused", r.rootRunsAgain)
-	r.part(8, "a merged child set back to todo under its live tree while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn, and its pass from the new run's testing turn, are refused", r.childRunsAgain)
-	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
-	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childParked)
-	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootParked)
-	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
+	r.part(5, "a todo on the merged child, while the late turn of look 1's task runs, starts its next change, which closes the check, and the check of the change's next merge opens with a look 1 of its own", (*lookIDLive).endsByTheNextChange)
+	r.part(6, "the next look's task takes the place of look 1's acknowledged prompt, is answered busy, and that prompt's turn starts late", (*lookIDLive).nextTaskBehindALateTurn)
+	r.part(7, "a merged root set back to todo inside its tree's linger while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn is refused", (*lookIDLive).rootRunsAgain)
+	r.part(8, "a merged child set back to todo under its live tree while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn, and its pass from the new run's testing turn, are refused", (*lookIDLive).childRunsAgain)
+	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", (*lookIDLive).rootMergesAgain)
+	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", (*lookIDLive).childParked)
+	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", (*lookIDLive).rootParked)
+	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", (*lookIDLive).freshSessionReady)
 }
 
 func (r *lookIDLive) firstLook(where string, prepare func(*lookIDFixture)) (*lookIDFixture, *lookIDAgent, record.ProductionCheck) {
@@ -1889,16 +1941,7 @@ func (r *lookIDLive) rootParked() {
 
 func (r *lookIDLive) parked(f *lookIDFixture, who, twin string, closed lookIDCheckRow) {
 	r.t.Helper()
-	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
-		var queued bool
-		if err := f.st.Pool().QueryRow(context.Background(), `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
-			f.key, string(record.OutboxKindDispatchStatus)).Scan(&queued); err != nil {
-			f.t.Fatalf("read whether a status write of %s is queued: %v", f.key, err)
-		}
-		return !queued
-	}) {
-		r.fails(who+" status-queued", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
-	}
+	f.awaitStatusWrites(who, "before the move")
 	writes := f.statusWrites(f.key)
 	moved := f.move(f.key, "backlog")
 	f.awaitMoved(moved)
@@ -1909,11 +1952,25 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string, closed lookIDChe
 	twinMoved := f.move(twin, "backlog")
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
-	time.Sleep(liveSettle)
+	f.awaitStatusWrites(who, "after the move")
 	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
 		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
+}
+
+func (f *lookIDFixture) awaitStatusWrites(what, when string) {
+	f.t.Helper()
+	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
+		var queued bool
+		if err := f.st.Pool().QueryRow(f.t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
+			f.key, string(record.OutboxKindDispatchStatus)).Scan(&queued); err != nil {
+			f.t.Fatalf("read whether a status write of %s is queued: %v", f.key, err)
+		}
+		return !queued
+	}) {
+		f.r.fails(what+" status-queued", "a Dispatch status write of %s remains queued %s", f.key, when)
+	}
 }
 
 func (f *lookIDFixture) statusWrites(key string) int {
@@ -2221,32 +2278,32 @@ func (r *lookIDLive) upgrade() {
 	if r.base {
 		r.note("parts 4, 7, 9 and 10 do not run at the base commit: each holds the boot to a stored look id, and the base's schema has no look-id column")
 	}
-	r.part(1, "an open look with no look id, the text of that look with no look id pending on a tester the release before registered", func() {
+	r.part(1, "an open look with no look id, the text of that look with no look id pending on a tester the release before registered", func(r *lookIDLive) {
 		r.upgradeOpenLook("upgrade part 1", false, true)
 	})
-	r.part(2, "the same, the look marked the last look of its check, whose pass closes the check", func() {
+	r.part(2, "the same, the look marked the last look of its check, whose pass closes the check", func(r *lookIDLive) {
 		r.upgradeOpenLook("upgrade part 2", true, true)
 	})
-	r.part(3, "the same, the tester held by the operator's suspension, which the operator lifts after the boot", r.upgradeHeldLook)
+	r.part(3, "the same, the tester held by the operator's suspension, which the operator lifts after the boot", (*lookIDLive).upgradeHeldLook)
 	if !r.base {
-		r.part(4, "a stored look id made for look 1 while the check is open at look 2: the way back kept it while the checked root was out of the workflow, and the release before's wake then started look 2", r.upgradeRolledBackLook)
+		r.part(4, "a stored look id made for look 1 while the check is open at look 2: the way back kept it while the checked root was out of the workflow, and the release before's wake then started look 2", (*lookIDLive).upgradeRolledBackLook)
 	}
-	r.part(5, "a look that ended at the operator's hold, the tester held and the text of an earlier look pending; the operator resumes the tester after the boot, and the next look's wake comes due", r.upgradeEndedLook)
-	r.part(6, "first order: an open look with no look id, and a start row of that look the release before queued, which waits on `a delivery is already pending` and runs after the boot's row", func() {
+	r.part(5, "a look that ended at the operator's hold, the tester held and the text of an earlier look pending; the operator resumes the tester after the boot, and the next look's wake comes due", (*lookIDLive).upgradeEndedLook)
+	r.part(6, "first order: an open look with no look id, and a start row of that look the release before queued, which waits on `a delivery is already pending` and runs after the boot's row", func(r *lookIDLive) {
 		r.upgradeOlderStart("older-row-after ", time.Hour)
 	})
-	r.part(6, "reverse order: the same, the older start row running before the boot's row", func() {
+	r.part(6, "reverse order: the same, the older start row running before the boot's row", func(r *lookIDLive) {
 		r.upgradeOlderStart("older-row-first ", -time.Minute)
 	})
 	if !r.base {
-		r.part(7, "a check a later merge replaced while the release before ran: the new check open at look 1, the stored look id made for look 1 of the replaced check", r.upgradeReplacedCheck)
+		r.part(7, "a check a later merge replaced while the release before ran: the new check open at look 1, the stored look id made for look 1 of the replaced check", (*lookIDLive).upgradeReplacedCheck)
 	}
-	r.part(8, "an open look with no look id whose pending text a daemon before cybermonklabs/legion#5463 wrote, with no check_opened_at", func() {
+	r.part(8, "an open look with no look id whose pending text a daemon before cybermonklabs/legion#5463 wrote, with no check_opened_at", func(r *lookIDLive) {
 		r.upgradeOpenLook("upgrade part 8", false, false)
 	})
 	if !r.base {
-		r.part(9, "the look id the way back kept for look 1 of a root out of the workflow, and this release's text of look 1 pending on the tester in a delivery that holds no look id", r.upgradeStrippedLookTask)
-		r.part(10, "a root that runs again, whose tester holds look 1's id from its task; the way back keeps the id, and the boot leaves it to the tester's report", r.upgradeRunningRoot)
+		r.part(9, "the look id the way back kept for look 1 of a root out of the workflow, and this release's text of look 1 pending on the tester in a delivery that holds no look id", (*lookIDLive).upgradeStrippedLookTask)
+		r.part(10, "a root that runs again, whose tester holds look 1's id from its task; the way back keeps the id, and the boot leaves it to the tester's report", (*lookIDLive).upgradeRunningRoot)
 	}
 }
 
@@ -2866,7 +2923,7 @@ func (r *lookIDLive) idHidden() {
 		r.t.Skipf("the base commit gives no look id, so the step has nothing to search; its negative control is its own search over the task texts, not the base")
 	}
 	r.seen.mu.Lock()
-	ids, texts, reads := slices.Clone(r.seen.ids), slices.Clone(r.seen.texts), slices.Clone(r.seen.reads)
+	ids, texts, reads, logs := slices.Clone(r.seen.ids), slices.Clone(r.seen.texts), slices.Clone(r.seen.reads), slices.Clone(r.seen.logs)
 	r.seen.mu.Unlock()
 	if len(ids) == 0 {
 		r.fails("ids", "no task that reached a role's connection in the run gave a look id")
@@ -2899,18 +2956,35 @@ func (r *lookIDLive) idHidden() {
 	if r.daemonLog == "" {
 		r.fails("log", "%s names no file, so there is no daemon log of the run to search", liveDaemonLogEnv)
 	}
-	logged, err := os.ReadFile(r.daemonLog)
-	if err != nil {
-		r.fails("log", "read the daemon log of the run %s: %v", r.daemonLog, err)
+	if len(logs) == 0 {
+		r.fails("log-empty", "no case recorded a daemon log")
 	}
-	for _, seen := range ids {
-		if bytes.Contains(logged, []byte(seen.id)) {
-			r.fails("log", "the daemon's log of the run (%s) holds the look id of %s", r.daemonLog, seen.where)
+	combined, err := os.OpenFile(r.daemonLog, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		r.fails("log", "open the combined daemon log %s: %v", r.daemonLog, err)
+	}
+	defer combined.Close()
+	const everyRunLogs = "workflow: production check opened"
+	var bytesRead int
+	var opened bool
+	for _, path := range logs {
+		logged, err := os.ReadFile(path)
+		if err != nil || len(logged) == 0 {
+			r.fails("log-empty", "read the case's daemon log %s: %d bytes, %v", path, len(logged), err)
+		}
+		if _, err := combined.Write(logged); err != nil {
+			r.fails("log", "write %s into the combined daemon log: %v", path, err)
+		}
+		bytesRead += len(logged)
+		opened = opened || bytes.Contains(logged, []byte(everyRunLogs))
+		for _, seen := range ids {
+			if bytes.Contains(logged, []byte(seen.id)) {
+				r.fails("log", "the case's daemon log (%s) holds the look id of %s", path, seen.where)
+			}
 		}
 	}
-	const everyRunLogs = "workflow: production check opened"
-	if !bytes.Contains(logged, []byte(everyRunLogs)) {
-		r.fails("log-empty", "the daemon's log of the run (%s, %d bytes) holds no line %q, which every run writes, so the search read no log of the run", r.daemonLog, len(logged), everyRunLogs)
+	if !opened {
+		r.fails("log-empty", "the %d daemon logs hold no line %q; they show no production check opened", len(logs), everyRunLogs)
 	}
-	r.note("the daemon's whole log of the run, %d bytes, holds none of them, and holds the line %q every run writes", len(logged), everyRunLogs)
+	r.note("the %d daemon logs, %d bytes in all, hold none of the look ids and include %q", len(logs), bytesRead, everyRunLogs)
 }
