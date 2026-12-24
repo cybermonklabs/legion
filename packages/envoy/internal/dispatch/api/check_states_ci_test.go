@@ -1795,8 +1795,7 @@ const (
 )
 
 type ciSettlementRig struct {
-	*checkStatesRig
-	publisher   *bus.Client
+	*checkStatesIntakeRig
 	stopSummary func()
 }
 
@@ -1813,7 +1812,7 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
 	testcleanup.Add(t, publisher.Close)
-	settlement := &ciSettlementRig{checkStatesRig: rig, publisher: publisher}
+	settlement := &ciSettlementRig{checkStatesIntakeRig: &checkStatesIntakeRig{checkStatesRig: rig, uri: rig.listener.uri, publisher: publisher}}
 	if !options.noSummaryLoop {
 		settlement.startSummaryLoop(t)
 	}
@@ -1880,26 +1879,6 @@ func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
 	}
 }
 
-func (r *ciSettlementRig) runIntake(t *testing.T) {
-	t.Helper()
-	leases, err := delivery.ReserveIntakeLeases(r.callers)
-	if err != nil {
-		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.listener.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
-	if err != nil {
-		cancel()
-		t.Fatalf("start the intakes: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		cancel()
-		stop()
-	})
-}
-
 func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64) {
 	t.Helper()
 	subject := contracts.GithubSubject(ciSettlementOwner, ciSettlementName, fmt.Sprintf("pr.%d.checks", number))
@@ -1911,37 +1890,6 @@ func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64
 		return info.State.LastSeq, info.State.Subjects[subject] >= count
 	})
 	r.awaitAcked(t, last, fmt.Sprintf("the delivery intake acknowledging the settlement of #%d", number))
-}
-
-func (r *ciSettlementRig) awaitAcked(t *testing.T, last uint64, what string) {
-	t.Helper()
-	testwait.Until(t, what, func() (bool, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return true, err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
-	})
-}
-
-func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue string, at time.Time) uint64 {
-	t.Helper()
-	payload, err := json.Marshal(map[string]string{
-		"kind": "pr", "action": "synchronize", "repo": ciJobRepository, "number": strconv.Itoa(number), "author": "octocat",
-		"state": "open", "before": before, "head_sha": head, "head_ref": "legion/work", "base_ref": "main",
-		"title": issue + ": a change", "url": fmt.Sprintf("https://github.com/%s/pull/%d", ciJobRepository, number),
-		"updated_at": at.UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatalf("encode the push of #%d: %v", number, err)
-	}
-	id := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
-	stored, err := r.publisher.PublishAckWithin(testwait.Context(t), contracts.Envelope{
-		EventID: id, Source: "github", SourceEventID: id,
-		Topic:   contracts.GithubResourceSubject(ciSettlementOwner, ciSettlementName, "pr", strconv.Itoa(number)),
-		Payload: string(payload), TraceID: id, IssuedAt: time.Now().Unix(),
-	})
-	if err != nil {
-		t.Fatalf("publish the push of #%d: %v", number, err)
-	}
-	return stored.Sequence
 }
 
 // TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode: #70 is open at H1 and attributed to ACME-1, whose
