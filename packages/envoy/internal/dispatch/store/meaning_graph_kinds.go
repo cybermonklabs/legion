@@ -30,6 +30,13 @@ type MeaningGraphKind struct {
 	// with the column that marks it in meaning_vectors, or a reader could reach rows it may not read
 	// through the graph.
 	LeavesOut []string
+	// FilteredExactWindows is T: the most windows a code read of a filtered slice of the kind
+	// ranks, where the slice's complete count is at most T. Zero on a kind with no filtered slice.
+	FilteredExactWindows int64
+	// FilteredPassRows is R: the most live rows the kind's filtered count pass reads.
+	FilteredPassRows int64
+	// FilteredScanTuples is hnsw.max_scan_tuples in a filtered walk of the kind's graph.
+	FilteredScanTuples int
 }
 
 // MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,
@@ -54,11 +61,13 @@ var MeaningGraphKinds = []MeaningGraphKind{
 		Key: "document", VectorKind: "document_block", NodeKinds: []string{"artifact", "block"},
 		Column: "document_bits", OpClass: "bit_hamming_ops",
 		ExactBound: 10000, BytesPerRow: 845, L: 1000, D: 3000, OneProjectDepth: 1700,
+		FilteredExactWindows: 50000, FilteredPassRows: 1856, FilteredScanTuples: 1,
 	},
 	{
 		Key: "comment", VectorKind: "comment_block", NodeKinds: []string{"comment", "comment_block"},
 		Column: "comment_bits", OpClass: "bit_hamming_ops",
 		ExactBound: 10000, BytesPerRow: 845, L: 3000, D: 3000, OneProjectDepth: 3000,
+		FilteredExactWindows: 71428, FilteredPassRows: 32407, FilteredScanTuples: 1,
 	},
 }
 

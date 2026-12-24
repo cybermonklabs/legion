@@ -1077,22 +1077,22 @@ func searchBroadenedSnippetQuery(ranked string) string {
 
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
-func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
+func (s *server) prepareSearchOfThePresent(ctx context.Context, reads store.Queryer) (store.SearchIndexSet, error) {
+	if err := s.searchItemsReady(ctx, reads); err != nil {
 		return 0, err
 	}
-	missing, err := s.searchIndexesMissing(ctx)
+	missing, err := s.searchIndexesMissing(ctx, reads)
 	if err != nil {
 		return 0, err
 	}
 	return missing, s.drainSearchItemsBeforeSearch(ctx)
 }
 
-func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
+func (s *server) searchIndexesMissing(ctx context.Context, reads store.Queryer) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
 		return 0, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	missing, err := store.ReadMissingSearchIndexes(ctx, reads)
 	if err != nil {
 		return 0, err
 	}
@@ -1102,11 +1102,11 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 	return missing, nil
 }
 
-func (s *server) searchItemsReady(ctx context.Context) error {
+func (s *server) searchItemsReady(ctx context.Context, reads store.Queryer) error {
 	if s.searchItemsFilled.Load() {
 		return nil
 	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
+	done, err := store.ReadSearchItemsFillDone(ctx, reads)
 	if errors.Is(err, store.ErrSearchItemsFillGone) {
 		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
 		return errorf(apicode.SearchItemsNotFilled,

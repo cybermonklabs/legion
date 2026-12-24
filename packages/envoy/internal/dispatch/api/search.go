@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -749,6 +750,153 @@ func searchFailed(ctx context.Context, err error) error {
 	}
 }
 
+// searchSpan is the most a search's stages take by their bounds: the meaning stage's and its
+// fallback's (searchBounds), which at a cut are the cut's bound together.
+func (s *server) searchSpan(ctx context.Context) time.Duration {
+	meaning, fallback := s.searchBounds(ctx)
+	return meaning + fallback
+}
+
+// startSearch fixes, once, the clock a search's bounds are measured on and its deadline: ctx's own
+// deadline where its caller set one, and searchSpan from now where none did. Every statement the
+// search sends outside its stages' transactions runs under what is left of that deadline
+// (searchReads), and each stage keeps its own deadline within it.
+func (s *server) startSearch(ctx context.Context, parameters searchParameters) searchParameters {
+	if parameters.clock == nil {
+		parameters.clock = s.clock()
+	}
+	if !parameters.deadline.IsZero() {
+		return parameters
+	}
+	now := parameters.clock.Now()
+	if deadline, set := ctx.Deadline(); set {
+		parameters.deadline = now.Add(time.Until(deadline))
+	} else {
+		parameters.deadline = now.Add(s.searchSpan(ctx))
+	}
+	return parameters
+}
+
+// errSearchDeadlinePassed is a read searchReads did not send, since less than a millisecond was
+// left of the search's deadline: a statement_timeout would end it at once.
+var errSearchDeadlinePassed = errors.New("the search's deadline passed before the read was sent")
+
+// searchReads sends each read a search makes outside its stages' transactions on the server's
+// pool, as a pipeline of its own behind store.QueueBoundedRead: read-only, under a
+// statement_timeout of what is left of deadline, on clock, as the read is sent. PostgreSQL ends a
+// read the deadline leaves no time for, so no read of a search outlives it waiting on a client's
+// cancel.
+type searchReads struct {
+	pool     *store.Pool
+	deadline time.Time
+	clock    clock.Clock
+}
+
+func (s *server) searchReads(parameters searchParameters) searchReads {
+	return searchReads{pool: s.deps.Store.Pool, deadline: parameters.deadline, clock: parameters.boundClock()}
+}
+
+func (r searchReads) left() time.Duration {
+	return r.deadline.Sub(r.clock.Now())
+}
+
+func (r searchReads) within(d time.Duration) searchReads {
+	if limit := r.clock.Now().Add(d); limit.Before(r.deadline) {
+		r.deadline = limit
+	}
+	return r
+}
+
+func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.BatchResults, error) {
+	left := r.left()
+	if left < time.Millisecond {
+		return nil, errSearchDeadlinePassed
+	}
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, left)
+	settings := batch.Len()
+	batch.Queue(sql, args...)
+	results := r.pool.SendBatch(ctx, batch)
+	for range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
+func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	results, err := r.send(ctx, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return &searchReadRows{Rows: rows, results: results}, nil
+}
+
+func (r searchReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	results, err := r.send(ctx, sql, args)
+	if err != nil {
+		return searchReadRow{err: err}
+	}
+	return searchReadRow{row: results.QueryRow(), results: results}
+}
+
+// searchReadRows hands the read's connection back to the pool as its rows close.
+type searchReadRows struct {
+	pgx.Rows
+	results pgx.BatchResults
+}
+
+func (r *searchReadRows) Close() {
+	r.Rows.Close()
+	_ = r.results.Close()
+}
+
+type searchReadRow struct {
+	row     pgx.Row
+	results pgx.BatchResults
+	err     error
+}
+
+func (r searchReadRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	err := r.row.Scan(dest...)
+	if closed := r.results.Close(); err == nil {
+		err = closed
+	}
+	return err
+}
+
+// searchRefusal is err as a search route answers it: a statement a bound ended while its caller
+// still waited, or a read the search's deadline left no time to send, is 503 SEARCH_TIMEOUT. A
+// stage's statement names its stage's bound (endedSearchStatement), and any other names span, the
+// search's own.
+func (s *server) searchRefusal(ctx context.Context, span time.Duration, err error) error {
+	if errors.Is(err, errSearchDeadlinePassed) {
+		return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(span))
+	}
+	if !errors.Is(err, errSearchTimedOut) {
+		err = searchFailed(ctx, searchEndedAt(err, span))
+	}
+	if !errors.Is(err, errSearchTimedOut) {
+		return err
+	}
+	bound := s.statementBound()
+	var ended *endedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.bound
+	}
+	return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
+
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
 	return s.beginSearchScan(ctx, searchMeaningScan, bound)
@@ -1300,15 +1448,16 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
+	parameters = s.startSearch(r.Context(), parameters)
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.deadline.Sub(parameters.clock.Now()))
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, r, s.searchRefusal(r.Context(), s.searchSpan(r.Context()), err))
 			return
 		}
 		parameters.versions = &versions
@@ -1343,26 +1492,20 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
-	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	parameters = s.startSearch(ctx, parameters)
+	span, reads := s.searchSpan(ctx), s.searchReads(parameters)
+	engine, err := readSearchEngine(asof.WithoutCut(ctx), reads, parameters.text)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
-	if errors.Is(err, errSearchTimedOut) {
-		bound := s.statementBound()
-		var ended *endedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.bound
-		}
-		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
@@ -1372,36 +1515,36 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		step := trace.start(searchStepAsksAtCut)
-		err := s.searchAsksAtTheCut(ctx, response.Results, parameters.trees)
+		err := s.searchAsksAtTheCut(ctx, reads, response.Results, parameters.trees)
 		step.endWith(ctx, err)
 		if err != nil {
 			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 		}
 	}
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, reads, response.Results, parameters.trees)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.TookMS += time.Since(started).Milliseconds()
 	return response, nil
 }
 
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
-	reader := s.readDisplayTrees(ctx, trees)
+func (s *server) readSearchDisplay(ctx context.Context, reads searchReads, results []displaymodel.SearchResult, trees bool) error {
+	reader := s.readDisplayTrees(ctx, trees).readingOn(reads)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
 			return err
 		}
 	}
-	if err := s.attachAskStates(ctx, s.deps.Store.Pool, results, reader); err != nil {
+	if err := s.attachAskStates(ctx, reads, results, reader); err != nil {
 		return err
 	}
-	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
+	if err := attachItemAuthors(ctx, reads, results); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -1415,9 +1558,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	if parameters.clock == nil {
-		parameters.clock = s.clock()
-	}
+	parameters = s.startSearch(ctx, parameters)
+	reads := s.searchReads(parameters)
 	trace := searchTraceOf(ctx)
 	if trace == nil {
 		trace = newSearchTrace()
@@ -1431,7 +1573,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
-		missing, err := s.prepareSearchOfThePresent(ctx)
+		missing, err := s.prepareSearchOfThePresent(ctx, reads)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
@@ -1440,7 +1582,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
-			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
+			engine, err := readSearchEngine(ctx, reads, parameters.text)
 			if err != nil {
 				return displaymodel.SearchResponse{}, err
 			}
@@ -1448,7 +1590,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, err := searchOwnIssueKeysOn(ctx, reads, parameters.text, parameters.numberScope())
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1463,7 +1605,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			nodes = parameters.engine.nodes
 		} else {
 			var lexemes bool
-			err = s.deps.Store.Pool.QueryRow(ctx,
+			err = reads.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				parameters.text, parameters.queryReading().words).Scan(&nodes, &lexemes)
 			parameters.stopWordsOnly = !lexemes
@@ -1549,7 +1691,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
-	err = s.stampSearchPostMarks(ctx, response.Results)
+	err = s.stampSearchPostMarks(ctx, reads, response.Results)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1679,7 +1821,7 @@ type hedgedKeywordRead struct {
 	outcome  string
 }
 
-func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
+func (s *server) stampSearchPostMarks(ctx context.Context, q store.Queryer, results []displaymodel.SearchResult) error {
 	var comments, messages []string
 	for _, result := range results {
 		switch result.Kind {
@@ -1692,7 +1834,7 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymode
 	if len(comments) == 0 && len(messages) == 0 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
 		union all
@@ -1828,9 +1970,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
 	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
 	// refused (poolguard), so they are read first, as are the marks its helpers take their own
-	// connections on (meaningHelperMarks).
-	vectorsFilled := s.meaningVectorsFilled(ctx)
-	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
+	// connections on (meaningHelperMarks). A read the search started ends by the stage's deadline,
+	// and by fillRecordRead's own bound, which the searches it answers share.
+	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
+	vectorsFilled := s.meaningVectorsFilledOn(ctx, fills)
+	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx, fills)
 	queueArms := meaningQueueArms(parameters, s.deps.MeaningVectors != nil, vectorsFilled)
 	var marks []context.Context
 	if len(queueArms) > 0 {
@@ -1937,6 +2081,13 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	if meaning {
+		if meaningReadsInline(reached, queue, vectorsFilled) {
+			// The inline reach comes after the wait for the embedding and the queue, which the bound
+			// the count left does not account for.
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		inline, err := meaningInlineReach(ctx, tx, reached, queue, vectorsFilled)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -1983,7 +2134,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 }
 
 func meaningInlineReach(ctx context.Context, q store.Queryer, reached searchParameters, queue *meaningQueue, vectorsFilled bool) (*meaningVectorReach, error) {
-	if queue != nil && (vectorsFilled || reached.versions != nil) || !(reached.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
+	if !meaningReadsInline(reached, queue, vectorsFilled) {
 		return nil, nil
 	}
 	reach, err := meaningVectorReachBeforeFill(ctx, q, reached.withStatementArms())
@@ -1991,6 +2142,11 @@ func meaningInlineReach(ctx context.Context, q store.Queryer, reached searchPara
 		return nil, err
 	}
 	return &reach, nil
+}
+
+// meaningReadsInline is whether meaningInlineReach reads the reach of a search like reached.
+func meaningReadsInline(reached searchParameters, queue *meaningQueue, vectorsFilled bool) bool {
+	return !(queue != nil && (vectorsFilled || reached.versions != nil)) && (reached.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm()
 }
 
 func meaningPageBindings(arguments []any, queue *meaningQueue, atCut, vectorsFilled bool, inline *meaningVectorReach) []any {
@@ -2067,28 +2223,28 @@ func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters
 // no history, and under the present's lock bound (readEmbeddingProjectKeysFilled). A read that
 // fails answers false: the statement of every project, whose exact reads also take the rows
 // labelled with no project, which of the two drops no row.
-func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context) bool {
+func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, reads searchReads) bool {
 	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
-		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait)
+		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait+"; "+store.StatementTimeoutSetting(reads.left()))
 	}, "dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
 }
 
 // readEmbeddingProjectKeysFilled is embeddingProjectKeysFilledAtACut's read of the fill's record:
 // embeddingProjectKeysFilledQuery in a read-only transaction of its own on the server's pool, after
-// lockWait, a `set local` of lock_timeout that ends with that transaction. The server passes
+// settings, `set local` statements that end with that transaction. The server passes
 // embeddingProjectKeysFilledLockWait, the bound the present's read takes inside its savepoint
 // (embeddingProjectKeysFilled), so behind a lock somebody holds on embeddings_project_key_backfill
 // the read fails at 200 ms with lock_not_available (SQLSTATE 55P03) rather than waiting out the
-// search's own bound, and fillRecordRead.done answers not done for it. That costs the search only
-// speed: the statement it then runs is the one written for before the fill, which drops no row
-// whatever the fill has reached.
-func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, lockWait string) (bool, error) {
+// search's own bound, and fillRecordRead.done answers not done for it, with a statement_timeout of
+// what is left of the search's stage. That costs the search only speed: the statement it then runs
+// is the one written for before the fill, which drops no row whatever the fill has reached.
+func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, settings string) (bool, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, lockWait); err != nil {
+	if _, err := tx.Exec(ctx, settings); err != nil {
 		return false, err
 	}
 	var done bool

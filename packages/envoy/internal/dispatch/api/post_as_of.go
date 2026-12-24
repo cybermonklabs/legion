@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -38,7 +39,12 @@ func leaveOutUndatedAttempts[Attempt any](ctx context.Context, place string, att
 }
 
 func (s *server) idsReadAtTheCut(ctx context.Context, statement string, ids []string, cut asof.Cut) (map[string]bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, ids, cut.Time())
+	return idsReadAtTheCutOn(ctx, s.deps.Store.Pool, statement, ids, cut)
+}
+
+// idsReadAtTheCutOn is idsReadAtTheCut read on q, such as a search's reads under its deadline.
+func idsReadAtTheCutOn(ctx context.Context, q store.Queryer, statement string, ids []string, cut asof.Cut) (map[string]bool, error) {
+	rows, err := q.Query(ctx, statement, ids, cut.Time())
 	if err != nil {
 		return nil, err
 	}

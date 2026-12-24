@@ -836,12 +836,18 @@ func (set SearchIndexSet) Has(name string) bool {
 // leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
 // one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
+	return ReadMissingSearchIndexes(ctx, s.Pool)
+}
+
+// ReadMissingSearchIndexes is MissingSearchIndexes read on q, such as a search's reads under its
+// deadline.
+func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, error) {
 	names := make([]string, len(searchIndexesOfThePresent))
 	for i, index := range searchIndexesOfThePresent {
 		names[i] = index.Name
 	}
 	var valid []string
-	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
 		names).Scan(&valid); err != nil {

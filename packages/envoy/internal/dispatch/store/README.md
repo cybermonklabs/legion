@@ -1064,7 +1064,7 @@ A search of the present that sets `status`, `author` or a written-time window (`
 A walk with the filter inside it can end long before its limit where few windows pass, and no filter field is copied onto `meaning_vectors` for a graph to serve.
 An unfiltered search, and a slice within the bound, read as "The meaning queue" says.
 
-Each kind has a filtered allowance A_f, the fraction f of it that the pass takes, and two row bounds sized from the largest warm measured cost, rounded up, of a live row the pass reads (c_pass) and of a window the code read ranks (c_code): the pass reads at most R = ⌊f·A_f/c_pass⌋ live rows, and the code read ranks at most T = ⌊(1−f)·A_f/c_code⌋ windows (`meaningFilteredSizing`).
+Each kind has a filtered allowance A_f, the fraction f of it that the pass takes, and two row bounds sized from the largest warm measured cost, rounded up, of a live row the pass reads (c_pass) and of a window the code read ranks (c_code): the pass reads at most R = ⌊f·A_f/c_pass⌋ live rows, and the code read ranks at most T = ⌊(1−f)·A_f/c_code⌋ windows, declared on the graph kind (`store.MeaningGraphKind`'s `FilteredPassRows` and `FilteredExactWindows`) and held to A_f, f and the costs by `api.TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive`.
 A search of one project and a search of every project take the same values:
 
 | kind | A_f | f | c_pass | c_code | R | T |
@@ -1101,7 +1101,7 @@ Once its kind's pass has ended, each dependent slice takes one item (`meaningQue
 
 - A fallback walk, where the pass timed out: the same walk, where the graph is recorded warm.
 
-Every filtered walk, a fallback and a first-search walk among them, sets `hnsw.max_scan_tuples` to 1 after any test's setting, so no test raises it, and back to pgvector's default of 20,000 after the walk in the same batch: the walk keeps what its graph's first search finds that passes the filter and scans no further, so its time bound, not a visit cap, limits it.
+Every filtered walk, a fallback and a first-search walk among them, sets `hnsw.max_scan_tuples` to its graph kind's `FilteredScanTuples`, 1, after any test's setting, so no test raises it, and back to pgvector's default of 20,000 after the walk in the same batch: the walk keeps what its graph's first search finds that passes the filter and scans no further, so its time bound, not a visit cap, limits it.
 Its `hnsw.ef_search`, L and D are an unfiltered walk's, and a walk whose graph a rebuild swapped is left out, marked `graph_held`.
 
 **Time.**

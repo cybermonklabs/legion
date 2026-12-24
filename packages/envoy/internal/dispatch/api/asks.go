@@ -1181,7 +1181,7 @@ func answerEventsQuery(columns, from, filter string) string {
 		` + answerEventOrder
 }
 
-func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
+func (s *server) loadAskAnswersByAsk(ctx context.Context, q store.Queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
 		answers[askID] = []model.AskAnswer{}

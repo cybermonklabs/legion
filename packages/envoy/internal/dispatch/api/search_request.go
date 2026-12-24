@@ -51,6 +51,7 @@ type searchParameters struct {
 	viewer         model.Viewer
 	logKey         string
 	clock          clock.Clock
+	deadline       time.Time
 }
 
 func (p searchParameters) boundClock() clock.Clock {
@@ -247,13 +248,9 @@ func searchKeysIn(words []string) []string {
 	return keys
 }
 
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
-	return searchOwnIssueKeysOn(ctx, s.deps.Store.Pool, q, scope)
-}
-
-// searchOwnIssueKeysOn is searchOwnIssueKeys read on db, which ExplainSearch reads in the
-// transaction it explains the search's statement in.
-func searchOwnIssueKeysOn(ctx context.Context, db queryer, q, scope string) ([]string, error) {
+// searchOwnIssueKeysOn reads the issues q names on db: a search's reads under its deadline, or the
+// transaction ExplainSearch explains the search's statement in.
+func searchOwnIssueKeysOn(ctx context.Context, db store.Queryer, q, scope string) ([]string, error) {
 	keys, number := searchKeyForms(q)
 	if len(keys) != 0 {
 		return keys, nil

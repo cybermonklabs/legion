@@ -534,8 +534,14 @@ const (
 )
 
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
+	return ReadSearchItemsFillDone(ctx, s.Pool)
+}
+
+// ReadSearchItemsFillDone is SearchItemsFillDone read on q, such as a search's reads under its
+// deadline.
+func ReadSearchItemsFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	return done, nil

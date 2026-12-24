@@ -1177,7 +1177,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 			settings = append(settings, setting.name, setting.value)
 		}
 		if item.filtered != nil {
-			settings = append(settings, "hnsw.max_scan_tuples", meaningFilteredScanTuples)
+			settings = append(settings, "hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples))
 		}
 	}
 	for at := 0; at < len(settings); at += 2 {

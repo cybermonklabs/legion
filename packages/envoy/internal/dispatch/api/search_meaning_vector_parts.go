@@ -469,9 +469,18 @@ func meaningVectorReadsNoProject(parameters searchParameters) bool {
 // the server reads its other fills' records: a true answer is kept for the life of the process, and
 // a false one is read again at most once a fillRecordReread.
 func (s *server) meaningVectorsFilled(ctx context.Context) bool {
-	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.MeaningVectorsFillDone,
-		"dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings exactly until a read answers")
+	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.MeaningVectorsFillDone, meaningVectorsFillReadFailedLine)
 }
+
+// meaningVectorsFilledOn is meaningVectorsFilled reading the record on q, such as a search's reads
+// under its deadline.
+func (s *server) meaningVectorsFilledOn(ctx context.Context, q store.Queryer) bool {
+	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
+		return store.ReadMeaningVectorsFillDone(ctx, q)
+	}, meaningVectorsFillReadFailedLine)
+}
+
+const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings exactly until a read answers"
 
 // meaningVectorReachBeforeFill is how a search's vector arms reach its projects while
 // meaning_vectors_fill has not recorded itself done (meaningVectorsFilled): each arm of a kind the

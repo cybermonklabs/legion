@@ -31,9 +31,12 @@ import (
 // marked whatever it finds, or leaves it out marked (queueFirstSearches).
 
 // Each kind's filtered allowance A_f, the fraction f of it the shared pass takes, and the largest
-// warm measured costs, rounded up, of a live row the pass reads and of a window the code read
-// ranks. They size R and T (meaningFilteredSizing) for searches of one project and of every project
-// alike.
+// warm measured costs, rounded up, of a live row the pass reads (c_pass) and of a window the code
+// read ranks (c_code), for searches of one project and of every project alike. R and T are declared
+// on the graph kind (store.MeaningGraphKind's FilteredPassRows and FilteredExactWindows):
+// R = ⌊f·A_f/c_pass⌋ and T = ⌊(1−f)·A_f/c_code⌋, so a pass of R rows and a code read of T windows
+// each fit their part of the allowance at those costs, which
+// TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive holds.
 const (
 	meaningFilteredDocumentAllowance    = time.Second
 	meaningFilteredDocumentPassFraction = 3.0 / 4
@@ -53,26 +56,19 @@ type meaningFilteredBudget struct {
 	exactWindows int64         // T: windows a code read may rank
 }
 
-// meaningFilteredSizing is a kind's budget from its allowance, its pass's fraction of it and the
-// costs of a pass's live row and a code read's window: R = ⌊f·A_f/c_pass⌋ and
-// T = ⌊(1−f)·A_f/c_code⌋, so a pass of R rows and a code read of T windows each fit their part of
-// the allowance at those costs. Each fraction is exact in binary, so the floors are the exact ones.
-func meaningFilteredSizing(allowance time.Duration, passFraction float64, rowCost, windowCost time.Duration) meaningFilteredBudget {
-	return meaningFilteredBudget{
-		allowance:    allowance,
-		passFraction: passFraction,
-		passRows:     int64(passFraction * float64(allowance) / float64(rowCost)),
-		exactWindows: int64((1 - passFraction) * float64(allowance) / float64(windowCost)),
-	}
+// meaningFilteredBudgetFor is the budget of the graph kind key: its allowance and its pass's
+// fraction of it, with the R and T the kind declares.
+func meaningFilteredBudgetFor(key string, allowance time.Duration, passFraction float64) meaningFilteredBudget {
+	kind, _ := store.MeaningGraphKindOf(key)
+	return meaningFilteredBudget{allowance: allowance, passFraction: passFraction,
+		passRows: kind.FilteredPassRows, exactWindows: kind.FilteredExactWindows}
 }
 
 // meaningFilteredBudgets is each filtered kind's budget by its graph kind's key
 // (store.MeaningGraphKind.Key).
 var meaningFilteredBudgets = map[string]meaningFilteredBudget{
-	"document": meaningFilteredSizing(meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction,
-		meaningFilteredDocumentRowCost, meaningFilteredDocumentWindowCost),
-	"comment": meaningFilteredSizing(meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction,
-		meaningFilteredCommentRowCost, meaningFilteredCommentWindowCost),
+	"document": meaningFilteredBudgetFor("document", meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction),
+	"comment":  meaningFilteredBudgetFor("comment", meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction),
 }
 
 // meaningFilteredBudgetOf is arm's budget as this server runs it: a test's tuning
@@ -377,14 +373,11 @@ func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project stri
 	}
 }
 
-// meaningFilteredScanTuples is hnsw.max_scan_tuples in a filtered walk's batch: the walk keeps what
-// its first graph search finds that passes the filter and scans no further, so its time bound, not
-// a visit cap, limits it. meaningScanTuplesRestored is pgvector's default, which no production
-// setting changes (searchMeaningScan), set back after the walk.
-const (
-	meaningFilteredScanTuples = "1"
-	meaningScanTuplesRestored = "20000"
-)
+// meaningScanTuplesRestored is pgvector's hnsw.max_scan_tuples default, which no production setting
+// changes (searchMeaningScan), set back after a filtered walk, which runs at its graph kind's
+// FilteredScanTuples: the walk keeps what its first graph search finds that passes the filter and
+// scans no further, so its time bound, not a visit cap, limits it.
+const meaningScanTuplesRestored = "20000"
 
 // meaningFilters is the set of q's filters a search sets, for which alone the pass writes its read
 // of the passing items.

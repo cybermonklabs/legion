@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -817,4 +818,38 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, filteredFar), searchCauseFilterBudget)
 		})
 	})
+}
+
+// Each filtered graph kind declares (store.MeaningGraphKind) the R and T its allowance A_f, its
+// pass's fraction f of it and its measured costs give: R = ⌊f·A_f/c_pass⌋ live rows and
+// T = ⌊(1−f)·A_f/c_code⌋ windows, and the budget the arms run by takes those declarations. So an
+// allowance, a fraction or a cost changed without R or T fails here, and so does R or T changed
+// alone. Each fraction is exact in binary, so the floors are the exact ones.
+func TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		key                 string
+		allowance           time.Duration
+		passFraction        float64
+		rowCost, windowCost time.Duration
+	}{
+		{"document", meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction, meaningFilteredDocumentRowCost, meaningFilteredDocumentWindowCost},
+		{"comment", meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction, meaningFilteredCommentRowCost, meaningFilteredCommentWindowCost},
+	} {
+		kind, found := store.MeaningGraphKindOf(row.key)
+		if !found {
+			t.Fatalf("no graph kind %q", row.key)
+		}
+		rows := int64(row.passFraction * float64(row.allowance) / float64(row.rowCost))
+		windows := int64((1 - row.passFraction) * float64(row.allowance) / float64(row.windowCost))
+		if kind.FilteredPassRows != rows || kind.FilteredExactWindows != windows {
+			t.Errorf("the %s kind declares R %d and T %d, want R %d and T %d from A_f %s, f %g, c_pass %s and c_code %s",
+				row.key, kind.FilteredPassRows, kind.FilteredExactWindows, rows, windows, row.allowance, row.passFraction, row.rowCost, row.windowCost)
+		}
+		budget := meaningFilteredBudgets[row.key]
+		if budget != (meaningFilteredBudget{allowance: row.allowance, passFraction: row.passFraction, passRows: kind.FilteredPassRows, exactWindows: kind.FilteredExactWindows}) {
+			t.Errorf("the %s kind's budget is %+v, want A_f %s, f %g and the kind's R %d and T %d",
+				row.key, budget, row.allowance, row.passFraction, kind.FilteredPassRows, kind.FilteredExactWindows)
+		}
+	}
 }

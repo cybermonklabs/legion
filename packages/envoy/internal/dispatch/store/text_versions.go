@@ -178,11 +178,21 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 //
 // Its statements decide whether a cut can be answered, so they read the present tables and never
 // the database as it stood at a past time: the fill's row, public.events, pg_stat_activity and
-// pg_locks, each table of Dispatch's named with its schema.
-func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions, error) {
+// pg_locks, each table of Dispatch's named with its schema. Each runs under a statement_timeout
+// of what is left of bound as it starts (QueueBoundedRead for the cursor's read, a `set local` for
+// the reach's transaction), so PostgreSQL ends one its caller's deadline leaves no time for.
+func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Duration) (TextVersions, error) {
+	started := time.Now()
 	at := cut.Truncate(time.Microsecond)
-	_, stored, found, err := scanTextVersionsCursor(s.Pool.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil {
+	var stored *time.Time
+	var found bool
+	batch := &pgx.Batch{}
+	QueueBoundedRead(batch, bound)
+	batch.Queue(textVersionsCursorQuery, TextVersionsRules).QueryRow(func(row pgx.Row) (err error) {
+		_, stored, found, err = scanTextVersionsCursor(row)
+		return err
+	})
+	if err := s.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return TextVersions{}, err
 	}
 	if !found {
@@ -191,7 +201,7 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 	if stored != nil && !at.After(*stored) {
 		return TextVersions{Cut: cut}, nil
 	}
-	reach, reached, err := s.TextVersionsReach(ctx)
+	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
@@ -211,11 +221,22 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
 // the one the fill stored.
 func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
+	return s.textVersionsReach(ctx)
+}
+
+// textVersionsReach is TextVersionsReach with each of settings run in its transaction before its
+// reads.
+func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return time.Time{}, false, fmt.Errorf("bound the keyword table's reach read: %w", err)
+		}
+	}
 	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
 	if err != nil || !found {
 		return time.Time{}, false, err

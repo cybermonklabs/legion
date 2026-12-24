@@ -8,11 +8,11 @@ import (
 )
 
 // TestSearchOwnIssueKeysOnAnswersWhatTheServerAnswers holds searchOwnIssueKeysOn, read in the
-// transaction ExplainSearch opens (presentSearchTx), and the server's own read on its pool to the
-// same keys for every form searchKeyForms reads: a key, a key in another case or with a space,
-// compact key candidates, a bare number in every project and in one, a number in a project that
-// holds none, a number no issue holds, and words that name no issue. An empty answer is a non-nil
-// slice, which the statement binds as '{}' rather than NULL.
+// transaction ExplainSearch opens (presentSearchTx), and the server's own read under a search's
+// deadline (searchReads) to the same keys for every form searchKeyForms reads: a key, a key in
+// another case or with a space, compact key candidates, a bare number in every project and in one,
+// a number in a project that holds none, a number no issue holds, and words that name no issue. An
+// empty answer is a non-nil slice, which the statement binds as '{}' rather than NULL.
 func TestSearchOwnIssueKeysOnAnswersWhatTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -44,7 +44,7 @@ func TestSearchOwnIssueKeysOnAnswersWhatTheServerAnswers(t *testing.T) {
 		{"7777", "", []string{}},
 		{"harbour logbook", "", []string{}},
 	} {
-		server, err := served.searchOwnIssueKeys(ctx, row.q, row.scope)
+		server, err := searchOwnIssueKeysOn(ctx, served.searchReads(served.startSearch(ctx, searchParameters{})), row.q, row.scope)
 		if err != nil {
 			t.Fatalf("the server's read of %q in %q: %v", row.q, row.scope, err)
 		}

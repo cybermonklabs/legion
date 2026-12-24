@@ -8,9 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) attachAskStates(ctx context.Context, q queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q store.Queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -69,7 +70,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 	return nil
 }
 
-func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q store.Queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {
