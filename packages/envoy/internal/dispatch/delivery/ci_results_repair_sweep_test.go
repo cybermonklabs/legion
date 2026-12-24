@@ -84,6 +84,32 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	}
 }
 
+// TestASweepListsUpToFiftyRunsInOneRequest: a process's first pass sweeps CIResultsSweepReach of
+// runs, and asks GitHub for a window of up to 50 runs in one request. With windows and pages of 10
+// runs, a sweep of cybermonklabs/legion's 2,500 CI-results runs was hundreds of halved windows and
+// pages, each a request: about 52 listing requests a pass that read no run (INFRA-3663). The pass
+// still reads at most CIResultsReadsPerPass runs (TestADailySweepCutShortGoesOnFromItsOwnPosition).
+func TestASweepListsUpToFiftyRunsInOneRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	const swept = 45
+	for k := int64(1); k <= swept; k++ {
+		runs.addAt(8000+k, "completed", start.Add(-2*time.Hour-time.Duration(k)*12*time.Hour))
+	}
+
+	h.pass()
+	sweep := afterTheRecentListing(t, h.reconcile, runs.windows(0), start)
+	if len(sweep) != 1 || !sweep[0].since.Equal(start.Add(-CIResultsSweepReach)) || !sweep[0].until.Equal(start) {
+		t.Fatalf("the sweep of %d runs asked GitHub for %d windows %v, want one request from %s to %s", swept, len(sweep), sweep, start.Add(-CIResultsSweepReach), start)
+	}
+	if got, want := runCounts(t, h.passLine()), [6]int{swept, swept, swept, 0, 0, 0}; got != want {
+		t.Fatalf("the pass line's run counts = %v, want %v", got, want)
+	}
+}
+
 const skippedLine = "dispatch: CI-results repair skips a CI-results run GitHub left queued for more than a day"
 
 // TestASweepPassesARunGitHubLeftQueuedWithNoJob: GitHub can leave a run queued with no job for
