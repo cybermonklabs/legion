@@ -9,18 +9,33 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestAnEdgeWritesNoOwedWakeRecordAndTheGoldenItsHubUserCopiesSaysSo(t *testing.T) {
+func TestEveryListenerButTheEdgePublishesThePrivateWakeLanes(t *testing.T) {
 	t.Parallel()
-	const owed = "$KV.legion_agents.wake.>"
+	const private = "private.*.notifications.legion.*.wake"
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener("m"),
+		"ListenerHost":        natsgrant.ListenerHost("m"),
+		"WebhookListener":     natsgrant.WebhookListener("m"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+	} {
+		if !slices.Contains(grant.Publish, private) {
+			t.Errorf("%s publishes no %s, where the wake publisher stores a private project's copy", name, private)
+		}
+	}
 	edge, err := natsgrant.Edge("m", []string{"PRIV"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(edge.PublishDeny, owed) {
-		t.Errorf("the edge's publish deny %q holds no %s, so an edge can write an owed-wake record a shared listener publishes", edge.PublishDeny, owed)
+	if slices.Contains(edge.Publish, private) {
+		t.Errorf("the edge publishes %s, though it publishes no Legion wake", private)
 	}
-	if listener := natsgrant.Listener("m"); slices.Contains(listener.PublishDeny, owed) {
-		t.Errorf("the listener's publish deny %q holds %s, the owed-wake records it writes", listener.PublishDeny, owed)
+}
+
+func TestTheEdgeGoldenItsHubUserCopiesIsTheEdgeGrant(t *testing.T) {
+	t.Parallel()
+	edge, err := natsgrant.Edge("m", []string{"PRIV"})
+	if err != nil {
+		t.Fatal(err)
 	}
 	raw, err := os.ReadFile("testdata/edge.golden.json")
 	if err != nil {

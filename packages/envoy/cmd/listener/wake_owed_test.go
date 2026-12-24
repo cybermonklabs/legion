@@ -257,13 +257,13 @@ func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMax
 	if bound := owedWakeBoundOf(rig.deps.handoff); bound <= 0 || bound != info.Config.MaxAge {
 		t.Fatalf("the owed wakes' bound is %s, want the stream's maximum age, %s", bound, info.Config.MaxAge)
 	}
-	if kept, gauge := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), owed(); kept != 1 || gauge != 1 || lost() != 0 {
-		t.Fatalf("the registry keeps %d wakes owed for %s, which no entry names yet, the gauge reads %d and %d are lost; want 1, 1 and none", kept, unnamed, gauge, lost())
+	if kept, gauge := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), owed(); kept != 1 || gauge != 1 || lost("lost_expired_unresolved") != 0 {
+		t.Fatalf("the registry keeps %d wakes owed for %s, which no entry names yet, the gauge reads %d and %d are lost; want 1, 1 and none", kept, unnamed, gauge, lost("lost_expired_unresolved"))
 	}
 
 	passOwedWakeBound(t, rig.deps.handoff)
 	retryOwedWakes(t, rig.deps.handoff)
-	if kept, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), lost(); kept != 0 || gone != 1 {
+	if kept, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), lost("lost_expired_unresolved"); kept != 0 || gone != 1 {
 		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost; want none kept and 1 lost", kept, unnamed, gone)
 	}
 	requireSharedWakeAlone(t, "the wake no entry named within the stream's maximum age", followedCopiesOn(t, client, unnamed, topic))
@@ -367,4 +367,51 @@ func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {
 	retryOwedWakes(t, rig.deps.handoff)
 	requireOneWakeOnEachSubject(t, "the report whose publish failed", storedWakeCopies(t, client, wakeKindAgent, target),
 		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
+}
+
+func TestAResolvedWakeWhoseCopyCannotBeStoredIsLostAtTheStreamsMaximumAge(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	_, lost := watchOwedWakes(t, rig.deps.handoff)
+	slotsTakenByNoLegionWakes(t, rig)
+	target := "ses_owed_unstored_" + id.New()
+	rig.agentOf(t, target, wakeRowProject)
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, id.New(), legionEntryRead{})
+	sweepOwedWakes(t, rig.deps.handoff)
+	closed, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the bus: %v", err)
+	}
+	closed.Close()
+	live := rig.deps.handoff.client
+	rig.deps.handoff.client = closed
+	t.Cleanup(func() { rig.deps.handoff.client = live })
+
+	retryOwedWakes(t, rig.deps.handoff)
+	if owed, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}), lost("lost_expired_unstored"); owed != 1 || gone != 0 {
+		t.Fatalf("before the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost unstored; want it owed still", owed, target, gone)
+	}
+	passOwedWakeBound(t, rig.deps.handoff)
+	retryOwedWakes(t, rig.deps.handoff)
+	if owed, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}), lost("lost_expired_unstored"); owed != 0 || gone != 1 {
+		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost unstored; want it ended and counted", owed, target, gone)
+	}
+}
+
+func TestAWakeItsTargetsRecordAlreadyHoldsHasItsOwnSharedCopyStored(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	slotsTakenByNoLegionWakes(t, rig)
+	target, first, second := "ses_owed_twice_"+id.New(), id.New(), id.New()
+	logger := logging.NewWithWriter("test", &lockedBuffer{})
+	reportAgentWake(rig.deps, logger, target, first, legionEntryRead{})
+	reportAgentWake(rig.deps, logger, target, second, legionEntryRead{})
+	if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}); owed != 1 {
+		t.Fatalf("the registry keeps %d wakes owed for %s, want the first alone", owed, target)
+	}
+	shared := storedWakeCopies(t, client, wakeKindAgent, target)[bus.LegionWakeTopic]
+	if len(shared) != 1 || shared[0].item.DedupeKey != agentWakeKeyOf(target, second) {
+		t.Fatalf("the stream holds %v on %s, want the second report's shared copy alone: the record keeps the first", shared, bus.LegionWakeTopic)
+	}
 }

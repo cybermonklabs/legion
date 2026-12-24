@@ -67,11 +67,11 @@ func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 	return len(record.Wakes)
 }
 
-func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.owedBound }
+func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.bound() }
 
 func passOwedWakeBound(t *testing.T, h *legionHandoff) {
 	t.Helper()
-	handoffClock(t, h).Advance(h.owedBound)
+	handoffClock(t, h).Advance(h.bound())
 }
 
 func handoffClock(t *testing.T, h *legionHandoff) *clocktest.Fake {
@@ -83,7 +83,7 @@ func handoffClock(t *testing.T, h *legionHandoff) *clocktest.Fake {
 	return fake
 }
 
-func watchOwedWakes(t *testing.T, h *legionHandoff) (owed, lost func() int64) {
+func watchOwedWakes(t *testing.T, h *legionHandoff) (owed func() int64, lost func(reason string) int64) {
 	t.Helper()
 	met := metrics.New()
 	h.owedGauge, h.wakesLost = newOwedWakesGauge(met), newWakesLostCounter(met)
@@ -102,5 +102,5 @@ func watchOwedWakes(t *testing.T, h *legionHandoff) (owed, lost func() int64) {
 		return 0
 	}
 	return func() int64 { return sample(owedWakesGaugeMetric) },
-		func() int64 { return sample(wakesLostMetric + `{reason="` + wakeLostExpiredUnresolved + `"}`) }
+		func(reason string) int64 { return sample(wakesLostMetric + `{reason="` + reason + `"}`) }
 }

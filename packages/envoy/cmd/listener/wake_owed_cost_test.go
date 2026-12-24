@@ -6,10 +6,11 @@ import (
 	"time"
 )
 
-func TestOwedWakeRetriesReadTheRegistryAboutOnceAnHourForEachWake(t *testing.T) {
+func TestTheOwedWakeRetryScheduleDueAtProductionVolumeIsAboutOneRecordAnHourForEachWake(t *testing.T) {
 	t.Parallel()
-	// Each record a sweep settles costs two KV reads: the record (settleKey) and its session's
-	// registry entry (settleOwed reads it once per record).
+	// This bounds the records the schedule makes due; TestOwedWakeSweepsReadEachDueRecordAndItsEntry…
+	// counts the reads the sweeps make for each due record (two, the record and its session's entry)
+	// and their hourly list of every record.
 	const (
 		// Production's agent and followed-topic wakes that resolved no project, read 2026-12-24: about
 		// 6,000 in 12 hours. Each is its own record here, which is the most reads they can cost.

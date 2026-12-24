@@ -1101,13 +1101,16 @@ memory while it cannot write there: the daemon writes a session's entry after it
 can come before it. A listener stores the wake's project copy once an entry for its session lands
 through the registry's routes, or at the wake's next retry: 1 minute after it was owed, then each
 wait twice the last, up to an hour. A wake still owed at a retry past the notification stream's
-maximum age is lost, and `envoy_listener_wakes_lost_total{reason="lost_expired_unresolved"}`
-counts it. `envoy_listener_owed_wakes` serves how many are owed, and
-`envoy_listener_owed_wakes_total` counts them by `outcome`: `kept` and `published`.
+maximum age is lost, and `envoy_listener_wakes_lost_total` counts it by `reason`:
+`lost_expired_unresolved` where no entry named its project, `lost_expired_unstored` where a copy
+it lacked could not be stored. `envoy_listener_owed_wakes` serves how many are owed (every
+listener counts the same, so read the largest), and `envoy_listener_owed_wakes_total` counts them
+by `outcome`: `kept` and `published`.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Dispatch project keys,
 has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and never on its
 public project wake subject; its shared copy on `notifications.legion.wake` continues. The list is
-empty by default; a project goes on it once its daemon reads that lane.
+empty by default; a project goes on it once its daemon reads that lane, and the listener's NATS
+user must publish `private.*.notifications.legion.*.wake`, which the listener grants hold.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only

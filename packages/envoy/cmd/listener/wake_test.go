@@ -478,7 +478,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		}
 	})
 
-	t.Run("confirmed.go roleSend.noHolder: the route's report whose publish fails is kept owed until its project copy is stored", func(t *testing.T) {
+	t.Run("confirmed.go roleSend.noHolder: the route's report whose publish fails is kept owed and tried again at once", func(t *testing.T) {
 		role := rig.role(wakeRowProject)
 		held, withheld := rig.projectCopyHeld(t, role)
 		lifetime, stop := context.WithCancel(context.Background())
@@ -493,16 +493,23 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
 		}
 		endHeldAttempt(t, reportClock, withheld, func() bool { return len(reporter.slots) == 0 })
-		awaitNoWakeInFlight(t, reporter)
+		retry := reportClock.Now().Add(wakeReportRetry)
+		reportClock.AwaitArmedAt(t, "the report's wait before its second attempt", retry)
 		if copies, owed := storedWakeCopies(t, client, wakeKindRole, role), owedWakesOf(t, rig.deps.handoff, wakeReport{Role: role}); owed != 1 ||
-			len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 0 {
-			t.Fatalf("with its project copy unanswered, the registry keeps %d wakes owed for %s and the stream holds %v; want the report owed with its shared copy alone stored",
-				owed, role, copies)
+			len(reporter.slots) != 1 || len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 0 {
+			t.Fatalf("with its project copy unanswered, the registry keeps %d wakes owed for %s, %d reports are in flight and the stream holds %v; want the report owed and waiting for its second attempt, with its shared copy alone stored",
+				owed, role, len(reporter.slots), copies)
 		}
 		withheld.Release()
+		reportClock.Set(retry)
+		awaitNoWakeInFlight(t, reporter)
+		raised := wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+		requireOneWakeOnEachSubject(t, "the route report's second attempt", storedWakeCopies(t, client, wakeKindRole, role), raised, wakeRowProjectSubject)
 		retryOwedWakes(t, rig.deps.handoff)
-		requireOneWakeOnEachSubject(t, "the owed route report", storedWakeCopies(t, client, wakeKindRole, role),
-			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+		requireOneWakeOnEachSubject(t, "the owed route report once the sweep settled it", storedWakeCopies(t, client, wakeKindRole, role), raised, wakeRowProjectSubject)
+		if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Role: role}); owed != 0 {
+			t.Errorf("the registry keeps %d wakes owed for %s after the sweep found its copies stored, want none", owed, role)
+		}
 	})
 
 	sentBackUntilStored := func(t *testing.T, cfg listenerDeliveryHandlerConfig, consumerOf string, item contracts.Envelope, kind, name string) {

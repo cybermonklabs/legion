@@ -299,28 +299,34 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	}
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
+	owed := false
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if held, err := storeWakeCopies(ctx, clk, client, item, project); err == nil {
+		held, err := storeWakeCopies(ctx, clk, client, item, project)
+		if err == nil {
 			logStoredWake(logger, report, key, project, attempt, held)
 			return
-		} else if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
+		}
+		if !owed && project.handoff != nil {
+			// Owed once an attempt fails, so a stop before a later one takes leaves the wake to the
+			// sweep; the attempts go on, so a short fault waits for no sweep.
+			if owed = project.handoff.owe(ctx, item, false) == nil; owed {
+				logger.Info("legion wake report kept owed: its publish failed; its attempts go on, and the owed-wake sweep stores what they do not",
+					slog.String("kind", report.Kind), slog.String("role", report.Role),
+					slog.String("topic", report.Topic), slog.String("dedupe_key", key),
+					slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
+			}
+		}
+		if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
 			logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 				slog.String("role", report.Role), slog.String("session", report.Session),
 				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
-				slog.Int("attempts", attempt), slog.String("error", err.Error()))
+				slog.Int("attempts", attempt), slog.Bool("owed", owed), slog.String("error", err.Error()))
 			return
-		} else if project.handoff != nil && project.handoff.owe(ctx, item, false) == nil {
-			logger.Info("legion wake report kept owed: its publish failed, so the owed-wake sweep publishes it",
-				slog.String("kind", report.Kind), slog.String("role", report.Role),
-				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
-				slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
-			return
-		} else {
-			logger.Warn("legion wake report not published; retrying until the bus takes it",
-				slog.String("kind", report.Kind), slog.String("role", report.Role),
-				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
-				slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
 		}
+		logger.Warn("legion wake report not published; retrying until the bus takes it",
+			slog.String("kind", report.Kind), slog.String("role", report.Role),
+			slog.String("topic", report.Topic), slog.String("dedupe_key", key),
+			slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
 		if clk.Sleep(ctx, wait) != nil {
 			return
 		}

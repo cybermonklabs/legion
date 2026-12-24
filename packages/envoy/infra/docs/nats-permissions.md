@@ -467,10 +467,11 @@ its CI-lane publishes alike.
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
-every set built on the listener grant does, since an edge listener publishes none of them. Its
-publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
-lane refused if the list grows.
+no other. Its publish deny refuses Dispatch's lane, GitHub's lane and the CI lane, as every set
+built on the listener grant does, since an edge listener publishes none of them; its publish list
+names none of them, and the deny keeps each refused if the list grows. The deny also refuses
+`$KV.legion_agents.wake.>`, which the list's `$KV.legion_agents.>` admits, and the list holds no
+private wake lane (`private.*.notifications.legion.*.wake`), which the listener grant publishes.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
@@ -608,8 +609,9 @@ What the lists do not hold back:
   filter, and that entry covers one token past the prefix, not `>`.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
-- Its key-value calls write every record of the eight listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a
+- Its key-value calls write every record of the eight listener buckets (interests, roles,
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs) but the Legion
+  agents' owed-wake records under `wake.`, which its deny refuses. They include a
   consumer on each bucket's stream, which does not carry the notification subjects, so such a
   consumer can deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept,
   resume and

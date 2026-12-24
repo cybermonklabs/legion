@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -60,7 +61,7 @@ type legionHandoff struct {
 	owedWakes    *metrics.Counter
 	wakesLost    *metrics.Counter
 	owedGauge    *metrics.Gauge
-	owedBound    time.Duration
+	owedBound    atomic.Int64
 	owedMu       sync.Mutex
 	heldOwed     []owedWake
 	owedRetries  map[string]time.Time

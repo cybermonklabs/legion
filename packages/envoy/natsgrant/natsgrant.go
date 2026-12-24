@@ -121,6 +121,8 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	// The wake publisher stores the project copy of a project ENVOY_PRIVATE_WAKE_PROJECTS names here.
+	grant.Publish = append(grant.Publish, bus.PrivateLegionWakeSubjects)
 	return grant
 }
 
@@ -332,7 +334,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
-	removed := []string{bus.NotificationTopicPrefix + ">"}
+	removed := []string{bus.NotificationTopicPrefix + ">", bus.PrivateLegionWakeSubjects}
 	for _, bucket := range bus.ListenerBuckets() {
 		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
