@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -105,6 +107,132 @@ func (f accessFixture) accessChangers(t *testing.T, key string) []string {
 	return changers
 }
 
+func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "SHARED")
+	f.makePrivate(t, "SHARED")
+	const pending, group, channel = "pending@example.com", "operators", "C0123456789"
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: accessOwner}
+	accessWrite(t, f.database, "set SHARED's access list and channel", func(tx pgx.Tx) error {
+		if _, _, err := access.PutGroup(ctx, tx, f.deps.Events, group, accessOwner, []string{accessFull}, by); err != nil {
+			return err
+		}
+		for _, person := range []string{accessOwner, accessRestricted, accessFull, pending} {
+			if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "SHARED", "person", person, by); err != nil {
+				return err
+			}
+		}
+		if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "SHARED", "group", group, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetSlackChannels(ctx, tx, f.deps.Events, "SHARED", []string{channel}, by, model.ServerViewer)
+		return err
+	})
+	minted := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+		"name": "SHARED reader", "projects": []string{"SHARED"}, "scopes": []string{model.ScopePerson},
+	}, accessRestricted)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint limited member's token: %d %s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, minted).Token
+
+	limited := model.ProjectAccess{
+		Project: "SHARED", Owner: accessOwner, Visibility: model.ProjectPrivate,
+		People: []string{accessOwner, accessRestricted}, Groups: []string{},
+		NotSignedIn: []string{}, SlackChannels: []string{},
+	}
+	full := model.ProjectAccess{
+		Project: "SHARED", Owner: accessOwner, Visibility: model.ProjectPrivate,
+		People: []string{accessFull, accessOwner, pending, accessRestricted}, Groups: []string{group},
+		NotSignedIn: []string{pending}, SlackChannels: []string{channel},
+	}
+	check := func(t *testing.T, response *httptest.ResponseRecorder, want model.ProjectAccess, wantChannelTime bool) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("read access: %d %s", response.Code, response.Body.String())
+		}
+		got := decodeBody[model.ProjectAccess](t, response)
+		if (got.SlackChannelsChangedAt != nil) != wantChannelTime {
+			t.Errorf("channel change timestamp = %v, want present: %t", got.SlackChannelsChangedAt, wantChannelTime)
+		}
+		got.SlackChannelsChangedAt = nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("access record = %+v, want %+v", got, want)
+		}
+	}
+	checkLimited := func(t *testing.T, response *httptest.ResponseRecorder, want model.ProjectAccess) {
+		t.Helper()
+		if response.Code == http.StatusOK {
+			object := decodeBody[map[string]json.RawMessage](t, response)
+			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
+			if keys := slices.Sorted(maps.Keys(object)); !slices.Equal(keys, wantKeys) {
+				t.Fatalf("limited access JSON keys = %v, want %v", keys, wantKeys)
+			}
+		}
+		check(t, response, want, false)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/SHARED/access"
+		t.Run(version+"/full sign-in", func(t *testing.T) {
+			check(t, f.send(t, http.MethodGet, path, nil, accessFull), full, true)
+		})
+		t.Run(version+"/limited sign-in", func(t *testing.T) {
+			checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+		})
+	}
+	t.Run("v2/limited token", func(t *testing.T) {
+		checkLimited(t, agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/SHARED/access", nil, token), limited)
+	})
+
+	t.Run("listed owner who never signed in", func(t *testing.T) {
+		const legacyOwner = "legacy-owner@example.com"
+		seedExec(t, f.database, "insert a project with a legacy owner",
+			`insert into projects (key, name, default_assignee) values ('LEGACY', 'Legacy', $1)`, legacyOwner)
+		f.makePrivate(t, "LEGACY")
+		accessWrite(t, f.database, "list LEGACY's readers", func(tx pgx.Tx) error {
+			for _, person := range []string{accessFull, accessRestricted} {
+				if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "LEGACY", "person", person, by); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		const path = "/api/v2/projects/LEGACY/access"
+		limited := model.ProjectAccess{
+			Project: "LEGACY", Owner: legacyOwner, Visibility: model.ProjectPrivate,
+			People: []string{accessRestricted}, Groups: []string{},
+			NotSignedIn: []string{}, SlackChannels: []string{},
+		}
+		checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+		accessWrite(t, f.database, "list LEGACY's owner", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "LEGACY", "person", legacyOwner, by)
+			return err
+		})
+		full := model.ProjectAccess{
+			Project: "LEGACY", Owner: legacyOwner, Visibility: model.ProjectPrivate,
+			People: []string{accessFull, legacyOwner, accessRestricted}, Groups: []string{},
+			NotSignedIn: []string{legacyOwner}, SlackChannels: []string{},
+		}
+		check(t, f.send(t, http.MethodGet, path, nil, accessFull), full, false)
+		limited.People = []string{legacyOwner, accessRestricted}
+		checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+	})
+
+	t.Run("restricted owner", func(t *testing.T) {
+		seedExec(t, f.database, "make SHARED's owner restricted",
+			`update people set member_kind = 'restricted' where email = $1`, accessOwner)
+		owned := limited
+		owned.People = []string{accessOwner}
+		checkLimited(t, f.send(t, http.MethodGet, "/api/v2/projects/SHARED/access", nil, accessOwner), owned)
+	})
+}
+
+// Only the owner, while a full member, and an administrator change a project's access: a full
+// member who sees the project and a restricted member its list names are refused, at /api/v1 too.
 func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -138,6 +266,14 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 
 }
 
+// A create makes the project's default assignee its owner (the insert trigger
+// projects_owner_from_default), so a full member's create that names a restricted member as the
+// default is refused at both versions and creates nothing: no project, no event, and the
+// restricted member's sign-in reads no such project. A create that names a full member stands and
+// makes them the owner, so the refusal is the member kind's. On a free key a restricted member and
+// a login nobody has signed in with get one answer, 400 ASSIGNEE_NOT_ALLOWED with one message that
+// names neither, and on a taken key a full member, a restricted one and that login get one 409
+// PROJECT_EXISTS.
 func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -198,6 +334,10 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	}
 }
 
+// No release before E6b makes a project private: the route refuses the switch to the owner's and
+// an administrator's sign-in alike, at both versions, and leaves the project's visibility, access
+// record and event log as they were. A switch to public of a project already private (seeded at
+// the store) stands. E6b lifts the refusal, and its test of a successful switch comes with it.
 func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -242,6 +382,9 @@ func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	}
 }
 
+// A private project's list, which its owner writes, decides which full member reads it: one it
+// does not name reads none of it and is answered as for a key no project holds, and one it names
+// reads it until taken off. The project is made private at the store, as E6b's switch will.
 func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -277,6 +420,8 @@ func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
 	}
 }
 
+// An administrator not on a private project's list reads and writes its access record, and still
+// reads none of its content; each write is recorded as theirs.
 func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -305,6 +450,9 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 		http.StatusNotFound, apicode.Code{})
 }
 
+// An administrator's agent credential is held to its own list of projects, as an owner's is: a
+// token that does not list the private project neither reads nor writes its access record, and no
+// token of theirs reaches the member routes. Their own sign-in, which lists no project, keeps both.
 func TestAnAdminsTokenIsHeldToItsProjects(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -351,6 +499,20 @@ func TestAnAdminsTokenIsHeldToItsProjects(t *testing.T) {
 		http.StatusOK, apicode.Code{})
 }
 
+// No project-scoped token changes a project's access, and a token that acts for its person changes
+// it only as that person may. The gate leaves a project-scoped token's write of a project's row to
+// the project check (holdToSight), but such a token never reaches the access routes' own check:
+// the access writes need both person and approve (v2SettlesScope), and the broker's token scoped
+// to one project holds neither (brokerTokenActor), so each such token is refused 403
+// OAUTH_SCOPE_REQUIRED whoever it acts for, the owner and an administrator included. A confirmed
+// box sign-in, of the project scope person, holds both and names no one project, so the gate runs
+// for it as for any caller and mayChangeAccess judges it: with a list naming VLX, a full member who
+// neither owns VLX nor administers is refused 403 PROJECT_OWNER_REQUIRED where the owner's token
+// writes; an administrator's token writes VLX and is refused on OTHER, a public project its list
+// does not name, where the administrator's own sign-in writes OTHER.
+// Controls: give a token of the project scope named the person and approve scopes in
+// brokerTokenActor, and the first subtest fails; drop the owner comparison from mayChangeAccess,
+// and the second fails; let adminReaches ignore the credential's list, and the third fails.
 func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{admins: []string{accessAdmin}})
@@ -419,6 +581,24 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 	})
 }
 
+// A restricted member's broker token that names one project is held to it where a write judges
+// other issues by that one project: a status change's cascade, and the children a 409
+// FOREIGN_CHILD_OPEN lists. The member is listed on BRK and on OTHER, both public, and its token
+// names BRK alone. Two things hold it there, each alone enough: the credential those checks build
+// is restricted (api's listedCredential sets Restricted from the viewer's member kind, so its list
+// narrows every project), and Resolve narrows a restricted member's viewer to its credential's
+// list, which both places read beside the credential (the cascade's left-out rule, seenByViewer).
+// So:
+//   - include_children into work over a child in OTHER: the parent moves, the child stays in
+//     triage under it, and the answer names it in no entry of changed;
+//   - an acceptance write over an open child in OTHER: 409 FOREIGN_CHILD_OPEN listing no child, and
+//     nothing written.
+//
+// A full member's token naming BRK moves the child and lists it, as a full member's list narrows
+// the private projects alone. Control: run 50034036835 dropped the viewer from the cascade's
+// left-out rule and let seenByViewer keep every item, on a base whose credential was not yet
+// restricted, and both restricted subtests failed. Since listedCredential, a control has to break
+// both the viewer's rule and the credential's Restricted for this test to fail.
 func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
@@ -493,6 +673,11 @@ func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusa
 	})
 }
 
+// No release before E6b makes a person a restricted member: the route refuses the kind restricted
+// to the administrator at both versions, before it writes, so the person's kind, the machine-login
+// revocations and the event log stay as they were. That holds for a person who owns a project too,
+// whose 409 MEMBER_OWNS comes back with E6b. Making a person full stands. E6b lifts the refusal,
+// and its test of an administrator making a person restricted comes with it.
 func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -576,6 +761,8 @@ func TestMeAnswersWhetherTheCallerCanManageMembers(t *testing.T) {
 		agentRequest(t, f.handler, http.MethodGet, "/api/v2/members", nil, token), http.StatusForbidden, apicode.AdminRequired)
 }
 
+// An administrator lists a restricted member, made restricted at the store as E6b's route will
+// (makeRestricted), and makes them full again; nobody else may mark or list the members.
 func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -622,6 +809,8 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	wantAccess(t, "a person nobody signed in as", mark(accessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
 }
 
+// A restricted member's token lists the projects it reads, each one they see, and reads one of them
+// once it turns private; a full member's token that does not list it does not.
 func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -683,6 +872,14 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	}
 }
 
+// The access answers the secrets broker reads answer a verified service-account token whose
+// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
+// project it does not see too, and refuse every other caller: as for a key no project holds where
+// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
+// service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
+// an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
+// issuer is a caller on every route, and the answers' own check (isAccessAccount) refuses it 403
+// ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

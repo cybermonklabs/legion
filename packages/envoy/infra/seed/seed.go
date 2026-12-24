@@ -1,7 +1,3 @@
-// Package seed is `envoy-infra seed`: it writes a NATS nkey user seed as a secret's first version,
-// and checks and verifies the seed a secret holds, without the seed reaching argv, an output, a log
-// or an error. The consumer declares the secret, empty; the public key generate prints goes into
-// the server's authorization, so the stack that runs NATS never holds a seed.
 package seed
 
 import (
@@ -22,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Store is a secret store holding the seed. None of its errors carries a value: each names the call
-// and the secret.
-//
-// check makes one call, Describe, and verify two, Describe and Current, so reading a secret needs
-// no grant beyond its metadata and its value; a Current that finds its default version unserved may
-// read that version's metadata once more to report it as Unserved. Only generate counts versions.
-//
-// A new store implements Store, joins the stores map in cmd/envoy-infra/main.go and runs
-// testStoreContract (store_contract_test.go).
 type Store interface {
 	Label() string
 	Describe(ctx context.Context, name string) (Description, error)
@@ -39,22 +26,14 @@ type Store interface {
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
 }
 
-// Version is the version a store names as its default: ID, the store's id for it, and State, ""
-// when the store serves it, otherwise the state that keeps it from being served, as Secret
-// Manager's versions/latest names the newest version even when it is DISABLED or DESTROYED.
 type Version struct{ ID, State string }
 
-// Description is what a store's metadata says of a secret. Default is read only for a secret that
-// exists and is not scheduled for deletion.
 type Description struct {
 	Exists, ScheduledForDeletion bool
 	DeletionDate                 string
 	Default                      *Version
 }
 
-// Unserved is a Store's Current error when the version the store names as its default is one it
-// will not serve, as a version disabled after Describe read it is: Version is that version, with
-// its State. Its text is the failed read's own.
 type Unserved struct {
 	Version Version
 	Err     error
@@ -63,21 +42,10 @@ type Unserved struct {
 func (e *Unserved) Error() string { return e.Err.Error() }
 func (e *Unserved) Unwrap() error { return e.Err }
 
-// ErrRefused is every refusal's: nothing was written, so fixing the precondition its message names
-// and running again is safe. The command exits 2.
-//
-// Generate's other errors come after Put returned: a version may have been written, so the secret
-// is checked before anything else is done. The command exits 1 on them, and on ErrMismatch.
 var ErrRefused = errors.New("seed: refused")
 
-// ErrMismatch is Verify's when the version the store serves by default does not confirm the public
-// key: its value is no user seed or derives another key, or the store does not serve the newest
-// version it names. The command exits 1.
 var ErrMismatch = errors.New("seed: the stored value does not derive the public key")
 
-// ErrNotServed is matched by a Store's Current error when the store finds no version of the secret
-// to serve by default, as it may for a moment after a write. A version the store finds and will not
-// serve, such as a disabled newest version on Secret Manager, is a failure of its own.
 var ErrNotServed = errors.New("seed: the store serves no version")
 
 type notServed struct{ error }
@@ -110,8 +78,6 @@ func seededName(name string) error {
 	return nil
 }
 
-// Check returns the report line for the secret: absent, scheduled for deletion, or present with the
-// version the store names as its default, in that store's label. It reads no value.
 func Check(ctx context.Context, s Store, name string) (string, error) {
 	if err := seededName(name); err != nil {
 		return "", err
@@ -158,18 +124,6 @@ func pythonDate(t time.Time, loc *time.Location) string {
 	return text + t.Format("-07:00")
 }
 
-// Generate makes an nkey user and writes its seed as the secret's first version: it refuses a
-// secret that is absent, scheduled for deletion, served by default or holding any version, so it
-// never replaces a seed a client may already read. A version the store names as its default,
-// whatever its state, is refused before the versions are listed; the listing then counts the rest,
-// destroyed and disabled ones included. It calls announce with the public key just before Put is
-// called, so the command prints the key before anything is written; when announce fails, Generate
-// refuses and writes nothing, since a seed whose public key nobody saw could be checked by no one.
-// After the write it lists the versions again, to check the secret holds that version alone, and
-// reads back the version served by default, which must be that version and derive the public key
-// it returns. Once Put has been called, every return carries the public key, and the version id
-// when Put answered one: a version may exist, and verify needs the key to check it. A Put the
-// store refuses wrote nothing, and its error matches ErrRefused.
 func Generate(ctx context.Context, s Store, name string, announce func(publicKey string) error) (publicKey, version string, err error) {
 	if err := seededName(name); err != nil {
 		return "", "", err
@@ -279,11 +233,6 @@ func readBack(ctx context.Context, s Store, name, version string) (read string, 
 	}
 }
 
-// Verify returns the line saying whether the seed the store serves by default derives
-// publicKey, with ErrMismatch when it does not or is no user seed. A default version the store does
-// not serve fails with Check's line for it: before any value is read when Describe names it so, and
-// after the read when Current answers it as Unserved. publicKey is never echoed unless it is a user
-// public key: a seed pasted there by mistake must not reach the terminal twice.
 func Verify(ctx context.Context, s Store, name, publicKey string) (string, error) {
 	if err := seededName(name); err != nil {
 		return "", err
@@ -324,20 +273,12 @@ func Verify(ctx context.Context, s Store, name, publicKey string) (string, error
 	return fmt.Sprintf("%s %s (version %s) derives %s: yes", name, label, version, publicKey), nil
 }
 
-// StoreType is one value of the command's --store. Open opens the store: in region when it is not
-// "", and, when account is not "" (--expect-account), refusing with ErrRefused unless the store's
-// credentials are that account's, with no call before that check but the one reading them; the
-// store then holds each secret it describes to that account as well. A store that has no regions
-// or accounts refuses a region or an account. CheckName, when set, refuses before Open a --name the
-// store cannot hold, without quoting it: the refusal of an open names the secret, and a seed may
-// have been pasted there. Help is what the command's usage says of the store and its flags.
 type StoreType struct {
 	Open      func(ctx context.Context, region, account string) (Store, error)
 	CheckName func(name string) error
 	Help      string
 }
 
-// Stores are the store types the command's --store names, by that name.
 type Stores map[string]StoreType
 
 type mode func(ctx context.Context, s Store, name, publicKey string, stdout io.Writer) error
@@ -405,7 +346,6 @@ before any write, or a usage error.
 
 `
 
-// Command runs `envoy-infra seed` on args, the words after "seed", and returns its exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, stores Stores) int {
 	names := slices.Sorted(maps.Keys(stores))
 

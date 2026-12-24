@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 type Source func(ctx context.Context) (draft json.RawMessage, done bool, err error)

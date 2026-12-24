@@ -13,8 +13,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natscred",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/redact",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -42,6 +42,8 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
@@ -53,8 +55,6 @@ go_test(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

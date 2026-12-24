@@ -15,7 +15,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -114,6 +114,10 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	}
 }
 
+// One pattern answers both kinds, and the response decides: a document version's JSON is a reply,
+// timed to the end of its last write, and a file version's bytes stream, timed to their first
+// byte, a file stored as application/json too, since every file version is an attachment. All
+// three are observed under the one route label, GET /api/v1/artifacts/{id}/versions/{number}.
 // If this test fails because it is brittle, delete it.
 func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *testing.T) {
 	t.Parallel()
@@ -130,6 +134,12 @@ func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *test
 
 type streamingCase func(t *testing.T, rig durationRig, route string)
 
+// Each route whose handler can answer with a non-JSON body or a hijack - each route whose shape
+// answers a type other than JSON, and the two websockets - is driven through a reply and a
+// response that streams, each observed at its own boundary: the reply at the end of its last
+// write, the stream at its first byte, an upgrade at its 101 while its socket is still open.
+// TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte drives
+// GET /api/v1/artifacts/{id}/versions/{number}.
 func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	t.Parallel()
 	versions := func(owner func(t *testing.T, rig durationRig) string, version func(owner string, artifact model.Artifact) string) streamingCase {
@@ -190,7 +200,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		}
 	}
 	cases := map[string]streamingCase{
-		"GET /api/v1/artifacts/{id}/versions/{number}":                versions(issueOwner, byID("/api/v1/artifacts/")),
 		"GET /api/v2/artifacts/{id}/versions/{number}":                versions(issueOwner, byID("/api/v2/artifacts/")),
 		"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": versions(issueOwner, bySlug),
 		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": versions(func(t *testing.T, rig durationRig) string {
