@@ -407,3 +407,80 @@ func TestTheMarkGapChargesAHealthySessionOnce(t *testing.T) {
 		t.Fatalf("a healthy session was set aside: %q", h.QuarantineReason)
 	}
 }
+
+// A suspect that reaches a driver while a fresh session there is still unmarked is refused by the
+// log (AcquireLease, not alone) and waits, holding no lease, until the fresh session's mark is
+// stored; only then does it start, and the death it causes charges the fresh session nothing.
+// Deaths are read once the next driver holds the fresh session, before a clean release clears
+// them. Control: a driver that takes every session as if alone runs the suspect beside the
+// unmarked fresh session, and the fresh session is charged the death.
+func TestASuspectWaitsForAnUnmarkedSessionToMark(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	db := newCrashLog(t, r)
+	ctx := testwait.Context(t)
+	called := make(chan string, 16)
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "first" {
+			return say("answered first"), nil
+		}
+		called <- req.lastUser()
+		<-ctx.Done()
+		return agentloop.CallResult{}, ctx.Err()
+	}
+	fresh := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	suspect := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	// The fresh session is opened and idle, so its next resume writes nothing before its input.
+	r.send(fresh, "first", "first")
+	_, stopFirst := r.start("driver-first", nil)
+	r.awaitRelease(fresh)
+	r.await(fresh, "turn 1 to end", turnEnded(1))
+	stopFirst()
+	// The suspect's last holder died before its mark, and nothing has run it since: the next
+	// acquire finds it a suspect. A session with no input is no work for a sweep meanwhile.
+	dead, err := r.log.Acquire(ctx, suspect, "a driver that died")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `update sessions set lease_expires_at = clock_timestamp() where id = $1 and lease_epoch = $2`, suspect, dead); err != nil {
+		t.Fatal(err)
+	}
+	log := newDyingLog(r.log)
+	sleeping := make(chan struct{})
+	var slept atomic.Bool
+	markedFirst := new(atomic.Bool)
+	_, stop := r.start("driver", func(c *Config) {
+		c.Log = log
+		c.Stepped = func(id uuid.UUID, _ core.State, ev core.Event) {
+			if _, input := ev.(core.Input); !input {
+				return
+			}
+			switch {
+			case id == fresh && slept.CompareAndSwap(false, true):
+				close(sleeping)
+				time.Sleep(1500 * time.Millisecond) // the fresh lease stays unmarked meanwhile
+			case id == suspect:
+				var marked bool
+				err := db.pool.QueryRow(context.Background(), `select lease_resumed and lease_owner is not null from sessions where id = $1`, fresh).Scan(&marked)
+				markedFirst.Store(err == nil && marked)
+				log.dead.Store(true)
+			}
+		}
+	})
+	r.send(fresh, "work", "a fresh session")
+	testwait.Receive(t, "the fresh session's resume", sleeping)
+	r.send(suspect, "poison", "kill the driver")
+	testwait.Eventually(t, "the suspect to kill the driver", log.dead.Load)
+	stop()
+	r.start("driver-after", nil)
+	testwait.Eventually(t, "the next driver to hold the fresh session", func() bool {
+		var held bool
+		err := db.pool.QueryRow(ctx, `select lease_owner = 'driver-after' and lease_expires_at > clock_timestamp() from sessions where id = $1`, fresh).Scan(&held)
+		return err == nil && held
+	})
+	if got := db.crashes(fresh); got != 0 || !markedFirst.Load() {
+		t.Fatalf("the fresh session holds %d deaths (want 0); its mark was stored before the suspect started: %v (want true)",
+			got, markedFirst.Load())
+	}
+}

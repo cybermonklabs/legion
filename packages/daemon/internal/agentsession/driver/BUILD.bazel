@@ -50,6 +50,7 @@ EXECUTOR_TESTS = [
 # keep
 CRASH_TESTS = [
     "TestAPoisonedCompactionIsStillSetAside",
+    "TestASuspectWaitsForAnUnmarkedSessionToMark",
     "TestPoisonDuringResumeIsStillSetAside",
     "TestSixBrownoutsUnderALiveDriverDoNotCount",
     "TestSixProcessDeathsDoNotSetAsideAHealthySession",
