@@ -155,6 +155,17 @@ const DOM_FIXTURE = [
   "<del>d</del>",
 ].join("");
 
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+function svgMirror(document: Document, node: Node): Node {
+  if (node.nodeType !== node.ELEMENT_NODE) return node.cloneNode();
+  const element = node as Element;
+  const mirror = document.createElementNS(SVG_NAMESPACE, element.localName);
+  for (const { name, value } of element.attributes) mirror.setAttribute(name, value);
+  for (const child of element.childNodes) mirror.append(svgMirror(document, child));
+  return mirror;
+}
+
 const STYLE_VALUES = ["italic", "bold", "line-through", "normal", "400", "700", "bolder", ""];
 
 const VALIDATE_SAMPLES: unknown[] = [null, undefined, 1, "x", true, [1, 2], [1, "a"], {}];
@@ -602,11 +613,20 @@ test("each headless copy of a Milkdown preset node and mark matches the preset",
 
   const differences: string[] = [];
   await withDomWindow(async (window) => {
-    const container = window.document.createElement("div");
+    const document = window.document as unknown as Document;
+    const container = document.createElement("div");
     container.innerHTML = DOM_FIXTURE;
+    const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+    for (const child of container.children) svg.append(svgMirror(document, child));
+    const foreign = [...svg.querySelectorAll("*")];
+    expect(foreign.length, "the fixture holds non-HTML elements").toBeGreaterThan(0);
+    expect(
+      foreign.filter((element) => element instanceof window.HTMLElement).length,
+      "none of the non-HTML fixture elements is an HTMLElement"
+    ).toBe(0);
     const fixtures = {
       ...(await fixturesFor(both, copies)),
-      elements: [...container.querySelectorAll("*")] as unknown as HTMLElement[],
+      elements: [...container.querySelectorAll("*"), ...foreign] as unknown as HTMLElement[],
     };
     const [root] = fixtures.nodes;
     if (root === undefined) throw new Error("UNKNOWN: the corpus parsed to no document");
