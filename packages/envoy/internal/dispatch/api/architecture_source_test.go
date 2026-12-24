@@ -36,10 +36,12 @@ const (
 )
 
 type fakeGitHubApp struct {
-	installations map[string]string
-	tokenMints    int
-	repos         map[string]*fakeArchitectureRepo
-	headReads     []string
+	installations  map[string]string
+	tokenMints     int
+	repos          map[string]*fakeArchitectureRepo
+	workflows      map[string]string
+	workflowStatus int
+	headReads      []string
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -90,6 +92,24 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			return
 		}
 		fmt.Fprint(w, `{"default_branch":"main"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
+			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.workflowStatus != 0 {
+			if f.workflowStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
+			return
+		}
+		path := f.workflows[r.PathValue("workflow")]
+		if _, ok := f.installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok || path == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"path":%q}`, path)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))
@@ -231,7 +251,7 @@ func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions
 
 func archFiles() map[string]string {
 	return map[string]string{
-		"api.md":   "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API.\n",
+		"api.md":   "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API.\n",
 		"store.md": "---\ntitle: Store\n---\nThe store.\n",
 	}
 }
