@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/engineevent"
 
@@ -103,7 +105,13 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	url := workflowNATS(t)
 	js := workflowJetStream(t, url)
-	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: url})
+	var scratchLog syncBuffer
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: url, log: &scratchLog})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("scratch Dispatch diagnostics:\n%s", scratchLog.String())
+		}
+	})
 	key := createScratchDispatchIssue(t, dispatch.base)
 	const project = "LEGION"
 	env := make(map[string]string)
@@ -117,16 +125,27 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	if _, err := reader.Snapshot(ctx, project); err != nil {
+		t.Fatalf("read the scratch Dispatch engine snapshot as the daemon: %v", err)
+	}
+	var logs syncBuffer
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("engine feed diagnostics:\n%s", logs.String())
+		}
+	})
 	start := func() func() {
 		t.Helper()
 		consumer, err := openEngineFeed(ctx, js, project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, engineEvents: reader, dispatch: reader, log: quietLogger()}
+		w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: project, engineFeed: consumer,
+			engineEvents: reader, dispatch: reader, log: slog.New(slog.NewTextHandler(&logs, nil))}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts), make(chan struct{})) }()
+		replayed := make(chan struct{})
+		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts), replayed) }()
 		stop := sync.OnceFunc(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -134,6 +153,14 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 			}
 		})
 		t.Cleanup(stop)
+		testwait.WithinPolling(t, 25*time.Second, testwait.Poll, "scratch Dispatch startup replay", func() bool {
+			select {
+			case <-replayed:
+				return true
+			default:
+				return false
+			}
+		})
 		return stop
 	}
 	changeStatus := func(status string) {

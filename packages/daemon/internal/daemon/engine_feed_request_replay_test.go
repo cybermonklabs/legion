@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestEngineJournalEmptyCursorPreservesExistingRequestAttempts(t *testing.T) 
 	requireEngineJournalProjection(t, ctx, w, 3, 1, "in_progress", false)
 	after := readEngineJournalAttempts(t, ctx, w)
 	if len(after) != 2 || after[engineJournalReportedRequest].AttemptID != original ||
-		after[engineJournalReportedRequest].State != record.SessionEnded || after[engineJournalWantedRequest] != before[engineJournalWantedRequest] {
+		after[engineJournalReportedRequest].State != record.SessionEnded || !reflect.DeepEqual(after[engineJournalWantedRequest], before[engineJournalWantedRequest]) {
 		t.Fatalf("empty cursor changed original request attempts: before %+v, after %+v", before, after)
 	}
 	requireEngineJournalOnlyWanted(t, ctx, w, before[engineJournalWantedRequest].AttemptID)
@@ -142,7 +143,7 @@ func TestEngineJournalPreservesAnAttemptWaitingForAWake(t *testing.T) {
 	if err := w.applySequencedEngineEvent(ctx, engineJournalReportFact(3, engineJournalReportedRequest, false)); err != nil {
 		t.Fatal(err)
 	}
-	if after := readEngineJournalAttempts(t, ctx, w)[engineJournalReportedRequest]; after != before {
+	if after := readEngineJournalAttempts(t, ctx, w)[engineJournalReportedRequest]; !reflect.DeepEqual(after, before) {
 		t.Fatalf("historical report changed attempt waiting for wake: before %+v, after %+v", before, after)
 	}
 }
