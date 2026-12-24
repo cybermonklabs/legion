@@ -794,10 +794,11 @@ export function parseCommand(
 
 function projectUpdateProblems(args: Readonly<Record<string, unknown>>): string[] {
   const problems: string[] = [];
-  if (typeof args.project !== "string" || !PROJECT_KEY_PATTERN.test(args.project)) {
+  const project = args["project"];
+  if (typeof project !== "string" || !PROJECT_KEY_PATTERN.test(project)) {
     problems.push(`--project must name a project key: ${PROJECT_KEY_RULE}`);
   }
-  if (args.default_mode !== "a1" && args.default_mode !== "a2") {
+  if (args["default_mode"] !== "a1" && args["default_mode"] !== "a2") {
     problems.push("--default-mode must be a1 or a2");
   }
   return problems;

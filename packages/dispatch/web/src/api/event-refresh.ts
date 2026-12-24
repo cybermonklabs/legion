@@ -966,6 +966,7 @@ export const QUESTION_MAP_RULES: Record<
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
+  "issue.close_basis": "none",
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
@@ -989,6 +990,7 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
@@ -1007,6 +1009,8 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "work.obligation_opened": "none",
+  "work.session_requested": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;

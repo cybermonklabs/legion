@@ -352,6 +352,10 @@ function describe(
     }
     case "step.recorded":
     case "plan.recorded":
+    case "work.session_requested":
+    case "work.obligation_opened":
+    case "pull_request.finalized":
+    case "issue.close_basis":
       return `recorded event ${event.type}`;
   }
 }

@@ -2430,6 +2430,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "work.session_requested": event("work.session_requested", { request_id: "request-1" }),
+  "work.obligation_opened": event("work.obligation_opened", { obligation_id: "obligation-1" }),
+  "pull_request.finalized": event("pull_request.finalized", { repo: "acme/widgets", number: 1 }),
+  "issue.close_basis": event("issue.close_basis", { holds: false, unmet: [] }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
