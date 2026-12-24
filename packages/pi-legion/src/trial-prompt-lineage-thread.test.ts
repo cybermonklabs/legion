@@ -393,7 +393,11 @@ if (parentPort) {
         await vendorTrialEnvironment()
       );
       expect(vendorRecordsOf(answer)).toEqual([
-        expect.objectContaining({ issueKey: "REPO-43", status: "excluded" }),
+        expect.objectContaining({
+          issueKey: "REPO-43",
+          status: "excluded",
+          detail: expect.stringContaining("assignee unknown"),
+        }),
       ]);
     } finally {
       lineage.forget("trial-root-session");
