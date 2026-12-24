@@ -51,7 +51,9 @@ private theorem noDrain {merge n issue a b}
   have empty : (point merge n).native.drain.control issue = none := rfl
   unfold NativeDrain.State.ledger at h
   rw [empty] at h
-  cases (NativeDrain.world (point merge n).fleet).dispatch.issues issue <;> cases h
+  cases seen : (NativeDrain.world (point merge n).fleet).dispatch.issues issue <;>
+    try rw [seen] at h
+  all_goals cases h
 
 private theorem ledgerRunning (merge : OpaqueMerge.State) (n issue : Nat) :
     ((point merge n).native.drain.ledger (point merge n).fleet issue).process = .running := by
@@ -82,6 +84,7 @@ private theorem onlyEligibleOverdue {merge n k now eligible}
       cases decision
   cases k
   simp_all [duty, ReplayTrace.key]
+  rfl
 
 private theorem noDaemonBase {merge n label next}
     (step : Fleet.Step (fleet (point merge n)) .daemon label next)
@@ -206,17 +209,24 @@ private theorem noDispatchTimed {merge n e next}
     (step : TimedFleet.Step (point merge n).fleet .dispatch e next) (selected : dispatchTimed e) : False := by
   cases step
   exact noDispatchBase (by assumption) selected
+private def combinedTimed (p : Part) (e : TimedFleet.Event) : Prop :=
+  match p with
+  | .daemon => daemonTimed e
+  | .dispatch => dispatchTimed e
+  | _ => False
+
 private theorem noTimedOffer {merge n p e next label}
     (edge : RuleRunner.Step Original (point merge n) p e next) (tag : timedEvent e = some label)
-    (selected : match p with | .daemon => daemonTimed label | .dispatch => dispatchTimed label | _ => False) : False := by
+    (selected : combinedTimed p label) : False := by
   have quiet (p : Part) (e : TimedFleet.Event) (next : TimedFleet.State)
       (step : TimedFleet.Step (point merge n).fleet p e next)
-      (marked : match p with | .daemon => daemonTimed e | .dispatch => dispatchTimed e | _ => False) : False := by
+      (marked : combinedTimed p e) : False := by
     cases p
     case daemon => exact noDaemonTimed step marked
     case dispatch => exact noDispatchTimed step marked
     all_goals exact marked
   cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at tag <;> try contradiction
+  all_goals try exact (by cases ‹(point merge n).gap = some _›)
   case fleet => cases tag; exact quiet _ _ _ (Audit.originalStep (by assumption)) selected
   case admission =>
     cases tag
@@ -230,9 +240,7 @@ private theorem noTimedOffer {merge n p e next label}
     | exact quiet _ _ _ (by assumption) selected
     | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
     | contradiction
-  case gap => cases ‹(point merge n).gap = some _›
   case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
-  case gapDropChildFailureDuty => cases ‹(point merge n).gap = some _›
   case eligibility => cases tag; exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
   case acceptReady => cases tag; exact selected
   case recoverReady => cases tag; exact selected
@@ -312,7 +320,7 @@ private theorem noDispatch {merge n e next}
       · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
         cases ‹NativeFinalization.Step _ _ _ _ _ _›
         cases ‹(point merge n).native.finalization.outcomes _ = some _›
-      · expose_names; simpa [RuleRunner.Rules.creditsWrongDelivery] using fault
+      · expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
       · contradiction
   case finalization event =>
     cases event <;> try (change False at special; exact special)

@@ -36,18 +36,30 @@ private theorem earlyMoves (merge : OpaqueMerge.State) (n : Nat) (early : n < 27
   obtain ⟨u, v⟩ := (parentRunBefore merge false).1 n (by omega)
   obtain ⟨w, x, y⟩ := (parentRunBefore merge false).2 n early
   refine ⟨a.trans (?_ : (whole merge).state n = _), b.trans ?_, c.trans ?_, d.trans ?_, e.trans ?_⟩
-  · simpa [whole, appendPrefix, splice, early] using u.symm
-  · simpa [whole, appendPrefix, splice, early] using v.symm
-  · simpa [whole, appendPrefix, splice, early] using w.symm
-  · simpa [whole, appendPrefix, splice, early] using x.symm
-  · simpa [whole, appendPrefix, splice, early] using y.symm
+  · change (if n < 27 then (shared merge).state n else (returnSegment merge).state (n-27)) = _
+    rw [ite_eq_left early]; exact u.symm
+  · change (if n < 27 then (shared merge).sender n else (returnSegment merge).sender (n-27)) = _
+    rw [ite_eq_left early]; exact v.symm
+  · change (if n < 27 then (shared merge).owner n else (returnSegment merge).owner (n-27)) = _
+    rw [ite_eq_left early]; exact w.symm
+  · change (if n < 27 then (shared merge).event n else (returnSegment merge).event (n-27)) = _
+    rw [ite_eq_left early]; exact x.symm
+  · change (if n < 27 then (shared merge).senderEvent n else (returnSegment merge).senderEvent (n-27)) = _
+    rw [ite_eq_left early]; exact y.symm
 
 private theorem segmentMoves (merge : OpaqueMerge.State) (k : Nat) (early : k < 6) :
     (returnedRun merge).owner (27+k) = (returnSegment merge).owner k ∧
     (returnedRun merge).event (27+k) = (returnSegment merge).event k ∧
     (returnedRun merge).senderEvent (27+k) = none := by
   have h := ((whole merge).joinBefore (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2).2 (27+k) (by omega)
-  simpa [whole, appendPrefix, splice, show ¬ 27+k < 27 by omega] using h
+  obtain ⟨a, b, c⟩ := h
+  have after : ¬ 27+k < 27 := by omega
+  have index : 27+k-27 = k := by omega
+  change _ = (if 27+k < 27 then (shared merge).owner (27+k) else (returnSegment merge).owner (27+k-27)) at a
+  change _ = (if 27+k < 27 then (shared merge).event (27+k) else (returnSegment merge).event (27+k-27)) at b
+  change _ = (if 27+k < 27 then (shared merge).senderEvent (27+k) else (returnSegment merge).senderEvent (27+k-27)) at c
+  rw [ite_eq_right after, index] at a b c
+  exact ⟨a, b, c⟩
 
 private theorem terminalMoves (merge : OpaqueMerge.State) (k : Nat) :
     (returnedRun merge).owner (33+k) = .daemon ∧ (returnedRun merge).event (33+k) = .fleet .tick ∧
@@ -174,15 +186,10 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
       · rw [Seen, label] at picked; cases picked
   · intro n ep picked
     by_cases early : n < 27
-    · have oldLabel : Seen (parentRun merge false) n (.beginRelease ep) := by simpa only [Seen, ← (old n early).2.2.2.1] using picked
-      rcases began n ep oldLabel with direct | ⟨m, past, actor, q, queued, applied⟩
-      · exact Or.inl ((earlyInput early).trans direct)
-      · have impossible := (parentRunAfter merge false 0).2.1
-        -- The common finite prefix has no release inputs or release labels.
-        have real := ((parentRunBefore merge false).2 n early).2.1
-        rw [Seen, real] at oldLabel
-        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail <;>
-          first | cases oldLabel | omega
+    · have label := (old n early).2.2.2.1.trans (((parentRunBefore merge false).2 n early).2.1)
+      rw [Seen, label] at picked
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail <;>
+        first | cases picked | omega
     · rcases later n (by omega) with ⟨_, label, _, within⟩ | ⟨_, label, _, _⟩
       · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
         rw [Seen, label] at picked
@@ -258,17 +265,9 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
   · intro n id event
     have early := witnessReady n id event
     obtain ⟨m, past, key, written⟩ := readyCausal n id (by rw [← (old n early).2.2.2.1]; exact event)
-    have snap : m+1 ≤ 27 := by omega
     refine ⟨m, past, key, ?_, ?_, ?_⟩
     · simpa only [Seen, (old m (by omega)).2.2.2.1] using written.1
-    · have equal : r.state (m+1) = (parentRun merge false).state (m+1) := by
-        by_cases interior : m+1 < 27
-        · exact (old _ interior).1
-        · have h : m+1 = 27 := by omega
-          rw [h]
-          exact (((whole merge).joinBefore (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2).1 27 (by decide)).1.trans
-            (((parentRunBefore merge false).1 27 (by decide)).1.symm)
-      rw [equal]; exact written.2.1
+    · rw [(old (m+1) (by omega)).1]; exact written.2.1
     · have interior : m+1 < 27 := by omega
       rw [(old (m+1) interior).1]; exact written.2.2
   · intro n receipt event
