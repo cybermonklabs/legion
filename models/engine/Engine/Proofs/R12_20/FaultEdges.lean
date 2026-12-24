@@ -25,7 +25,7 @@ theorem splitStopWritesDecisionThenEffect (s t : TimedFleet.State) (key : Parent
   have selected : Audit.MoveWith .splitsParentStop s .dispatch (.base (.engine (.stopForChild key))) middle :=
     .commitSplitParentStop _ _ _ rfl (.base _ _ _ _ (.engine _ _ _ _
       (.stopForChild _ _ _ _ sent intended current found epoch custody mode session active fresh unapplied notCancelled)
-      trivial trivial) trivial trivial) (by simp [V7.State.recordParentStop, put])
+      trivial trivial) trivial trivial) (by simp [State.afterBase, V7.State.recordParentStop, put])
   have final := Audit.MoveWith.finishSplitParentStop middle key choice parent rfl (by simp [middle, put])
     sent intended current found epoch custody mode session active unapplied notCancelled
   have same : { middle with fleet := { middle.fleet with engine := middle.fleet.engine.recordParentStop key choice parent } } =
