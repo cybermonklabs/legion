@@ -2,6 +2,7 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -760,6 +761,62 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     });
   } finally {
     await alice.close();
+    await bob.close();
+  }
+});
+
+test("on Dashboard the margin reads answered asks once the reader opens its Comments list", async ({
+  browser,
+}) => {
+  await createProject({ key: "DASH", name: "Dashboard margin" });
+  const issue = await createIssue({
+    project: "DASH",
+    spec: initialMarkdown,
+    title: "Answered ask on Dashboard",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, question: "Why brown?" },
+    session
+  );
+  await answerAsk(
+    ask.id,
+    { expected_edited_at: null, selected: [], text: "Because it is precise." },
+    { login: "alice" }
+  );
+  const bob = await asUser(browser, "bob");
+
+  try {
+    const page = await bob.newPage();
+    const everyAsk: URL[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        url.pathname === `/api/v1/issues/${issue.key}/asks` &&
+        url.searchParams.get("state") === "all" &&
+        !url.searchParams.has("document")
+      ) {
+        everyAsk.push(url);
+      }
+    });
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("tab", { exact: true, name: "Dashboard" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    await expect(margin).toBeVisible();
+    await expect(marginCard(page, ask.id)).toHaveCount(0);
+    expect(everyAsk, "the margin read every ask before the reader reached for it").toEqual([]);
+
+    await margin.getByRole("tab", { name: "Comments" }).click();
+    const card = marginCard(page, ask.id);
+    await expect(card).toContainText("Why brown?");
+    await expect(card).toContainText("Answered by alice");
+    await expect(card).toContainText("Because it is precise.");
+    expect(everyAsk).toHaveLength(1);
+  } finally {
     await bob.close();
   }
 });

@@ -147,6 +147,8 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const [reachedAt, setReachedAt] = useState<string>();
+  const reach = useCallback(() => setReachedAt(pathname), [pathname]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -268,6 +270,7 @@ export function useMarginSheet(
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
     documentShown: placementsPublished,
+    everyAsk: reachedAt === pathname,
     held: heldReplyKeys,
     // kept for one release: compat-objects
     issue: decisionDocuments,
@@ -711,6 +714,7 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
+      reach,
       replySending: sheetReplySending,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
       toggle: toggleSheet,

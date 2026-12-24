@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueDocumentAsksQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -10,17 +10,22 @@ import type { MarginOwner } from "./useMarginItems";
 export function useAnsweredAsks(
   owner: MarginOwner | undefined,
   artifactID: string | undefined,
-  scoped = false
+  scoped = false,
+  everyAsk = true
 ) {
   const freshness = useNewIssuePageFreshness();
-  const document =
-    scoped && owner?.kind === "issue" && artifactID !== undefined
-      ? issueDocumentAsksQuery(owner.key, artifactID)
-      : undefined;
+  const narrowed =
+    owner?.kind !== "issue"
+      ? undefined
+      : scoped && artifactID !== undefined
+        ? issueDocumentAsksQuery(owner.key, artifactID)
+        : !scoped && !everyAsk
+          ? issueOpenAsksQuery(owner.key)
+          : undefined;
   const query = useQuery<AskWithTrees[]>({
     enabled: owner !== undefined && (!scoped || artifactID !== undefined),
     queryFn:
-      document?.queryFn ??
+      narrowed?.queryFn ??
       (() => {
         if (owner === undefined) {
           throw new Error("Answered asks require a margin owner.");
@@ -30,7 +35,7 @@ export function useAnsweredAsks(
           : api.listIssueAsks(owner.key, "all");
       }),
     queryKey:
-      document?.queryKey ??
+      narrowed?.queryKey ??
       (owner?.kind === "document"
         ? ["artifact", owner.artifactId, "asks"]
         : ["asks", owner?.kind === "issue" ? owner.key : undefined]),

@@ -351,12 +351,14 @@ export function useMarginItems(
   blockFilterId: string | undefined,
   {
     documentShown = false,
+    everyAsk = true,
     held = NO_THREADS,
     issue,
     issueClosed,
     scopeSpecAsks,
   }: {
     readonly documentShown?: boolean;
+    readonly everyAsk?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
@@ -407,7 +409,8 @@ export function useMarginItems(
   const answeredAsks = useAnsweredAsks(
     owner,
     visibleArtifact?.id,
-    (scopeSpecAsks ?? showsDecisions) && tab === "comments"
+    (scopeSpecAsks ?? showsDecisions) && tab === "comments",
+    everyAsk || tab !== "comments"
   );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
