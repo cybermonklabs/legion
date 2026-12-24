@@ -32,3 +32,4 @@ import Engine.Proofs.R9ADelivery.LegacyBirth
 import Engine.Proofs.R9ADelivery.ParentCurrencyControl
 import Engine.Proofs.R9ADelivery.ReopenedParent
 import Engine.Proofs.R9ADelivery.CertifiedLive
+import Engine.Proofs.R9ADelivery.CertifiedFresh
