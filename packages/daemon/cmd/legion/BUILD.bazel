@@ -27,7 +27,6 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -72,6 +71,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/tlstimeout",
@@ -142,6 +142,7 @@ go_test(
     args = [
         "-test.parallel=4",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep

@@ -23,6 +23,7 @@ go_test(
         "githubbody_test.go",
         "kinds_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubbody/githubbody_test.tsv",
     data = [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],

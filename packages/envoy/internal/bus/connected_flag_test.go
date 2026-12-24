@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -79,13 +80,17 @@ func downConnection(t *testing.T) *nats.Conn {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(nc.Close)
+	down := nc.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	defer nc.RemoveStatusListener(down)
 	server.Stop(t)
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for nc.IsConnected() {
-		if time.Now().After(deadline) {
+		select {
+		case <-down:
+		case <-ctx.Done():
 			t.Fatal("the connection still reads connected 10s after its server stopped")
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	return nc
 }
