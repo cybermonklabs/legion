@@ -1,9 +1,15 @@
 -- Way back, with every daemon sharing this database stopped: settle outstanding
--- engine waits and back up the database first. The way back discards the stored
--- signals, including session receipts that could satisfy a later wait.
+-- engine waits and back up the database first. Without the request-reactions
+-- migration, this discards stored signals, including session receipts.
 --
 -- begin;
--- drop table if exists engine_wait_signals;
+-- do $$
+-- begin
+--     if not exists (select 1 from schema_version where version = 20261223130606) then
+--         drop table if exists engine_wait_signals;
+--     end if;
+-- end;
+-- $$;
 -- delete from schema_version where version = 20261223134742;
 -- commit;
 
