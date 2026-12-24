@@ -5,10 +5,12 @@ import type { Page, WebSocketRoute } from "@playwright/test";
 
 import {
   INBOX_OPEN_HOLDER_KINDS,
+  INBOX_OPEN_MISSING,
+  type InboxOpenCredit,
+  type InboxOpenElementMissing,
   type InboxOpenEnd,
   type InboxOpenEntry,
   inboxOpenDemanded,
-  inboxOpenEnd,
   inboxOpenInView,
   inboxOpenLatestInsertion,
 } from "../web/src/lib/inbox-open-end";
@@ -648,6 +650,83 @@ function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEn
     }));
 }
 
+interface ObservedOpen {
+  readonly entries: readonly InboxOpenEntry<number>[];
+  readonly inView: readonly number[];
+  readonly latestInsertion: (element: number) => number | undefined;
+  readonly moment: number;
+  readonly prefix: string;
+  readonly enteredView?: (element: number, after: number, moment: number) => number | undefined;
+  readonly frameSampledAt?: (time: number) => number | undefined;
+  readonly readerActed?: (element: number, from: number, to: number) => boolean;
+}
+
+function observedEnd(open: ObservedOpen): InboxOpenEnd<number> {
+  if (open.inView.length === 0) return { missing: [], reason: INBOX_OPEN_MISSING.nothingInView };
+  const ours = (identifier: string) =>
+    identifier.length > open.prefix.length && identifier.startsWith(open.prefix);
+  const paintedAt = (entry: InboxOpenEntry<number>) => entry.paintTime ?? entry.renderTime;
+  const seen = (entry: InboxOpenEntry<number>) =>
+    entry.intersectionRect === undefined ||
+    (entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0);
+  let end = Number.NEGATIVE_INFINITY;
+  const credited: InboxOpenCredit<number>[] = [];
+  const missing: { element: number; reason: InboxOpenElementMissing }[] = [];
+  for (const element of open.inView) {
+    const inserted = open.latestInsertion(element);
+    const drawn = open.entries.filter(
+      (entry) =>
+        entry.element === element &&
+        ours(entry.identifier) &&
+        (inserted === undefined || paintedAt(entry) > inserted)
+    );
+    const painted = drawn.filter(seen);
+    if (painted.length > 0) {
+      end = Math.max(end, ...painted.map((entry) => entry.renderTime));
+      continue;
+    }
+    if (drawn.length === 0) {
+      const any = open.entries.filter((entry) => entry.element === element);
+      missing.push({
+        element,
+        reason: any.some((entry) => ours(entry.identifier))
+          ? INBOX_OPEN_MISSING.beforeInsertion
+          : any.length > 0
+            ? INBOX_OPEN_MISSING.otherSelection
+            : INBOX_OPEN_MISSING.noEntry,
+      });
+      continue;
+    }
+    const paintedOut = Math.max(...drawn.map(paintedAt));
+    const enteredAt = open.enteredView?.(element, paintedOut, open.moment);
+    const sampledAt =
+      enteredAt === undefined || open.readerActed?.(element, paintedOut, enteredAt) === true
+        ? undefined
+        : open.frameSampledAt?.(enteredAt);
+    if (enteredAt === undefined || sampledAt === undefined) {
+      missing.push({ element, reason: INBOX_OPEN_MISSING.paintedOutOfView });
+      continue;
+    }
+    const inFrame = open.entries.filter(
+      (entry) =>
+        entry.paintTime !== undefined &&
+        entry.paintTime >= sampledAt &&
+        entry.paintTime <= enteredAt &&
+        ours(entry.identifier)
+    );
+    if (inFrame.length === 0) {
+      missing.push({ element, reason: INBOX_OPEN_MISSING.movedUnpainted });
+      continue;
+    }
+    const entry = inFrame.reduce((latest, each) =>
+      each.renderTime > latest.renderTime ? each : latest
+    );
+    credited.push({ element, enteredAt, entry });
+    end = Math.max(end, entry.renderTime);
+  }
+  return missing.length > 0 ? { missing } : { credited, end };
+}
+
 export interface Judgement {
   readonly renderSource: unknown;
   readonly missedPaint: unknown;
@@ -781,7 +860,7 @@ export function judge(evidence: OpenEvidence): Judgement {
   const read = (inView: readonly number[]): InboxOpenEnd<number> | null =>
     decision === null || decision.prefix === null
       ? null
-      : inboxOpenEnd({
+      : observedEnd({
           entries: ruleEntries(evidence.entries, decision.moment),
           inView,
           latestInsertion: (element) => inserted.get(element) ?? undefined,
