@@ -5,7 +5,7 @@ import type { IssueSummary } from "../../api/types";
 import type { MoveCache } from "../rank-move/useRankMove";
 
 export type IssuesAcrossPageData = Json200<Op<"/api/v2/issues", "get">>;
-type LoadedPages = InfiniteData<IssuesAcrossPageData, string | undefined>;
+type LoadedPages = InfiniteData<IssuesAcrossPageData>;
 
 export const openRankedIssuesKey = ["issues-across", "open-rank"] as const;
 

@@ -140,6 +140,7 @@ function IssuesAcrossTable({
   };
   useKeymap("project", [
     {
+      effect: "moves the reader",
       id: "issues-move-down",
       keys: "Shift+J",
       label: "Move issue down",
@@ -147,6 +148,7 @@ function IssuesAcrossTable({
       run: () => moveFocused(1),
     },
     {
+      effect: "moves the reader",
       id: "issues-move-up",
       keys: "Shift+K",
       label: "Move issue up",
