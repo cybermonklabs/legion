@@ -41,15 +41,19 @@ func testerDeleteEntry(t *testing.T, rig *privateRig, target string) {
 }
 
 // The architect's case at #12513's 03d37dcb: a registration under PRIV changes its interests while the
-// session's known-session record reads public (or while no record stands), and then its entry is gone.
-// A token without PRIV must read nothing of that registration (its title, capabilities, topics or
-// times) on the unresponsive list, the registry's unresponsive, stopped and plain views, or a send's
-// answer. Controls: the token naming PRIV reads the registration's title while its entry stands (the
-// strings are findable), and a registration under PUB is shown to the token without PRIV.
+// session's known-session record reads public, and then its entry is gone. A token without PRIV must
+// read nothing of that registration (its title, capabilities, topics or times) on the unresponsive
+// list, the registry's unresponsive, stopped and plain views, or a send's answer. Controls: the token
+// naming PRIV reads the registration's title while its entry stands (the strings are findable), and
+// the token without PRIV reads the public record's own title (the routes return the record). Under
+// the rule decided for #12513 (an interest change writes no fields; only a full registration does),
+// a PUB registration's interest change does not put its title on that record either, so the PUB
+// case checks the record is shown and asserts nothing about the registration's title. The case with
+// no record was dropped: an unrecorded scope hides the session from every reader, so it showed nothing.
 func TestTesterAttackAnInterestChangeLeavesNothingOfAPrivateRegistrationToAReaderWithoutPRIV(t *testing.T) {
 	t.Parallel()
 	const kept, dropped = "notifications.team.tester-kept", "notifications.team.tester-dropped"
-	for _, record := range []string{"public_record", "no_record"} {
+	for _, record := range []string{"public_record"} {
 		for _, project := range []string{"PRIV", "PUB"} {
 			name := record + "/registration_" + project
 			if project == "PUB" {
@@ -98,7 +102,7 @@ func TestTesterAttackAnInterestChangeLeavesNothingOfAPrivateRegistrationToAReade
 				if written && changed.LastSeen != public.LastSeen {
 					secrets = append(secrets, strconv.FormatInt(changed.LastSeen, 10))
 				}
-				shownTitle := false
+				shownRecord := false
 				for _, read := range testerReads(target) {
 					got := rig.call(t, read.method, token, read.path, read.body)
 					body := got.Body.String()
@@ -109,13 +113,13 @@ func TestTesterAttackAnInterestChangeLeavesNothingOfAPrivateRegistrationToAReade
 						}
 					}
 					t.Logf("token_without_PRIV %s %s -> %d, shows %v: %s", read.method, read.path, got.Code, leaked, body)
-					shownTitle = shownTitle || strings.Contains(body, title)
+					shownRecord = shownRecord || strings.Contains(body, public.Title)
 					if project == "PRIV" && len(leaked) > 0 {
 						t.Errorf("a token without PRIV reads %v of the registration under PRIV on %s %s: %d %s", leaked, read.method, read.path, got.Code, body)
 					}
 				}
-				if project == "PUB" && !shownTitle {
-					t.Errorf("control: no view showed the registration under PUB's title %q to the token without PRIV", title)
+				if !shownRecord {
+					t.Errorf("control: no view showed the public record's title %q to the token without PRIV", public.Title)
 				}
 			})
 		}

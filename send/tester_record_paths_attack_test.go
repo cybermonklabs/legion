@@ -301,3 +301,72 @@ func TestTesterAttackAPublishAfterAnUnsubscribeTheGuardKeptOffTheRecordCountsNoR
 		})
 	}
 }
+
+// 0592484a's row: a PRIV registration follows T while the session's older record (scope PUB) names
+// T too; the registration unsubscribes T, which that record's scope does not cover; then the
+// session's interest row is deleted, so a count falls back to the record. A publish on T must not
+// count the session. Control: no unsubscribe, the row deleted, and the record still names T, so the
+// publish counts the session from the record.
+func TestTesterAttackAnUncoveredUnsubscribeThenARowDeletionLeavesNoCount(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.tester-row-gone"
+	for _, unsubscribe := range []bool{true, false} {
+		name := "unsubscribed_then_row_deleted"
+		if !unsubscribe {
+			name = "control_row_deleted_without_unsubscribe"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target := "ses_tester_row_gone"
+			if !unsubscribe {
+				target += "_control"
+			}
+			rig, token := newSnapshotRig(t, false)
+			startSessionStandIn(t, rig.url, target, answerDone)
+			rig.harness.sessionClock.Advance(7*time.Second + 13*time.Millisecond)
+			registered := rig.namedToken(target, "PRIV")
+			requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", testerRegistration(target, "tester row gone", "steer", topic, "notifications.team.tester-other")), http.StatusOK, "the registration of "+target)
+			var own session.KnownSession
+			testwait.Eventually(t, "the registration's known-session record", func() bool {
+				var found bool
+				own, found = rig.deps.known.Get(target)
+				return found && own.PrincipalRecorded
+			})
+			old := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-20*time.Minute).UnixMilli())
+			old.Principal, old.Topics, old.Scope = own.Principal, []string{topic}, session.NewKnownScope(own.Principal, []string{"PUB"})
+			putSnapshotRecord(t, rig, old)
+			if unsubscribe {
+				rig.harness.sessionClock.Advance(3*time.Second + 29*time.Millisecond)
+				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, topic)), http.StatusOK, "the unsubscribe of "+target)
+			}
+			kv, err := rig.harness.client.JS().KeyValue("envoy_interests")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kv.Delete(target); err != nil {
+				t.Fatalf("delete the interest row of %s: %v", target, err)
+			}
+			testwait.Eventually(t, "the interest copy to drop the row of "+target, func() bool {
+				_, found := rig.deps.registry.Cached(target)
+				return !found
+			})
+			record, _ := rig.deps.known.Get(target)
+			got := rig.call(t, http.MethodPost, token, publishRoute, fmt.Sprintf(`{"topic":%q,"source_session":%q,"message":"after the row is gone"}`, topic, privIntruder))
+			var answer struct {
+				Recipients *int `json:"recipients"`
+			}
+			_ = json.Unmarshal(got.Body.Bytes(), &answer)
+			t.Logf("%s: the record names %v; the publish answered %d %s", name, record.Topics, got.Code, got.Body.String())
+			if answer.Recipients == nil {
+				t.Fatalf("the publish answer carries no recipients: %d %s", got.Code, got.Body.String())
+			}
+			want := 0
+			if !unsubscribe {
+				want = 1
+			}
+			if *answer.Recipients != want {
+				t.Errorf("%s: the publish on %s counts %d recipients; want %d", name, topic, *answer.Recipients, want)
+			}
+		})
+	}
+}
