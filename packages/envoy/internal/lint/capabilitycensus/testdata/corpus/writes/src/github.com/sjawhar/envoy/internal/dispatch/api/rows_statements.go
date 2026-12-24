@@ -149,12 +149,22 @@ func nextStepNumberCommented(ctx context.Context, q queryer) error {
 	return q.QueryRow(ctx, `select nextval /* the next */ ('step_numbers')`).Scan(&number)
 }
 
-// A nextval on the check's transaction after a line comment, which the collapsed text runs on
-// over the call.
+// A nextval on the check's transaction after a line comment, which the census cuts before it
+// collapses the text, so the collapsed text keeps the call.
 // corpus: writes/nextval-after-line-comment
 func nextStepNumberAfterNote(ctx context.Context, q queryer) error {
 	var first, number int64
 	return q.QueryRow(ctx, `select 1 -- the step's number follows
+		, "nextval"('step_numbers')`).Scan(&first, &number)
+}
+
+// A nextval on the check's transaction after a line comment that holds $0, the mark of a part
+// built at run time, which lineCommentsCut keeps, so the collapsed text runs the comment on over
+// the call.
+// corpus: writes/nextval-after-line-comment-holding-a-built-mark
+func nextStepNumberAfterMarkedNote(ctx context.Context, q queryer) error {
+	var first, number int64
+	return q.QueryRow(ctx, `select 1 -- the step's number follows $0
 		, "nextval"('step_numbers')`).Scan(&first, &number)
 }
 

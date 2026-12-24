@@ -157,6 +157,9 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := nextStepNumberAfterNote(ctx, q); err != nil {
 		return nil, err
 	}
+	if err := nextStepNumberAfterMarkedNote(ctx, q); err != nil {
+		return nil, err
+	}
 	if err := nextStepNumberBuilt(ctx, q, step.kind); err != nil {
 		return nil, err
 	}

@@ -543,6 +543,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "nextval-quoted-name", check: ckWrites},
 	{kind: "writes", form: "nextval-comment-before-paren", check: ckWrites},
 	{kind: "writes", form: "nextval-after-line-comment", check: ckWrites},
+	{kind: "writes", form: "nextval-after-line-comment-holding-a-built-mark", check: ckWrites},
 	{kind: "writes", form: "nextval-in-built-statement", check: ckWrites},
 	{kind: "writes", form: "unscanned-statement", check: ckWrites},
 	{kind: "writes", form: "writing-sql-function", check: ckWrites},
