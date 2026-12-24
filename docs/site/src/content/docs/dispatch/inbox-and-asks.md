@@ -430,7 +430,7 @@ them as you type. Under the list, each recipient shows its state before you send
 
 The **Issue** picker is above the message box whether you pick one recipient or several. With
 an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
-the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
+the issue's **Threads** tab. For two or more recipients, each mention uses the **Delivery mode**
 you pick. An issue comment can reach at most 10 distinct agents or roles, including ones you
 mention in the text. References in code do not count. The dialog refuses more without sending
 anything.
@@ -497,7 +497,7 @@ The ask leaves the Inbox once your answer is saved, and so does its thread. **Ap
 **Request changes**, on the card or on the document itself, and **Decline to answer** take the ask
 and its thread out the same way. A reply to the ask keeps its thread in the Inbox. A later write by
 somebody else in the thread puts the thread back, unread. The question, its options, and your
-answer stay on the issue's Conversation tab.
+answer stay in the ask's record in the issue's **Threads** tab.
 
 If the agent edits the question while you are answering, the card loads the new wording and keeps
 your text and your pick, trimmed to the options the new wording still offers. When none of your
@@ -614,20 +614,17 @@ offers **Ask back instead** and **Answer with it anyway**.
 
 ### Reply thread
 
-An ask's replies read in the order you chose in **View → Thread order**: **Oldest first**, the
-default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
-the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
-newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
+In the Inbox, the margin, and a document's ask block, **View → Thread order** chooses **Oldest first** or **Newest first**.
+The reply box sits next to the newest message.
+Those cards fold earlier replies behind **Show N earlier replies** and keep unread replies visible.
 
-The root and the two newest replies always show. Older ones fold behind **Show N earlier
-replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.
-After an ask is answered, resolved, retracted, declined or withdrawn, its thread still takes a
-follow-up: write it in **Reply**; in the Conversation tab and in a live document's ask blocks,
-choose **Write a reply** first. A closed issue's document shows an ask block's record only, with no
-reply box, so a withdrawn ask, which only a closed issue has, takes its reply in the Conversation
-tab. A reply you are still typing survives if its card remounts elsewhere, such as switching
-margin tabs away and back, and if the ask is resolved while you type. If the ask opens again
-before you send it, the card shows your text where the reply box was, for you to copy.
+In the issue's **Threads** tab, open the ask's record to read its replies.
+After the ask is answered, resolved, retracted, declined, or withdrawn, use **Reply** on the entry you want to answer.
+In a live document's ask block, open **Write a reply** first.
+A closed issue's document displays only the ask record, with follow-ups in **Threads**.
+
+A reply draft stays available when you switch tabs or the ask is resolved.
+If the ask opens again before you send the reply, the card shows your text for you to copy.
 
 ### Approvals
 
@@ -660,7 +657,7 @@ The card offers two fixed choices and no Other row:
 The card also names the document and the version it asks about as a link (everywhere except the
 document's own margin, where you're already on it): opening the ask from the Inbox, the drawer, or
 its `dispatch://.../ask/<id>` reference takes you to that document with the approve controls in
-view, instead of the issue's Conversation turn. If the document has moved past the version the
+view. If the document has moved past the version the
 request named, the link still opens the current document, and the card keeps saying which version
 the request was for.
 

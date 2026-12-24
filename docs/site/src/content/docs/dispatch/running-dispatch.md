@@ -245,11 +245,12 @@ The report-only policy allows Dispatch's own scripts alone: `'self'`, and each i
 It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
 A later change enforces the policy once the reports show what Dispatch's own pages need.
 
-Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
-Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash, is another page and refuses every frame.
+Dispatch serves the legacy issue address `/issues/<key>/conversation` with a policy that lets another site show the issue's Threads tab in a frame.
+Every other path carries `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+Dispatch matches the path as the browser sent it, so a trailing slash, an encoded slash, or dot segments behind an encoded slash still result in a page that refuses every frame.
 `DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
 That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
-Unset or empty, the conversation page carries no frame protection, as it did before any page carried one, and every other page still refuses every frame.
+When the value is unset or empty, the legacy address carries no frame protection.
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 

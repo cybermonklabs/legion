@@ -56,7 +56,7 @@ In the document editor, Redo of a list key restores the caret to where the key l
 This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
 An Undo after that Redo puts the caret where the first Undo put it.
 
-The same list keys work in a priority description, an issue's Conversation row, and every writing box.
+The same list keys work in a priority description and the writing boxes in Threads.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
 The item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
@@ -193,9 +193,8 @@ A thread is a card with its replies in order. In a thread you can:
 - edit your own comments,
 - **Resolve** the thread when it is done.
 
-Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. The same comments
-also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
-under **Closed**.
+Resolved threads fold into **Resolved (N)** in the margin.
+Choose **Reopen** there or open the comment's record in the issue's **Threads** tab.
 
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 

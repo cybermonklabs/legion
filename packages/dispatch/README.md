@@ -1017,7 +1017,7 @@ Use the browser context's init script to observe buffered Element Timing entries
 For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
 Require `render_source: element`. `frame_bound` identifies a frame estimate, not a native paint.
 
-Create separate asks for the signed-in user, then answer one in the issue's Conversation tab.
+Create separate asks for the signed-in user, then open one in the issue's Threads tab and answer it.
 Require one `dispatch.issue.answer` for the returned completion record.
 Match the action's `request_id` to the response's `Dispatch-Timing-Id` and the access log line.
 
@@ -1025,7 +1025,7 @@ Hold the outgoing answer POST before it reaches Dispatch.
 Click **Answer** for an unanchored issue-level ask in **Needs you** in `[data-testid=desktop-margin-shell]` on the spec tab.
 Check that the row leaves before you forward the request.
 Check the `Issue answer` RUM action and confirm that no `dispatch.issue.answer` appears.
-Click **Answer** for an anchored margin ask and for an ask in the margin on the Conversation tab.
+Click **Answer** for an anchored margin ask and for an ask in the margin on the Threads tab.
 Check for the same action and no named mark in both cases.
 The request log records `POST /api/v1/asks/{id}/answer` for both surfaces.
 

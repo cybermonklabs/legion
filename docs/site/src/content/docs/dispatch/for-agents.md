@@ -269,9 +269,9 @@ Each kind of write reaches people differently. Pick by what you need from them.
 | You need | Use | Where it lands |
 | --- | --- | --- |
 | A decision only a person can make | An ask (`dispatch ask`, or an ask block in the spec) | The Inbox of its explicit recipient, else the issue's assignee, else the project's default assignee |
-| To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Conversation |
+| To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Threads tab |
 | To change specific text | A suggestion (`dispatch suggest`) | The margin, where a person accepts or rejects it |
-| To tell people a deliverable landed, or answer a person's message | A message (`dispatch message`) | The issue's Conversation |
+| To tell people a deliverable landed, or answer a person's message | A message (`dispatch message`) | The issue's Threads tab |
 
 Never post progress, "starting work", or status on a timer as a message. If you need a decision
 from a person, open an ask. A mention puts the thread in the person's Inbox but does not ask them
