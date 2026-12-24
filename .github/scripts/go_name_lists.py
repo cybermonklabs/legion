@@ -71,10 +71,11 @@ MODELS_GO_TEST_BINARY holds that executable as its one inner beside its faults' 
 the converter, for a CI Go test of its package in the model manifest (tests/models/manifest.json,
 check_model_inner); one that runs go test needs its model's manifest entry to list that package
 under go_tests, or the inner runs nowhere and the check fails. Where the declaration has a
-`faults` object, it maps each Go fault of the declared package, and nothing else, to the
-executable that fault runs (fault_binaries): a go_test the leg's data holds, built from one
-go_patched_library of the fault's own patch and no other, which no other fault and not the
-declared go test runs. Any other step that holds an inner and names it nowhere fails.
+`faults` object, even an empty one, it maps each Go fault of the declared package, and nothing
+else, to the executable that fault runs (fault_binaries): a go_test the leg's data holds, built
+from one go_patched_library of the fault's own patch and no other, which no other fault and not
+the declared go test runs; and each such go_test the leg's data holds is one a fault maps. Any
+other step that holds an inner and names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -378,44 +379,48 @@ def unlisted_inners(model: str, entries: list, held: list) -> list:
             "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed]
 
 
-def fault_inners(raw: str, held: list, graph) -> set:
-    """The inners of `held` that fault_binaries checks, which check_model_inner leaves out: where the
-    MODELS_GO_TEST_BINARY declaration `raw` names a `faults` key, each go_test built from a
-    go_patched_library, a fault's executable whether or not the faults name it."""
+def patched_go_test(graph, label: str) -> bool:
+    """Whether label is a go_test whose direct inputs hold a go_patched_library: a fault's replay."""
+    return label in graph.rules and graph.rules[label].kind == "go_test" and any(
+        dependency in graph.rules and graph.rules[dependency].kind == PATCHED_LIBRARY
+        for dependency in graph.dependencies.get(label, ()))
+
+
+def declaration_of(raw: str):
+    """The MODELS_GO_TEST_BINARY declaration `raw` decodes to, or None where it is no JSON."""
     try:
-        declared = json.loads(raw)
+        return json.loads(raw)
     except ValueError:
-        return set()
+        return None
+
+
+def fault_inners(declared, held: list, graph) -> set:
+    """The inners of `held` that check_model_inner leaves out where the MODELS_GO_TEST_BINARY
+    declaration holds a `faults` object: each fault's replay (patched_go_test), which
+    fault_binaries checks, whether or not a fault maps it."""
     if not isinstance(declared, dict) or "faults" not in declared:
         return set()
-    return {item for item in held if any(
-        dependency in graph.rules and graph.rules[dependency].kind == PATCHED_LIBRARY
-        for dependency in graph.dependencies.get(item, ()))}
+    return {item for item in held if patched_go_test(graph, item)}
 
 
-def fault_binaries(model: str, entries: list, package: str, data: list, env: dict, graph) -> list:
+def fault_binaries(model: str, entries: list, package: str, data: list, declared, graph) -> list:
     """The problems of the executables a model's leg gives the faults of the model's manifest
     entries. The leg's MODELS_GO_TEST_BINARY declares the go test the models command runs in place
     of go test of its package, and its `faults` object maps a Go fault of that package (one whose
     property a go test of the package checks) to the executable the fault runs in place of go test
-    of its patched tree. A leg with such an object maps each Go fault of the package, and nothing
-    else, or the fault left out builds its patched tree within the leg's deadline. Each executable
-    must be named by one make variable, a go_test the leg's data holds, whose direct inputs hold one
-    go_patched_library that applies the fault's own patch and no other. A fault that ran the
-    declared go test's executable would test no change, and one that ran another fault's would be
-    caught by that fault's change, not its own."""
-    if DECLARED_GO_TEST not in env:
-        return []
-    try:
-        declared = json.loads(env[DECLARED_GO_TEST])
-    except ValueError:
-        declared = None
+    of its patched tree. A leg with such an object, even an empty one, maps each Go fault of the
+    package, and nothing else, or the fault left out builds its patched tree within the leg's
+    deadline. Each executable must be named by one make variable, a go_test the leg's data holds,
+    whose direct inputs hold one go_patched_library that applies the fault's own patch and no other.
+    A fault that ran the declared go test's executable would test no change, and one that ran
+    another fault's would be caught by that fault's change, not its own. A fault's replay the leg's
+    data holds that no fault maps runs nowhere."""
     faults = declared.get("faults", {}) if isinstance(declared, dict) else None
     if not isinstance(faults, dict) or not all(isinstance(value, str) for value in faults.values()):
         return [f"its {DECLARED_GO_TEST} is no JSON object whose faults map each fault's name to a string, so what "
                 "the faults run cannot be read: set it to json.encode of the declaration with faults = "
                 "{fault: \"$(rlocationpath ...)\"}"]
-    if not faults:
+    if "faults" not in declared:
         return []
     module, go_package = str(declared.get("module", "")), str(declared.get("package", ""))
     declared_package = os.path.normpath(os.path.join(module, go_package))
@@ -474,6 +479,11 @@ def fault_binaries(model: str, entries: list, package: str, data: list, env: dic
             found.append(f"its {DECLARED_GO_TEST} maps the {model} faults {' and '.join(names)} to the one target "
                          f"{target}, so at most one of them runs its own patched code: give each fault the go_test "
                          "built from its own patch")
+    for target in sorted(set(data) - set(mapped)):
+        if patched_go_test(graph, target):
+            found.append(f"its data holds {target}, a go_test built from a {PATCHED_LIBRARY}, which its "
+                         f"{DECLARED_GO_TEST} maps to no fault, so it runs nowhere: map its fault to it, or take it "
+                         "out of the data")
     return found
 
 
@@ -504,10 +514,9 @@ def build_of(attributes: dict) -> tuple:
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 
-def check_model_inner(label, package, data, held, inners, raw):
+def check_model_inner(label, package, data, held, inners, declaration):
     """Precompiled model tests take their selection from the CI model manifest."""
     try:
-        declaration = json.loads(raw)
         binary = LABEL_VARIABLE.fullmatch(declaration["binary"])
         converter = LABEL_VARIABLE.fullmatch(declaration["test2json"])
         model_package = (Path(declaration["module"]) / declaration["package"]).as_posix()
@@ -583,12 +592,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         held = [item for item in data if item in inners]
         if DECLARED_GO_TEST in env:
-            faulted = fault_inners(env[DECLARED_GO_TEST], held, graph)
-            check_model_inner(label, package, data, [item for item in held if item not in faulted], inners,
-                              env[DECLARED_GO_TEST])
+            declared = declaration_of(env[DECLARED_GO_TEST])
+            faulted = fault_inners(declared, held, graph)
+            check_model_inner(label, package, data, [item for item in held if item not in faulted], inners, declared)
             if (model := models_leg(args, package, env)) is not None:
                 problems.extend(f"{label}: {problem}"
-                                for problem in fault_binaries(model, manifest_entries(model), package, data, env, graph))
+                                for problem in fault_binaries(model, manifest_entries(model), package, data, declared,
+                                                              graph))
             continue
         if not held:
             continue

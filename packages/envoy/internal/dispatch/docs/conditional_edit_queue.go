@@ -153,9 +153,6 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-// releaseConditionalEdit writes this process's count of the document's queued edits on a context
-// not derived from the request: the count it lowers is the queue's own, which a raise of the
-// Legion fence must not hold too high once the edit it refused has left.
 func (s *Service) releaseConditionalEdit(artifactID string, gate *conditionalEditGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--

@@ -274,8 +274,6 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 		called[shape] = true
 		switch {
 		case daemonClientWritesBeforeTheirRoute[shape]:
-			// A route of another shape, such as POST /api/v2/comments/{id}/{verb}, serves the call
-			// too, so the mux decides, with each wildcard filled, as it does in the server.
 			sample := httptest.NewRequest(call.Method, strings.ReplaceAll(call.Pattern, "{}", "sample"), nil)
 			if _, served := mux.Handler(sample); served != "" {
 				t.Errorf("%s:%d: the client's %s %s is in daemonClientWritesBeforeTheirRoute, the writes whose route the server does not mount, but the server's %s serves it now: take it out of that list, so this census holds it to fencewrite's walk",

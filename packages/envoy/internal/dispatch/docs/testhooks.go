@@ -321,9 +321,9 @@ const SettlementApplicationName = "dispatch-settlement"
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
 // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
+// Tests in package api hold a close's settlement there while they raise the Legion fence, so the
+// fence refuses the settlement at its step. It is set before the service settles anything, since
+// a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }

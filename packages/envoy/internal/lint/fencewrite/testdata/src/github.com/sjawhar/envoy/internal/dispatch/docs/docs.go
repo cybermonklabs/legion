@@ -1,5 +1,5 @@
 // Package docs stands in for the document service: its transactions begin on the contexts api
-// hands it, and two of its functions answer a context.
+// hands it or that its own goroutines make, and two of its functions answer a context.
 package docs
 
 import (

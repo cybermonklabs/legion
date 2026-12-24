@@ -48,7 +48,6 @@ type settlement struct {
 	slots          []*suppressSlot
 	updates        [][]byte
 	stamp          []byte
-	stampAlone     bool
 	renamed        []stampedAsk
 	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
@@ -286,7 +285,7 @@ func (st *settlement) roomRefusedUpdate() bool {
 }
 
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
-	if !st.stampAlone && st.stamp != nil && len(st.slots) == 1 && errors.As(err, new(*store.BeforeCommitError)) {
+	if st.stamp != nil && len(st.slots) == 1 && errors.As(err, new(*store.BeforeCommitError)) {
 		return st.storeStampAlone(err)
 	}
 	if advanced && len(st.slots) == 0 {
@@ -296,13 +295,7 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	return st.abandon(err)
 }
 
-// The room and its peers hold the stamp before the settlement commits: the settlement reconciles and
-// versions the stamped tree it reads from the room, and storeRepair stores a repair at the position
-// the room gave it. So when a step before COMMIT refuses the settlement, the stamp alone commits,
-// through commitStamp, in a transaction on a context no request made, which no fence step refuses;
-// the settlement's version, asks and events stay refused.
 func (st *settlement) storeStampAlone(refusal error) settleOutcome {
-	st.stampAlone = true
 	ctx, end, err := st.begin(context.Background())
 	defer end()
 	switch {
@@ -313,6 +306,9 @@ func (st *settlement) storeStampAlone(refusal error) settleOutcome {
 	}
 	if err := st.service.lockSettlementCursor(ctx, st.tx, st.room); err != nil {
 		return st.abandon(err)
+	}
+	if step, outcome := st.catchUpToHead(ctx, ctx, st.abandon); step != settleOn {
+		return outcome
 	}
 	if stored, outcome := st.commitStamp(ctx); !stored {
 		return outcome

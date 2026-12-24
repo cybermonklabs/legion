@@ -494,6 +494,7 @@ fault_leg() {
   rule "$pkg:daemon" go_library - - -
 }
 fault_problem="^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps the model fault go-two to"
+unmapped="^$pkg:daemon_model_step: its data holds $pkg:daemon_model_step_go-two, a go_test built from a go_patched_library, which its MODELS_GO_TEST_BINARY maps to no fault, so it runs nowhere"
 defaults
 fault_defaults
 extra="$(fault_leg)"$'\n'
@@ -507,7 +508,8 @@ run_check fault_unpatched
 check "the control: exits 1 with a fault mapped to the unpatched inner" "$(is "$status" 1)"
 check "names the leg, the fault and the unpatched inner" \
   "$(contains "$out" "$fault_problem $pkg:daemon_model_step_inner, the unpatched executable its binary declares")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
 
 go_two_binary='$(rlocationpath :daemon_model_step_go-one)'
 extra="$(fault_leg)"$'\n'
@@ -517,7 +519,8 @@ check "names both faults and the one target" \
   "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps the model faults go-one and go-two to the one target $pkg:daemon_model_step_go-one,")"
 check "names go-two's binary, which the other fault's patch builds" \
   "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-one, whose go_patched_library $pkg:daemon_model_step_go-one_daemon applies $dir/faults/go-one.patch, not $dir/faults/go-two.patch alone")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
 
 go_two_binary=
 extra="$(fault_leg)"$'\n'
@@ -525,7 +528,8 @@ run_check fault_unset
 check "the control: exits 1 with a Go fault the faults object leaves out" "$(is "$status" 1)"
 check "names the leg and the fault" \
   "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps faults of model but not its Go fault go-two, so the fault builds its patched tree with go test within the leg's deadline")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
 
 go_two_binary=bazel-bin/daemon_model_step_go-two
 extra="$(fault_leg)"$'\n'
@@ -548,6 +552,19 @@ run_check fault_not_json
 check "the control: exits 1 with a declaration that is no JSON" "$(is "$status" 1)"
 check "names the leg and the declaration" \
   "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY is no JSON object")"
+
+fault_defaults
+declared='{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":{},"import_path":"example.com/daemon/internal/daemon","model":"model","module":"packages/daemon","package":"./internal/daemon","test2json":"$(rlocationpath //bazel/go:test2json)"}'
+extra="$(fault_leg)"$'\n'
+run_check fault_empty
+check "the control: exits 1 with an empty faults object" "$(is "$status" 1)"
+for fault in go-one go-two; do
+  check "names $fault, which the empty object leaves out" \
+    "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps faults of model but not its Go fault $fault,")"
+  check "names $fault's replay, which no fault maps" \
+    "$(contains "$out" "^$pkg:daemon_model_step: its data holds $pkg:daemon_model_step_$fault, a go_test built from a go_patched_library, which its MODELS_GO_TEST_BINARY maps to no fault")"
+done
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 4)"
 
 fault_defaults
 faults_more=',"go-three":"$(rlocationpath :daemon_model_step_go-two)","model-fault":"$(rlocationpath :daemon_model_step_go-two)"'

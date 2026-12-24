@@ -661,13 +661,13 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		}
 	}
 	if alternative, ok := fields[FieldOAuthAlternative]; ok {
-		if declaration.ControllerRule, ok = r.controllerRule(alternative); !ok {
+		if declaration.ControllerRule, ok = r.equalsConstant(alternative, "controllerRule"); !ok {
 			unread(FieldOAuthAlternative, alternative, "an OAuthAlternative that is no constant, or a package api that declares no constant controllerRule to compare it with")
 		}
 	}
 	if auth, ok := fields[FieldAuth]; ok {
-		if declaration.Browser, ok = r.isAPIConstant(auth, "authBrowser"); !ok {
-			unread(FieldAuth, auth, "an Auth that is no constant")
+		if declaration.Browser, ok = r.equalsConstant(auth, "authBrowser"); !ok {
+			unread(FieldAuth, auth, "an Auth that is no constant, or a package api that declares no constant authBrowser to compare it with")
 		}
 	}
 	scopeField := FieldScope
@@ -696,7 +696,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		read.Query, read.Request, declaration.Multipart = shape.params, shape.request, shape.multipart
 	} else {
 		if versions, ok := fields[FieldVersions]; ok {
-			if declaration.OnlyV2, ok = r.onlyV2(versions); !ok {
+			if declaration.OnlyV2, ok = r.equalsConstant(versions, "onlyV2"); !ok {
 				unread(FieldVersions, versions, "Versions that are no constant, or a package api that declares no constant onlyV2 to compare them with")
 			}
 		}
@@ -893,40 +893,14 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
-	value := r.pass.TypesInfo.Types[expression].Value
-	if value == nil {
-		return false, false
-	}
-	only, ok := r.pass.Pkg.Scope().Lookup("onlyV2").(*types.Const)
-	if !ok {
-		return false, false
-	}
-	return constant.Compare(value, token.EQL, only.Val()), true
-}
-
-func (r *reader) controllerRule(expression ast.Expr) (bool, bool) {
-	value := r.pass.TypesInfo.Types[expression].Value
-	if value == nil {
-		return false, false
-	}
-	rule, ok := r.pass.Pkg.Scope().Lookup("controllerRule").(*types.Const)
-	if !ok {
-		return false, false
-	}
-	return constant.Compare(value, token.EQL, rule.Val()), true
-}
-
-// isAPIConstant is whether expression, a constant, equals package api's constant name. A package
-// that declares no such constant has no declaration that names it, so none equals it.
-func (r *reader) isAPIConstant(expression ast.Expr, name string) (bool, bool) {
+func (r *reader) equalsConstant(expression ast.Expr, name string) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil {
 		return false, false
 	}
 	named, ok := r.pass.Pkg.Scope().Lookup(name).(*types.Const)
 	if !ok {
-		return false, true
+		return false, false
 	}
 	return constant.Compare(value, token.EQL, named.Val()), true
 }

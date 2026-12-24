@@ -12,8 +12,9 @@ body: |-
   answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back without failing a
   live room, except a room whose load started during the refused commit, which fails and reloads.
   A document settlement that a daemon's issue close runs first, when refused at its step, stores
-  alone the block ids it already wrote into the room and fails no room, unless it also wrote
-  reconciled ask, CI check or decision blocks there, in which case the room fails and reloads.
+  the block ids it already wrote into the room, after the room's own updates from before them that
+  were not stored yet, and fails no room, unless it also wrote reconciled ask, CI check or decision
+  blocks there, in which case the room fails and reloads.
 
   `PUT /api/v1/projects/{key}/legion/fence` and `PUT /api/v2/projects/{key}/legion/fence` (keyed at
   `/api/v2`), with body `{"epoch": <e>}`, raise a project's fence and return

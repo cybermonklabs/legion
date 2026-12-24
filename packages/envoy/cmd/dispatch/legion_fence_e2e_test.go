@@ -551,7 +551,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/direct-replies", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
 			t.Errorf("%s answered %s, want 404 NO_ROUTE", what, answer)
 		}
-		served.requireChecksMoved(t, what, checks, nil)
+		served.requireChecksMoved(t, what, checks, map[string]int64{})
 		served.requireNothingStored(t, what, before, puts)
 	})
 
