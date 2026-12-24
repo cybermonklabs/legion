@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// residentRendering belongs to one live room. entry, rendering and flight can describe only
-// generation, which the commit note moves under the live document's write lock
-// (roomRendering.note). mu protects those fields, and no holder takes the live document's lock
-// or the room's deliver. rendering is the room's rendering of generation, which the note sets
-// once it has made that commit's rendering, and the load at generation 0 (keepRendering): a read
-// inside the live document's View then sees the generation and the rendering of one commit.
-// residentRendering holds the live room's cached read entry by fragment generation.
 type residentRendering struct {
 	mu         sync.Mutex
 	generation uint64
@@ -24,11 +17,6 @@ type residentRendering struct {
 	flight     *residentReadFlight
 }
 
-// residentReadFlight shares one snapshot and build between the readers of one generation.
-// Result fields are published by closing done. A new generation can start its own flight
-// without waiting for the old one, whose readers still get the version they asked for.
-// tree is kept only on the flight (never on the resident entry) so concurrent ask-text readers
-// joining the flight receive the snapshot of that build and drop it once the flight ends.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -37,12 +25,6 @@ type residentReadFlight struct {
 	panicValue any
 }
 
-// residentRead returns the current room entry or shares one build of a miss. When wantAskTree is
-// true and the entry holds an ask block (holdsAsk), it also returns an owned tree of the same
-// generation: on a hit, read alongside the entry inside one live.View and validated after; on a
-// miss, the build's own owned snapshot, handed to that flight's readers and kept in no entry.
-// Validation and rendering run after releasing that view. If the generation changed, the old
-// result answers its readers but cannot replace the room's current entry.
 func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()

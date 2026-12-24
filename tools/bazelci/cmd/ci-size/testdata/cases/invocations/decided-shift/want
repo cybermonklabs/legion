@@ -1,0 +1,2 @@
+exit 0
+invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=p11 --shard=1/1 e2e/a.e2e.ts	1 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/suite.sh
