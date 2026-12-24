@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A search of a project of 8% of the search items or more, instead of 30%, such as the largest few
+  after the first, now reads its keyword candidates from the index over every kind, as a search of
+  every project does: on production on 2026-12-17 the keyword read of plain searches of projects of
+  9% to 22% of the items took 1.07 s at the median instead of 2.58 s, and answered the text-scored
+  top 10 at least as well in all but one of 293 lists. A search with an author, status or date
+  filter or a condition, and a search of projects its caller can read none of, still read each
+  kind's own index.
+time: 2026-12-17T18:54:27Z
+custom:
+  Issue: INFRA-8556

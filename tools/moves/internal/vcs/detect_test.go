@@ -9,14 +9,13 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// Detect takes the innermost checkout: a git worktree made inside a jj workspace is that git
-// worktree, and a jj workspace inside a git checkout's tree is that jj workspace.
 func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("a git worktree inside a jj workspace", func(t *testing.T) {
+		t.Parallel()
 		h := jjHistory(t, true)
 		inner := filepath.Join(h.dir, "inner")
 		testrepo.Git(t, h.dir, "worktree", "add", "-q", "--detach", inner, h.head)
@@ -30,6 +29,7 @@ func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	})
 
 	t.Run("a jj workspace inside a git checkout's tree", func(t *testing.T) {
+		t.Parallel()
 		outer := testrepo.Init(t, map[string]string{"f.txt": "f\n"})
 		sub := filepath.Join(outer, "sub")
 		testrepo.JJ(t, outer, "git", "init", "--no-colocate", "sub")
@@ -38,8 +38,8 @@ func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 			t.Fatal(err)
 		}
 		root, _ := filepath.EvalSymlinks(sub)
-		if co.Root() != root || co.DefaultTarget() != "main@origin" {
-			t.Fatalf("Detect(%s) = root %s, target %s; want the jj workspace, target main@origin", sub, co.Root(), co.DefaultTarget())
+		if co.Root() != root || co.DefaultTarget() != `remote_bookmarks(exact:"main", exact:"origin")` {
+			t.Fatalf("Detect(%s) = root %s, target %s; want the jj workspace and origin's main branch", sub, co.Root(), co.DefaultTarget())
 		}
 	})
 }

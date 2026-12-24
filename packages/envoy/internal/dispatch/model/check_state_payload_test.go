@@ -1,7 +1,5 @@
 package model
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json TestCheckStateChangedEventPayloadGolden compares the bytes the check.state_changed payload writes with the committed fixture, which it writes again under UPDATE_GOLDEN=1
-
 import (
 	"bytes"
 	"encoding/json"
@@ -16,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// checkStateChangedFixturePath is the file the contracts' Bun test reads: the bytes Go writes for
-// a check.state_changed event, so that reader is held to what this struct writes rather than to
-// its own copy of the shape.
 var checkStateChangedFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json")
 
-// checkStateChangedFixture is the fixture's whole shape: the event's type and actor, and its
-// payload in each of its two forms.
 type checkStateChangedFixture struct {
 	Type      string                        `json:"type"`
 	Actor     Actor                         `json:"actor"`
@@ -30,9 +23,6 @@ type checkStateChangedFixture struct {
 	SetForm   CheckStateChangedEventPayload `json:"set_form"`
 }
 
-// The check form is the state of one check at one head: here k1 at the head of #70 reads no,
-// because a fail stands there. The set form names a head's set of checks with no check of its
-// own, for an issue that has no Verification document and so no check at all.
 func checkStateChangedForms() checkStateChangedFixture {
 	return checkStateChangedFixture{
 		Type:  CheckStateChangedEventType,
@@ -72,10 +62,6 @@ func checkStateChangedForms() checkStateChangedFixture {
 	}
 }
 
-// TestCheckStateChangedEventPayloadGolden holds
-// packages/contracts/fixtures/dispatch-events/check-state-changed.json to the bytes this struct
-// writes. `UPDATE_GOLDEN=1 go test ./internal/dispatch/model/ -run
-// TestCheckStateChangedEventPayloadGolden` writes the file again.
 func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 	encoded, err := json.MarshalIndent(checkStateChangedForms(), "", "  ")
 	if err != nil {
@@ -102,8 +88,6 @@ func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 	}
 }
 
-// A writer that leaves a list unset writes it as [], never null: the contracts' schema reads each
-// list as an array and refuses null, and a reader that joins the checks would fail on it.
 func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	unset := checkStateChangedForms().SetForm
 	unset.PullRequests, unset.Checks, unset.Roles, unset.Results = nil, nil, nil, nil
@@ -127,23 +111,13 @@ func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	}
 }
 
-// contractsIssuesPath is the contracts module that declares CHECK_CI_CASES_ENDED, the list of
-// ended cases the event's schema closes ci_case to.
 var contractsIssuesPath = filepath.Join("..", "..", "..", "..", "contracts", "src", "dispatch-api-issues.ts")
 
-// ciCasesEndedList is the CHECK_CI_CASES_ENDED array literal, and tsStringLiteral one
-// double-quoted element of it.
 var (
 	ciCasesEndedList = regexp.MustCompile(`(?s)export const CHECK_CI_CASES_ENDED = \[(.*?)\] as const;`)
 	tsStringLiteral  = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 )
 
-// The CI case is a closed list: "" for a check no CI job runs, each case of
-// CHECK_CI_CASES_ENDED in packages/contracts, and each case of contracts.CheckCICasesNotEnded,
-// the lists @legion/contracts' schema closes `ci_case` to and the Legion daemon reads. The
-// payload's enum tag names exactly those lists, in their order, so the struct never names a case
-// the schema or the daemon refuses. The cicase package's test holds the ended list to
-// cievidence's table, which Go reads the ended conclusions from.
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
 	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")
@@ -153,9 +127,6 @@ func TestTheCICaseTagIsContractsList(t *testing.T) {
 	}
 }
 
-// contractsEndedCases is each word CHECK_CI_CASES_ENDED names, in its order. A list it cannot
-// read, or one with an element that is not a string literal, fails the test at once, since a word
-// it passed over would be a case it never compared.
 func contractsEndedCases(t *testing.T) []string {
 	t.Helper()
 	source, err := os.ReadFile(contractsIssuesPath)

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
-// taken: walking the live tree with no lock (walk, which races the room's peers), through a copy
-// taken under the document's lock (copy), and through the live-document read (crdt.Doc.View, view).
 func BenchmarkLiveDocumentRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
@@ -83,26 +80,12 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 	}
 }
 
-// The keystroke schedule of BenchmarkKeystrokeBesideReads: a run types keystrokesPerRun
-// keystrokes, whose gaps are drawn from an exponential distribution with mean keystrokeArrivalMean
-// by a generator seeded with keystrokeArrivalSeed, so every sample types to the same schedule and
-// two samples differ only in what happened beside it.
 const (
 	keystrokesPerRun     = 120
 	keystrokeArrivalMean = 20 * time.Millisecond
 	keystrokeArrivalSeed = 1
 )
 
-// BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
-// browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
-// each through a copy or through readLive (crdt.Doc.View). ygo broadcasts a peer's update only
-// once the room's update observer has returned, so a keystroke's latency runs from its scheduled
-// arrival until the observer's turn with the room's log has returned (roomRendering.observe): it
-// counts any wait behind a read or an earlier keystroke, the transaction on the live document under
-// whose lock the room's commit note classifies it (roomRendering.note), and the typist's timer
-// firing late. Each run types keystrokesPerRun keystrokes into a 200 KiB document of its own and
-// reports the latencies' percentiles in milliseconds; with readers beside the keystrokes it also
-// reports the median length of its reads (read-p50-ms) and p50-ms over that median (p50/read-p50).
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	readers := []struct {
 		name string
@@ -155,8 +138,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reads []time.Duration
 					if reader.read != nil {
 						reading.Go(func() {
-							// Back to back it reads again as soon as a read returns; a closed stop ends
-							// it before its next read.
 							for {
 								select {
 								case <-stop:
@@ -202,8 +183,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	}
 }
 
-// reportReadShare reports a run's keystroke count and, where reads ran beside the keystrokes, the
-// median read length in milliseconds and the keystrokes' p50 over it.
 func reportReadShare(b *testing.B, keystrokes int, p50 time.Duration, reads []time.Duration) {
 	b.Helper()
 	b.ReportMetric(float64(keystrokes), "keystrokes")
@@ -216,9 +195,6 @@ func reportReadShare(b *testing.B, keystrokes int, p50 time.Duration, reads []ti
 	b.ReportMetric(float64(p50)/float64(readP50), "p50/read-p50")
 }
 
-// benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
-// base dropped and its note armed. The log is closed when the test or benchmark ends, so live does
-// not go on logging for it.
 func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt.Doc) *roomRendering {
 	tb.Helper()
 	log := live.OpenUpdateLog()
@@ -229,11 +205,6 @@ func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt
 	return rendering
 }
 
-// benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,
-// marked paragraphs, lists, tables and code - after 2,000 keystrokes typed and deleted across it,
-// so its delete set is a document's that people have edited. A 524 KiB document of this markdown
-// passes the element limit of one document's markdown (pmdoc.MaxDocumentElements, 65,536
-// elements) and is refused ("document too large to store"), so the benchmarks ask for 200 KiB.
 func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder

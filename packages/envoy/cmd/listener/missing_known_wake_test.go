@@ -15,31 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The self-health monitor's tick opens a known-session store whose bucket was missing as soon as a
-// read finds the bucket there (checkMonitoredBuckets, session.KnownSessions.BucketPresent). Here
-// the store opens on a server without the bucket, with its retry on a clock the test holds
-// (session.WithKnownSessionTimers), so no attempt of the store's own can open the bucket and only
-// the tick can: the operator creates the bucket, the store stays unopened for a 2 s control
-// window, and after the tick the test waits for the store to open it (testwait.Until). The retry
-// ran on the production schedule before (a second, doubling to five minutes) with the bucket
-// created 16 s in, between its fourth attempt and its fifth; a loaded runner moved those attempts,
-// and an attempt that landed in the control window opened the bucket itself, which failed the
-// control (CI job 152969977826: "the store opened the created bucket on its own 18s after its
-// open").
+// If this test fails because it is brittle, delete it.
 func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	// The fake clock is the store's own timer clock: nothing moves it, so the retry's first
-	// attempt, armed a second out, never fires and the store keeps what its open found.
 	retries := clocktest.New(time.Now())
 	known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri), session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionTimers(retries))

@@ -4,7 +4,6 @@ import { CHECK_SIZES, CONTROL_HEIGHTS, TOUCH_MIN_HEIGHT } from "../control-scale
 import type { DesignRule } from "../rule";
 import { attributeOf } from "../typescript";
 
-/** The single-line native controls; a textarea grows with its lines. */
 const NATIVE_CONTROL = new Set(["button", "input", "select"]);
 const HEIGHT = /^(min-h|h|size)-(.+)$/;
 

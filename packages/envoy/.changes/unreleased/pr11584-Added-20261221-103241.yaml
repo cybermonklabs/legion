@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Host observation launchers can use `agent-secrets github-session` to route stock
+  GitHub CLI reads through Cipher without handing the CLI a GitHub token. The
+  relay renews finite grants and removes its private socket and configuration
+  when the launcher stops it.
+time: 2026-12-21T10:32:41Z
+custom:
+  Issue: pr11584

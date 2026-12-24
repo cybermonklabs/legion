@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// planRoleLauncher builds the launches of prober, which the plan in force of each issue of
-// promptOf defines with the text promptOf gives it, over stateDir. Each launch answers the spawn
-// spec of its claim and the path of the copy of the role's prompt that spec names: the role
-// prompt path between the pod part and the common part Legion puts around it
-// (prompts.Composer.ComposeStep).
 func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string) func(c supervise.Claim) (runtime.SpawnSpec, string) {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
@@ -50,7 +45,6 @@ func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string)
 	}
 }
 
-// proberOn is the claim of prober, a role of the plan of issue.
 func proberOn(t *testing.T, issue string) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken("s1", issue, "prober")
@@ -60,7 +54,6 @@ func proberOn(t *testing.T, issue string) supervise.Claim {
 	return supervise.Claim{Token: token, Project: "s1", Issue: issue, Tree: "LEGION-42", Role: "prober"}
 }
 
-// composedPrompt is the one text spec's agent starts with (runtime.ComposePrompt).
 func composedPrompt(t *testing.T, spec runtime.SpawnSpec) string {
 	t.Helper()
 	composed, err := runtime.ComposePrompt(spec.Prompt)
@@ -70,24 +63,16 @@ func composedPrompt(t *testing.T, spec runtime.SpawnSpec) string {
 	return composed
 }
 
-// copyHolds says whether the copy at path is there and holds what the launch composed from the
-// stated prompt: the prompt between the lines that name it as the owner's.
 func copyHolds(path, prompt string) bool {
 	held, err := os.ReadFile(path)
 	return err == nil && string(held) == ownersPromptText(prompt)
 }
 
-// gone says whether nothing is at path.
 func gone(path string) bool {
 	_, err := os.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// The copy of a plan role's prompt is the claim's own file, and it lives as long as the claim's
-// process: a claim written with its process keeps it, and a claim written with no process
-// (suspended, failed, retired, or between one launch and the next) loses it with its other files
-// (pruning). The next launch of that claim composes its prompt from the role's text in the stored
-// plan, so it is told the same text, from a copy it wrote itself.
 func TestTheCopyOfAPlanRolesPromptGoesWhenItsClaimRunsNoProcess(t *testing.T) {
 	t.Parallel()
 	const prompt = "# Prober\n\nProbe the change."
@@ -121,8 +106,6 @@ func TestTheCopyOfAPlanRolesPromptGoesWhenItsClaimRunsNoProcess(t *testing.T) {
 	}
 }
 
-// The boot's prune (pruneAllBut) keeps the copy of the role's prompt of a claim that records a
-// process and removes the copy of a claim that records none, as it does each claim's other files.
 func TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess(t *testing.T) {
 	t.Parallel()
 	const livePrompt, endedPrompt = "# Prober\n\nProbe the live change.", "# Prober\n\nProbe the ended change."
@@ -143,8 +126,6 @@ func TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess(t
 	}
 }
 
-// Two claims of one role whose plans give it one text each hold a copy of their own, so the end of
-// one leaves the other's copy whole.
 func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	const prompt = "# Prober\n\nProbe the change."
@@ -167,24 +148,12 @@ func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 	}
 }
 
-// Under a pane user the secrets directory holds the secret files the panes read while they run,
-// and every launch of a role of a plan writes its copy of the role's prompt there again: the
-// directory stays open to the pane user's group at every moment of those writes and is 02750 of
-// that group after each, and the copy is 0640 of that group, as every file there is, holding the
-// prompt of the plan the launch read. Each launch reads another prompt, so a copy an earlier
-// launch left fails it.
-//
-// The control is writePlanRolePrompt handed the zero Modes, run by hand: the first launch brings
-// the directory to 0700.
 func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
-	// The account stands for the operator's pane user. Its group is this process's own, since a
-	// process may give a file away only to a group it is itself in, and this pod has one user.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	modes := paneuser.ModesFor(account)
 	stateDir := t.TempDir()
 	dir := runtime.SecretsDir(stateDir)
-	// A running pane's own secret file, written as its launch writes it, makes the directory.
 	if _, err := runtime.WriteSecretFile(stateDir, "live-pane", "LEGION_BOOT_TOKEN", "a boot token", modes); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +178,6 @@ func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *t
 			case err != nil:
 				shut = err.Error()
 				return
-			// The group's read and search bits: a pane that holds neither can neither open its
-			// own secret file nor list the directory it stands in.
 			case info.Mode().Perm()&0o050 != 0o050:
 				shut = info.Mode().Perm().String()
 				return

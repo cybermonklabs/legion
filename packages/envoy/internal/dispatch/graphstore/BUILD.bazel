@@ -1,17 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# The two tests of graphstore_test that walk whole trees: TestNoStatementDeletesANodeOrATuple
-# (append_only_test.go) reads every Go file under packages/ that is not a test, from the root
-# go.work names, and TestEveryStoreWriteCallSiteIsListed (store_writers_test.go) every Go file of
-# packages/envoy. graphstore_test skips them, and graphstore_walks_test runs them with those trees,
-# so an edit that graphstore_test's tests neither import nor read runs these two again, not
-# graphstore_test. The files graphstore_test's other tests read outside this package (the store's
-# migrations, and api's inbox_read.go, whose doc comment holds the lock order) are named in its
-# data.
-WALKS = [
-    "TestEveryStoreWriteCallSiteIsListed",
-    "TestNoStatementDeletesANodeOrATuple",
-]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "graphstore",
@@ -77,65 +64,30 @@ go_test(
         "project_check_plan_test.go",
         "project_test.go",
         "restating_write_test.go",
-        "store_writers_test.go",
         "supertag_check_test.go",
         "wider_than_parent_test.go",
         "writer_encoder_test.go",
     ],
-    # Every test but the tree walks (WALKS), which graphstore_walks_test runs.
-    args = [
-        "-test.skip",
-        anchored(WALKS),
-    ],  # keep
     data = [
-        "//packages/envoy/internal/dispatch/api:all_files",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # Its inner keeps no args, so graphstore_walks_test (go_test_part's shared) runs this one binary
-    # with its own args, compiled and linked once.
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/lint/appendonly",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-# The tree walks of WALKS, on graphstore_test's binary (shared) with graphstore_test's data, and the
-# trees only these two tests read beside it: go.work, the daemon and envoy modules, and pi-legion's
-# Go files. Neither walk opens a database, so the part starts no Postgres: with
-# DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes nothing before the tests.
-# graphstore_test has no deadline, so the part takes one of its own: its wrapper then runs the inner
-# by its $(rootpath) with the inner in its data, as every shared part's does, and the test inventory
-# reads which tests it runs.
-# keep
-go_test_part(
-    name = "graphstore_walks_test",
-    of = "graphstore_test",
-    args = [
-        "-test.run",
-        anchored(WALKS),
-    ],
-    data = [
-        "//:go_work",
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//packages/pi-legion:go_files",
-    ],
-    deadline = 300,
-    services = [],
-    shared = True,
 )

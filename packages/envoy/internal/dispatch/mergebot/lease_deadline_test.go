@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// leaseBoundWrites is the stand-in's writes refusing a call whose context ended, as GitHub's client
-// and pgx do: the window lease's context (LeasedPass, one minute) ends whatever the step is doing.
 type leaseBoundWrites struct{ *landingGitHub }
 
 func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
@@ -22,20 +20,14 @@ func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githu
 	return w.landingGitHub.PostCheck(ctx, repo, post)
 }
 
-func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number int, head string) (string, error) {
+func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return w.landingGitHub.SquashMerge(ctx, repo, number, head)
+	return w.landingGitHub.SquashMerge(ctx, repo, number, head, workflows)
 }
 
-// The window lease's context ends wherever a landing step stands, and no success may stand on a
-// head that did not merge once the step ends: a unit the bot started, journalled and posted
-// success on runs to its merge or its reset on a context of its own, and the bot starts no unit
-// with less than a unit's time of the lease left.
 func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
-	// cutAfterSuccess runs each landing step under a lease whose context ends right after the
-	// bot's first merge-bot success of the step went out.
 	cutAfterSuccess := func(r *stagingRig, g *landingGitHub) {
 		lease := r.b.WindowLease
 		r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
@@ -125,9 +117,6 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
 	})
 }
 
-// The bot mints each unit's merge credential before its success post, so no mint stands in the
-// time from the post to the merge, when any token with contents write can merge the head. A unit
-// whose credential cannot be minted is not journalled and gets no post.
 func TestMergeBotJustInTimeCheckMintsTheMergeCredentialBeforeItsPost(t *testing.T) {
 	t.Run("before each unit's post", func(t *testing.T) {
 		r, g := newLandingRig(t)
