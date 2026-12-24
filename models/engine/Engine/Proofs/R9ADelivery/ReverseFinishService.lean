@@ -34,7 +34,8 @@ private theorem departedDrainCannotInstallAnotherReader (r : Runner Original) (i
   | ended =>
     have forever := R9A.endedAttemptPersists r (departed + 1) attempt prior seen status (settled + 1) (by omega)
     have same := Option.some.inj (forever.symm.trans running.2)
-    cases status.symm.trans (congrArg Attempt.phase same)
+    have stillRunning := (congrArg Attempt.phase same).trans (show (⟨key, .architect, .running⟩ : Attempt).phase = .running from rfl)
+    cases status.symm.trans stillRunning
 
 /-- The actual conclusion returns A2 to the same run and duty. If its
 reader was lost in the unread drain window, the first wait or the owed

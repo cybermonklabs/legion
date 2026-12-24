@@ -3,6 +3,7 @@ import Engine.Proofs.R9.WaitAnswerFrame
 import Engine.Proofs.R9.WaitRetentionFrame
 import Engine.Proofs.R9.WakeRegistrationOrigin
 import Engine.Proofs.R9.WakeSelected
+import Engine.Proofs.R9ARecovery.FirstFence
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
