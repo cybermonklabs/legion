@@ -83,6 +83,8 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
 
 const hourMs = 3_600_000;
 
+// SLOW(>=2s): three sign-ins through the issuer and three page loads, two of which ask the issuer
+// to refresh.
 test("the servers admit the Workspace domain, and a person the issuer refuses is signed out once her confirmation is two hours old, until she signs in again", async ({
   browser,
 }) => {

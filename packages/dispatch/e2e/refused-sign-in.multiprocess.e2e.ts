@@ -1,3 +1,5 @@
+/** @stack real a personal token outlives its owner's sign-out, Dispatch holds it once the dev
+ *  OIDC issuer, standing in for Google, refuses her, and it works again once she signs in again */
 import type { Response } from "@playwright/test";
 
 import { baseUrl } from "./api";
@@ -22,6 +24,8 @@ async function whoamiWith(token: string): Promise<{ body: unknown; status: numbe
   return { body, status: answer.status };
 }
 
+// SLOW(>=2s): two sign-ins through the issuer, a token made in Settings, and a token check that
+// asks the issuer to refresh.
 test("a held personal token works again after its owner signs in", async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
