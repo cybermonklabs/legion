@@ -320,7 +320,7 @@ def Fact.owner : Fact → Part
 
 def Fact.Value : Fact → Type
   | .issue => Table IssueId Issue
-  | .parent => Table IssueId IssueId
+  | .parent => Table IssueId IssueId × Table IssueId Nat
   | .committedRank | .rankProposal => Table IssueId Nat
   | .reportRecord | .authoredReport => Table Nat AuthoredReport
   | .obligation => Table Nat OwedRecord
@@ -347,7 +347,7 @@ def Fact.Value : Fact → Type
 
 def World.read (s : World) : (f : Fact) → f.Value
   | .issue => s.dispatch.issues
-  | .parent => s.dispatch.parents
+  | .parent => (s.dispatch.parents, s.dispatch.parentLinkGenerations)
   | .committedRank => s.dispatch.rank
   | .rankProposal => s.controller.proposedRank
   | .reportRecord => s.dispatch.recordedReports

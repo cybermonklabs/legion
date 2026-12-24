@@ -111,6 +111,87 @@ theorem reparentedChildDispositionControl :
   exact ⟨.next (.next (.next (movedPrefix _) (.native cancel)) (.native queue)) (.native commit),
     rfl, rfl, _, .next (movedPrefix _) bad, rfl, rfl, stale⟩
 
+/-- Moving away and back keeps the old decision and cancellation, but gives
+the still-due child a fresh obligation without resetting its waiting clock. -/
+theorem returnedChildGetsFreshDuty :
+    ∃ returned decided : State, ∃ fresh : ParentDutyKey,
+      Path .original fixture returned ∧ Path .original returned decided ∧
+      fresh = { duty with linkGeneration := 2 } ∧ fresh ≠ duty ∧
+      returned.fleet.engine.eligibleSince childKey = some 0 ∧
+      returned.fleet.engine.world.dispatch.parents 1 = some 0 ∧
+      ¬ duty.current returned.fleet.engine.world ∧
+      ParentCancellation.childMoved.matches duty returned.fleet.engine.world ∧
+      fresh.current returned.fleet.engine.world ∧
+      returned.fleet.engine.pending fresh = none ∧ returned.fleet.engine.decisions fresh = none ∧
+      decided.fleet.engine.decisions duty = some .takeWork ∧
+      decided.fleet.engine.cancelledChoices duty = some .childMoved ∧
+      decided.fleet.engine.parentEffects duty = none ∧
+      decided.fleet.engine.owed fresh = some notice ∧
+      decided.fleet.engine.parentEffects fresh = some .takeWork := by
+  let authoring := authored .takeWork
+  let oldDecision := withEngine authoring { authoring.fleet.engine with
+    decisions := put authoring.fleet.engine.decisions duty (some .takeWork) }
+  let away := withEngine oldDecision { oldDecision.fleet.engine with
+    world := { oldDecision.fleet.engine.world with
+      dispatch := oldDecision.fleet.engine.world.dispatch.reparentIssue 1 2 child } }
+  let cancelled := withEngine away { away.fleet.engine with
+    cancelledChoices := put away.fleet.engine.cancelledChoices duty (some .childMoved) }
+  let childAway : Issue := { child with row := child.row.edit .todo false }
+  let childBack : Issue := { childAway with row := childAway.row.edit .todo false }
+  let returned := withEngine cancelled { cancelled.fleet.engine with
+    world := { cancelled.fleet.engine.world with
+      dispatch := cancelled.fleet.engine.world.dispatch.reparentIssue 1 0 childAway } }
+  let fresh : ParentDutyKey := { duty with linkGeneration := 2 }
+  let queued := withEngine returned { returned.fleet.engine with
+    pending := put returned.fleet.engine.pending fresh (some notice) }
+  let owed := withEngine queued { queued.fleet.engine with
+    owed := put queued.fleet.engine.owed fresh (some notice) }
+  let choice := withEngine owed { owed.fleet.engine with
+    parentChoices := put owed.fleet.engine.parentChoices fresh (some (author .takeWork)) }
+  let committed := withEngine choice { choice.fleet.engine with
+    decisions := put choice.fleet.engine.decisions fresh (some .takeWork) }
+  let decided := withEngine committed { committed.fleet.engine with
+    parentEffects := put committed.fleet.engine.parentEffects fresh (some .takeWork) }
+  have before : Step authoring .dispatch (.base (.engine (.commitParentChoice duty))) oldDecision :=
+    engineStep (.commitParentChoice _ _ _ parent rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+      trivial trivial trivial trivial
+  have detach : Step oldDecision .dispatch (.base (.engine (.engine (.reparented 1)))) away :=
+    engineStep (.engine _ _ _ _ (.reparent _ 1 2 child parent 0 rfl rfl (by decide) rfl) rfl)
+      trivial trivial trivial trivial
+  have unlink : away.fleet.engine.world.dispatch.parents 1 ≠ some 0 := by intro same; cases same
+  have cancel : Step away .dispatch (.base (.engine (.cancelParentChoice duty))) cancelled :=
+    engineStep (.cancelParentChoice _ _ .childMoved rfl (fun h => unlink h.1) (Or.inl unlink) rfl rfl)
+      trivial trivial trivial trivial
+  have attach : Step cancelled .dispatch (.base (.engine (.engine (.reparented 1)))) returned :=
+    engineStep (.engine _ _ _ _ (.reparent _ 1 0 childAway parent 0 rfl rfl (by decide) rfl) rfl)
+      trivial trivial trivial trivial
+  have nowCurrent : fresh.current returned.fleet.engine.world :=
+    ⟨rfl, parent, childBack, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by decide), rfl⟩
+  have enqueue : Step returned .daemon (.base (.engine (.enqueue fresh))) queued :=
+    engineStep (.overdueChild _ _ 0 4 4 8 rfl nowCurrent rfl (by decide) (by decide) (Or.inl rfl) rfl)
+      trivial trivial trivial trivial
+  have grant : Step queued .dispatch (.base (.engine (.commit fresh))) owed :=
+    engineStep (.commitDuty _ _ notice rfl nowCurrent rfl rfl) trivial trivial trivial trivial
+  have decideFresh : Step owed .agent (.base (.engine (.decide fresh))) choice :=
+    engineStep (.parentDecides _ _ notice parent _ rfl nowCurrent rfl rfl rfl ⟨rfl, rfl⟩ rfl)
+      trivial trivial trivial trivial
+  have commit : Step choice .dispatch (.base (.engine (.commitParentChoice fresh))) committed :=
+    engineStep (.commitParentChoice _ _ _ parent rfl nowCurrent rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+      trivial trivial trivial trivial
+  have effect : Step committed .dispatch (.base (.engine (.commitParentEffect fresh))) decided :=
+    engineStep (.commitParentEffect _ _ .takeWork rfl nowCurrent rfl rfl (by decide)) trivial trivial trivial trivial
+  have historical : duty.linkGeneration ≠ returned.fleet.engine.world.dispatch.parentLinkGeneration 1 := by decide
+  refine ⟨returned, decided, fresh, ?_, ?_, rfl, ?_, rfl, rfl, ?_, Or.inr historical, nowCurrent,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact .next (.next (.next (.next (setup .original .takeWork) (.native before)) (.native detach))
+      (.native cancel)) (.native attach)
+  · exact .next (.next (.next (.next (.next .initial (.native enqueue)) (.native grant)) (.native decideFresh))
+      (.native commit)) (.native effect)
+  · exact ParentDutyKey.differentLinkGeneration (by decide)
+  · exact ParentDutyKey.notCurrentOfDifferentLinkGeneration historical
+
+#print axioms returnedChildGetsFreshDuty
+
 private def reservation : Admission.Reservation := ⟨3, childKey, child.row.basis, .needsGrant⟩
 private def beforeReserve := authored .stopParent
 private def childReserved : State := { beforeReserve with fleet := { beforeReserve.fleet with
