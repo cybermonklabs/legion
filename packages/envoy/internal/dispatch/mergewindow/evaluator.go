@@ -774,12 +774,28 @@ type change struct {
 	row      verdictRow
 	update   bool
 	group    bool
+	stay     bool
 	revision int64
 	current  func(context.Context, store.Queryer) (bool, error)
 
 	revokes bool
 
 	queuePosition int
+}
+
+func (c change) halfBound(named bool) bool {
+	if c.group || c.verdict.mergeGroup() {
+		return false
+	}
+	return (!c.create && !c.update && !c.stay) || (named && c.create)
+}
+
+func writeOrder(a, b change, named bool) int {
+	aHalf, bHalf := a.halfBound(named), b.halfBound(named)
+	if order := falseFirst(aHalf, bHalf); order != 0 || !aHalf {
+		return order
+	}
+	return a.row.postedAt.Compare(b.row.postedAt)
 }
 
 func (v HeadVerdict) mergeGroup() bool {
@@ -860,7 +876,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			stay := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers)}
 			if sum := summarySHA(stay.Summary); sum != row.summary {
-				patches = append(patches, change{verdict: stay, summary: sum, row: row})
+				patches = append(patches, change{verdict: stay, summary: sum, row: row, stay: true})
 			}
 			continue
 		}
@@ -1006,14 +1022,13 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
+		if order := writeOrder(a.c, b.c, a.p.journal.named()); order != 0 {
+			return order
+		}
 		if a.c.capWait != b.c.capWait {
 			return falseFirst(a.c.capWait, b.c.capWait)
 		}
-		stalest := 0
-		if a.c.capWait {
-			stalest = a.c.row.postedAt.Compare(b.c.row.postedAt)
-		}
-		return cmp.Or(failureFirst(a.c, b.c), stalest, cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
+		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
 	renewed := map[*publication]bool{}
 	for _, x := range all {
@@ -1061,18 +1076,19 @@ func (e *Evaluator) post(p *publication, c change) {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait || (j.named() && c.create && !group) {
+	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
-	reservation, due, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
+	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
 		return
 	}
 	if reservation == 0 {
-		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due)
+		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
+			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
 		p.stop(due)
 		return

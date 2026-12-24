@@ -10,7 +10,7 @@ die() {
 }
 
 fetch_part() {
-  local out code
+  local out code body
   out=$(mktemp)
   code=$(curl -sS -o "$out" -w '%{http_code}' "$1") || { rm -f "$out"; die "$1 (curl: $code)"; }
   if [ "$code" = 404 ] && [ "${2:-}" = layout-probe ]; then
@@ -19,8 +19,10 @@ fetch_part() {
   fi
   [ "$code" = 200 ] || { rm -f "$out"; die "$1 (HTTP $code)"; }
   [ -s "$out" ] || { rm -f "$out"; die "$1 (HTTP 200, empty body)"; }
-  cat "$out" || { rm -f "$out"; die "$1 (could not read response body)"; }
-  rm -f "$out"
+  body=$(cat "$out") || { rm -f "$out"; die "$1 (could not read response body)"; }
+  rm -f "$out" || die "$1 (could not remove response file)"
+  [[ $body =~ [^[:space:]] ]] || die "$1 (HTTP 200, blank body)"
+  printf '%s\n' "$body"
 }
 
 cut_role() {
