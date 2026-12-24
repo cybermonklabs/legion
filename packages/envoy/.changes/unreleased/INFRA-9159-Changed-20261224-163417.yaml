@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  At start the broker now also logs one line for each stored session name the session rule
+  refuses, for at most 50 names: `broker: a stored session name the session rule refuses`, with
+  the table and column, why the rule refuses the name, its length in bytes and in runes, the
+  first 12 hex digits of its SHA-256, how many rows hold it, and up to 10 of those rows. Each row
+  shows its key where the key is not the name, whether it is still live, and its creation,
+  expiry or registration time. No line carries the name. Before, the count line alone said that
+  such names exist, and finding their rows needed a read of the broker's database.
+time: 2026-12-24T16:34:17Z
+custom:
+    Issue: INFRA-9159

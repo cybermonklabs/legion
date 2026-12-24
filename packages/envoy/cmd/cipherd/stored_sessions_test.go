@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -14,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func seedEnrollmentSessionName(t *testing.T, db *pgxpool.Pool, name string) {
+func seedEnrollmentSessionName(t *testing.T, db *pgxpool.Pool, name string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	runtimeID := "box-" + id.String()
@@ -27,6 +30,13 @@ func seedEnrollmentSessionName(t *testing.T, db *pgxpool.Pool, name string) {
 	select id, 'session', $2, 'ada@example.com', $2, id, now() + interval '1 hour', $3 from credential`, id, runtimeID, name); err != nil {
 		t.Fatal(err)
 	}
+	return id
+}
+
+func countUnusable(t *testing.T, db *pgxpool.Pool) (int, error) {
+	t.Helper()
+	n, _, err := readUnusableStoredSessions(t.Context(), db)
+	return n, err
 }
 
 func TestCountUnusableStoredSessionsCountsOnlyNamesTheRuleRefuses(t *testing.T) {
@@ -34,20 +44,20 @@ func TestCountUnusableStoredSessionsCountsOnlyNamesTheRuleRefuses(t *testing.T) 
 	db := storetest.Open(t).Pool
 	seedEnrollmentSessionName(t, db, "ada-devbox")
 	seedEnrollmentSessionName(t, db, "pod/0f7d3c2a-uid")
-	if n, err := countUnusableStoredSessions(t.Context(), db); err != nil || n != 0 {
-		t.Fatalf("countUnusableStoredSessions(a clean store) = %d, %v; want 0", n, err)
+	if n, err := countUnusable(t, db); err != nil || n != 0 {
+		t.Fatalf("readUnusableStoredSessions(a clean store) counts %d, %v; want 0", n, err)
 	}
 	const invalid = "session\u202eb"
 	seedEnrollmentSessionName(t, db, invalid)
 	seedEnrollmentSessionName(t, db, invalid)
-	if n, err := countUnusableStoredSessions(t.Context(), db); err != nil || n != 1 {
-		t.Fatalf("countUnusableStoredSessions(one distinct planted name) = %d, %v; want 1", n, err)
+	if n, err := countUnusable(t, db); err != nil || n != 1 {
+		t.Fatalf("readUnusableStoredSessions(one distinct planted name) counts %d, %v; want 1", n, err)
 	}
 	if _, err := db.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'account:example', now() + interval '1 hour')`, invalid); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := countUnusableStoredSessions(t.Context(), db); err != nil || n != 2 {
-		t.Fatalf("countUnusableStoredSessions(the name in two columns) = %d, %v; want 2", n, err)
+	if n, err := countUnusable(t, db); err != nil || n != 2 {
+		t.Fatalf("readUnusableStoredSessions(the name in two columns) counts %d, %v; want 2", n, err)
 	}
 }
 
@@ -79,5 +89,54 @@ func TestLogUnusableStoredSessionsLogsTheCountAlone(t *testing.T) {
 	}
 	if len(counts) != 1 || counts[0] != 1 {
 		t.Fatalf("the start-up count logged counts %v, want one line with count=1", counts)
+	}
+}
+
+// Each refused name gets a line that says where it is stored, why it is refused, and which rows
+// hold it, so the rows can be cleaned up, and the line never carries the name.
+func TestLogUnusableStoredSessionsDescribesEachNameWithoutIt(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t).Pool
+	const invalid = "session\u202eb"
+	id := seedEnrollmentSessionName(t, db, invalid)
+	seedEnrollmentSessionName(t, db, "ada-devbox")
+	capture := &logtest.Recorder{}
+	logUnusableStoredSessions(t.Context(), db, metrics.New(), slog.New(capture))
+	const message = "broker: a stored session name the session rule refuses"
+	var line map[string]slog.Value
+	testwait.Until(t, "the line that describes the refused name", func() (string, bool) {
+		for _, record := range capture.Records() {
+			if record.Message != message {
+				continue
+			}
+			line = map[string]slog.Value{}
+			record.Attrs(func(a slog.Attr) bool {
+				line[a.Key] = a.Value
+				return true
+			})
+			return "", true
+		}
+		return fmt.Sprintf("%d records, none %q", len(capture.Records()), message), false
+	})
+	sum := sha256.Sum256([]byte(invalid))
+	for key, want := range map[string]string{
+		"table": "enrollments", "column": "session_id", "reason": "holds a character that does not print",
+		"bytes": "11", "runes": "9", "rows": "1", "sha256": hex.EncodeToString(sum[:])[:12],
+	} {
+		if got := line[key].String(); got != want {
+			t.Errorf("the line's %s is %q, want %q", key, got, want)
+		}
+	}
+	examples, ok := line["examples"].Any().([]string)
+	if !ok || len(examples) != 1 || !strings.HasPrefix(examples[0], "id="+id.String()+" live created=") {
+		t.Errorf("the line's examples are %#v, want the one enrollment %s, live, with its creation time", line["examples"].Any(), id)
+	}
+	for _, record := range capture.Records() {
+		record.Attrs(func(a slog.Attr) bool {
+			if strings.Contains(fmt.Sprint(a.Value.Any()), "session\u202e") {
+				t.Errorf("the line %q carries the refused name in %s", record.Message, a.Key)
+			}
+			return true
+		})
 	}
 }
