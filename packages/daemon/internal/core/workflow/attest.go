@@ -335,7 +335,7 @@ func returnsTask(t Task, row Row, r Report) bool {
 // 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
 // their work is on main through the merged task's head, so R7's refusal applies as written.
 func ownOnMainFailure(t Task, row Row, r Report) bool {
-	return onMain(t) && returnsTask(t, row, r)
+	return onMain(t)
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
