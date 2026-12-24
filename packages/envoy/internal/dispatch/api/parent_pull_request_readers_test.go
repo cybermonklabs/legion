@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,28 +158,67 @@ func TestAForkCommitsCIWriteOwesTheParentPullRequestsIssue(t *testing.T) {
 	}
 }
 
-// TestAParentPullRequestReadThroughEitherRepositoryFirstStands: the results read takes the parent's
-// pull request at the fork's commit whether the pass names the fork or the parent as its commit's
-// repository, and both readers answer alike: the pass stands at the parent's pull request.
+// TestAParentPullRequestReadThroughEitherRepositoryFirstStands: one results read prefetches the
+// commit pulls of the fork's commit twice, once as the fork's (k1's pass names no commit repository,
+// so the issue's own, the fork) and once as the parent's (k2's pass names the parent, as the release
+// before recorded it), and GitHub answers the two reads in either order: the read-through via the
+// fork and the read-through via the parent both key the parent's pull request under the parent, the
+// second store meets the first's row (Table A row A12a), and both passes stand at the parent's pull
+// request in both readers. The writer's store holds one row, (parent, 22415), whose head is the fork
+// (id 4242), credited to the issue; nothing under the fork.
 func TestAParentPullRequestReadThroughEitherRepositoryFirstStands(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", headCommit, parityParentRepo)
-	for _, named := range []string{parityRepo, parityParentRepo} {
-		t.Run(named, func(t *testing.T) {
+	for _, first := range []string{parityRepo, parityParentRepo} {
+		second := parityParentRepo
+		if first == parityParentRepo {
+			second = parityRepo
+		}
+		t.Run(first+" answered last", func(t *testing.T) {
 			t.Parallel()
 			pair := newParityPair(t, appKey)
-			issue := pair.issue(t, "RPF", parityBeforeMergeCheck)
+			issue := pair.issue(t, "RPF", parityBeforeMergeCheck+"\n"+strings.ReplaceAll(parityBeforeMergeCheck, "#k1", "#k2"))
 			pair.record(t, issue, "k1", headCommit)
-			if named == parityParentRepo {
-				layInTheReleaseBeforesCommitRepo(t, pair)
+			pair.record(t, issue, "k2", headCommit)
+			pair.each(func(stack *parityStack) {
+				if _, err := stack.rig.database.Pool.Exec(context.Background(),
+					`update check_results set commit_repo = $1 where id = $2::uuid`, parityParentRepo, stack.ids[1]); err != nil {
+					t.Fatalf("name the parent as k2's commit repository on %s's stack: %v", stack.who, err)
+				}
+				secondDone := make(chan struct{})
+				stack.github.mu.Lock()
+				stack.github.parentInstalled, stack.github.parentReadable = true, true
+				stack.github.pullsHold = map[string]func(context.Context){first: func(ctx context.Context) {
+					select {
+					case <-secondDone:
+					case <-ctx.Done():
+					case <-time.After(pipelineHoldBound):
+						t.Errorf("%s's stack: the read asked %s's commit pulls only after %s's, or never", stack.who, second, first)
+					}
+				}}
+				stack.github.pullsDone = map[string]func(){second: sync.OnceFunc(func() { close(secondDone) })}
+				stack.github.mu.Unlock()
+			})
+			pair.github.namesParentPulls(headCommit, parityParentPullAt(22415, headCommit, issue+"-fix"))
+			read := pair.read(t, issue, "the read that prefetches both repositories, "+first+" answered last")
+			read.calls(t, parityPulls, 2)
+			for index, check := range []string{"k1", "k2"} {
+				standsAtBasis(t, read.writer, check, pair.writer.ids[index], atParent)
+				if answer := checkOf(t, read.writer, check).PassStands.Answer; answer != model.PassStandsYes {
+					t.Errorf("%s's pass_stands answer = %q, want %q", check, answer, model.PassStandsYes)
+				}
 			}
-			pair.github.installsOnParent()
-			pair.github.namesParentPulls(headCommit, parityParentPull(22415, headCommit, issue))
-			read := pair.read(t, issue, "the read naming "+named)
-			standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], atParent)
-			if answer := checkOf(t, read.writer, "k1").PassStands.Answer; answer != model.PassStandsYes {
-				t.Errorf("k1's pass_stands answer = %q, want %q", answer, model.PassStandsYes)
+			var rows []string
+			if err := pair.writer.rig.database.Pool.QueryRow(context.Background(), `
+				select coalesce(array_agg(repo || '#' || number || ' head ' || coalesce(head_repo, '-') || ' id ' || coalesce(head_repo_id, 0) ||
+					' read_via ' || coalesce(read_via, '-') || ' issue ' || coalesce(issue_key, '-') order by repo), '{}')
+				from pull_request_heads where number = 22415`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{fmt.Sprintf("%s#22415 head %s id 4242 read_via - issue %s", parityParentRepo, parityRepo, issue)}
+			if !slices.Equal(rows, want) {
+				t.Errorf("the writer stored %q, want %q", rows, want)
 			}
 		})
 	}

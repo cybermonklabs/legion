@@ -904,7 +904,14 @@ type parityGitHub struct {
 	// parentInstalled makes the App's installation lookup of parityParentRepo answer installed; every
 	// other route of the parent still answers as one the App cannot read.
 	parentInstalled bool
-	intercept       func(w http.ResponseWriter, r *http.Request, route string) bool
+	// parentReadable makes every route of parityParentRepo answer as a repository the App reads
+	// (an installed parent whose commit pulls a read-through asks under the parent).
+	parentReadable bool
+	// pullsHold, where set for a repository, runs before that repository's commit-pulls answer;
+	// pullsDone runs after it is written.
+	pullsHold map[string]func(context.Context)
+	pullsDone map[string]func()
+	intercept func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 type parityLinked struct {
@@ -1131,7 +1138,8 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 	unread := func(w http.ResponseWriter, r *http.Request) bool {
 		script.mu.Lock()
 		readable := !script.unreadable &&
-			(repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil))
+			(repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil) ||
+				(repoOf(r) == parityParentRepo && script.parentReadable))
 		script.mu.Unlock()
 		if readable {
 			return false
@@ -1181,12 +1189,23 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		sha := r.PathValue("sha")
 		script.mu.Lock()
 		pulls, named, parents := script.pulls, "", ""
-		if repoOf(r) == parityLinkedRepo {
+		hold, done := script.pullsHold[repoOf(r)], script.pullsDone[repoOf(r)]
+		switch repoOf(r) {
+		case parityLinkedRepo:
 			pulls, named = nil, script.linked.pulls[sha]
-		} else {
+		case parityParentRepo:
+			pulls = nil
+			parents = script.parentPulls[sha]
+		default:
 			parents = script.parentPulls[sha]
 		}
 		script.mu.Unlock()
+		if hold != nil {
+			hold(r.Context())
+		}
+		if done != nil {
+			defer done()
+		}
 		if pulls != nil {
 			named = pulls(sha)
 		}

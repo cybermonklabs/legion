@@ -1,10 +1,20 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -21,13 +31,62 @@ func (r *legacyCheckStatesRig) legacyRecord(t *testing.T, repository, sha, job s
 	}
 }
 
+// legacyRouteServer is the results route over rig's store in the older CI mode (StagedCI, the event
+// lane not serving): GitHub lists, for each repository runs names, those check runs at any commit,
+// and no run for any other repository.
+func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[string]any) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		listed := runs[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
+		if listed == nil {
+			listed = []map[string]any{}
+		}
+		body, err := json.Marshal(map[string]any{"total_count": len(listed), "check_runs": listed})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(body)
+	})
+	upstream := githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: rig.database, stagedCI: true,
+		app: &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream.URL(),
+	})
+	probeGitHubOf(t, served, matrixFork)
+	return handler
+}
+
 // TestTheLegacyCIModeReadsAParentHeadByTheSameRule: in the older CI mode a check at an installed
-// parent's pull request's head reads exactly one listener record, by the rule the event mode reads
-// by (review blocker 7): a check with no ci_repo the parent's where it holds a run of the head, else
-// the fork's; one whose ci_repo names the fork the fork's alone; one whose ci_repo names the parent
-// the parent's alone. Published under the parent, the pull request's repository.
+// parent's pull request's head reads exactly one CI record, by the rule the event mode reads by
+// (review blocker 7), in the check states settler (the listener's record) and in the results route
+// (GitHub's check run listing): a check with no ci_repo the parent's where it holds a run of the
+// head, else the fork's; one whose ci_repo names the fork the fork's alone; one whose ci_repo names
+// the parent the parent's alone. Published under the parent, the pull request's repository. The
+// merge gate reads the merge window's view of the parent at the head of a parent row of a
+// repository the App is not installed on (read_via the fork), which names the parent, the pull
+// request's own repository: k3 passes from the view.
 //
-// Mutant: one legacy record read for every check (k5 reads the parent's success).
+// Mutants: one legacy record read for every check (k5 reads the parent's success); the gate's view
+// matched against the head's commit repository alone (the view of the parent is judged no view, so
+// k3 fails in the gate).
 func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 	t.Parallel()
 	ciCheck := ciCheckOrdinary + ` ci_check="` + checkStatesJob + `"`
@@ -47,19 +106,59 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 			rig.exec(t, `update projects set default_repo = $1 where key = $2`, matrixFork, ciJobProject)
 			writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
 			rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, matrixFork, matrixParent)
+			runs := map[string][]map[string]any{matrixFork: {completedRun(902, checkStatesJob, "failure")}}
 			if parentRun {
 				rig.legacyRecord(t, matrixParent, eachHeadH1, checkStatesJob, 901, "success")
+				runs[matrixParent] = []map[string]any{completedRun(901, checkStatesJob, "success")}
 			}
 			rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "failure")
+			route := legacyRouteServer(t, rig.checkStatesRig, runs)
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
+			want := map[string]stateAt{"k3": failure, "k5": failure}
 			if parentRun {
-				wantPublished(t, "no ci_repo, the parent's run", rig.checkStatesRig, "k3", matrixParent, eachHeadH1, success)
-				wantPublished(t, "ci_repo the parent", rig.checkStatesRig, "k6", matrixParent, eachHeadH1, success)
-			} else {
-				wantPublished(t, "no ci_repo, no run of the parent: the fork's", rig.checkStatesRig, "k3", matrixParent, eachHeadH1, failure)
+				want["k3"], want["k6"] = success, success
 			}
-			wantPublished(t, "ci_repo the fork", rig.checkStatesRig, "k5", matrixParent, eachHeadH1, failure)
+			for _, check := range []string{"k3", "k5", "k6"} {
+				w, wanted := want[check]
+				if !wanted {
+					continue
+				}
+				wantPublished(t, check+" in the settler", rig.checkStatesRig, check, matrixParent, eachHeadH1, w)
+				subject, held := routeSubjects(t, route, rig.issue, check, matrixFork)[matrixParent+"@"+eachHeadH1]
+				switch {
+				case !held:
+					t.Errorf("the results route names no subject of %s at %s@%.7s", check, matrixParent, eachHeadH1)
+				case !subject.same(w):
+					t.Errorf("the results route answers %s at %s@%.7s %s, want %s", check, matrixParent, eachHeadH1, subject, w)
+				}
+			}
 		})
 	}
+	t.Run("the gate reads the parent's view at a parent row read through the fork", func(t *testing.T) {
+		t.Parallel()
+		rig := newLegacyCheckStatesRig(t, verification, false)
+		rig.exec(t, `update projects set default_repo = $1 where key = $2`, matrixFork, ciJobProject)
+		writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
+		rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242, read_via = $1 where repo = $2 and number = 70`, matrixFork, matrixParent)
+		deps := rig.served.deps
+		deps.StagedCI = true
+		gate := NewGateReader(deps, nil)
+		var results mergebot.IssueResults
+		var gateErr error
+		view := mergebot.View{Bot: &mergebot.Bot{
+			Modes: mergebot.Modes{matrixParent: mergebot.ModePrint},
+			Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+				results, gateErr = gate.ResultsAt(ctx, issue, head, repo, base, number)
+				return results, gateErr
+			},
+		}}
+		snapshot := mergewindow.Snapshot{Repo: matrixParent, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+		pr := gatePullRequest(rig.issue, eachHeadH1, 70)
+		pr.SuccessfulChecks = []string{mergebot.CIOKCheck, checkStatesJob}
+		_, _ = view.WouldTake(t.Context(), snapshot, pr)
+		if gateErr != nil || !results.Read || slices.Contains(results.Failing, "k3") {
+			t.Fatalf("the gate reads %+v (%v) from the parent's view holding %s's success; want k3 read and not failing", results, gateErr, checkStatesJob)
+		}
+	})
 }
