@@ -21,9 +21,9 @@ func TestTheQueueCapIsKeptUnderEitherWindowName(t *testing.T) {
 		checks []string
 		want   int
 	}{
-		{"merge-window", []string{"ci-ok", "merge-window"}, 2},
-		{"Legion merge order", []string{"ci-ok", "Legion merge order"}, 2},
-		{"no window check", []string{"ci-ok"}, 0},
+		{"merge-window", []string{"ci", "merge-window"}, 2},
+		{"Legion merge order", []string{"ci", "Legion merge order"}, 2},
+		{"no window check", []string{"ci"}, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := mergewindow.Snapshot{Repo: repo, RequiredChecks: row.checks, QueueCap: 9}
