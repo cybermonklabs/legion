@@ -1009,6 +1009,7 @@ func main() {
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
@@ -1073,7 +1074,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects))
 	startingClient.Store(client)
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
@@ -1165,7 +1166,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithUnreadableSubjects(unreadableSubjects))
 	})
 	if err != nil {
 		log.Fatal(err)

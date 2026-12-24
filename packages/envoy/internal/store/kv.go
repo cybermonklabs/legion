@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // JSONKeys are the object keys encoding/json writes for t's exported fields. A record type that
@@ -148,6 +149,8 @@ type Registry struct {
 	legacySubjects        LegacySubjectCounter
 	timers                clock.Clock
 	reaperCounters        ReaperCounters
+	unreadableSubjects    *metrics.Counter
+	subjectGuardRequests  roleGuardRequests
 }
 
 // OpenOption configures the registry.
@@ -166,6 +169,8 @@ type openOpts struct {
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
+	unreadable     *metrics.Counter
+	guardRequests  roleGuardRequests
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -317,6 +322,14 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which a role claim's write over no entry counts on through its
+// guard (SetRoleWithPrevious), under the writer role_claim. Open exports that series at 0. A
+// registry opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
+	return func(o *openOpts) { o.unreadable = counter }
+}
+
 // Open opens the interest and role claim buckets on conn, creating or raising each to the
 // registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
 // the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
@@ -358,7 +371,10 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
 		reaperCounters:        opts.reaperCounters,
+		unreadableSubjects:    opts.unreadable,
+		subjectGuardRequests:  opts.guardRequests,
 	}
+	r.subjectGuard(roleKV).RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
