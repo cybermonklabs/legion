@@ -72,7 +72,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 	var committed []model.Event
 	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
 		// Two reports for one repository can affect the same head even when they test different commits.
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, report.Repository); err != nil {
+		if err := lockTestReportRepository(ctx, tx, report.Repository); err != nil {
 			return err
 		}
 		replayedID, previous, err := testreport.ReplayReceipt(ctx, tx, report)
@@ -185,6 +185,10 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		s.publish(ctx, committed...)
 	}
 	return answer, err
+}
+
+func lockTestReportRepository(ctx context.Context, tx pgx.Tx, repository string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, repository)
 }
 
 type testReportPullRows struct {

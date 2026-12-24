@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
@@ -77,6 +78,7 @@ go_library(
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -94,6 +96,7 @@ go_library(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -160,6 +163,8 @@ ACCESS_CASES = [
     "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
 ]
 
+ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -188,7 +193,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -331,6 +336,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
@@ -372,6 +378,7 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
@@ -409,6 +416,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -437,6 +445,7 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -446,6 +455,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -510,6 +520,23 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_architecture_notes_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_NOTES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_board_telemetry_containers_test",
     size = "medium",
     timeout = "moderate",
@@ -564,7 +591,7 @@ go_test_part(
         "-test.run",
         anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
+            "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
@@ -680,6 +707,24 @@ go_coverage_test_binary(
 )
 
 # keep
+go_test_part(
+    name = "api_source_guards_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
+        ]),
+    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = [],
+)
+
+# keep
 filegroup(
     name = "reads_contracts",
     srcs = ["issue_tree_history_fields_generated_test.go"],
@@ -712,4 +757,10 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["status_change.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

@@ -327,7 +327,11 @@ func (s *server) resultTestReportNotice(ctx context.Context, request resultReque
 	if err != nil || len(candidates) == 0 {
 		return "", err
 	}
-	checks, err := s.checkBlocksIn(ctx, request.check.ArtifactID, nil)
+	markdown, texts, err := typedBlockMarkdown(ctx, s.deps.Docs, request.check.ArtifactID, "check", false)
+	if err != nil {
+		return "", err
+	}
+	checks, err := checkBlocksOfRendering(request.check.ArtifactID, markdown, texts, nil)
 	if err != nil {
 		return "", err
 	}

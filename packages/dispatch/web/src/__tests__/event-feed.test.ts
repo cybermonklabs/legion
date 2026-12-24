@@ -1921,9 +1921,11 @@ test("a recorded test report refreshes its issue's verification results", () => 
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
