@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +29,7 @@ import (
 )
 
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
+const daemonEngineSubscription = "notifications.dispatch.engine.>"
 
 var daemonGrantCalls = []daemonGrantCall{
 	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
@@ -48,6 +50,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"subscribe", daemonEngineSubscription, "SubscribeSync for Dispatch engine events (grant test only)",
+		"TestTheDaemonReceivesEngineEventsUnderTheAuthServicesDaemonGrant"},
 }
 
 type daemonGrantCall struct{ direction, subject, call, test string }
@@ -102,6 +106,41 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func TestTheDaemonReceivesEngineEventsUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	t.Parallel()
+	rows := engineEventFixtures(t)["issue.status_changed.engine"]
+	if len(rows) == 0 {
+		t.Fatal("no status fixture")
+	}
+	hub, _, daemon := daemonGrantStream(t, consumerSpec(&lockedBuffer{}), nil)
+	conn := daemon.Conn()
+	events, err := conn.SubscribeSync(daemonEngineSubscription)
+	if err != nil {
+		t.Fatalf("subscribe to %s as the daemon: %v", daemonEngineSubscription, err)
+	}
+	ctx := testwait.Context(t)
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the daemon's engine subscription: %v", err)
+	}
+	if err := conn.LastError(); err != nil {
+		t.Fatalf("the hub refused the daemon's engine subscription: %v", err)
+	}
+
+	admin, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's admin: %v", err)
+	}
+	const subject = "notifications.dispatch.engine.DEMO.DEMO-1.issue.status_changed"
+	publish(t, admin, subject, rows[0])
+	got, err := events.NextMsgWithContext(ctx)
+	if err != nil {
+		t.Fatalf("receive %s as the daemon: %v\n%s", subject, err, hub.ServerLog())
+	}
+	if got.Subject != subject || !bytes.Equal(got.Data, rows[0]) {
+		t.Fatalf("the daemon received %s on %s, want %s on %s", got.Data, got.Subject, rows[0], subject)
+	}
 }
 
 //nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
