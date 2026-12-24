@@ -275,21 +275,22 @@ func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
 	if err := <-registered; err != nil {
 		t.Fatal(err)
 	}
-	const line = "broker: the actor binding's registration took the pilot's session name from its holder"
 	var from []string
 	for _, record := range capture.Records() {
-		if record.Message != line {
+		if record.Level != slog.LevelWarn {
 			continue
 		}
+		fields := map[string]string{}
 		record.Attrs(func(a slog.Attr) bool {
-			if a.Key == "from" {
-				from = append(from, a.Value.String())
-			}
+			fields[a.Key] = a.Value.String()
 			return true
 		})
+		if fields["session"] == pilotSession && fields["generation"] == "1" {
+			from = append(from, fields["from"])
+		}
 	}
 	if !slices.Equal(from, []string{revived}) {
-		t.Errorf("the registration warned of taking the name from %q, want one line naming %s", from, revived)
+		t.Errorf("the registration's warnings for %s named holders %q, want one naming %s", pilotSession, from, revived)
 	}
 }
 
