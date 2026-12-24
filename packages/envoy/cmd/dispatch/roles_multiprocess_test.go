@@ -3586,7 +3586,17 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	`, dispatchTestLogin, spec, resumeSession.SessionID).Scan(&lapsed); err != nil {
 		t.Fatalf("plant the lapsed side question: %v", err)
 	}
-	if _, err := pair.database.Pool.Exec(ctx, `
+	// The comments' search, reference and meaning-vector triggers stay off, so C and D spend the
+	// test on the resume rather than on indexing the backlog; the watermark triggers fire always.
+	plant, err := pair.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = plant.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := plant.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plant.Exec(ctx, `
 		with made as (
 			insert into comments (issue_key, author, body)
 			select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series(1, $3) as n
@@ -3597,6 +3607,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		from made
 	`, issue, resumeSession.SessionID, backlog); err != nil {
 		t.Fatalf("plant the backlog: %v", err)
+	}
+	if err := plant.Commit(ctx); err != nil {
+		t.Fatalf("commit the backlog: %v", err)
 	}
 	settledBacklog := func() int {
 		t.Helper()
