@@ -57,7 +57,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
 		return planTask{id: id, steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(at)}
 	}
-	aImplementing := running("a", []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}, 1)
 	aTesting := running("a", []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"}, 2)
 	aReviewing := running("a", []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}, 2)
 	bImplementing := running("b", []string{"implementer", "reviewer"}, []claim.Agent{"implementer-2", "reviewer-2"}, 1)
@@ -120,7 +119,8 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "reviewer-2")}
 			}, state: record.TaskRunning, place: stepPlace(2)},
-		{name: "the end of a join", at: phase.Implementing, a: aImplementing, b: bImplementing,
+		{name: "a retired preparation result and recovery of its saved wait", at: phase.Reviewing, a: aReviewing,
+			b: running("b", []string{"reviewer"}, []claim.Agent{"reviewer-2"}, 1),
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				const key = "LEGION-208"
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
@@ -225,6 +225,11 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
 				t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", row.name, result, result.Refusal)
 			}
+			if isJoin {
+				assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitJoin)
+				assertNothingStarted(t, pool, root.Key, "b", stepPlace(1))
+				settleOnce(t, pool, engine, root.Key)
+			}
 			if after := keptOf(t, pool, engine, "a"); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after %s, which names b, a stands %+v, want %+v: a fact of b moves b alone", row.name, after, before)
 			}
@@ -241,13 +246,13 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			if isJoin {
 				assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
-				starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+				starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
 				if len(starts) != 1 {
-					t.Fatalf("after b's join the implementer's starts = %+v, want b's one start", starts)
+					t.Fatalf("after b's preparation the reviewer's starts = %+v, want b's one start", starts)
 				}
 				start := starts[0]
 				assertStartOf(t, start, "b")
-				wantClaim := agentClaim(t, root.Key, "implementer-2")
+				wantClaim := agentClaim(t, root.Key, "reviewer-2")
 				if start.PlanTask != "b" || start.Branch != branch || start.Claim != wantClaim {
 					t.Fatalf("after b's join the start = %+v, want task b on %s for claim %s", start, branch, wantClaim)
 				}

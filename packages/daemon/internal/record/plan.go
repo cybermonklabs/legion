@@ -213,10 +213,6 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
-func (t PlanTask) JoinBranchOf(issueKey string) string {
-	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
-}
-
 func IssueBranches(issueKey string, plan *StoredPlan) []string {
 	branches := []string{claim.IssueBranch(issueKey)}
 	if plan == nil {
@@ -396,32 +392,6 @@ func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 	}
 	_, merges := MergingTaskOf(p.Tasks)
 	return merges
-}
-
-func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	task, ok := p.TaskOf(id)
-	if !ok {
-		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
-	}
-	var first PlanTask
-	for i, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
-			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
-		}
-		if i == 0 {
-			first = need
-		}
-	}
-	merging, _ := p.MergingTask()
-	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
-		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
-		return first.BranchOf(issue.Key), nil
-	default:
-		return task.JoinBranchOf(issue.Key), nil
-	}
 }
 
 func (p StoredPlan) Implements(id string) bool {
