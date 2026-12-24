@@ -25,30 +25,42 @@ type parentHistory struct {
 	consequence string
 }
 
-func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
-	p.consequence = "only the destination's tips count as held"
+type parentRefs struct {
+	url      string
+	ids      []string
+	byBranch map[string]bool
+	err      error
+}
+
+func (g *Guard) readParentRefs(ctx context.Context, req PushRequest, slug string) parentRefs {
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
 	if err != nil {
-		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
-		return p
+		return parentRefs{err: fmt.Errorf("git rev-parse of the clone's object format: %w", err)}
 	}
 	if format = strings.TrimSpace(format); format != "sha1" {
-		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)
-		return p
+		return parentRefs{err: fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)}
 	}
 	url, err := g.publicParentURL(ctx, slug)
 	if err != nil || url == "" {
-		p.readErr = err
-		return p
+		return parentRefs{err: err}
 	}
 	out, err := g.parentAdvertisement(ctx, url)
 	if err != nil {
-		p.readErr = err
-		return p
+		return parentRefs{err: err}
 	}
 	ids, byBranch := advertisedIDs(out)
+	return parentRefs{url: url, ids: ids, byBranch: byBranch}
+}
+
+func (g *Guard) readParent(ctx context.Context, req PushRequest, refs parentRefs, unseen map[string]struct{}) (p parentHistory) {
+	p.consequence = "only the destination's tips count as held"
+	p.readErr = refs.err
+	if refs.url == "" {
+		return p
+	}
 	var missing []string
-	p.not, _, missing, err = g.commitTips(ctx, req.Dir, ids, fetchesNothing)
+	var err error
+	p.not, _, missing, err = g.verifyLocalTips(ctx, req.Dir, refs.ids, unseen)
 	if err != nil {
 		p.readErr = fmt.Errorf("git cat-file of the parent's advertised tips: %w", err)
 		return p
@@ -56,7 +68,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	if p.not != "" {
 		p.env = fetchesNothing
 	}
-	missing = slices.DeleteFunc(missing, func(id string) bool { return !byBranch[id] })
+	missing = slices.DeleteFunc(missing, func(id string) bool { return !refs.byBranch[id] })
 	if len(missing) == 0 {
 		return p
 	}
@@ -67,7 +79,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		p.readErr = err
 		return p
 	}
-	if err := g.fetchParent(ctx, url, p.scratch, missing); err != nil {
+	if err := g.fetchParent(ctx, refs.url, p.scratch, missing); err != nil {
 		p.readErr = err
 		return p
 	}

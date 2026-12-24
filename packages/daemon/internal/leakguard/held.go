@@ -1,10 +1,12 @@
 package leakguard
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -144,6 +146,103 @@ func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 		}
 	}
 	return ids, byBranch
+}
+
+// Missing object lookups re-scan the pack directory. In a many-pack clone,
+// inventorying objects up front avoids paying that cost for every absent tip.
+const inventoryPackThreshold = 8192
+
+// A small relist is cheaper than a second inventory even in a many-pack clone.
+const inventoryRelistThreshold = 128
+
+func (g *Guard) preferTipInventory(ctx context.Context, dir string) (bool, error) {
+	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil,
+		"rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if ctx.Err() != nil {
+		if err != nil {
+			return false, err
+		}
+		return false, ctx.Err()
+	}
+	path := strings.TrimSuffix(out, "\n")
+	if err != nil || !filepath.IsAbs(path) {
+		return false, nil
+	}
+	// count-objects -v also probes every loose object against the packs.
+	// Read only the pack directory, and stop once the threshold is met.
+	root, err := os.OpenRoot(filepath.Join(path, "pack"))
+	if err != nil {
+		return false, nil
+	}
+	defer root.Close()
+	packs, err := root.Open(".")
+	if err != nil {
+		return false, nil
+	}
+	defer packs.Close()
+	limit := g.tipInventoryPacks
+	if limit == 0 {
+		limit = inventoryPackThreshold
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, err := packs.ReadDir(256)
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasPrefix(entry.Name(), "pack-") && strings.HasSuffix(entry.Name(), ".idx") {
+				limit--
+				if limit == 0 {
+					return true, nil
+				}
+			}
+		}
+		if err != nil {
+			return false, nil
+		}
+	}
+}
+
+func (g *Guard) missingFromInventory(ctx context.Context, dir string, groups ...[]string) (map[string]struct{}, error) {
+	size := 0
+	for _, ids := range groups {
+		size += len(ids)
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	unseen := make(map[string]struct{}, size)
+	for _, ids := range groups {
+		for _, id := range ids {
+			unseen[id] = struct{}{}
+		}
+	}
+	_, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, func(out io.Reader) error {
+		lines := bufio.NewScanner(out)
+		for lines.Scan() {
+			delete(unseen, lines.Text())
+		}
+		return lines.Err()
+	}, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objectname)")
+	return unseen, err
+}
+
+// The inventory can rule out a candidate but cannot establish an exclusion:
+// commitTips still verifies each candidate's actual type.
+func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, unseen map[string]struct{}) (string, []string, []string, error) {
+	if len(unseen) == 0 {
+		return g.commitTips(ctx, dir, ids, fetchesNothing)
+	}
+	var present, absent []string
+	for _, id := range ids {
+		if _, ok := unseen[id]; ok {
+			absent = append(absent, id)
+		} else {
+			present = append(present, id)
+		}
+	}
+	not, objects, missing, err := g.commitTips(ctx, dir, present, fetchesNothing)
+	return not, objects, append(absent, missing...), err
 }
 
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, objects, missing []string, err error) {

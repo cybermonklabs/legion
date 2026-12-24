@@ -166,10 +166,11 @@ func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pu
 }
 
 type pushRead struct {
-	tips    []string
-	not     string
-	objects []string
-	updates [][]pushCommit
+	missing   []string
+	not       string
+	objects   []string
+	updates   [][]pushCommit
+	inventory bool
 }
 
 func (r *pushRead) held() map[string]bool {
@@ -189,16 +190,36 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 		if err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
-		read.tips = tips
-		var missing []string
-		read.not, read.objects, missing, err = g.commitTips(ctx, req.Dir, tips, fetchesNothing)
+		var refs parentRefs
+		if slug != "" {
+			refs = g.readParentRefs(ctx, req, slug)
+		}
+		if len(tips) > 0 || len(refs.ids) > 0 {
+			read.inventory, err = g.preferTipInventory(ctx, req.Dir)
+			if err != nil {
+				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+			}
+		}
+		var unseen map[string]struct{}
+		if read.inventory {
+			unseen, err = g.missingFromInventory(ctx, req.Dir, tips, refs.ids)
+			if err != nil {
+				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+			}
+		}
+		read.not, read.objects, read.missing, err = g.verifyLocalTips(ctx, req.Dir, tips, unseen)
 		if err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
 		// A push to a large forge lacks most advertised tips. Fetch only the
 		// default branch and the branches updated by this push; a failure to
 		// verify any other missing tip must not hide a new commit.
-		missing = slices.DeleteFunc(missing, func(id string) bool { return !fetchable[id] })
+		var missing []string
+		for _, id := range read.missing {
+			if fetchable[id] {
+				missing = append(missing, id)
+			}
+		}
 		if len(missing) > 0 {
 			scratch, not, err := g.missingDestinationHistory(ctx, req, missing)
 			if scratch != "" {
@@ -212,7 +233,7 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 			}
 		}
 		if slug != "" {
-			parent = g.readParent(ctx, req, slug)
+			parent = g.readParent(ctx, req, refs, unseen)
 			if parent.scratch != "" {
 				defer g.removeParentScratch(ctx, req, parent.scratch)
 			}
@@ -240,10 +261,26 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 }
 
 func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
-	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
-	if err != nil || not == read.not {
+	if len(read.missing) == 0 {
+		return nil
+	}
+	var unseen map[string]struct{}
+	if read.inventory && len(read.missing) >= inventoryRelistThreshold {
+		var err error
+		unseen, err = g.missingFromInventory(ctx, req.Dir, read.missing)
+		if err != nil {
+			return err
+		}
+	}
+	newNot, objects, _, err := g.verifyLocalTips(ctx, req.Dir, read.missing, unseen)
+	if err != nil {
 		return err
 	}
+	read.objects = append(read.objects, objects...)
+	if newNot == "" {
+		return nil
+	}
+	not := read.not + newNot
 	for i, update := range req.Updates {
 		if update.deletion() || len(read.updates[i]) == 0 {
 			continue
@@ -266,7 +303,7 @@ func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead)
 		}
 		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
 	}
-	read.not, read.objects = not, objects
+	read.not = not
 	return nil
 }
 
