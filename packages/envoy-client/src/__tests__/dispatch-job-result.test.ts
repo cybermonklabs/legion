@@ -969,6 +969,51 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
+  test("a wait for Dispatch's token check that ends inside the reserve starts no attempt", async () => {
+    const bound = shortBound(3_000, 500);
+    const lastRound = bound.totalMs - bound.reserveMs;
+    written.length = 0;
+    dispatchAnswer = tokenNotChecked.limited;
+    let overshotAt: number | undefined;
+    const { code, stdout, stderr } = await onFakeClock(
+      record,
+      jobEnvironment(),
+      bound,
+      async (clock) => {
+        for (let index = 0; ; index++) {
+          const delay = await Promise.race([
+            clock.ended.then(() => undefined),
+            clock.timerSet(index),
+          ]);
+          if (delay === undefined) return;
+          if (delay === DISPATCH_WRITE_RETRY.silenceMs) continue;
+          // The client asks twice, the second time after Retry-After, and then hands the refusal
+          // to the command, whose own wait of Retry-After is the next one second timer: it starts
+          // inside the last round and is let run past it.
+          if (delay === 1_000 && posts() === 2 && overshotAt === undefined) {
+            clock.advance(lastRound - clock.elapsed() + 100);
+            overshotAt = clock.elapsed();
+          } else {
+            clock.advance(delay);
+          }
+        }
+      }
+    );
+
+    expect({
+      overshot: overshotAt !== undefined && overshotAt > lastRound,
+      code,
+      stderr,
+      posts: posts(),
+    }).toEqual({
+      overshot: true,
+      code: 1,
+      stderr: "",
+      posts: 2,
+    });
+    expect(stdout).toStartWith(turnedAwayLines(3)["Dispatch's 429 of its token check"] ?? "");
+  });
+
   for (const [name, answer, code] of [
     ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
     ["503 PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore, "PROOF_STORE_UNAVAILABLE"],

@@ -134,7 +134,8 @@ export async function jobResultCommand(
           (await sleep(turnedAway.waitMs, ended).then(
             () => true,
             () => false
-          ))
+          )) &&
+          performance.now() <= lastRound
         ) {
           continue;
         }
