@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,6 +91,30 @@ func (r *engineRig) countEvents(t *testing.T, eventType string) int {
 	return count
 }
 
+func engineAnswerText(answer engineevent.EngineRequestAnswer) string {
+	reason := "-"
+	if answer.Reason != nil {
+		reason = *answer.Reason
+	}
+	return fmt.Sprintf("%s (reason %s, result %s, revision %d, record %d)", answer.Answer, reason, answer.Result, answer.CurrentRevision, answer.RecordRevision)
+}
+
+func sameAnswer(t *testing.T, got, want engineevent.EngineRequestAnswer) bool {
+	t.Helper()
+	gotResult, wantResult := comparableResult(t, got.Result), comparableResult(t, want.Result)
+	got.Result, want.Result = nil, nil
+	return reflect.DeepEqual(got, want) && reflect.DeepEqual(gotResult, wantResult)
+}
+
+func comparableResult(t *testing.T, raw json.RawMessage) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("read an answer's result %s: %v", raw, err)
+	}
+	return value
+}
+
 func sessionRequestAction(id, task, role string) json.RawMessage {
 	action, _ := json.Marshal(engineevent.EngineSessionRequestAction{
 		ActionID: id, Kind: "session_request", TaskID: task, Role: role, WorkLabel: "Implement", Brief: "Implement the change.",
@@ -113,11 +140,17 @@ func TestANewIssueTakesItsProjectsDefaultModeAtEpochOne(t *testing.T) {
 	if issue.Mode != "a2" || issue.RunEpoch != 1 || issue.ModeEpoch != 1 {
 		t.Fatalf("the new issue reads mode %q at run epoch %d and mode epoch %d, want a2, 1, 1", issue.Mode, issue.RunEpoch, issue.ModeEpoch)
 	}
-	project := decodeBody[struct {
+	projects := decodeBody[[]struct {
+		Key         string `json:"key"`
 		DefaultMode string `json:"default_mode"`
-	}](t, rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+brokerTestProject, nil))
-	if project.DefaultMode != "a2" {
-		t.Fatalf("the project reads default_mode %q, want a2", project.DefaultMode)
+	}](t, rig.asPerson(t, http.MethodGet, "/api/v1/projects", nil))
+	if !slices.ContainsFunc(projects, func(p struct {
+		Key         string `json:"key"`
+		DefaultMode string `json:"default_mode"`
+	}) bool {
+		return p.Key == brokerTestProject && p.DefaultMode == "a2"
+	}) {
+		t.Fatalf("the projects read %+v, want %s with default_mode a2", projects, brokerTestProject)
 	}
 	plain := newEngineRig(t, "")
 	if mode := decodeBody[struct {
@@ -134,11 +167,11 @@ func TestASessionRequestCommitsOnceWithItsEvent(t *testing.T) {
 	body := requestDecision(0, sessionRequestAction(action, "t1", "implementer"))
 	first := rig.decide(t, key, body)
 	if first.Answer != "committed" || first.RequestID != key || first.RecordRevision != 1 {
-		t.Fatalf("the decision answered %+v, want committed at record revision 1 under its request id", first)
+		t.Fatalf("the decision answered %s, want committed at record revision 1 under its request id", engineAnswerText(first))
 	}
 	again := rig.decide(t, key, body)
-	if again.Answer != first.Answer || again.CurrentRevision != first.CurrentRevision || string(again.Result) != string(first.Result) {
-		t.Fatalf("the retry answered %+v, want the first answer %+v", again, first)
+	if !sameAnswer(t, again, first) {
+		t.Fatalf("the retry answered %s, want the first answer %s", engineAnswerText(again), engineAnswerText(first))
 	}
 	if count := rig.countEvents(t, engineevent.EventWorkSessionRequested); count != 1 {
 		t.Fatalf("%d work.session_requested events, want 1", count)
@@ -163,27 +196,27 @@ func TestAnEngineRequestIsRefusedByItsFences(t *testing.T) {
 	stale := requestDecision(0, sessionRequestAction(uuid.NewString(), "t1", "implementer"))
 	stale.RunEpoch = 2
 	if answer := rig.decide(t, uuid.NewString(), stale); answer.Reason == nil || *answer.Reason != refusedRunEpochStale {
-		t.Fatalf("a stale run epoch answered %+v, want run_epoch_stale", answer)
+		t.Fatalf("a stale run epoch answered %s, want run_epoch_stale", engineAnswerText(answer))
 	}
 	stale = requestDecision(0, sessionRequestAction(uuid.NewString(), "t1", "implementer"))
 	stale.ModeEpoch = 2
 	if answer := rig.decide(t, uuid.NewString(), stale); answer.Reason == nil || *answer.Reason != refusedModeEpochStale {
-		t.Fatalf("a stale mode epoch answered %+v, want mode_epoch_stale", answer)
+		t.Fatalf("a stale mode epoch answered %s, want mode_epoch_stale", engineAnswerText(answer))
 	}
 	if answer := rig.decide(t, uuid.NewString(), requestDecision(3, sessionRequestAction(uuid.NewString(), "t1", "implementer"))); answer.Reason == nil || *answer.Reason != refusedRecordRevisionMove {
-		t.Fatalf("a stale record revision answered %+v, want record_revision_stale", answer)
+		t.Fatalf("a stale record revision answered %s, want record_revision_stale", engineAnswerText(answer))
 	}
 	other := rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/work-record/decisions", engineWorkerToken, uuid.NewString(),
 		requestDecision(0, sessionRequestAction(uuid.NewString(), "t1", "implementer")))
 	if answer := decodeBody[engineevent.EngineRequestAnswer](t, other); answer.Reason == nil || *answer.Reason != refusedNotCustodian {
-		t.Fatalf("a session that is not the architect got %+v, want not_custodian", answer)
+		t.Fatalf("a session that is not the architect got %s, want not_custodian", engineAnswerText(answer))
 	}
 	if count := rig.countEvents(t, engineevent.EventWorkSessionRequested); count != 0 {
 		t.Fatalf("%d work.session_requested events after refusals, want 0", count)
 	}
 	a1 := newEngineRig(t, "")
 	if answer := a1.decide(t, uuid.NewString(), requestDecision(0, sessionRequestAction(uuid.NewString(), "t1", "implementer"))); answer.Reason == nil || *answer.Reason != refusedModeNotA2 {
-		t.Fatalf("a session request on an A1 issue answered %+v, want mode_not_a2", answer)
+		t.Fatalf("a session request on an A1 issue answered %s, want mode_not_a2", engineAnswerText(answer))
 	}
 	missing := rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/work-record/decisions", engineArchitectToken, "",
 		requestDecision(0, sessionRequestAction(uuid.NewString(), "t1", "implementer")))
@@ -203,8 +236,8 @@ func TestACommittedAnswerOutlivesALostReplyAndTheKeySweep(t *testing.T) {
 		where idempotency_key = $1`, key); err != nil {
 		t.Fatal(err)
 	}
-	if again := rig.decide(t, key, body); string(again.Result) != string(first.Result) || again.Answer != first.Answer {
-		t.Fatalf("a retry after the lost reply answered %+v, want the stored answer %+v", again, first)
+	if again := rig.decide(t, key, body); !sameAnswer(t, again, first) {
+		t.Fatalf("a retry after the lost reply answered %s, want the stored answer %s", engineAnswerText(again), engineAnswerText(first))
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `update request_keys set created_at = now() - interval '2 days' where idempotency_key = $1`, key); err != nil {
 		t.Fatal(err)
@@ -212,8 +245,8 @@ func TestACommittedAnswerOutlivesALostReplyAndTheKeySweep(t *testing.T) {
 	if err := sweepRequestKeys(ctx, rig.database.Pool); err != nil {
 		t.Fatal(err)
 	}
-	if again := rig.decide(t, key, body); string(again.Result) != string(first.Result) {
-		t.Fatalf("a retry after the key sweep answered %+v, want the stored answer %+v", again, first)
+	if again := rig.decide(t, key, body); !sameAnswer(t, again, first) {
+		t.Fatalf("a retry after the key sweep answered %s, want the stored answer %s", engineAnswerText(again), engineAnswerText(first))
 	}
 	if count := rig.countEvents(t, engineevent.EventWorkSessionRequested); count != 1 {
 		t.Fatalf("%d work.session_requested events, want 1", count)
@@ -274,7 +307,7 @@ func TestAVerifiedCloseCommitsOnlyWhileTheBasisHolds(t *testing.T) {
 	}
 	refused := rig.decide(t, uuid.NewString(), closing(0))
 	if refused.Reason == nil || *refused.Reason != refusedCloseBasisUnmet {
-		t.Fatalf("a close with no delivery set answered %+v, want close_basis_unmet", refused)
+		t.Fatalf("a close with no delivery set answered %s, want close_basis_unmet", engineAnswerText(refused))
 	}
 	if count := rig.countEvents(t, engineevent.EventIssueCloseBasis); count != 1 {
 		t.Fatalf("%d issue.close_basis events after the refused close, want 1", count)
@@ -288,15 +321,15 @@ func TestAVerifiedCloseCommitsOnlyWhileTheBasisHolds(t *testing.T) {
 	}](t, uploaded).Artifact.ID
 	approveVersion(t, rig.handler, artifact, "alice", 1)
 	set := rig.send(t, http.MethodPut, "/api/v2/issues/"+rig.issue+"/work-record/delivery-set", engineArchitectToken, uuid.NewString(),
-		engineevent.EngineDeliverySetRequest{RunEpoch: 1, ModeEpoch: 1, ExpectedRecordRevision: 1, VerificationVersion: 1,
+		engineevent.EngineDeliverySetRequest{RunEpoch: 1, ModeEpoch: 1, ExpectedRecordRevision: 0, VerificationVersion: 1,
 			Delivers: "no_repository_change", PullRequests: []engineevent.EngineDeliveryPullRequest{}})
 	requireTaken(t, "record the delivery set", set, http.StatusOK)
 	if answer := decodeBody[engineevent.EngineRequestAnswer](t, set); answer.Answer != "committed" {
-		t.Fatalf("the delivery set answered %+v, want committed", answer)
+		t.Fatalf("the delivery set answered %s, want committed", engineAnswerText(answer))
 	}
-	closed := rig.decide(t, uuid.NewString(), closing(2))
+	closed := rig.decide(t, uuid.NewString(), closing(1))
 	if closed.Answer != "committed" {
-		t.Fatalf("a close whose basis holds answered %+v, want committed", closed)
+		t.Fatalf("a close whose basis holds answered %s, want committed", engineAnswerText(closed))
 	}
 	var status string
 	if err := rig.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, rig.issue).Scan(&status); err != nil || status != "done" {
