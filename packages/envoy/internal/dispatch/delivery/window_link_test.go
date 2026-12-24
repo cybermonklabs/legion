@@ -164,7 +164,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	}
 }
 
-func headIssue(row storedHead) string {
+func headIssue(row readHeadRow) string {
 	issue, read := "no issue", "unread"
 	if row.IssueKey != nil {
 		issue = *row.IssueKey

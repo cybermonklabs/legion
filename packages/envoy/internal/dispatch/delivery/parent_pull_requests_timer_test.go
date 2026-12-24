@@ -195,7 +195,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	var buffer lockedBuffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
-	count, err := reconcile.moveParentPullRequests(ctx)
+	count, _, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || count != 3 {
 		t.Fatalf("the first move answered %d, %v; want 3 and no error", count, err)
 	}
@@ -204,8 +204,8 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 			t.Errorf("the guard read %s#%d with installations %v, want once with the fork's, 1", parentRepo, number, got)
 		}
 	}
-	if got := reads.of("acme/renamed#8"); len(got) != 0 {
-		t.Errorf("the move read acme/renamed#8 %d times, want none: the App is installed there, a rename", len(got))
+	if got := reads.of("acme/renamed#8"); len(got) != 1 || got[0] != 1 {
+		t.Errorf("the move read acme/renamed#8 with installations %v, want once with acme/renamed's own, 1: an installed parent's row is guarded too", got)
 	}
 
 	row, held := readParentRow(t, ctx, pool, parentRepo, 22415)
@@ -249,12 +249,16 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 		}
 	}
 	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: a row names another repository that is no parent of it")
-	if len(refused) != 1 || refused[0]["number"] != float64(12) || refused[0]["url_repo"] != "elsewhere/widgets" {
-		t.Fatalf("the refusals logged = %v, want one, of row 12", refused)
+	refusedRows := map[float64]any{}
+	for _, record := range refused {
+		refusedRows[record["number"].(float64)] = record["url_repo"]
+	}
+	if len(refused) != 2 || refusedRows[8] != "acme/renamed" || refusedRows[12] != "elsewhere/widgets" {
+		t.Fatalf("the refusals logged = %v, want two, of row 8 (a rename, no parent of it) and row 12", refused)
 	}
 
 	storeForkKeyedRow(t, ctx, pool, 11, parentURL(11), "open", moved, readAt)
-	count, err = reconcile.moveParentPullRequests(ctx)
+	count, _, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || count != 1 {
 		t.Fatalf("the second move answered %d, %v; want 1 and no error", count, err)
 	}
@@ -430,7 +434,7 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if !replaced.Load() {
 		t.Fatalf("control: the guard read of %s#15 never ran, so nothing replaced the row", parentRepo)
 	}
@@ -514,7 +518,7 @@ func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	}
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 0 {
 		t.Fatalf("the move answered %d, %v while a process of %s lives; want 0 and no error", moved, err, olderBuild)
 	}
@@ -526,7 +530,7 @@ func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	}
 
 	leaves()
-	moved, err = reconcile.moveParentPullRequests(ctx)
+	moved, _, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("control: the move answered %d, %v once only this build lives; want 1 and no error", moved, err)
 	}
@@ -573,7 +577,7 @@ func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
 			})
 			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild("")
 
-			moved, err := reconcile.moveParentPullRequests(ctx)
+			moved, _, err := reconcile.moveParentPullRequests(ctx)
 			if err != nil || moved != tc.wantMoved {
 				t.Fatalf("the move of an unstamped build beside the commits %q answered %d, %v; want %d and no error", tc.fleet, moved, err, tc.wantMoved)
 			}
@@ -682,7 +686,7 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 		parentRepo + "#97": parentPullJSON(97, "the work", "legion/work", fmt.Sprintf("%040x", 97), "open"),
 	})
 
-	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
+	moved, _, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("the move answered %d, %v; want 1 and no error: a suspended installation is no installation events reach", moved, err)
 	}
@@ -771,7 +775,7 @@ func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if moved != 1 || err != nil {
 		t.Fatalf("the move answered %d, %v; want 1 and no error: one row's move failing is the row's failure", moved, err)
 	}
@@ -805,7 +809,7 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if got := reads.of(sibling + "#14"); len(got) != 1 {
 		t.Fatalf("control: the guard read %s#14 %d times, want once", sibling, len(got))
 	}

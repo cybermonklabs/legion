@@ -274,14 +274,14 @@ func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if !rewritten.Load() {
 		t.Fatalf("control: the read of elsewhere/widgets#59 never ran, so nothing gave the row the parent's url")
 	}
 	if err != nil || moved != 0 {
 		t.Fatalf("the first move answered %d, %v; want 0 and no error: the pull request it read was transferred", moved, err)
 	}
-	moved, err = reconcile.moveParentPullRequests(ctx)
+	moved, _, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("the second move answered %d, %v; want 1 and no error: the write during the read owed the row's move", moved, err)
 	}
@@ -309,14 +309,14 @@ func TestARowWhoseMoveReadFailsIsCheckedAgainAtTheNextPass(t *testing.T) {
 	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 
-	moved, err := reconcile.moveParentPullRequests(ctx)
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if got := asked.Load(); got != 1 {
 		t.Fatalf("control: the first move read %s#60 %d times, want once", parentRepo, got)
 	}
 	if err != nil || moved != 0 {
 		t.Fatalf("the first move answered %d, %v; want 0 and no error: its read failed", moved, err)
 	}
-	moved, err = reconcile.moveParentPullRequests(ctx)
+	moved, _, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("the second move answered %d, %v; want 1 and no error: the failed read left the row owed", moved, err)
 	}

@@ -1220,7 +1220,8 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 	s.head = head
 	s.mu.Unlock()
 	before := s.calls.Load()
-	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, repo, payload, stored[number].keysFor(payload))
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false,
+		tokenFor(ctx, s.client, repo), repo, storedHead{}, payload, stored[number].keysFor(payload))
 	if err != nil {
 		return "", err
 	}
