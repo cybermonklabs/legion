@@ -304,6 +304,34 @@ func TestAnthropicHistoryCacheHoldsOnlyItsGroups(t *testing.T) {
 	}
 }
 
+// The adapter trims the whitespace that ends a final assistant text, so spliceNewest leaves the
+// model's texts in the SDK's prompt: a request whose newest run is the model's long text is the
+// SDK's byte for byte, with nothing spliced.
+func TestAnthropicSpliceLeavesTheModelsTextWhole(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+		req := callRequest(t, s, kind)
+		req.History = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "question " + strings.Repeat("q", 5000)}}}}
+		req.Input = []Message{{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: strings.Repeat("an answer <b> & ", 400) + "  \n\t "}}}}
+		var cache RequestPrefix
+		for _, prefix := range []*RequestPrefix{nil, &cache} {
+			req.Prefix = prefix
+			if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+				t.Fatalf("%s: fault %s: %s, error %v", kind, r.Fault, r.Detail, err)
+			}
+		}
+		got := s.requests()
+		if len(got) != 2 {
+			t.Fatalf("recorded %d requests, want 2", len(got))
+		}
+		sameRequest(t, got[1].body, got[0].body)
+		if cache.encoded != 1 || cache.spliced != 0 {
+			t.Fatalf("%s: %d runs encoded and %d texts spliced, want 1 and 0", kind, cache.encoded, cache.spliced)
+		}
+	}
+}
+
 // sameRequest fails t where the request sent through the cache differs from the SDK's, showing
 // both around the first byte that differs.
 func sameRequest(t *testing.T, got, want []byte) {
