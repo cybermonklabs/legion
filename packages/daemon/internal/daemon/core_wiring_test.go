@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -212,62 +211,5 @@ func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 			t.Errorf("after the boot the workflow core state of %s stands at runner time %d with minted id %d; want %d and %d as before the boot",
 				k.issue.Key, now, minted, k.now, k.minted)
 		}
-	}
-}
-
-func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newOneStartRig(t)
-	const other = "OTHER-7"
-	putOutboxIssue(t, rig.pool, record.NewStore(), record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: "OTHER", Tree: other, Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'OTHER', '{}')`, workflowcore.Name); err != nil {
-		t.Fatalf("keep the obligation table of project OTHER: %v", err)
-	}
-	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, other, record.CorePoint{Core: workflowcore.Name, Project: "OTHER", ID: 1, Due: 1,
-		Obligation: record.ObligationRef{Kind: "step", Subject: other + "/default/1/implementer/1", Episode: 1}, Point: "work"}, time.UnixMilli(1)))
-	ownerNotices := func() int {
-		var n int
-		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-			rig.issue.Key, string(record.OutboxKindNotice), string(record.CoreObligationOwnerNotice)).Scan(&n); err != nil {
-			t.Fatalf("count the owner notices of %s: %v", rig.issue.Key, err)
-		}
-		return n
-	}
-	if n := ownerNotices(); n != 0 {
-		t.Fatalf("owner notices of %s before the boot = %d, want none: the case's own premise", rig.issue.Key, n)
-	}
-	w := coreRuntime(t, rig.pool, rig.engine)
-	clock := clocktest.New(time.Now().Add(3 * time.Minute))
-	w.now = clock.Now
-	w.runner.WithClock(clock)
-	if err := w.booted(ctx, 42); err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	out := w.newOutbox(nil, rig.sup, nil, nil, false)
-	out.hold = func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindCorePoint }
-	running, stop := context.WithCancel(ctx)
-	ran := make(chan struct{})
-	started := time.Now()
-	go func() { out.Run(running); close(ran) }()
-	t.Cleanup(func() { stop(); testwait.Receive(t, "the outbox's run to return", ran) })
-
-	told := testwait.Until(t, "the outbox's first sweep to run the work point", func() (time.Time, bool) { return time.Now(), ownerNotices() > 0 })
-	if after := told.Sub(started); after > 10*time.Second {
-		t.Fatalf("the outbox told the owner of %s %s after it started; want within the runner's allowance of 10s", rig.issue.Key, after)
-	}
-	stop()
-	testwait.Receive(t, "the outbox's run to return after its stop", ran)
-	if n := ownerNotices(); n != 1 {
-		t.Fatalf("owner notices of %s after the outbox's first sweep = %d, want the one its work point owes", rig.issue.Key, n)
-	}
-	var left int
-	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'core_point' and issue = $1`, other).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if left != 1 || coreKeySpent(t, rig.pool, other, "point:OTHER:1") {
-		t.Fatalf("the outbox left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
-			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
 	}
 }

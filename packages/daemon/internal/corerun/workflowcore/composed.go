@@ -7,12 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -28,10 +26,6 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
-}
-
-func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
 
 var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
@@ -264,10 +258,6 @@ func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at c
 	return fmt.Errorf("unknown composed effect part %q", effect.Part)
 }
 
-type startFailureReader interface {
-	StartFailure(context.Context, pgx.Tx, string, string, int64, int64) (string, bool, error)
-}
-
 func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subject string, effect composed.TableEffect) error {
 	ref := &record.ObligationRef{Kind: effect.Ref.Kind, Subject: effect.Ref.Subject, Episode: effect.Ref.Episode}
 	switch effect.Kind {
@@ -285,67 +275,10 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			return fmt.Errorf("queue point %d of %s: %w", effect.ID, subject, err)
 		}
 		return c.Core.store.Enqueue(ctx, tx, queued)
-	case composed.OwnerNotice:
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
-			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
-	case composed.IssueAlert:
-		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
-			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
-		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
-		if err != nil {
-			return fmt.Errorf("read the alert point's start error: %w", err)
-		}
-		if found {
-			text += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
-		}
-		message, alert := record.ObligationAlert(text, *ref)
-		if err := c.Core.flow.Enqueue(ctx, tx, subject, message); err != nil {
-			return fmt.Errorf("write the alert point of %s %s episode %d on its issue: %w", ref.Kind, ref.Subject, ref.Episode, err)
-		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
-	case composed.OutageJoin:
-		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
-		if err != nil {
-			return fmt.Errorf("read the outage's exact start failure: %w", err)
-		}
-		lastError := "no start error is recorded"
-		if found {
-			lastError = startError
-		}
-		if _, err := tx.Exec(ctx, `insert into core_outage_origins (core, project, item, issue)
-			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, subject); err != nil {
-			return fmt.Errorf("record the outage's origin: %w", err)
-		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
-			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
-	case composed.OutageEnd:
-		var issue string
-		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
-			Name, project, effect.Item).Scan(&issue); err != nil {
-			return fmt.Errorf("read the outage's origin: %w", err)
-		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)})
-	case composed.RefuseOpen, composed.RefuseEnd, composed.RefuseMoot:
+	case composed.RefuseEnd, composed.RefuseMoot:
 		return fmt.Errorf("the composed table refused %s of %s/%s episode %d", effect.Kind, ref.Kind, ref.Subject, ref.Episode)
 	}
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
-}
-
-func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issue string, ref *record.ObligationRef) (string, bool, error) {
-	var generation int64
-	if err := tx.QueryRow(ctx, `select generation from core_live_obligations
-		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6`,
-		Name, project, issue, ref.Kind, ref.Subject, ref.Episode).Scan(&generation); err != nil {
-		return "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
-	}
-	if ref.Kind != workflow.ObligationStep {
-		return "", false, nil
-	}
-	reader, ok := c.Core.store.(startFailureReader)
-	if !ok {
-		return "", false, fmt.Errorf("store reader is unavailable")
-	}
-	return reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {

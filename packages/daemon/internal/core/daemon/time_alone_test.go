@@ -32,7 +32,6 @@ func quietStartIssue() workflow.State {
 
 func TestAnOpenObligationOfEachKindTellsNoOneWhileOnlyTimePasses(t *testing.T) {
 	t.Parallel()
-	l := daemon.DefaultLimits()
 	const opens core.Time = 5_000
 	const hour core.Time = 3_600_000
 	for _, c := range []struct {
@@ -44,7 +43,7 @@ func TestAnOpenObligationOfEachKindTellsNoOneWhileOnlyTimePasses(t *testing.T) {
 	} {
 		t.Run(c.kind, func(t *testing.T) {
 			t.Parallel()
-			s, effects := daemon.StepWorkflow(l, wfOpened(l, c.issue), daemon.WorkflowCoreEvent(wfIssue,
+			s, effects := daemon.StepWorkflow(wfOpened(c.issue), daemon.WorkflowCoreEvent(wfIssue,
 				workflow.NewReport(opens, wfReport(workflow.Implementer, "", `{"head":"h2"}`))))
 			var id daemon.ID
 			for _, e := range s.Table.Entries {
@@ -62,7 +61,7 @@ func TestAnOpenObligationOfEachKindTellsNoOneWhileOnlyTimePasses(t *testing.T) {
 			}
 			for _, p := range []daemon.Point{"work", "alert", "outage", "until"} {
 				for _, after := range []core.Time{hour, 24 * hour} {
-					next, out := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(daemon.PointEvent(opens+after, id, p)))
+					next, out := daemon.StepWorkflow(s, daemon.WorkflowTableEvent(daemon.PointEvent(opens+after, id, p)))
 					if len(out) != 0 || !reflect.DeepEqual(next, s) {
 						t.Errorf("a %s point of %+v %d ms after it opened answered %v and changed the state %t; time alone tells no one",
 							p, id, after, wfKinds(out), !reflect.DeepEqual(next, s))

@@ -1,0 +1,61 @@
+-- The composed workflow table no longer times an obligation (INFRA-6532 spec R7: no work, alert
+-- or outage point, no deadline). Its saved state loses each entry's WorkPoint, AlertPoint,
+-- OutagePoint, Deadline, WorkDue, OwnerTold, Alerted and Outage keys and the table's Outage and
+-- LastOutage keys, which the release's strict decoder refuses. A project whose table holds an
+-- open outage item gets that item's end queued on the issue that opened it, under the table's
+-- next effect id, as the table's own end would have been; nothing ends it after this release.
+-- The queued work, alert and outage points, the owner notices of work points and the alerts of
+-- alert points are deleted: this release knows none of them. core_outage_origins, read only to
+-- end an outage, is dropped.
+--
+-- Run the way back for the release that removes the obligation timers with every daemon sharing
+-- the database stopped. It recreates core_outage_origins empty, takes each entry's Until key off
+-- the saved tables, which the release before does not decode, and deletes each queued point of a
+-- declared wait, which it refuses. The deleted points, owner notices and alerts do not return,
+-- and the entries keep no work, alert or outage point, so the release before times none of the
+-- obligations this release saved.
+--
+-- begin;
+-- create table if not exists core_outage_origins (
+--   core text not null,
+--   project text not null,
+--   item bigint not null check (item > 0),
+--   issue text not null,
+--   primary key (core, project, item),
+--   foreign key (core, project) references core_obligation_tables (core, project));
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', (
+--   select coalesce(jsonb_agg(e - 'Until' order by n), '[]'::jsonb)
+--   from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
+--   where t.core = 'workflow' and jsonb_typeof(t.state->'Table'->'Entries') = 'array';
+-- delete from outbox where kind = 'core_point' and payload->>'point' = 'until';
+-- delete from schema_version where version = 20261224144359;
+-- commit;
+
+insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+  select 'core_outage', o.issue, jsonb_build_object('project', t.project, 'action', 'end',
+      'item', (t.state->'Table'->>'Outage')::bigint,
+      'effect', coalesce((t.state->'Table'->>'LastEffect')::bigint, 0) + 1),
+    0, now(), ''
+  from core_obligation_tables t
+  join core_outage_origins o on o.core = t.core and o.project = t.project
+    and o.item = (t.state->'Table'->>'Outage')::bigint
+  where t.core = 'workflow' and coalesce((t.state->'Table'->>'Outage')::bigint, 0) > 0;
+
+update core_obligation_tables t set state = jsonb_set(t.state, '{Table}',
+    ((t.state->'Table') - 'Outage' - 'LastOutage')
+    || case when coalesce((t.state->'Table'->>'Outage')::bigint, 0) > 0
+      then jsonb_build_object('LastEffect', coalesce((t.state->'Table'->>'LastEffect')::bigint, 0) + 1)
+      else '{}'::jsonb end
+    || case when jsonb_typeof(t.state->'Table'->'Entries') = 'array' then jsonb_build_object('Entries', (
+        select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue'
+          - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
+        from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
+      else '{}'::jsonb end)
+  where t.core = 'workflow' and jsonb_typeof(t.state->'Table') = 'object';
+
+delete from outbox where kind = 'core_point' and payload->>'point' in ('work', 'alert', 'outage');
+
+delete from outbox where (kind = 'notice' and payload->>'kind' = 'core-obligation-owner')
+  or (kind = 'controller_notice' and payload->>'kind' = 'core-obligation-alert');
+
+drop table core_outage_origins;

@@ -235,8 +235,8 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 			joinedKey, subject).Scan(&episode, &points); err != nil {
 			t.Fatalf("read the held start %s: %v", subject, err)
 		}
-		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 3 {
-			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, its three points and no queued start",
+		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 0 {
+			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, no point and no queued start",
 				joinedKey, subjects, len(starts), joinedTask, wait, effect, episode, points, subject)
 		}
 		return
@@ -564,8 +564,8 @@ func obsoleteHoldOwedEpisode(t *testing.T, pool *store.Pool, key string, owe obs
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s/%d: %v", subject, episode, err)
 	}
-	if points != 3 {
-		t.Fatalf("%s/%d has %d points; want its work, alert and outage points", subject, episode, points)
+	if points != 0 {
+		t.Fatalf("%s/%d has %d points; want none: an obligation asks for no time", subject, episode, points)
 	}
 	return episode
 }
