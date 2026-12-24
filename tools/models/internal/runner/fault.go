@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,22 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 		opts.patched, err = manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 		if err != nil {
 			return "", err
+		}
+	}
+	if m.Kind == "lean" {
+		inputs := s.inputs(m, "lean-source")
+		active := append(inputs, m.LinkTargets(inputs)...)
+		for _, input := range m.Inputs {
+			if input.Use != "lean-source" || manifest.InputAt(input.Depth, s.options.Depth) {
+				continue
+			}
+			name := filepath.Clean(input.Path)
+			paths := []string{name}
+			for _, path := range append(paths, m.LinkTargets(paths)...) {
+				if _, patched := opts.patched[path]; patched && !slices.Contains(active, path) {
+					return "", fmt.Errorf("fault changes inactive Lean source %s at depth %s", path, s.options.Depth)
+				}
+			}
 		}
 	}
 	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {

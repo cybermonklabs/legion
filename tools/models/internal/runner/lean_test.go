@@ -121,34 +121,55 @@ func TestComparison(t *testing.T) {
 		if !strings.Contains(out.String(), "fault escaped: Go tests passed: TestComparison") {
 			t.Fatal(out)
 		}
-	})
-	t.Run("fault patches the target of an input link", func(t *testing.T) {
 		out.Reset()
-		file(t, r.Root, "shared/answer.h", "#define ANSWER 42\n")
-		if err := os.Symlink("../shared/answer.h", filepath.Join(r.Root, "wire", "answer-link.h")); err != nil {
-			t.Fatal(err)
+		loaded = loadLeanCgoFixture(t, r.Root, "wire/answer.h", contents+`--- a/wire/deep.h
++++ b/wire/deep.h
+@@ -1 +1 @@
+-#define ANSWER 43
++#define ANSWER 44
+`)
+		run(t, r, []selection.Model{loaded}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "inactive Lean source wire/deep.h") {
+			t.Fatal(out)
 		}
-		linked := r
-		linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-			if !slices.Equal(c.Args, []string{"lake", "build"}) {
-				return checker.Capture(ctx, c)
+	})
+	for _, source := range []string{"wire/answer-link.h", "lean/include/answer.h"} {
+		t.Run("fault patches "+source, func(t *testing.T) {
+			out.Reset()
+			file(t, r.Root, "shared/answer.h", "#define ANSWER 42\n")
+			addLink := func(name, to string) {
+				t.Helper()
+				if err := os.Symlink(to, filepath.Join(r.Root, name)); err != nil && !os.IsExist(err) {
+					t.Fatal(err)
+				}
 			}
-			b, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "answer-link.h"))
-			if err != nil {
-				return checker.Output{Code: 1, Text: err.Error()}
+			if source == "wire/answer-link.h" {
+				addLink(source, "../shared/answer.h")
+			} else {
+				addLink("lean/include", "../shared")
 			}
-			file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-			file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
-			return checker.Output{Text: "Build completed successfully.\n"}
-		}
-		loaded := loadLeanCgoFixture(t, r.Root, "wire/answer-link.h", `--- a/shared/answer.h
+			linked := r
+			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+					return checker.Capture(ctx, c)
+				}
+				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
+				if err != nil {
+					return checker.Output{Code: 1, Text: err.Error()}
+				}
+				file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+				file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
+				return checker.Output{Text: "Build completed successfully.\n"}
+			}
+			loaded := loadLeanCgoFixture(t, r.Root, source, `--- a/shared/answer.h
 +++ b/shared/answer.h
 @@ -1 +1 @@
 -#define ANSWER 42
 +#define ANSWER 43
 `)
-		run(t, linked, []selection.Model{loaded}, Options{Depth: "ci"}, 0)
-	})
+			run(t, linked, []selection.Model{loaded}, Options{Depth: "ci"}, 0)
+		})
+	}
 	t.Run("disabled cgo does not pass via Go fallback", func(t *testing.T) {
 		t.Setenv("CGO_ENABLED", "0")
 		m.Faults = nil

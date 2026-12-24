@@ -180,10 +180,11 @@ Before timing the model's checks, `run` calls that `lake` with `--version` in th
 The command and its time appear on standard error, not in the model's checker or wall time.
 
 Declare any external files that Lake reads as `lean-source` inputs.
-The runner copies them to the same repository-relative paths in the Lean build tree.
+The runner copies only the selected depth's Lean inputs, with their in-repository link targets, to the same paths in the Lean build tree.
+A planted fault that changes an inactive Lean source is refused at that depth.
 When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
 The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
-The Go check needs cgo and a native C compiler.
+The runner refuses a linked Go check unless Go reports `CGO_ENABLED=1`; use a native C compiler.
 The runner adds a fingerprint of the Lean build inputs to `CGO_CFLAGS` so a changed model invalidates Go's cached cgo build even when the Go source did not change.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.

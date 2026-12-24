@@ -94,6 +94,15 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 			}
 			return nil
 		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+		}
 		name, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
