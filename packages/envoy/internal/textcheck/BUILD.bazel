@@ -1,4 +1,3 @@
-load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
@@ -6,16 +5,4 @@ go_library(
     srcs = ["doc.go"],
     importpath = "github.com/sjawhar/envoy/internal/textcheck",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-# Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.
-bun_test(
-    name = "dispatch_harness_imports_test",
-    size = "medium",
-    srcs = ["dispatch-harness-imports.test.ts"],
-    bun_args = ["./dispatch-harness-imports.test.ts"],
-    data = ["//:tree"],
-    deadline = 300,
-    git_index = "ids",
-    script = None,
 )

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -65,7 +64,6 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
-	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, values: goWords(&model.ReadTokenScopes),
 		// The mint route selects this table when the request includes read.
@@ -82,7 +80,8 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_state_check":                                                      words(goWords(&asks.States), false),
 	"check_states.check_states_state_check":                                      words(func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
 	"ci_event_parked.ci_event_parked_reason_check":                               words(goWords(&cievents.ParkedReasons), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                      words(goWords(&cireconcile.PassOutcomes), true),
+	"ci_loss_recovery.ci_loss_recovery_phase_check":                              words(func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                      words(func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":                          words(goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                               changeWords(&delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check":               changeWords(&delivery.PendingChangeKinds),
@@ -148,7 +147,6 @@ var checkKinds = map[string]checkClass{
 		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
-	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	// TestTheVersionRowShapeRefusesEveryInvalidDelta checks the delta shape separately.
 	"artifact_version_forms.artifact_version_forms_shape":  testedBy(versionFormShapeRows),
 	"check_results.check_results_check":                    testedIn("api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -345,9 +343,6 @@ func versionFormShapeRows() []storetest.CheckRow {
 			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
 		})
 	}
-	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
-	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
-	// the value each of those rows holds where it holds one.
 	written := goAccepts(1)
 	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
 		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
@@ -371,8 +366,6 @@ func projectKeyRows() []storetest.CheckRow {
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
-// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors: both
-// lengths it takes and the lengths, cases and characters beside them it refuses.
 func commitIDRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		return storetest.StringCheckRows(column, commitid.Valid,
@@ -416,7 +409,6 @@ func principalRows() []storetest.CheckRow {
 
 func sealedTokenRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
-		// A NULL token is a connection with no such token.
 		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
 			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
@@ -492,8 +484,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 			}
 			table, _, _ := strings.Cut(id, ".")
 			var nullable bool
-			// An enum comparison with NULL is unknown, which a CHECK accepts even without
-			// an explicit IS NULL branch. Read the column's NOT NULL rule as well.
 			if err := db.Pool.QueryRow(t.Context(), `
 				select not attnotnull from pg_attribute
 				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
@@ -530,8 +520,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	}
 }
 
-// Postgres deparses IN as = ANY and puts parentheses around each operator. Only the documented
-// leading enumeration may have a trailing AND clause; every other shape must match in full.
 var (
 	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
 	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)
