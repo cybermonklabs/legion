@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/accesslog/accesslog.go b/packages/envoy/internal/dispatch/accesslog/accesslog.go
+index 783cc917ea..df118471cd 100644
+--- a/packages/envoy/internal/dispatch/accesslog/accesslog.go
++++ b/packages/envoy/internal/dispatch/accesslog/accesslog.go
+@@ -1377,9 +1377,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
+ 	}
+ 	if searchDegraded != "" {
+ 		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+-		if searchDegradedCause != "" {
+-			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+-		}
+ 	}
+ 	attrs = nearCopy.attrs(attrs, "near_copy", "")
+ 	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")
