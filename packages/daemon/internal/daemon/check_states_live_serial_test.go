@@ -83,7 +83,7 @@ const statesSerialGroup = "serial-less-completion"
 
 // statesTestingMoveMigrations is each migration of the release whose testing move follows
 // Dispatch's check states, newest first, the order a rollback runs their ways back in.
-var statesTestingMoveMigrations = []int{20261223131850, 20261222042725, 20261220145251, 20261220145250, 20261220145249}
+var statesTestingMoveMigrations = []int{20261223191225, 20261223131850, 20261222042725, 20261220145251, 20261220145250, 20261220145249}
 
 func init() {
 	registerStatesCase(statesCase{Name: statesSerialGroup, Order: 90, Bound: 25 * time.Minute, Stack: []string{statesTesterPaneStack}, Repo: liveRepo,
@@ -385,20 +385,21 @@ func (r *statesProof) serialRollback() {
 		r.note("ran the way back of %d, as an operator runs it", version)
 	}
 	r.keptAsMoved(issue, took, "kept")
-	var serialColumn, serialsTable, throughTable bool
+	var serialColumn, serialsTable, throughTable, sentRead bool
 	var versions int
 	if err := r.st.Pool().QueryRow(ctx, `select
 		exists (select 1 from information_schema.columns where table_name = 'phases' and column_name = 'states_serial'),
 		to_regclass('check_state_serials') is not null,
 		to_regclass('check_state_through') is not null,
-		(select count(*) from schema_version where version = any($1))`, statesTestingMoveMigrations).Scan(&serialColumn, &serialsTable, &throughTable, &versions); err != nil {
+		exists (select 1 from information_schema.columns where table_name = 'pull_requests' and column_name = 'sent_read'),
+		(select count(*) from schema_version where version = any($1))`, statesTestingMoveMigrations).Scan(&serialColumn, &serialsTable, &throughTable, &sentRead, &versions); err != nil {
 		r.t.Fatalf("read the schema after the ways back: %v", err)
 	}
-	if serialColumn || serialsTable || throughTable || versions != 0 {
-		r.fail("kept", "after the ways back phases.states_serial stands (%t), check_state_serials stands (%t), check_state_through stands (%t) and schema_version holds %d of %v, want none of them",
-			serialColumn, serialsTable, throughTable, versions, statesTestingMoveMigrations)
+	if serialColumn || serialsTable || throughTable || sentRead || versions != 0 {
+		r.fail("kept", "after the ways back phases.states_serial stands (%t), check_state_serials stands (%t), check_state_through stands (%t), pull_requests.sent_read stands (%t) and schema_version holds %d of %v, want none of them",
+			serialColumn, serialsTable, throughTable, sentRead, versions, statesTestingMoveMigrations)
 	}
-	r.note("read back: after the ways back phases.states_serial, check_state_serials, check_state_through and the version rows of %v are gone", statesTestingMoveMigrations)
+	r.note("read back: after the ways back phases.states_serial, check_state_serials, check_state_through, pull_requests.sent_read and the version rows of %v are gone", statesTestingMoveMigrations)
 
 	// The repository's omp stand-in resumes a session by the id its session file holds
 	// (omp-standin.go:82-87), and the driver's own session file holds none.
