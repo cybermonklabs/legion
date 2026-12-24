@@ -126,17 +126,17 @@ func podOperationsOf(standing standingWalk, replacements []podReplacement) []pod
 
 func (s *supervision) runPodOperation(ctx context.Context, op podOperation, rewalk chan<- struct{}) {
 	if op.replace != nil {
-		defer s.endPodOperation(op.issue, false)
-		s.makePodReplacement(ctx, *op.replace)
+		again := s.makePodReplacement(ctx, *op.replace)
+		s.endPodOperation(op.issue, false)
+		if again {
+			askForWalk(rewalk)
+		}
 		return
 	}
 	decidable := !s.finishStanding(ctx, *op.finish)
 	s.endPodOperation(op.issue, decidable)
 	if decidable {
-		select {
-		case rewalk <- struct{}{}:
-		default:
-		}
+		askForWalk(rewalk)
 	}
 }
 
@@ -183,9 +183,9 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		return
 	}
 	if !clock.pastBound(group, round) {
-		open := supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)}
-		posted := s.postRoundOpen(issue, group, joiningClaims(group, round), open)
-		s.askRound(ctx, issue, recordingRound(group, posted, open, clock.now), round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
+		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
+		s.postRoundOpen(issue, joiningClaims(group, round),
+			supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)})
 	}
 }
 
@@ -199,12 +199,19 @@ func joiningClaims(group []supervise.Claim, round string) []supervise.Claim {
 	return joining
 }
 
-func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) {
-	if replace.by == viaIssue {
-		s.replaceIssuePodForRound(ctx, replace)
-	} else {
-		s.replacePodForRound(ctx, replace)
+func askForWalk(rewalk chan<- struct{}) {
+	select {
+	case rewalk <- struct{}{}:
+	default:
 	}
+}
+
+func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) bool {
+	hold := s.replacementCache(ctx, replace)
+	if replace.by == viaIssue {
+		return s.replaceIssuePodForRound(ctx, replace, hold)
+	}
+	return s.replacePodForRound(ctx, replace, hold)
 }
 
 func (s *supervision) beginPodOperations(operations []podOperation, marked map[string]bool) []podOperation {

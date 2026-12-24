@@ -54,7 +54,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 			}
 			attrs := append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
 			s.log.Info(line, append(attrs, read.attrs()...)...)
-			s.endPodUpdates(issue, group, round)
+			s.endPodUpdates(issue, round)
 			return
 		}
 	}

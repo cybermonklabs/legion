@@ -38,28 +38,18 @@ body: |-
   project, the scheduler asks, opens, decides and replaces nothing, and the release waits for a
   pass in flight and for each replacement and finish it started before it records anything; a
   controller request that meets the release's mark while it waits answers 409 PROJECT_RELEASED,
-  as the route does. A replacement whose repository cache is not ready is held before its
-  decision: no decision line, runtime call or new ask, and one late notice. A round whose
-  workspace read can keep the pod still reads, and decides within a half sweep interval of the
-  cache turning ready; a refusal of the runtime's last cache check holds each later decision of
-  the round until that check answers ready. A decision the cold cache put off runs the walk's
-  own eligibility again first, the pod's drift reading and the replacement's path, then the
-  round's claims and pause holds: a suspension or pause that began during the read holds it, an
-  unread drift reading keeps it waiting, and a pod gone or a path changed during the read stops
-  the operation (outcome `stopped`) for the next walk to decide; a decision after a refusal of the
-  runtime's last cache check reads them again after that check. A read that ends under a hold or
-  a cold cache is kept for its round only while no claim in the pod was in a turn, ran background
-  work or sent no report since its turn, and the walk after the hold clears decides on it without
-  reading the pod again only while that still holds. Every pass that posts an open (a round's
-  first open, the walk's re-post, and the ask pass's join of a role started in the pod) writes the
-  role's ask in that pass, and the ask waits in the outbox until the role records the round
-  instead of being dropped; a round that has ended takes no new member, and only the round's
-  end, a later round or the end of every claim an open reached forgets that open.
+  as the route does. A replacement checks the replacement repository's cache first, through the
+  informer and a live check bounded at 10 seconds, and only then reads the claims and writes its
+  decision: a cache that is not ready holds the round with no decision line and tells the
+  controller once past the bound, and the next walk checks again. A round that can keep its pod
+  reads its workspace in a probe while the cache is cold: the probe keeps the pod or logs the cache
+  wait when its read ends first, and when the cache turns ready first it drops the read and asks for
+  a walk at once, so the decision comes within two minutes of the cache clearing. A role started in
+  an open round's pod is sent the round's open by the next pass and asked by the pass after it;
+  a round's end reaches every claim of the issue under the lock that guards those opens.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
-  replacement completion; a replacement operation's duration starts at its workspace read, or at
-  its decision on a kept read, and each operation that read the pod logs its outcome, `kept`,
-  `held` and `stopped` included.
+  replacement completion; a replacement that ends in a keep, and a probe, log their duration too.
 time: 2026-12-11T10:09:28Z
 custom:
     Issue: pr8914

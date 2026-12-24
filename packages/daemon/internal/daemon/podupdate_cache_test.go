@@ -21,7 +21,7 @@ type podUpdateCacheRuntime struct {
 	mu         sync.Mutex
 	ready      map[ghrepo.Repository]bool
 	apiRefusal error
-	onCheck    func()
+	onCheck    func(ctx context.Context) error
 }
 
 type podUpdateCacheRoleRuntime struct {
@@ -44,7 +44,7 @@ func (r *podUpdateCacheRuntime) setRefusal(err error) {
 	r.apiRefusal = err
 }
 
-func (r *podUpdateCacheRuntime) OnCheck(during func()) {
+func (r *podUpdateCacheRuntime) OnCheck(during func(ctx context.Context) error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onCheck = during
@@ -59,12 +59,14 @@ func (r *podUpdateCacheRuntime) IssueRepositoryCacheWait(_ string, repo ghrepo.R
 	return nil
 }
 
-func (r *podUpdateCacheRuntime) CheckIssueRepositoryCache(_ context.Context, issue string, repo ghrepo.Repository) error {
+func (r *podUpdateCacheRuntime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
 	r.mu.Lock()
 	during, refusal := r.onCheck, r.apiRefusal
 	r.mu.Unlock()
 	if during != nil {
-		during()
+		if err := during(ctx); err != nil {
+			return err
+		}
 	}
 	if refusal != nil {
 		return refusal

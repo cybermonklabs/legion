@@ -314,7 +314,7 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	s.log.Info("supervise: the finish of a launch's act took this record of the update round's replacement of the issue's pod with it; the round ends as that act, with no notice of its own",
 		append(attrs, "unansweredMembers", namesOf(lostClaims(group, rec.Round, earlierWork)))...)
-	s.endPodUpdates(r.Issue, group, rec.Round)
+	s.endPodUpdates(r.Issue, rec.Round)
 }
 
 type standingRecord struct {

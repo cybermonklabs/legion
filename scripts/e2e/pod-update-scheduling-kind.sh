@@ -144,7 +144,7 @@ source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Con
 writeFileSync(daemon,source);
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
 source=readFileSync(pod,"utf8");
-for(const name of ["roundEligibility"]){
+for(const name of ["completePodUpdate","replacePodForRound"]){
   const entry="func (s *supervision) "+name+"(";
   const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
   if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");

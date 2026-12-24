@@ -62,7 +62,6 @@ const (
 	waitWarnAttempts     = 7
 	branchRowTimeout     = 30 * time.Second
 	firstPublishAcquire  = 30 * time.Second
-	pendingOpenRetryMost = 15 * time.Second
 	firstPublishWrite    = 5 * time.Second
 )
 
@@ -107,7 +106,6 @@ type outbox struct {
 	queueMergeStateFollow   func(follow *record.PullRequest)
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead                func(repo string, number int, answered, branch string)
-	roundOpenPending        func(issue string, token claim.Token, round string) bool
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling           func(repo string) string
 	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
@@ -2369,11 +2367,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		return err
 	}
 	if current := view.UpdateRound; !found || current != payload.Round {
-		if found && r.openPending(row.Issue, token, payload.Round, view.State) {
-			return wait.Until(r.nowFor(row.Kind).Add(min(fault.Backoff(row.Attempts), pendingOpenRetryMost)),
-				fmt.Sprintf("the ask of round %s for %s waits for its %s's claim to record the round, whose open the daemon posted; nothing is published yet",
-					payload.Round, row.Issue, payload.Role))
-		}
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
@@ -2434,11 +2427,6 @@ func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, pa
 func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateAsk, token claim.Token, current string) {
 	r.log.Info("outbox update ask finished without a publish: the claim no longer records its round",
 		"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "current", current, "claim", string(token), "role", payload.Role)
-}
-
-func (r *outbox) openPending(issue string, token claim.Token, round string, state supervise.ClaimState) bool {
-	return r.roundOpenPending != nil && state != supervise.StateFailed && state != supervise.StateRetired &&
-		r.roundOpenPending(issue, token, round)
 }
 
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {

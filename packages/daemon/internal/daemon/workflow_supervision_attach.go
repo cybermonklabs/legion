@@ -83,7 +83,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
-	w.outbox.roundOpenPending = supervision.roundOpenPending
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin

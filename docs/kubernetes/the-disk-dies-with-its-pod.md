@@ -204,7 +204,8 @@ The independent pod-update scheduler ticks every half minute and alternates two 
 Every second tick runs the full walk, once a minute, which opens one round per issue, since every role of an issue shares its one pod (`walkPodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
 The first walk comes one minute after supervision starts, preserving the existing opening pace and limits.
 Orphan reconciliation, stale-plugin refreshes and another issue's replacement cannot hold this scheduling loop.
-The tick between two walks runs a pass that only enqueues asks for fresh, round-bearing live claims, and posts `PodUpdateOpen` only to a claim started in the pod of a round already open; it opens no round and cannot reopen an ended round.
+The tick between two walks runs a pass that only settles asks for fresh, round-bearing live claims: it opens no round, writes an ask only for a claim whose stored state records the round, and sends a round's open (`PodUpdateOpen`) only to a claim that started or resumed in the round's pod and does not record the round yet.
+That open and the round's end take one lock: the end sets the round's ended mark and sends its end to every supervised claim of the issue while it holds the lock, so no open is sent for an ended round, and a machine that takes an open first takes the end after it.
 This gives an asynchronous round post time to settle without making a late-ready claim wait for two full minute ticks.
 The round is recorded on every claim of the issue that has a session and has not retired, since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
 One rule says which of those claims the round asks and which it waits for (`roundAsks`), so the round waits for each claim it asks and for no other (dispatch://INFRA-4109 R2).
@@ -216,9 +217,9 @@ Each role the round asks that has not answered is asked once per round by an ask
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
 A claim that is queued, launching, registered but not ready, or under a suspension that holds (the operator's or the controller's) has no live session on its role's topic, so the sweep asks it nothing yet and writes no mark on it, and the round waits for it all the same.
 Before the effective bound, a ready claim in the round's pod is enqueued within two minutes of the later of the round's opening and its `LastReady`, including a role started or resumed after the earlier asks.
+Such a role is sent the round's open at the first pass after it appears and is asked at the first pass after its machine records the round and its agent is ready, about one minute later at worst; a role that becomes ready within about one pass of the bound can be left unasked by the bound, as before.
 A replacement active on the issue does not remove an eligible claim from these ask-only passes.
 Queued rows and the delivery mark still prevent duplicate asks, and publication rechecks the claim's round and answer under its machine lock.
-Every pass that posts a claim an open, the walk's opening and re-post and the ask-only pass's join alike, writes that claim's ask in the same pass; the ask waits in the outbox, tried again at most 15 seconds apart, until the claim records the round, and finishes unpublished only once the round ended, the claim failed or retired, or it is no longer supervised.
 Each committed enqueue logs `supervise: pod update ask enqueued`, with the round, full claim token, role, session, opening, last ready and enqueue time.
 A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
@@ -243,7 +244,7 @@ the daemon takes an answer only for the round the claim is in now and refuses an
 
 The round's bound is `pod_update_grace_minutes` after it opened (a `legion.yaml` key, a decimal number of minutes, 30 by default), extended by the existing project-pause clock and paced launch let-outs (`roundBound`).
 Without an applicable hold, the scheduler decides replacement within two minutes of that effective bound, whatever its roles answered.
-Where the replacement's cache is ready, the decision precedes the workspace read and runtime call; where the read runs while the cache is cold, the decision comes during or after it, as below; it is not a promise that the pod has already ended.
+The decision precedes the workspace read and runtime call; it is not a promise that the pod has already ended.
 An answer only brings that decision forward: once every claim the round asks has answered and no claim that a project's pause still keeps is left unanswered (`unansweredClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next full walk schedules its replacement before the bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
 A claim holds the round by its report while its state is not `failed`, `retired` or `suspended`, it records a process in the round's pod, and its last activity report names a subagent or a background job that runs, or it has sent no report since its last turn started; a claim the round has not asked is weighed too, such as a role launched into the pod after the round opened.
 That report is the one the idle release reads ([Idle release](idle-release.md#idle-release)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
@@ -261,20 +262,19 @@ The existing pause, split-pod, unreadable-pod and no-usable-process holds still 
 A confirmed gone pod ends its round without a replacement call.
 After the last fixed hold clears past the bound, the decision is due within two minutes without a new grace period; a pause instead retains its moving effective bound.
 A replacement that uses a repository cache also waits, even past the bound, if that cache is not ready.
-That wait is a hold like the others: while it applies, the scheduler writes no decision line, makes no runtime call and asks no role again, and the late notice goes out once.
-Where the read of the workspace can keep the pod, the read still runs while the cache is cold, so work it finds keeps the pod without waiting for the cache; while that read runs, the scheduler checks the cache every half sweep interval and decides as soon as the cache is ready.
-A decision the cold cache put off runs the walk's own eligibility again before it is made: the pod's drift reading and the replacement's path, then the round's claims and the project's pause holds.
-So a hold that began during the read, such as a suspension or a pause, holds it too, a pause moves its effective bound, and an unread drift reading keeps it waiting; a pod gone or a path changed during the read stops the operation, which cancels its read, and the next walk ends the round or decides it on the path it takes now.
-A decision after a refusal of the runtime's last cache check reads these again after the live check.
-The round keeps a read that finished under such a hold or a cold cache only where no claim in its pod was in a turn, started or ended one, or reported running background work or no report since its last turn, from the read's start to the keep; the first walk after the hold clears decides on it without reading the pod again only where that still holds and its reader, pod, path and all-heads mode are unchanged, and otherwise reads the pod again.
-A cache that the runtime's last check refuses under the pod's launch turn holds every later decision of the round until that same check answers ready, or the round ends.
-A role started or resumed in the pod while its issue's replacement or finish of standing records runs joins the open round and is asked within two minutes of becoming ready; a round that has ended takes no new member.
+The cache check is the replacement operation's first step, before it reads the claims and before any decision: the informer, then a live check bounded at a sixth of the sweep interval (10 seconds).
+A wait, an unread repository, a refusal or a live check past its bound holds the round, logs that it waits for the cache, tells the controller once past the bound, and writes no decision; the next walk checks again.
+A round that can keep its pod (drift that does not break it, or a round that reads every head) is not held from its read, since a cold cache does not hold a round whose read keeps the pod: the operation probes instead.
+The probe tells the controller once past the bound, reads the workspace, and checks the cache every quarter of the sweep interval (15 seconds).
+A read that ends first keeps the pod, or logs the cache wait; a cache that turns ready first cancels the read, drops it without waiting for it to return, and asks for a walk at once, which decides the round on a read of its own.
+The probe writes no decision and no replacement record.
+After the cache clears past the bound the decision comes within two minutes, while each scheduler pass ends inside its half-minute tick: at the next walk (60 seconds), plus a controller request's hold of the walk's turn (30 seconds) and the live check (10 seconds), or after a probe's next check (15 + 10 seconds) and the walk it asks for, with the same hold and live check.
 Answers, ended turns and ended background work can make the replacement due before the bound, but none of them makes a cache ready.
 Pods with virtual workspaces use a different cache and do not wait for the repository cache.
 Until the round ends, its claims carry it as `updateRound`, so a pod uid on the claims that has not changed is a round still open, not a keep; it is a keep only once no claim of the issue carries the round.
 After replacement finishes, each role in the pod is reported displaced and resumed uncharged on its own session, and the first of those resumes provisions a fresh pod from the current configuration.
-`supervise: pod update replacement decided` names the decision time, opening, effective bound and each unanswered claim's identity, session, state, last ready and delivery state, before the runtime call and, where the cache is ready, before the workspace read.
-The later replacement-operation line names its durable operation identity, actual duration and outcome separately.
+`supervise: pod update replacement decided` names the decision time, opening, effective bound and each unanswered claim's identity, session, state, last ready and delivery state before workspace or runtime work.
+The later replacement-operation line names its durable operation identity, actual duration and outcome separately; it starts at the decision, or at a probe's start, so it covers the read, and an operation a gate or a cache hold stops before any read writes none.
 Completed orphan sweeps and independent scheduling passes log their actual step durations separately.
 These records and the live-process proof's log fields are described in `scripts/e2e/docs/pod-update-scheduling-kind.md`.
 A replacement the bound made, with a claim unanswered, a turn running or a claim's report holding the round, is logged on a line of its own, `supervise pod update replaced at the bound`, which names the claims that answered and those that did not, and apart from them the claims whose reports held the round (`background`, `unreported`).
