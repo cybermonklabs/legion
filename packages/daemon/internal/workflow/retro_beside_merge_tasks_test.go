@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
+func parentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -49,13 +49,8 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 		t.Fatalf("the walk of LEGION-208 = %v, want the retro beside the merge", w.Line)
 	}
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
-	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging || held.Hold.Reason != record.HoldForChildren {
-		t.Fatalf("LEGION-208 after b's approval stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
-	}
 	mark := lastOutboxID(t, pool)
-	childLeavesDone(t, pool, engine)
+	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
 	return pool, engine, mark
 }
 
@@ -81,35 +76,38 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
+// The fault it catches is the move reading the pull request on the issue's own branch, which on a
+// plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
+// move closes the issue on a's merge).
+func TestTheMoveOfAParentOfTwoTasksIntoMergingNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	pool, engine, mark := heldParentOfTwoTasks(t)
+	pool, engine, mark := parentOfTwoTasks(t)
 
 	issueStandsIn(t, pool, key, phase.Merging)
 	assertTask(t, tasksOf(t, pool, engine, key), "b", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
 	supervises := supervisesSince(t, pool, key, mark)
 	mergers := phaseStartsOf(supervises, phase.Merging)
 	if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || mergers[0].PlanTask != "b" {
-		t.Fatalf("starts of %s's merge at the release = %+v, want the merger's one, of task b", key, mergers)
+		t.Fatalf("starts of %s's merge at the move = %+v, want the merger's one, of task b", key, mergers)
 	}
 	if want := pullRequestLabel + ": sjawhar/legion#45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
 		t.Fatalf("the merger's task = %q, want it to name b's pull request (%q) and not a's #42", mergers[0].Task, want)
 	}
 	retros := retroStartsOf(supervises)
 	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": sjawhar/legion#45.") || strings.Contains(retros[0].Task, "#42") {
-		t.Fatalf("starts of %s's retro at the release = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
+		t.Fatalf("starts of %s's retro at the move = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
 	}
 }
 
 func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	pool, engine, mark := heldParentOfTwoTasks(t)
+	pool, engine, mark := parentOfTwoTasks(t)
 
 	retros := retroStartsOf(supervisesSince(t, pool, key, mark))
 	if len(retros) != 1 || retros[0].PlanTask != "b" || retros[0].Branch != "legion/LEGION-208.b" {
-		t.Fatalf("starts of %s's retro at the release = %+v, want one naming plan task b and its branch legion/LEGION-208.b", key, retros)
+		t.Fatalf("starts of %s's retro at the move = %+v, want one naming plan task b and its branch legion/LEGION-208.b", key, retros)
 	}
 	retro := retros[0]
 	if !strings.Contains(retro.Task, "Do b.") || strings.Contains(retro.Task, "Do a.") {

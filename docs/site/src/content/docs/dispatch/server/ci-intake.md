@@ -10,20 +10,31 @@ A build that adds a handler replays the rows of its kind that an earlier build p
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
-So the check states settler reads that head's record again once the batch commits, and reads it committed; a batch that changes nothing a reader serves marks nothing.
-Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`): a lane control that applies, since an activation or a suspension decides whether any head reads whole; a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`; and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
-After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses. Until the switch, or after `ci-lane legacy`, they keep their legacy readers.
+So the check states settler reads that head's record again once the batch commits, and reads it committed;
+a batch that changes nothing a reader serves marks nothing.
+Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+a lane control that applies, since an activation or a suspension decides whether any head reads whole;
+a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
+and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
+After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses.
+Until the switch, or after `ci-lane legacy`, they keep their legacy readers.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
 A suite's or an attempt's state changes only to a state with a later GitHub `updated_at` (then a later status), whatever order the deliveries and repair answers arrive in; an attempt keeps the first `run_started_at` any message gave it.
 A suite's attempts are the attempts whose own `check_suite_id` is the suite's id.
 
-The record's reader names the gaps that keep a check name from reading as passed: a suite that runs (`suite_running`: a stored run names a suite the record does not hold and the newest attempt of it the record holds is not completed, or the record holds the suite but not completed by its newest attempt and that attempt is not stored completed; normal while the suite runs), a suite whose completion is owed (`suite_missing`: its newest attempt is stored completed, and a stored run names the suite while the record does not hold it, or the record holds it not completed by that attempt), a GitHub Actions suite with no workflow run or with a hole in its attempts, a suite short of its runs, and a suite stored from a marker or gone.
+The record's reader names the gaps that keep a check name from reading as passed:
+a suite that runs (`suite_running`: a stored run names a suite the record does not hold and the newest attempt of it the record holds is not completed, or the record holds the suite but not completed by its newest attempt and that attempt is not stored completed;
+normal while the suite runs), a suite whose completion is owed (`suite_missing`:
+its newest attempt is stored completed, and a stored run names the suite while the record does not hold it, or the record holds it not completed by that attempt), a GitHub Actions suite with no workflow run or with a hole in its attempts, a suite short of its runs, and a suite stored from a marker or gone.
 A hole below a suite's lowest attempt is no gap where the record holds those attempts of the same workflow run under another suite.
 A completed suite is short when the record holds fewer check runs of its newest attempt than the suite's `latest_check_runs_count`.
 For attempt 1 every run of the suite counts; for a later attempt only the runs a `workflow_job` row or a `filter=latest` listing places in it.
-A completion counts only when it is the newest attempt's: its `updated_at` is after that attempt's `run_started_at`, or, at the same second or with no start stored, the record stored it after that attempt and no run of that attempt started or ended after it. Otherwise the suite reads as running.
-A held suite that has not completed is a gap only where it is GitHub Actions' suite, names no App, or a stored run names it: GitHub queues a suite on every push for each other App that may write checks, and such a suite with no run is no CI result of the head.
+A completion counts only when it is the newest attempt's:
+its `updated_at` is after that attempt's `run_started_at`, or, at the same second or with no start stored, the record stored it after that attempt and no run of that attempt started or ended after it.
+Otherwise the suite reads as running.
+A held suite that has not completed is a gap only where it is GitHub Actions' suite, names no App, or a stored run names it:
+GitHub queues a suite on every push for each other App that may write checks, and such a suite with no run is no CI result of the head.
 A gap of a suite touches that suite's check names and every name the record does not hold at the head.
 
 The record keeps the newest status of each context at a commit (`ci_commit_statuses`), in any state, `pending` included, ordered by GitHub's `created_at` and then the status id.
@@ -72,6 +83,11 @@ the span can include messages acknowledged out of order.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
-A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back) is no gap of the stream: the stream lost nothing, so no gap row records it, and none is written by hand.
-The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)): suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again. While suspended, and before the first activation, the record reads no head whole; after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
-Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation: with the copies off, no check run or workflow copy reached Dispatch either.
+A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back) is no gap of the stream:
+the stream lost nothing, so no gap row records it, and none is written by hand.
+The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)):
+suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again.
+While suspended, and before the first activation, the record reads no head whole;
+after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation:
+with the copies off, no check run or workflow copy reached Dispatch either.

@@ -22,7 +22,6 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		Wait: workflow.WaitAttestation}
 	running := atGate
 	running.Wait = ""
-	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
 	accepting := workflow.Task{ID: "s", Line: []workflow.LineStep{impl, accept, merge}, At: 2, State: workflow.TaskRunning}
 	signedOff := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Architect, Completed: 100}}
 	acceptingFirst := workflow.Task{ID: "f", Line: []workflow.LineStep{accept, merge}, At: 1, State: workflow.TaskRunning}
@@ -36,12 +35,10 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		ok    bool
 	}{
 		{name: "a task at its merge gate", tasks: []workflow.Task{done, atGate}, want: "m", ok: true},
-		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
-		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
 		{name: "a task signed off at its owner's acceptance", tasks: []workflow.Task{done, accepting}, rows: signedOff, want: "s", ok: true},
 		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
-		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
+		{name: "a task at its merge gate takes precedence over a signed-off task", tasks: []workflow.Task{accepting, atGate}, rows: signedOff, want: "m", ok: true},
 		{name: "a sign-off of an acceptance with no step before it", tasks: []workflow.Task{done, acceptingFirst}, rows: signedOffFirst, want: "f", ok: true},
 		{name: "a completed row of another role at the acceptance's place", tasks: []workflow.Task{done, accepting}, rows: otherRole, want: "", ok: false},
 	} {
@@ -56,7 +53,7 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "h4"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_tasks set state = 'running', step_wait = 'attestation', step_wait_since = now() where issue = $1`, issueKey)

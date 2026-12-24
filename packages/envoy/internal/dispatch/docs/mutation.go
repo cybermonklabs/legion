@@ -2498,8 +2498,15 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
-	return version, execStep("write document version", statement, args...), nil
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", statement, args...)
+		restore()
+		return nil
+	}, nil
 }
+
+const versionInsertStatementTimeout = 150 * time.Second
 
 func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.Time, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {

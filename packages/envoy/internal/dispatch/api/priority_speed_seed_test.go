@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -178,7 +179,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	if _, err := database.Pool.Exec(ctx, `select issue_resolved_recompute(array(select key from issues), false)`); err != nil {
 		t.Fatalf("recompute issue_resolved over the speed corpus: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
@@ -254,7 +255,7 @@ func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	holdSpeedCorpusStill(t, database)
-	if _, err := database.Pool.Exec(ctx, "vacuum (analyze, index_cleanup on, disable_page_skipping on)"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum (analyze, index_cleanup on, disable_page_skipping on)"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus: %v", err)
 	}
 	vacuums := 1
@@ -263,7 +264,7 @@ func settleSpeedCorpus(t *testing.T, database *store.Store) {
 		if len(unsettled) == 0 {
 			return reading, true
 		}
-		if _, err := database.Pool.Exec(ctx, "vacuum (index_cleanup on, disable_page_skipping on) "+strings.Join(unsettled, ", ")); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum (index_cleanup on, disable_page_skipping on) "+strings.Join(unsettled, ", ")); err != nil {
 			t.Fatalf("vacuum %s again: %v", strings.Join(unsettled, ", "), err)
 		}
 		vacuums++
@@ -361,7 +362,7 @@ func settleKeywordTable(t *testing.T, database *store.Store) {
 		if fetches == 0 {
 			return fetches, true
 		}
-		if _, err := database.Pool.Exec(t.Context(), "vacuum (index_cleanup on, disable_page_skipping on) public.search_text_versions"); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum (index_cleanup on, disable_page_skipping on) public.search_text_versions"); err != nil {
 			t.Fatalf("vacuum search_text_versions again: %v", err)
 		}
 		vacuums++
