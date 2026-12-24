@@ -126,6 +126,9 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {
+	if resuming, err := duty.LeaseHeld(ctx, pool, DeliveryResumeLease); err == nil && resuming {
+		return
+	}
 	installWriteCountsTriggers(ctx, pool)
 	if err := sweepPassError(ctx, sweepRequestKeys(ctx, pool)); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
