@@ -17,6 +17,7 @@ SIZES = ("small", "medium", "large", "enormous")
 RC = Path(".bazelrc")
 CI_WORKFLOW = Path(".github/workflows/ci.yaml")
 TIMEOUTS = ("short", "moderate", "long", "eternal")
+BAZEL_TIMEOUTS = dict(zip(TIMEOUTS, (60, 300, 900, 3600)))
 SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
@@ -567,6 +568,26 @@ def shell_commands(line):
     yield line[start:]
 
 
+def command_timeout_source(args):
+    identity = []
+    use_ci = False
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            identity.extend(args[index:])
+            break
+        if word == "--config=ci":
+            use_ci = True
+        elif args[index:index + 2] == ["--config", "ci"]:
+            use_ci = True
+            index += 1
+        else:
+            identity.append(word)
+        index += 1
+    return tuple(identity), use_ci
+
+
 def command_timeout_pins(line):
     spelling = re.sub(r"[\"'\\]", "", line)
     if not (BAZEL_TEST.search(spelling) or TIMEOUT_MENTION.search(spelling)):
@@ -593,7 +614,8 @@ def command_timeout_pins(line):
         args = command[2:]
         indexes = [i for i, word in enumerate(args) if TIMEOUT_MENTION.search(word)]
         if not indexes:
-            yield tuple(args), None
+            identity, use_ci = command_timeout_source(args)
+            yield identity, (None, use_ci)
             continue
         if len(indexes) != 1 or ("--" in args and indexes[0] > args.index("--")):
             raise ValueError("each Bazel test command may pass only one literal --test_timeout")
@@ -607,11 +629,12 @@ def command_timeout_pins(line):
             end = index + 2
         else:
             raise ValueError(f"cannot read {flag!r} as a literal --test_timeout")
-        yield tuple(args[:index] + args[end:]), timeout_pin(value)
+        identity, use_ci = command_timeout_source(args[:index] + args[end:])
+        yield identity, (timeout_pin(value), use_ci)
 
 
 def workflow_timeout_pins(path, *, required=True):
-    """The literal pin of each Bazel test command, or None when the command uses the rc."""
+    """The literal pin and whether each Bazel test command loads the CI configuration."""
     try:
         commands = {}
         occurrences = {}
@@ -628,28 +651,33 @@ def workflow_timeout_pins(path, *, required=True):
         raise ValueError(f"{path}: {error}") from error
 
 
-def command_timeout_caps(rc, pin):
+def command_timeout_caps(rc, pin, use_ci):
     if pin is not None:
         return dict(zip(TIMEOUTS, pin))
-    if rc is not None:
-        return rc
-    raise ValueError(f"{CI_WORKFLOW} and {RC}: an unpinned Bazel test has no CI timeout limits")
+    return rc if use_ci and rc is not None else BAZEL_TIMEOUTS
 
 
 def timeout_caps(rc, commands):
-    limits = [command_timeout_caps(rc, pin).values() for pin in commands.values() or (None,)]
+    limits = [command_timeout_caps(rc, *options).values() for options in commands.values() or ((None, True),)]
     return dict(zip(TIMEOUTS, map(min, zip(*limits))))
 
 
 def compare_timeout_pins(rc, pins, old_rc, old_pins, problems):
+    old_config = command_timeout_caps(old_rc, None, True)
+    for category, value in command_timeout_caps(rc, None, True).items():
+        if value > old_config[category]:
+            problems.append(f"{RC}: CI {category} timeout rose from {old_config[category]} to {value}")
     fallback = timeout_caps(old_rc, old_pins)
-    for command, pin in pins.items():
-        before = command_timeout_caps(old_rc, old_pins[command]) if command in old_pins else fallback
-        for category, value in command_timeout_caps(rc, pin).items():
+    for command, (pin, use_ci) in pins.items():
+        before = command_timeout_caps(old_rc, *old_pins[command]) if command in old_pins else fallback
+        for category, value in command_timeout_caps(rc, pin, use_ci).items():
             if value <= before[category]:
                 continue
             if pin is None:
-                message = f"effective CI {category} timeout rose from {before[category]} to {value} via {RC}"
+                if use_ci and before[category] == old_config[category]:
+                    continue  # The same increase was already reported for the CI rc.
+                source = RC if use_ci and rc is not None else "Bazel defaults"
+                message = f"effective CI {category} timeout rose from {before[category]} to {value} via {source}"
             else:
                 message = f"--test_timeout={value} exceeds the base's {category} timeout ({before[category]} s)"
             problems.append(f"{CI_WORKFLOW}: {message}")

@@ -519,7 +519,7 @@ class SizeRatchetTest(unittest.TestCase):
 
         WORKFLOW.write_text(workflow("60,300,600,4200"))
         size_ratchet.RC.write_text(RC.replace(",900,", ",901,"))
-        self.check([rule(deadline=180)], row())
+        self.check([rule(deadline=180)], row(), errors=("CI long timeout rose from 900 to 901",))
 
     def test_removing_a_workflow_pin_compares_the_commands_effective_rc_fallback(self):
         canary = "  main-cache:\n    steps:\n      - run: bazel test --config=ci //pkg:canary\n"
@@ -536,6 +536,18 @@ class SizeRatchetTest(unittest.TestCase):
         (self.base_files / WORKFLOW).write_text(workflow("60,300,1200,4200"))
         WORKFLOW.write_text(workflow("60,300,1100,4200"))
         self.check([rule(deadline=180)], row())
+
+    def test_raising_rc_cap_fails_with_an_unchanged_workflow_pin(self):
+        size_ratchet.RC.write_text(RC.replace("=60,", "=120,"))
+        self.check([rule(deadline=180)], row(), errors=("CI short timeout rose from 60 to 120",))
+
+    def test_dropping_config_and_pin_cannot_use_the_ci_rc(self):
+        rc = RC.replace("=60,", "=45,")
+        size_ratchet.RC.write_text(rc)
+        (self.base_files / size_ratchet.RC).write_text(rc)
+        (self.base_files / WORKFLOW).write_text(workflow("45,300,900,4200"))
+        WORKFLOW.write_text(workflow(None).replace(" --config=ci", ""))
+        self.check([rule(deadline=180)], row(), errors=("effective CI short timeout rose from 45 to 60",))
 
     def test_reads_shell_words_in_real_workflow_commands_not_fixtures(self):
         text = workflow().replace(

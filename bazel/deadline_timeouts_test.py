@@ -211,6 +211,14 @@ class DeadlineTimeoutsTest(unittest.TestCase):
                 if expected:
                     self.assertIn("deadline of 901 s is longer than its timeout long (900 s)", out)
 
+    def test_an_unconfigured_workflow_command_uses_bazels_default_cap(self):
+        workflow = "jobs:\n  ci:\n    steps:\n      - run: bazel test //a:all\n"
+        status, out, err = self.run_check(
+            [rule("//a:held_test", deadline=3601, timeout="eternal")], workflow=workflow
+        )
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("deadline of 3601 s is longer than its timeout eternal (3600 s)", out)
+
     def test_an_unreadable_deadline_fails_as_unreadable(self):
         for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
             with self.subTest(tags=tags):
