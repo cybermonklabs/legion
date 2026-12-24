@@ -278,6 +278,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parent != nil {
 		parentKey = *parent
 	}
+	if err := refuseMissingPatchIssues(ctx, s.deps.Store.Pool, key, parentKey); err != nil {
+		return issueWriteResult{}, err
+	}
 	targets := waits
 	if input.NeedsAdd != nil {
 		targets = needsAddWaits(blockerAdds)
@@ -354,19 +357,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return issueWriteResult{}, err
-			}
-			return issueWriteResult{}, nil
-		}
-	}
-
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
@@ -415,6 +405,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return issueWriteResult{}, err
+			}
+			return issueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {

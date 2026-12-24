@@ -25,7 +25,10 @@ Then the order tests (`order_test.go`) build the graph of "taken after" between 
 A class is a row's name, except for a take of a key that the transaction created and marked as created: that take has a class of its own.
 The owner lock of an issue that a create numbers, and of a document that it creates, is such a class (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `CreatedOwner`).
 So is the room of a document that a create makes (`document-room (created)`, marked by `CreatedRoom`), whose id the create made itself.
-A created class is marked only on a key that no other transaction can know before the commit: an id its transaction made itself, which no client supplied and no answer gave out before the commit.
+A created class is marked only on a key whose lock no other transaction takes before the commit.
+A document's id and its room's id are ids the create made itself, which no client supplied and no answer gave out before the commit.
+An issue's key can be guessed, since it is its project's key and the next number.
+But a write takes an issue's owner lock only once it has seen that issue exist, and an issue exists for another transaction only once its create committed: a write that locks an issue its request names reads first that the issue exists, as `requireIssueV2`, `refuseMissingIssue` and `refuseMissingPatchIssues` in `internal/dispatch/api` do, and every other write locks an issue that a row it read names, which names only an issue that exists.
 So no other transaction can hold that key, and a take of it never waits.
 
 A try never waits either.

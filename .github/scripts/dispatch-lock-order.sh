@@ -15,6 +15,7 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/api/issue_cross_project_dependencies_test.go
   internal/dispatch/api/issue_dependencies_test.go
   internal/dispatch/api/item_row_owner_lock_test.go
+  internal/dispatch/api/legion_outage_test.go
   internal/dispatch/api/rank_across_projects_test.go
   internal/dispatch/api/rank_test.go
   internal/dispatch/api/results_owner_lock_test.go

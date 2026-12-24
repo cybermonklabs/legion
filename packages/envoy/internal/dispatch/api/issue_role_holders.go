@@ -419,6 +419,10 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
+	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

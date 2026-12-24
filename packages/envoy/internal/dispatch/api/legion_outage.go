@@ -162,7 +162,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue), store.ProjectOwner(project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -197,10 +197,6 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	defer ledger.Discard()
 	var event *model.Event
 	if !ended {
-		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

@@ -296,7 +296,7 @@ var KnownCycles = []KnownCycle{{
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
 	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, at the board PATCH",
+	RemovedBy: "dispatch://INFRA-6722/artifact/plan-md#b-w-b6, one rank allocator, at the board PATCH",
 }}
 
 func exemptEdges() map[Edge]bool {

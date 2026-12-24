@@ -34,9 +34,15 @@ body: |-
   no longer race with server state. Such a take
   sends its statement inside a select that also answers the server's clock, which
   `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
-  and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The
-  load test's report reads the timers from the server's own `/metrics`, and its commit-order
-  lock probe, whose lock no build takes any more, is gone.
+  and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. A
+  take behind a statement that Postgres ran but whose callback failed, such as one that found no
+  row, is read and timed and holds its lock to the transaction's end; the batch answers the
+  callback's error, and the caller's later callbacks do not run. The load test's report reads
+  the timers from the server's own `/metrics`, a run on the VM deployment too, and sums each
+  bucket's increase from one scrape to the next, so a step with `--restart-at` counts the waits
+  the old Dispatch timed up to its last scrape and those the new one timed; its histogram
+  percentiles take the upper nearest rank, so the p99 of two observations is the slower one's
+  bucket; and its commit-order lock probe, whose lock no build takes any more, is gone.
   Lock-wait and trace readers use the registry's sent statement, including its timing select.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
   names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
@@ -53,6 +59,11 @@ body: |-
   deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
   A deadlock of a write of this build and a write of the build before stays possible during a
   roll, as the spec's decision accepts.
+  The outage join and the outage end take the outage issue's owner lock before the project's, as
+  every other write over an existing issue and its project does. A write that takes the owner lock
+  of an issue its request names first reads that the issue exists, and refuses a missing one with
+  the answer it gave before, taking no lock, so no write waits for the lock of an issue a create is
+  numbering. `Take.Exec` refuses a try, whose answer it would drop, before it sends anything.
   A create reads a scoped caller's project visibility again under the project's owner lock, and
   results retraction reads the check's project again under the check's issue's owner lock, so a project
   that turns private while either waits refuses it.

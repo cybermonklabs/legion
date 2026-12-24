@@ -139,6 +139,13 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
+	if err := refuseMissingIssue(ctx, s.deps.Store.Pool, key); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.NotFound, "issue not found")
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

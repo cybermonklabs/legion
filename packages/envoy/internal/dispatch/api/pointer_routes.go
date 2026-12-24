@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -105,6 +108,15 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
+		if err := refuseMissingIssue(ctx, s.deps.Store.Pool, key); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nodeNotFound(key, r.PathValue("id"))
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

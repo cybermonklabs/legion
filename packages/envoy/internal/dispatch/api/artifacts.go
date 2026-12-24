@@ -716,6 +716,12 @@ func (s *server) storeArtifact(
 			s.pauseContentWrite(r.Context(), found.ID)
 		}
 	}
+	if target.IssueKey != nil {
+		if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, *target.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
