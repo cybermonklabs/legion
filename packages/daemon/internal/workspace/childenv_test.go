@@ -1,13 +1,19 @@
 package workspace
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,42 +89,27 @@ func TestHostProvisioningIgnoresAmbientGitCredentialHelpers(t *testing.T) {
 	}
 }
 
-func TestTheRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
+func TestAPodsRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 	t.Parallel()
-	const retried = "warning: rate limited, waiting 1 seconds before retry\n" +
-		"fatal: rate limited by 'https://github.com/acme/widgets.git/', please try again in 1 seconds\n"
-	const posted = "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429\nfatal: the remote end hung up unexpectedly\n"
+	refusing := refusingProxy(t)
 	for _, tc := range []struct {
-		name, tool, stderr string
-		argv               []string
-		want               []string
+		name, url string
+		want      []string
 	}{{
-		name: "git's retries, then its last answer", tool: "git", stderr: retried, argv: []string{"fetch", "origin"},
-		want: []string{
-			`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport"}`,
-			`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets"}`,
-		},
+		name: "GitHub's refusal", url: "https://github.com/acme/widgets.git",
+		want: []string{`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets","role":"tester","issue":"ABC-1"}`},
 	}, {
-		name: "jj's git, refused a pack", tool: "jj", stderr: posted, argv: []string{"git", "fetch"},
-		want: []string{`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport"}`},
-	}, {
-		name: "a fetch from a remote that is not GitHub", tool: "git", stderr: posted, argv: []string{"fetch", "https://git-cache.example.test/acme/widgets.git"},
-	}, {
-		name: "a refusal that is no rate's", tool: "git", argv: []string{"fetch", "origin"},
-		stderr: "fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403\n",
+		name: "a refusal by a remote that is not GitHub", url: "https://git-cache.example.test/acme/widgets.git",
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			tool := filepath.Join(dir, tc.tool)
-			if err := execfile.Write(tool, []byte("#!/bin/sh\nprintf '%s' "+shellprefix.Literal(tc.stderr)+" >&2\nexit 128\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			var log strings.Builder
-			run := execRunner{start: procgroup.NoReaper, timeout: testTimeout, tools: map[string]string{tc.tool: tool, "git": tool}, refusals: &log}
-			result, err := run.Run(t.Context(), Command{Argv: append([]string{tc.tool}, tc.argv...), Dir: dir, Timeout: testTimeout})
-			if err != nil || result.ExitCode != 128 || result.Stderr != tc.stderr {
-				t.Fatalf("run: exit %d, stderr %q, error %v; want the tool's own exit and output", result.ExitCode, result.Stderr, err)
+			var log lockedLines
+			run := NewPodRunner(procgroup.NoReaper, append(setupEnvironment(), "LEGION_ROLE=tester", "LEGION_ISSUE=ABC-1"), testTimeout, testTools(t)).(execRunner)
+			run.refusals = &log
+			result, err := run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", tc.url}, Dir: t.TempDir(), Timeout: testTimeout,
+				Env: []string{"GIT_SSL_NO_VERIFY=1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.proxy", "GIT_CONFIG_VALUE_0=" + refusing}})
+			if err != nil || result.ExitCode != 128 || !strings.Contains(result.Stderr, "returned error: 429") {
+				t.Fatalf("run: exit %d, stderr %q, error %v; want git refused with a 429", result.ExitCode, result.Stderr, err)
 			}
 			var got []string
 			for line := range strings.Lines(log.String()) {
@@ -127,7 +118,7 @@ func TestTheRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 					t.Fatalf("receipt %q is no JSON line: %v", line, err)
 				}
 				if at, _ := receipt["observed_timestamp_seconds"].(float64); time.Since(time.Unix(int64(at), 0)) > time.Minute {
-					t.Errorf("receipt %q is not stamped with the time the runner read it", line)
+					t.Errorf("receipt %q is not stamped with the time git was refused", line)
 				}
 				got = append(got, observedAtZero.ReplaceAllString(strings.TrimSuffix(line, "\n"), `"observed_timestamp_seconds":0`))
 			}
@@ -136,6 +127,57 @@ func TestTheRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusingProxy is an HTTPS proxy that answers every request it tunnels with a 429, under a
+// certificate git is told not to check.
+func refusingProxy(t *testing.T) string {
+	t.Helper()
+	tlsServer := httptest.NewUnstartedServer(http.NotFoundHandler())
+	tlsServer.StartTLS()
+	certificate := tlsServer.TLS.Certificates
+	tlsServer.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		tunnel := tls.Server(conn, &tls.Config{Certificates: certificate})
+		reader := bufio.NewReader(tunnel)
+		for {
+			request, err := http.ReadRequest(reader)
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, request.Body)
+			_, _ = tunnel.Write([]byte("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 4\r\n\r\nrate"))
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	return proxy.URL
+}
+
+type lockedLines struct {
+	mu    sync.Mutex
+	lines strings.Builder
+}
+
+func (l *lockedLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lines.Write(p)
+}
+
+func (l *lockedLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lines.String()
 }
 
 func TestOnlyAPodsRunnerRecordsGitRefusals(t *testing.T) {

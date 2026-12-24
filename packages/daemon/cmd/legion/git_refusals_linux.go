@@ -2,38 +2,29 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const gitTraceSocket = "trace2"
-
-// gitTraceDrain is how long git-refusals reads after its git exits, for the events git's last
-// processes sent before they ended.
-const gitTraceDrain = 200 * time.Millisecond
-
 // watchGitRefusals starts, in a role's pod, the git-refusals beside the git this command runs,
 // and returns git's environment with GIT_TRACE2_EVENT naming its socket. git then still runs in
 // this process's place, with the caller's own descriptors. Elsewhere, and where the caller traces
-// git itself, it returns env unchanged.
+// git itself, it returns env unchanged. Where it cannot start one, it logs a gap.
 func watchGitRefusals(env []string) []string {
-	if _, set := envLookup(env, "GIT_TRACE2_EVENT"); set {
+	if _, set := envLookup(env, workspace.GitTraceVariable); set {
 		return env
 	}
 	call := &ghCallRecord{env: clicmd.EnvironmentOf(env)}
@@ -42,50 +33,46 @@ func watchGitRefusals(env []string) []string {
 		return env
 	}
 	defer sink.Close()
-	self, err := os.Executable()
+	target, err := startGitRefusals(env, sink)
 	if err != nil {
+		call.writeLine(workspace.GitWatchGap(err.Error()))
 		return env
 	}
-	for _, under := range []string{"", "/tmp"} {
-		dir, err := os.MkdirTemp(under, "legion-git-")
-		if err != nil {
-			continue
-		}
-		socket := filepath.Join(dir, gitTraceSocket)
-		if startGitRefusals(self, dir, socket, env, sink) {
-			return withVariable(env, "GIT_TRACE2_EVENT", "af_unix:dgram:"+socket)
-		}
-		_ = os.Remove(socket)
-		_ = os.Remove(dir)
-	}
-	return env
+	return withVariable(env, workspace.GitTraceVariable, target)
 }
 
-func startGitRefusals(self, dir, socket string, env []string, sink *os.File) bool {
-	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
+func startGitRefusals(env []string, sink *os.File) (string, error) {
+	self, err := os.Executable()
 	if err != nil {
-		return false
+		return "", err
+	}
+	conn, dir, target, err := workspace.ListenGitTrace("", "/tmp")
+	if err != nil {
+		return "", err
 	}
 	events, err := conn.File()
 	_ = conn.Close()
 	if err != nil {
-		return false
+		workspace.RemoveGitTrace(dir)
+		return "", err
 	}
 	defer events.Close()
 	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
 	if err != nil {
-		return false
+		workspace.RemoveGitTrace(dir)
+		return "", fmt.Errorf("pidfd_open: %w", err)
 	}
 	git := os.NewFile(uintptr(pidfd), "git")
 	defer git.Close()
 	helper := exec.Command(self, "git-refusals", dir)
 	helper.Env, helper.ExtraFiles = env, []*os.File{events, sink, git}
 	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if helper.Start() != nil {
-		return false
+	if err := helper.Start(); err != nil {
+		workspace.RemoveGitTrace(dir)
+		return "", err
 	}
 	_ = helper.Process.Release()
-	return true
+	return target, nil
 }
 
 // runGitRefusals reads the trace2 events of the git that started it, on descriptor 3, until that
@@ -100,7 +87,6 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 		fmt.Fprintln(stderr, gitRefusalsUsage)
 		return 2
 	}
-	socket := filepath.Join(args[0], gitTraceSocket)
 	file := os.NewFile(3, "trace2")
 	packets, err := net.FilePacketConn(file)
 	_ = file.Close()
@@ -109,9 +95,9 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 		return 2
 	}
 	conn, ok := packets.(*net.UnixConn)
-	if !ok || conn.LocalAddr().String() != socket {
+	if !ok || conn.LocalAddr().String() != workspace.GitTraceSocket(args[0]) {
 		_ = packets.Close()
-		fmt.Fprintf(stderr, "legion git-refusals: descriptor 3 is not the socket %s\n", socket)
+		fmt.Fprintf(stderr, "legion git-refusals: descriptor 3 is not the socket %s\n", workspace.GitTraceSocket(args[0]))
 		return 2
 	}
 	call := &ghCallRecord{env: clicmd.ProcessEnvironment()}
@@ -120,8 +106,7 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 	defer sink.Close()
 	defer func() {
 		_ = conn.Close()
-		_ = os.Remove(socket)
-		_ = os.Remove(args[0])
+		workspace.RemoveGitTrace(args[0])
 	}()
 	git := os.NewFile(5, "git")
 	defer git.Close()
@@ -132,66 +117,29 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 				break
 			}
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(gitTraceDrain))
+		_ = conn.SetReadDeadline(time.Now().Add(workspace.GitTraceDrain))
 	}()
-	events := &gitTraceEvents{call: call, owners: call.env["LEGION_GH_OWNERS_DIR"], remotes: map[string]string{}}
-	buffer := make([]byte, 1<<16)
-	for {
-		n, err := conn.Read(buffer)
-		if err != nil {
-			break
-		}
-		events.read(buffer[:n], time.Now())
+	owners := call.env["LEGION_GH_OWNERS_DIR"]
+	watch := &workspace.GitRefusalWatch{
+		Role: ghLineValue(call.env["LEGION_ROLE"]), Issue: ghLineValue(call.env["LEGION_ISSUE"]),
+		Installation: func(owner, repository string) string {
+			if owners == "" {
+				return ""
+			}
+			dir, err := ghroute.DirFor(owners, strings.ToLower(owner), ghconfig.RepositoryName(repository))
+			if err != nil {
+				return ""
+			}
+			_, installation := ghconfig.DirInstallation(dir)
+			return installation
+		},
+		Write: func(line []byte) {
+			if !call.tryQuotaLine(line) {
+				call.quotaUnwritten.Add(1)
+			}
+		},
 	}
+	watch.Read(conn)
 	call.reportQuotaGap()
 	return 0
-}
-
-// gitTraceEvents follows one git's trace2 events, and those of every git it starts, for the
-// HTTP 429s that GitHub answered them. Git reports a 429 only in an error event of the remote
-// helper that met it, and names the helper's URL only in the helper's start event.
-type gitTraceEvents struct {
-	call    *ghCallRecord
-	owners  string
-	remotes map[string]string
-}
-
-type gitTraceEvent struct {
-	Event string   `json:"event"`
-	Sid   string   `json:"sid"`
-	Argv  []string `json:"argv"`
-	Msg   string   `json:"msg"`
-}
-
-func (g *gitTraceEvents) read(data []byte, at time.Time) {
-	var event gitTraceEvent
-	if json.Unmarshal(data, &event) != nil {
-		return
-	}
-	switch event.Event {
-	case "start":
-		if len(event.Argv) >= 3 && strings.HasPrefix(filepath.Base(event.Argv[0]), "git-remote-http") {
-			g.remotes[event.Sid] = event.Argv[2]
-		}
-	case "error":
-		refusal, ok := githubrate.GitTransportRefusalIn([]byte(event.Msg), g.remotes[event.Sid])
-		if !ok {
-			return
-		}
-		if !g.call.tryQuotaLine(workspace.GitRefusalReceipt(refusal, at, g.installation(refusal))) {
-			g.call.quotaUnwritten.Add(1)
-		}
-	}
-}
-
-func (g *gitTraceEvents) installation(refusal githubrate.GitTransportRefusal) string {
-	if g.owners == "" || refusal.Owner == "" {
-		return ""
-	}
-	dir, err := ghroute.DirFor(g.owners, strings.ToLower(refusal.Owner), ghconfig.RepositoryName(refusal.Repository))
-	if err != nil {
-		return ""
-	}
-	_, installation := ghconfig.DirInstallation(dir)
-	return installation
 }

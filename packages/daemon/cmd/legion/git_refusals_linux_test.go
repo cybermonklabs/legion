@@ -49,7 +49,7 @@ func gitRefusalEnv(t *testing.T, proxy string) (env map[string]string, tmp strin
 		t.Fatal(err)
 	}
 	writeQuotaFixtureHosts(t, acme, "101", "ghs_git_refusal_fixture", "ghs_git_refusal_fixture")
-	tmp = testtmp.Dir(t, "legion-git-0123456789/"+gitTraceSocket)
+	tmp = testtmp.Dir(t, "legion-git-0123456789/trace2")
 	return map[string]string{
 		"LEGION_TEST_SHIM_GIT": "1", "LEGION_ROLE": "tester", "LEGION_GH_OWNERS_DIR": owners, "TMPDIR": tmp,
 		"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.proxy", "GIT_CONFIG_VALUE_0": proxy,
@@ -83,18 +83,22 @@ func TestLegionGitRecordsEachHTTP429GitHubAnsweredInTheShimsLog(t *testing.T) {
 	proxy := gitRefusingGitHub(t)
 	refusal := func(repository string) map[string]any {
 		return map[string]any{"msg": "github_quota_refusal", "source": "git", "installation": "101", "resource": "git",
-			"status": float64(429), "class": "git_transport", "owner": "acme", "repository": repository}
+			"status": float64(429), "class": "git_transport", "owner": "acme", "repository": repository, "role": "tester"}
 	}
 	for _, tc := range []struct {
 		name, says string
 		args       []string
 		outside    bool
+		retries    bool
 		want       []map[string]any
 	}{
 		{name: "a refused read of the refs", says: "returned error: 429",
 			args: []string{"ls-remote", "http://github.com/acme/widgets.git"}, want: []map[string]any{refusal("widgets")}},
 		{name: "a refused pack, whose message names no URL", says: "RPC failed; HTTP 429",
 			args: []string{"fetch", "http://github.com/acme/gadgets.git", "main"}, want: []map[string]any{refusal("gadgets")}},
+		{name: "a retried refusal, whose warning names no URL", says: "rate limited, waiting 1 seconds before retry", retries: true,
+			args: []string{"-c", "http.maxRetries=2", "ls-remote", "http://github.com/acme/widgets.git"},
+			want: []map[string]any{refusal("widgets"), refusal("widgets")}},
 		{name: "a refusal by a remote that is not GitHub", says: "returned error: 429",
 			args: []string{"ls-remote", "http://git-cache.example.test/acme/widgets.git"}},
 		{name: "a git outside a worker shim", says: "returned error: 429", outside: true,
@@ -102,6 +106,9 @@ func TestLegionGitRecordsEachHTTP429GitHubAnsweredInTheShimsLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.retries && !gitRetriesOn429(t, git) {
+				t.Skip("this git does not retry a 429: git 2.54 began to")
+			}
 			env, tmp := gitRefusalEnv(t, proxy)
 			if tc.outside {
 				env["LEGION_TEST_SHIM_UNNAMED"] = "1"
@@ -131,6 +138,19 @@ func TestLegionGitRecordsEachHTTP429GitHubAnsweredInTheShimsLog(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gitRetriesOn429(t *testing.T, git string) bool {
+	t.Helper()
+	out, err := exec.Command(git, "version").Output()
+	if err != nil {
+		t.Fatalf("git version: %v", err)
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(string(out), "git version %d.%d", &major, &minor); err != nil {
+		t.Fatalf("git version printed %q: %v", out, err)
+	}
+	return major > 2 || major == 2 && minor >= 54
 }
 
 func TestLegionGitRunsGitInItsOwnPlace(t *testing.T) {

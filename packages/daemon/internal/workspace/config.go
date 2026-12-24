@@ -239,6 +239,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	stopWatch := r.watchGitRefusals(command.Argv[0], &env)
 	child.Env = env
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
@@ -261,11 +262,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	child.Stderr = &stderr
 	err = procgroup.Run(child, r.start)
+	stopWatch()
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
-	}
-	if r.refusals != nil {
-		recordGitRefusals(r.refusals, command.Argv, stderr.Bytes())
 	}
 	result := Result{Stderr: stderr.String()}
 	if limited != nil {

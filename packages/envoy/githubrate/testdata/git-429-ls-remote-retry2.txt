@@ -1,2 +1,0 @@
-warning: rate limited, waiting 1 seconds before retry
-fatal: rate limited by 'https://github.com/acme/widgets.git/', please try again in 1 seconds

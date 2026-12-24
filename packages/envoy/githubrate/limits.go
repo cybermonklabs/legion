@@ -47,17 +47,6 @@ var (
 	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
 )
 
-// GitTransportRefusals reads git's standard error for the HTTP 429s that GitHub answered it.
-func GitTransportRefusals(stderr []byte) []GitTransportRefusal {
-	var refusals []GitTransportRefusal
-	for line := range bytes.Lines(stderr) {
-		if refusal, ok := GitTransportRefusalIn(line, ""); ok {
-			refusals = append(refusals, refusal)
-		}
-	}
-	return refusals
-}
-
 // GitTransportRefusalIn reads one message of git's for an HTTP 429 that GitHub answered. remote
 // is the URL that the git process which reported it serves, or "" where the caller cannot tell.
 // The URL the message names comes first; a URL on a host other than github.com is no GitHub

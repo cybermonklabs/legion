@@ -3,9 +3,6 @@ package githubrate
 import (
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -101,41 +98,17 @@ func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
 	}
 }
 
-func TestGitTransportRefusalsCountsEachHTTP429GitPrintsForGitHub(t *testing.T) {
-	widgets := GitTransportRefusal{Owner: "acme", Repository: "widgets"}
-	for _, row := range []struct {
-		fixture string
-		want    []GitTransportRefusal
-	}{
-		{"git-429-ls-remote-get.txt", []GitTransportRefusal{widgets}},
-		{"git-429-clone-post.txt", []GitTransportRefusal{{}}},
-		{"git-429-push-post.txt", []GitTransportRefusal{{}}},
-		{"git-429-ls-remote-retry2.txt", []GitTransportRefusal{{}, widgets}},
-		{"git-429-other-host.txt", nil},
-	} {
-		t.Run(row.fixture, func(t *testing.T) {
-			stderr, err := os.ReadFile(filepath.Join("testdata", row.fixture))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := GitTransportRefusals(stderr); !slices.Equal(got, row.want) {
-				t.Fatalf("GitTransportRefusals(%q) = %+v, want %+v", stderr, got, row.want)
-			}
-		})
-	}
-}
-
-func TestGitTransportRefusalsIgnoresAnswersThatAreNoRateRefusal(t *testing.T) {
-	for _, stderr := range []string{
-		"remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403\n",
-		"error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nfatal: the remote end hung up unexpectedly\n",
-		"warning: HTTP 503, waiting 1 seconds before retry\n",
-		"fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 4290\n",
-		"remote: you are rate limited by 'policy'\n",
+func TestGitTransportRefusalInIgnoresMessagesThatAreNoRateRefusal(t *testing.T) {
+	for _, message := range []string{
+		"unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403",
+		"RPC failed; HTTP 500 curl 22 The requested URL returned error: 500",
+		"HTTP 503, waiting 1 seconds before retry",
+		"unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 4290",
+		"you are rate limited by 'policy'",
 		"",
 	} {
-		if got := GitTransportRefusals([]byte(stderr)); len(got) != 0 {
-			t.Errorf("GitTransportRefusals(%q) = %+v, want none", stderr, got)
+		if got, ok := GitTransportRefusalIn([]byte(message), "https://github.com/acme/widgets.git"); ok {
+			t.Errorf("GitTransportRefusalIn(%q) = %+v, want no refusal", message, got)
 		}
 	}
 }
@@ -159,6 +132,7 @@ func TestGitTransportRefusalInTakesTheRemoteOfTheProcessThatReportedIt(t *testin
 		{warned, cache, GitTransportRefusal{}, false},
 		{posted, cache, GitTransportRefusal{}, false},
 		{named, cache, GitTransportRefusal{Owner: "acme", Repository: "widgets"}, true},
+		{"rate limited by 'https://github.com/acme/widgets.git/', please try again in 1 seconds", "", GitTransportRefusal{Owner: "acme", Repository: "widgets"}, true},
 		{"could not read Username for 'https://github.com': terminal prompts disabled", github, GitTransportRefusal{}, false},
 	} {
 		if got, ok := GitTransportRefusalIn([]byte(row.message), row.remote); got != row.want || ok != row.ok {
