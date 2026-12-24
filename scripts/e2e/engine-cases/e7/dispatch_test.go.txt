@@ -276,7 +276,7 @@ func e7Rank(t *testing.T) {
 		var stored []byte
 		err := db.QueryRow(t.Context(), `select jsonb_build_object(
 			'board', array(select key from issues where project_key='LEGION' order by rank collate "C",key),
-			'engine', (select to_jsonb(r) from project_engine_rank r where project_key='LEGION'))`).Scan(&stored)
+			'revision', (select revision from delivery_rank_project_revisions where project_key='LEGION'))`).Scan(&stored)
 		if err != nil {
 			t.Fatal(err)
 		}
