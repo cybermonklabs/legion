@@ -485,13 +485,15 @@ A caller below that entry's number is served every issue with the four stripped 
 The daemon places a plugin that states its contract in the `Legion-Plugin-Contract` header by that contract, as every plugin from contract 193 on does, and one that states none by the claims of its pod.
 
 The second is a claim route, `POST /legion/v1/claims/owed`.
-It takes the claim token, session and secret that `claims/activity` takes, and answers `{"owes": <bool>, "work": <string>, "architect": <claim token>}`: whether the claim owes work now, read from the issue's record, what that work is called (`the testing phase of LEGION-208`, `the production check of LEGION-208`), empty when nothing is owed, and the architect claim that owns the claim now.
+It takes the claim token, session and secret that `claims/activity` takes, and answers `{"owes": <bool>, "work": <string>, "architect": <claim token>}`:
+whether the claim owes work now, read from the issue's record, what that work is called (`the testing phase of LEGION-208`, `the production check of LEGION-208`), empty when nothing is owed, and the architect claim that owns the claim now.
 That architect is the issue's own architect while its claim holds its role, else the nearest architect above the issue whose claim holds its role, else the tree root's, which is the architect the daemon's own notices of the issue reach.
 `architect` is present for a phase worker on an issue the daemon records, whether or not the claim owes work, and absent for an architect, the controller, a failed claim and an issue the daemon does not record.
 The reminder's architect notice and the stall watch's notice of a stuck call go to the architect it names.
 The claim owes work only while the record holds that work open for the claim's role, and only where the completion route would take the claim's completion of it (`owedBy`, `packages/daemon/internal/api/owed.go`).
 So a role whose completion stands owes nothing.
-A conflict does not remove a tester's or reviewer's duty to report. Resolving it is part of the ordinary merger task.
+A conflict does not remove a tester's or reviewer's duty to report.
+Resolving it is part of the ordinary merger task.
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own ([Idle release](idle-release.md#idle-release) says when a reminder is due).
 It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one then and asks again at the reminder's interval (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).

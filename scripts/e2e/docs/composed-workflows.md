@@ -250,16 +250,13 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `repeat-holds-launch` | Once the daemon stops, the runtime it launched through takes the failed case's one launch of the entered claim again, so the single-launch assertion counts two launches of that claim in the runtime's record. |
 | `drop-holds-wait` | The occupied agent's legitimate wait has been lost or changed. |
 | `v87-overlap` | The actual earlier daemon still serves, and the candidate cannot take the same project's lock or migrate its database. |
-| `v87-omit-default-migration` | The entire embedded default-plan migration is absent. |
-| | If a later migration fails before boot, `v87-whole-migration-omission.json` records that first error without claiming the missing-plan test ran. |
+| `v87-omit-default-migration` | The entire embedded default-plan migration is absent. If a later migration fails before boot, `v87-whole-migration-omission.json` records that first error without claiming the missing-plan test ran. |
 | `v87-widen-no-way-back` | `20261202073007_answer_questions_holds_decision.up.sql` writes one column more, with the fixed list unchanged, so the early way back's schema comparison finds one unexpected definition. |
 | `v87-lost-review-claim` | The earlier reviewing claim's exact token is missing from the project census. |
-| `v87-lose-issue-record` | The admitted issue, deleted after the before read, is a record the migrations lost. |
-| | It is the red of the record check, not one of v-in-flight's ten controls. |
+| `v87-lose-issue-record` | The admitted issue, deleted after the before read, is a record the migrations lost. It is the red of the record check, not one of v-in-flight's ten controls. |
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
-| `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. |
-| | The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
+| `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
 | `v87-reject-stored-plan` | The missing-attester refusal, applied at boot as well as at registration, stops the first issue with an unattested task before its stored entry continues. |
 | `v87-accept-later-plan` | The missing-attester refusal, dropped for a later plan version only, lets Legion take the second issue's text-only version at registration. |
 | `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch prompt lacks the sentence of `architect.md` on a planner's blocks with no `parent`. |
