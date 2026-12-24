@@ -45,11 +45,16 @@ type StoredBacklinkCountRow struct {
 
 // WithStoredBacklinkCount is the statement row makes with the stored read's column: row takes the
 // column, led by the comma that puts it after the row's own columns, and answers a statement of
-// one issue's row whose $1 is the issue's key and which binds nothing past $1, where the stored
-// read binds its own arguments. The text never differs, so a caller makes it once, at start.
+// one issue's row whose $1 is the issue's key, where the stored read binds $2 to $6, and whose own
+// arguments past $1, if any, start at StoredBacklinkCountRowParam. The text never differs, so a
+// caller makes it once, at start.
 func WithStoredBacklinkCount(row func(column string) string) StoredBacklinkCountRow {
 	return StoredBacklinkCountRow{statement: row(",\n\t\t       " + backlinkStoredColumnSQL)}
 }
+
+// StoredBacklinkCountRowParam is the placeholder of the first of a row's own arguments past $1:
+// QueueStoredBacklinkCountRow binds them, in order, after the stored read's six.
+const StoredBacklinkCountRowParam = "$7"
 
 func storedBacklinkCountStatement(key, definition string, build *backlinkBuild, credential any) (string, []any) {
 	return backlinkStoredSQL, []any{key, definition, credential, build.relations, build.views, build.functions}

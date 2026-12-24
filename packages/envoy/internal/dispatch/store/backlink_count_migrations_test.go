@@ -12,24 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const backlinkCountLastVersion = 20261223220014
+const backlinkCountLastVersion = 20261224050014
 
 var backlinkCountMigrationFiles = []migrationLockSpec{
-	{"20261223220000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_issue_marks", "issue_backlink_mark_queue"}},
-	{"20261223220001_issue_backlink_mark_graph_nodes_triggers.up.sql", map[string][]string{"graph_nodes": {"ShareRowExclusiveLock"}}, []string{"graph_nodes"}},
-	{"20261223220002_issue_backlink_mark_issues_triggers.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
-	{"20261223220003_issue_backlink_mark_issue_links_triggers.up.sql", map[string][]string{"issue_links": {"ShareRowExclusiveLock"}}, []string{"issue_links"}},
-	{"20261223220004_issue_backlink_mark_artifacts_triggers.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
-	{"20261223220005_issue_backlink_mark_document_blocks_triggers.up.sql", map[string][]string{"document_blocks": {"ShareRowExclusiveLock"}}, []string{"document_blocks"}},
-	{"20261223220006_issue_backlink_mark_block_refs_triggers.up.sql", map[string][]string{"block_refs": {"ShareRowExclusiveLock"}}, []string{"block_refs"}},
-	{"20261223220007_issue_backlink_mark_comment_blocks_triggers.up.sql", map[string][]string{"comment_blocks": {"ShareRowExclusiveLock"}}, []string{"comment_blocks"}},
-	{"20261223220008_issue_backlink_mark_comment_block_refs_triggers.up.sql", map[string][]string{"comment_block_refs": {"ShareRowExclusiveLock"}}, []string{"comment_block_refs"}},
-	{"20261223220009_issue_backlink_mark_message_blocks_triggers.up.sql", map[string][]string{"message_blocks": {"ShareRowExclusiveLock"}}, []string{"message_blocks"}},
-	{"20261223220010_issue_backlink_mark_message_block_refs_triggers.up.sql", map[string][]string{"message_block_refs": {"ShareRowExclusiveLock"}}, []string{"message_block_refs"}},
-	{"20261223220011_issue_backlink_mark_ask_blocks_triggers.up.sql", map[string][]string{"ask_blocks": {"ShareRowExclusiveLock"}}, []string{"ask_blocks"}},
-	{"20261223220012_issue_backlink_mark_ask_block_refs_triggers.up.sql", map[string][]string{"ask_block_refs": {"ShareRowExclusiveLock"}}, []string{"ask_block_refs"}},
-	{"20261223220013_issue_backlink_mark_refs_triggers.up.sql", map[string][]string{"refs": {"ShareRowExclusiveLock"}}, []string{"refs"}},
-	{"20261223220014_issue_backlink_mark_graph_tuples_triggers.up.sql", map[string][]string{"graph_tuples": {"ShareRowExclusiveLock"}}, []string{"graph_tuples"}},
+	{"20261224050000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_issue_marks", "issue_backlink_mark_queue"}},
+	{"20261224050001_issue_backlink_mark_graph_nodes_triggers.up.sql", map[string][]string{"graph_nodes": {"ShareRowExclusiveLock"}}, []string{"graph_nodes"}},
+	{"20261224050002_issue_backlink_mark_issues_triggers.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
+	{"20261224050003_issue_backlink_mark_issue_links_triggers.up.sql", map[string][]string{"issue_links": {"ShareRowExclusiveLock"}}, []string{"issue_links"}},
+	{"20261224050004_issue_backlink_mark_artifacts_triggers.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
+	{"20261224050005_issue_backlink_mark_document_blocks_triggers.up.sql", map[string][]string{"document_blocks": {"ShareRowExclusiveLock"}}, []string{"document_blocks"}},
+	{"20261224050006_issue_backlink_mark_block_refs_triggers.up.sql", map[string][]string{"block_refs": {"ShareRowExclusiveLock"}}, []string{"block_refs"}},
+	{"20261224050007_issue_backlink_mark_comment_blocks_triggers.up.sql", map[string][]string{"comment_blocks": {"ShareRowExclusiveLock"}}, []string{"comment_blocks"}},
+	{"20261224050008_issue_backlink_mark_comment_block_refs_triggers.up.sql", map[string][]string{"comment_block_refs": {"ShareRowExclusiveLock"}}, []string{"comment_block_refs"}},
+	{"20261224050009_issue_backlink_mark_message_blocks_triggers.up.sql", map[string][]string{"message_blocks": {"ShareRowExclusiveLock"}}, []string{"message_blocks"}},
+	{"20261224050010_issue_backlink_mark_message_block_refs_triggers.up.sql", map[string][]string{"message_block_refs": {"ShareRowExclusiveLock"}}, []string{"message_block_refs"}},
+	{"20261224050011_issue_backlink_mark_ask_blocks_triggers.up.sql", map[string][]string{"ask_blocks": {"ShareRowExclusiveLock"}}, []string{"ask_blocks"}},
+	{"20261224050012_issue_backlink_mark_ask_block_refs_triggers.up.sql", map[string][]string{"ask_block_refs": {"ShareRowExclusiveLock"}}, []string{"ask_block_refs"}},
+	{"20261224050013_issue_backlink_mark_refs_triggers.up.sql", map[string][]string{"refs": {"ShareRowExclusiveLock"}}, []string{"refs"}},
+	{"20261224050014_issue_backlink_mark_graph_tuples_triggers.up.sql", map[string][]string{"graph_tuples": {"ShareRowExclusiveLock"}}, []string{"graph_tuples"}},
 }
 
 func backlinkCountRelationOrder() []string {
@@ -79,9 +79,9 @@ func requireTheBacklinkCountMarksOneRelationAMigration(t *testing.T) {
 // EXCLUSIVE lock on one, and that none waits for a reader that holds every counted relation, as a
 // page's read of an issue's count does: by reading pg_locks while such a reader holds the fourteen
 // (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
-// each existing table to the migration's exact set: none for 20261223220000, which creates its
+// each existing table to the migration's exact set: none for 20261224050000, which creates its
 // tables, their indexes and the functions, its foreign keys referencing a table it creates, and
-// SHARE ROW EXCLUSIVE on its one relation for each of 20261223220001 to 20261223220014, which
+// SHARE ROW EXCLUSIVE on its one relation for each of 20261224050001 to 20261224050014, which
 // `create trigger` takes. First it holds every shipped migration that creates a mark trigger of the
 // count to one relation (requireTheBacklinkCountMarksOneRelationAMigration).
 func TestTheBacklinkCountMigrationsLockOneTableEach(t *testing.T) {

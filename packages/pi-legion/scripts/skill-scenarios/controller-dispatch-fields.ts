@@ -118,6 +118,14 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      [
+        "PUT",
+        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+      [
+        "PUT",
+        "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
     ]),
     fields: exclusions(
       [
@@ -340,6 +348,23 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/artifacts/{id}/suggestion-mark"],
     ]),
     fields: exclusions(["mark_id", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/artifacts/_test/safe-delete"],
+      ["PUT", "/api/v2/_test/artifacts/safe-delete"],
+    ]),
+    fields: exclusions([
+      "fail_next_append hold_off_artifact parked_append_pause settlement_commit_pause",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
+    ]),
+    fields: exclusions(["action", "test-only control input"]),
   },
   {
     match: routes([

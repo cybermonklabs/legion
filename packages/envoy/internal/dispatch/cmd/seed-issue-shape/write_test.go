@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var seedActor = model.Actor{Kind: "user", ID: "shape-seed"}
@@ -110,7 +111,7 @@ func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
 	if err := s.datedProjects(ctx); err != nil {
 		return err
 	}
-	if _, err := s.database.Pool.Exec(ctx, `analyze`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, s.database.Pool, `analyze`); err != nil {
 		return fmt.Errorf("analyze the seeded database: %w", err)
 	}
 	return nil

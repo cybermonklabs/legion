@@ -96,6 +96,7 @@ type startupState struct {
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
+	shares                 *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -124,6 +125,8 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitBacklinks    func()
+	waitPush         func()
+	waitShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
@@ -165,6 +168,7 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {
@@ -181,10 +185,11 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
-	privateProjects                                   <-chan struct{}
+	privateProjects, eventStore                       <-chan struct{}
 	backlinkIdentity                                  <-chan struct{}
 	backlinkMarks, backlinkMarksMembers               <-chan struct{}
 	keptCounts                                        <-chan struct{}

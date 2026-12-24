@@ -37,9 +37,11 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cmd/seed-issue-shape/seed-issue-shape_test.tsv",
 )

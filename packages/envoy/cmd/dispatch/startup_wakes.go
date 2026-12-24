@@ -31,7 +31,7 @@ func (state *startupState) configureWakes() {
 	boot, backlinks := state.boot, state.backlinks
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -59,6 +59,9 @@ func (state *startupState) configureWakes() {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
+	if state.boot.ClickHouse.Enabled() {
+		eventStoreWake = listenerHub.Wake(api.EventsChannel)
+	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
@@ -85,6 +88,11 @@ func (state *startupState) configureWakes() {
 		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
 		listenerHub.Handle(refs.BacklinkClaimsChannel, func(string) { backlinks.CountCommitted() })
 		listenerHub.OnConnected(backlinks.CountCommitted)
+	}
+	var pushEvents, pushReleased <-chan struct{}
+	if state.boot.Push.key != nil {
+		pushEvents = listenerHub.Wake(api.EventsChannel)
+		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
 	}
 	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
 	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
@@ -115,6 +123,8 @@ func (state *startupState) configureWakes() {
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
+		pushEvents:             pushEvents,
+		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
@@ -124,6 +134,7 @@ func (state *startupState) configureWakes() {
 		backlinkIdentity:       backlinkIdentityMembershipWake,
 		backlinkMarks:          backlinkMarksWake,
 		backlinkMarksMembers:   backlinkMarksMembershipWake,
+		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
 }

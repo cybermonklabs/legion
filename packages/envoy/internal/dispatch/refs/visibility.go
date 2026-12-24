@@ -419,13 +419,14 @@ func backlinkCredentials() map[string]any {
 
 // QueueStoredBacklinkCountRow queues row in b for issue key, bound with the arguments of the stored
 // read of key's count under definition, a definition of this build, for who: $1 the key and $3
-// who's credential as every visibility predicate binds it (VisibilityArg). scan reads the row and
-// its last column into count, and into is the stored count that column answers: none where it is
-// null, or where scan reads no row. It wakes no loop: the caller passes the error its batch's
-// Close returns to definition.ReadFailed, since a batch whose prepare fails runs no scan.
-func QueueStoredBacklinkCountRow(b *pgx.Batch, row StoredBacklinkCountRow, key string, definition BacklinkDefinition, who model.Actor, into *StoredBacklinkCount, scan func(row pgx.Row, count **int) error) {
+// who's credential as every visibility predicate binds it (VisibilityArg), and then rowArgs, the
+// row's own, from StoredBacklinkCountRowParam on. scan reads the row and its last column into
+// count, and into is the stored count that column answers: none where it is null, or where scan
+// reads no row. It wakes no loop: the caller passes the error its batch's Close returns to
+// definition.ReadFailed, since a batch whose prepare fails runs no scan.
+func QueueStoredBacklinkCountRow(b *pgx.Batch, row StoredBacklinkCountRow, key string, definition BacklinkDefinition, who model.Actor, into *StoredBacklinkCount, scan func(row pgx.Row, count **int) error, rowArgs ...any) {
 	_, args := storedBacklinkCountStatement(key, definition.ID, thisBacklinkBuild(), VisibilityArg(who))
-	b.Queue(row.statement, args...).QueryRow(func(answered pgx.Row) error {
+	b.Queue(row.statement, append(args, rowArgs...)...).QueryRow(func(answered pgx.Row) error {
 		var count *int
 		if err := scan(answered, &count); err != nil {
 			return err

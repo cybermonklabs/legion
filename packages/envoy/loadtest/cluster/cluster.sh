@@ -1594,6 +1594,7 @@ reset_copy() {
   if [ "$template" = "$REPLAY_TEMPLATE" ]; then
     checksum=$(replay_checksum dispatch) || die "loadgen replay-checksum of database dispatch failed"
   fi
+  psql_write dispatch "$(<"$here/../commit-trigger.sql")" >/dev/null || die "could not install commit-trigger.sql on database dispatch"
   NATS_BOX_POD=$(find_pod nats-box 2>/dev/null || true)
   nats_purge
   start_copy

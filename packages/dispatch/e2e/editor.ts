@@ -491,7 +491,7 @@ export interface DocumentSocketClose {
 export interface DocumentTransport {
   hold(): void;
   holdServerFrames(): void;
-  release(): Promise<void>;
+  release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
   closes(): readonly DocumentSocketClose[];
@@ -513,6 +513,8 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
+/**
+ */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
@@ -680,9 +682,11 @@ export async function documentTransport(
     },
     release: async () => {
       releasing = true;
-      for (const connectHeld of connects.splice(0)) {
+      const held = connects.splice(0);
+      for (const connectHeld of held) {
         connectHeld();
       }
+      return held.length;
     },
     releaseServerFrames: async () => {
       holdingServerFrames = false;

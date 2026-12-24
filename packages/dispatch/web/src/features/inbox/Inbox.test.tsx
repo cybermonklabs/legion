@@ -1826,7 +1826,7 @@ test.each(["Answer", "Reply"] as const)(
 );
 
 test.each([false, true])(
-  "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%s)",
+  "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%j)",
   async (pane) => {
     const width = movableReadingPaneWidth(1440);
     const user = userEvent.setup();
@@ -2162,8 +2162,6 @@ test("Priority hands the focus on at its press", async () => {
     await act(async () => save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 }));
     await afterFrameAndTasks();
     expect(priority).not.toBeInTheDocument();
-    // The pane draws the next item, and the focus is on its scroller: the pane's own landing for
-    // an item the reader's write took out of the list (`paneFocus`), never the page's body.
     const nextPane = within(screen.getByTestId("inbox-pane"));
     expect(nextPane.getByRole("link", { name: "CORE-2 CORE-2 title" })).toBeTruthy();
     expect(document.activeElement).toBe(nextPane.getByTestId("inbox-pane-scroller"));
@@ -2179,8 +2177,6 @@ test("Priority hands the focus on at its press", async () => {
   }
 });
 
-/** Picks P2 from the keyboard in the reading column's Priority of CORE-1, `priority`, which holds
- *  the focus: the pointer stays where it rests. */
 async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
   act(() => priority.focus());
   await user.keyboard("{Enter}");
@@ -2188,9 +2184,6 @@ async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<v
   await user.keyboard("{Enter}");
 }
 
-/** A pick of P2 from the reading column's Priority of CORE-1 under `?priority=P1`, made in a page
- *  of its own until its save went out (`sent`), then the page after a reload: a client signed in as
- *  alice, over what the tab kept of the pick, which takes it up once its store resumes. */
 async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<QueryClient> {
   const { unmount } = renderInbox("/?priority=P1", { client: signedInClient() });
   try {
@@ -2208,8 +2201,6 @@ async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<Qu
   return signedInClient();
 }
 
-/** What each case of the row below works with: the reader's keyboard, CORE-1's row, and its save,
- *  which every pick of CORE-1 makes and which answers only as the case ends it. */
 interface PriorityPickParts {
   readonly first: InboxRow;
   readonly patch: Mock<IssuePatchRoute>;
@@ -2221,9 +2212,6 @@ interface PriorityPickParts {
   readonly user: UserEvent;
 }
 
-/** A case of the row below: the client of the page that draws the pick (`setUp`), the pick going
- *  out from that page's Priority of CORE-1, `priority` (`pick`), and its end once another page
- *  moved CORE-1 to P3 (`end`). */
 interface PriorityPickCase {
   readonly end: (parts: PriorityPickParts, client: QueryClient) => Promise<void>;
   readonly pick: (
@@ -2234,14 +2222,6 @@ interface PriorityPickCase {
   readonly setUp: (parts: PriorityPickParts) => Promise<QueryClient>;
 }
 
-// Only a Priority pick pressed on this page takes its row, while it is out and once it landed
-// (`priorityPickHere`). One Dispatch refused, one the reader discarded while it waited its turn
-// behind a save of the issue's status, and one a reload took up again, which lands with no press
-// of it on this page, take nothing. The pointer resting on the open row, the one row of the
-// priority filter, keeps it in the list past the pick's end, though another page moved the issue
-// to P3 while the pick was out, which keeps it out of the filter. Once the pointer leaves, the row
-// goes from the list and the column, which leaves no row to go to: the focus the column's Priority
-// held stays on the body, where a loss the reader's own act caused goes to the list's own stop.
 test.each<[string, PriorityPickCase]>([
   [
     "refused",
@@ -3217,8 +3197,6 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   );
   const view = renderInbox("/?show=dismissed");
   try {
-    // The window draws its last row and reads the next page itself (`onNearEnd`); Show more is
-    // held while that page is out (`heldPress`): it keeps the focus, and a press reads nothing more.
     const button = await screen.findByRole("button", { name: "Loading…" });
     const nextReads = () => read.mock.calls.filter(([input]) => input?.cursor === "next").length;
     expect(nextReads()).toBe(1);
@@ -3238,9 +3216,6 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
 });
 
 test("Show more in the Dismissed view, pressed from the keyboard, keeps the focus from the press through the read it starts", async () => {
-  // The case above focuses Show more after the window has read the next page itself. Here the
-  // window draws only the first rows of the page, so nothing reads the next page until the
-  // reader's press, and that press takes Show more from idle to held under the focus.
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const restoreLayout = layDismissedRows("inbox-list", false);
@@ -3287,7 +3262,6 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
     expect(nextReads()).toBe(1);
     await waitFor(() => expect(button).toHaveTextContent("Loading…"));
     expect(screen.getByRole("button", { name: "Loading…" })).toBe(button);
-    // Checked before the hold's attributes: a native `disabled` would have dropped the focus here.
     expect(button).toHaveFocus();
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button.hasAttribute("disabled")).toBe(false);
@@ -3389,8 +3363,6 @@ test("Assign to me hands the focus on once its write lands", async () => {
       { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
       null
     );
-  // An explicit blank assignee on the question keeps the optimistic issue write from changing
-  // whom it waits on. Only the Inbox re-read says the question now follows the issue assignee.
   const first = { ...orphan("ask-a", "CORE-1"), asked_of: "" };
   const second = orphan("ask-b", "CORE-2");
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
@@ -3516,9 +3488,6 @@ function drawnChanges(commits: readonly { readonly drawn: string }[]): string[] 
     .filter((drawn, at, all) => at === 0 || all[at - 1] !== drawn);
 }
 
-/** What the row of `askId` draws of its Assign to me: the button (`data-inbox-assign`, whatever
- *  its name says while its write is out), held (`aria-disabled`, `held-press.ts`) or free, and its
- *  words; `(no button)`, or `(no row)` while the list draws no such row. */
 function drawnAssign(askId: string): string {
   const row = document.querySelector(`[data-inbox-row="${askId}"]`);
   if (row === null) return "(no row)";
@@ -3691,7 +3660,6 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   }
 });
 
-/** The Inbox inside the region the application supplies. */
 function renderInboxFocusRegion(route = "/", pane = false) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -3726,8 +3694,6 @@ test("Hand to hands the focus on once its write lands", async () => {
   const { unmount } = renderInboxFocusRegion();
   let notifications: HeldNotifications | undefined;
   try {
-    // The card hands its ask on from its menu: Hand this question to… opens the people, and a
-    // pick gives the focus back to More actions, which stays while the hand-on is out.
     const more = await screen.findByRole("button", { name: "More actions" });
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
@@ -4513,9 +4479,6 @@ test("a snooze out when the control is drawn for another ask holds the row of th
   }
 });
 
-/** What the row of `askId` draws of its Snooze control, named for `label`: the Snooze list's
- *  trigger, or Un-snooze where that is drawn instead - named `Un-snoozing… <label>` while its
- *  write is out - held (`aria-disabled`) or free; `(no row)` while the list draws no such row. */
 function drawnSnooze(askId: string, label: string): string {
   const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
   if (row === null) return "(no row)";
@@ -7093,7 +7056,6 @@ test("bulk Snooze select hands the focus on once its write lands", async () => {
     await user.keyboard("xh");
     const picker = screen.getByLabelText("Snooze selected asks");
     expect(picker).toHaveFocus();
-    // The bar's Snooze is a list: Enter opens it, the typed words find Tomorrow, and Enter picks.
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
     await user.keyboard("{Enter}");
@@ -7103,9 +7065,6 @@ test("bulk Snooze select hands the focus on once its write lands", async () => {
     await act(async () => landing.resolve());
     await afterFrameAndTasks();
     expect(picker).not.toBeInTheDocument();
-    // The selection bar went with the row, and its landing hands the focus into the list: to the
-    // row now at its place, else the list's empty message, else the list's own stop
-    // (`returnFocus`), never the page's body.
     expect(screen.getByTestId("inbox-list").contains(document.activeElement)).toBe(true);
   } finally {
     await act(async () => landing.resolve());
@@ -7214,8 +7173,6 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
   const narrow = widenToReadingPane();
   const restore = listThreads(2);
   const dismiss = answerInboxDismisses();
-  // The step's pane task is held here, so the drawn pane stays the earlier thread's between
-  // user-event's awaited keys.
   const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
   const posted: Array<{ run: () => void; signal: AbortSignal }> = [];
   Object.defineProperty(window, "scheduler", {
@@ -7251,7 +7208,6 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
       ).not.toBeNull()
     );
     await afterFrameAndTasks();
-    // The focus was on the pane's thread, the one the key took, not on the row the step selected.
     expect(document.activeElement).toBe(shortRow("reply:c2"));
   } finally {
     disarm();
@@ -7329,7 +7285,7 @@ test.each(["Space", "Enter"] as const)(
 );
 
 test.each([false, true])(
-  "Back then Forward keeps its address (interrupted step: %s)",
+  "Back then Forward keeps its address (interrupted step: %j)",
   async (step) => {
     const narrow = widenToReadingPane();
     const rows = [
@@ -7390,7 +7346,7 @@ test.each([
   ["9", false],
   ["n", true],
   ["n", false],
-] as const)("pane key %s reaches the selected ask (pane settled: %s)", async (key, settled) => {
+] as const)("pane key %s reaches the selected ask (pane settled: %j)", async (key, settled) => {
   const width = widenToReadingPane();
   const rows = ["a", "b"].map((row, index) =>
     inboxIssue(`ask-${row}`, `ACME-${index + 1}`, `Question ${row}?`, {
@@ -7795,15 +7751,11 @@ test("Snooze keeps the focus on its held list at its press, and hands it on once
     expect(later).toHaveAttribute("aria-expanded", "false");
     const picker = within(rowOf("ask-a")).getByRole("button", { name: /^Snooze / });
     act(() => picker.focus());
-    // Enter opens the Snooze list with the focus in its text box, a typed word leaves Tomorrow,
-    // and Enter picks it.
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
-    // The list's trigger stays drawn, held, with the focus on it, while the write is out
-    // (`SnoozeControl`).
     expect(picker).toHaveFocus();
     expect(picker).toHaveAttribute("aria-disabled", "true");
     await act(async () => landing.resolve());
@@ -7855,7 +7807,6 @@ test("Decline to answer hands the focus on once its write lands", async () => {
   const { unmount } = renderInbox();
   try {
     const card = await screen.findByTestId("ask-ask-a");
-    // Decline to answer is the card's menu's, which More actions opens.
     const opener = within(card).getByRole("button", { name: "More actions" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
@@ -7895,7 +7846,6 @@ test("Inbox drawer Cancel of Decline to answer restores focus to the opener", as
   const { unmount } = renderInbox("/", { pane: false });
   try {
     const card = within(await screen.findByTestId("ask-ask-a"));
-    // Decline to answer is the card's menu's: More actions opens it, and is the dialog's opener.
     const opener = await card.findByRole("button", { name: "More actions" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
@@ -7931,7 +7881,6 @@ test("Inbox drawer Confirm of Unfollow keeps focus on the held opener while the 
   const { unmount } = renderInbox("/", { pane: false });
   try {
     const card = within(await screen.findByTestId("ask-ask-a"));
-    // The recipients are in the asker's panel, behind the asker's chevron, every session at once.
     await user.click(card.getByRole("button", { expanded: false, name: /session:session/ }));
     const opener = await screen.findByRole("button", { name: "Unfollow" });
     act(() => opener.focus());
@@ -8019,15 +7968,11 @@ test("Snooze select with Later folded gives the focus to the next item once its 
     );
     const picker = pane.getByLabelText("Snooze CORE-1: Which approach?");
     act(() => picker.focus());
-    // Enter opens the Snooze list with the focus in its text box, a typed word leaves Tomorrow,
-    // and Enter picks it.
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
-    // The list's trigger stays drawn, held, with the focus on it, while the write is out
-    // (`SnoozeControl`).
     expect(picker).toHaveFocus();
     expect(picker).toHaveAttribute("aria-disabled", "true");
 
@@ -8084,7 +8029,6 @@ test("a live update that takes the open item away after the press redraw settled
     await afterFrameAndTasks();
     expect(within(next).getByTestId("inbox-pane-scroller")).toHaveFocus();
 
-    // The viewer dismissed the next thread in another tab, not through this Inbox.
     served = [];
     const event = {
       actor: { id: "alice", kind: "user" },
@@ -10681,11 +10625,6 @@ test("a snooze from the column's head moves its row into Snoozed once it lands a
   }
 });
 
-// The same snooze, with the reader back on its question by a click after the selection moved:
-// the column's head is drawn again while the snooze is out, its Snooze held, and the click that
-// drew it sent nothing. So once the snooze lands and moves the row the click focused into
-// Snoozed, past the frame and the task that click lives, no press of the reader's is live: the
-// focus falls to the body, and nothing scrolls.
 test("a snooze from the column's head that lands after the reader clicked away and back, the head that click drew again held, leaves the focus on the body and scrolls nothing", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

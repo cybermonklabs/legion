@@ -490,3 +490,78 @@ func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 		})
 	}
 }
+
+// TestTheStoredReadKeepsAPrivateParentHidden reads a visible child of a private parent, once its
+// stored count is settled, in each form that reads the stored count (no form, stored,
+// stored_or_live and /api/v2's include=referenced_by_count), as the private project's owner and
+// through a token scoped to the child's project. Each answer must equal, count included, the live
+// read of a process over the same store that holds no definition: main's visible issue row for that
+// reader and the base statement's count for that reader. The owner sees the parent; the scoped
+// reader sees neither the parent nor the priority source.
+func TestTheStoredReadKeepsAPrivateParentHidden(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	raw := storetest.Open(t)
+	identity := refs.NewBacklinkIdentity(raw.Pool, "backlink-private-parent", slog.New(slog.DiscardHandler))
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the count definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process registered no count definition over a database its own build migrated")
+	}
+	rig := newPrivateProjectRig(t, testServerOptions{store: raw, backlinkCounts: identity})
+	live := newBrokerTokenRigOn(t, testServerOptions{store: raw})
+	scoped := liveNamedToken(rig.caller.jkt)
+	scoped.Projects = []string{brokerTestProject}
+	live.broker.Says(scopedToken, scoped)
+	parent := rig.issue(t, privateTestProject, "Private parent with priority", map[string]any{"priority": 1})
+	child := rig.issue(t, brokerTestProject, "Visible child of the private parent", map[string]any{"parent": parent})
+	host := rig.issue(t, brokerTestProject, "Discussion host", nil)
+	createThreadComment(t, rig.handler, host, map[string]any{"body": "Waits on dispatch://" + child + "."}, brokerTestPerson)
+	rig.makePrivate(t)
+	worker := &refs.BacklinkWorker{Pool: raw.Pool, Definition: definition.ID, Process: "backlink-private-parent", Logger: slog.New(slog.DiscardHandler)}
+	refstest.SettleBacklinks(t, raw.Pool, func(ctx context.Context) error {
+		_, err := worker.Pass(ctx)
+		return err
+	}, definition.ID)
+
+	type row struct {
+		Parent       *string `json:"parent"`
+		PriorityFrom *string `json:"priority_from"`
+	}
+	v1, v2 := "/api/v1/issues/"+child, "/api/v2/issues/"+child+"?include=referenced_by_count"
+	for _, read := range []struct{ target, base string }{
+		{v1, v1},
+		{v1 + "?referenced_by_count=stored", v1},
+		{v1 + "?referenced_by_count=stored_or_live", v1},
+		{v2, v2},
+	} {
+		for _, authorized := range []bool{true, false} {
+			what := "GET " + read.target + " (authorized=" + strconv.FormatBool(authorized) + ")"
+			var answered, base *httptest.ResponseRecorder
+			if authorized {
+				answered, base = rig.asPerson(t, http.MethodGet, read.target, nil), live.asPerson(t, http.MethodGet, read.base, nil)
+			} else {
+				answered = rig.send(t, scopedToken, http.MethodGet, read.target, nil)
+				base = live.serve(rig.caller.presenting(t, http.MethodGet, read.base, scopedToken, nil))
+			}
+			requireTaken(t, what, answered, http.StatusOK)
+			requireTaken(t, "the live "+what, base, http.StatusOK)
+			liveCount, isNumber := decodeAnswerObject(t, base)["referenced_by_count"].(json.Number)
+			q, err := strconv.Atoi(string(liveCount))
+			if !isNumber || err != nil {
+				t.Fatalf("the live %s answers no count: %s", what, base.Body)
+			}
+			requireAnswerButCount(t, what, answered, base, "the live read of a process that holds no definition", &q)
+			got := decodeBody[row](t, answered)
+			shown := got.Parent != nil && *got.Parent == parent && got.PriorityFrom != nil && *got.PriorityFrom == parent
+			if authorized && !shown {
+				t.Errorf("%s: the owner's read lost the parent or the priority source: %s", what, answered.Body)
+			}
+			if !authorized && (got.Parent != nil || got.PriorityFrom != nil) {
+				t.Errorf("%s: the scoped read disclosed the private parent or priority source: %s", what, answered.Body)
+			}
+		}
+	}
+}

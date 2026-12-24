@@ -268,6 +268,7 @@ function Details({ issue, state }: { issue: IssueDetails; state: UserState | und
 function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const reads = emptyDetailsReads();
+  const projectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
     patchAnswer(issue, input)
   );
@@ -281,6 +282,7 @@ function stubIssueApi() {
       getIssue.mockRestore();
       reads.restore();
       patchIssue.mockRestore();
+      projectLabels.mockRestore();
     },
   };
 }

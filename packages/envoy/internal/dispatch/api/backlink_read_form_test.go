@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -144,10 +145,7 @@ func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
 	if err := refs.QueueBacklinkCounts(context.Background(), batch, model.Actor{}, toKind, []string{"ACME-1"}, excluded, map[string]int{}); err != nil {
 		t.Fatalf("queue the %s count: %v", toKind, err)
 	}
-	if len(batch.QueuedQueries) != 1 {
-		t.Fatalf("the %s count queued %d statements, want one", toKind, len(batch.QueuedQueries))
-	}
-	return batch.QueuedQueries[0].SQL
+	return countStatementText(t, "the "+toKind+" count", batch)
 }
 
 func askCountText(t *testing.T) string {
@@ -156,10 +154,37 @@ func askCountText(t *testing.T) string {
 	if err := refs.QueueAskBacklinkCounts(context.Background(), batch, model.Actor{}, []string{"00000000-0000-0000-0000-000000000001"}, map[string]int{}); err != nil {
 		t.Fatalf("queue the ask's count: %v", err)
 	}
-	if len(batch.QueuedQueries) != 1 {
-		t.Fatalf("the ask's count queued %d statements, want one", len(batch.QueuedQueries))
+	return countStatementText(t, "the ask's count", batch)
+}
+
+func countStatementText(t *testing.T, what string, batch *pgx.Batch) string {
+	t.Helper()
+	var counts []string
+	for _, queued := range batch.QueuedQueries {
+		switch {
+		case queued.SQL == store.SaveStatementTimeout, queued.SQL == store.RestoreStatementTimeout,
+			strings.HasPrefix(queued.SQL, "select set_config('statement_timeout', '"):
+		default:
+			counts = append(counts, queued.SQL)
+		}
 	}
-	return batch.QueuedQueries[0].SQL
+	if len(counts) != 1 {
+		t.Fatalf("%s queued %d statements beside its statement_timeout's, want one", what, len(counts))
+	}
+	return counts[0]
+}
+
+func liveCountStatements(t *testing.T) []string {
+	t.Helper()
+	batch := &pgx.Batch{}
+	if err := refs.QueueBacklinkCounts(context.Background(), batch, model.Actor{}, "issue", []string{"ACME-1"}, nil, map[string]int{}); err != nil {
+		t.Fatalf("queue the issue count: %v", err)
+	}
+	statements := []string{localSettingSQL, localSettingSQL}
+	for _, queued := range batch.QueuedQueries {
+		statements = append(statements, queued.SQL)
+	}
+	return statements
 }
 
 type countTrace struct {
@@ -566,7 +591,7 @@ func TestReadForm(t *testing.T) {
 		rig.requireForm(t, late, "stored_or_live", "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
 		rig.requireForm(t, lateBare, "stored_or_live", "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
 		_, sent := rig.read(t, withCountForm("/api/v1/issues/"+lateBare, "stored_or_live"), "alice")
-		liveBatch := []string{localSettingSQL, localSettingSQL, backlinkCountText(t, "issue", nil)}
+		liveBatch := liveCountStatements(t)
 		if batches := sent.batches(); len(batches) != 2 || !slices.Equal(batches[1], liveBatch) {
 			t.Errorf("today's page's read of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count with its plan settings:\n%s",
 				lateBare, len(batches), statementLines(sent))
@@ -580,7 +605,7 @@ func TestReadForm(t *testing.T) {
 		rig.requireNoForm(t, lateBare, "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
 		rig.requireNoForm(t, rig.moved, "alice", count(rig.q(t, rig.moved)), countTrace{stored: true, live: 2})
 		_, sent := rig.read(t, "/api/v1/issues/"+lateBare, "alice")
-		liveBatch := []string{localSettingSQL, localSettingSQL, backlinkCountText(t, "issue", nil)}
+		liveBatch := liveCountStatements(t)
 		if batches := sent.batches(); len(batches) != 2 || !slices.Equal(batches[1], liveBatch) {
 			t.Errorf("the read with no form of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count with its plan settings:\n%s",
 				lateBare, len(batches), statementLines(sent))
@@ -791,6 +816,72 @@ func TestAReadOfAStoredCountSendsNoStatementForIt(t *testing.T) {
 				t.Errorf("GET %s sent %d batches and GET %s, which reads no count, %d: want as many", row.target, got, row.without, want)
 			}
 		})
+	}
+}
+
+// TestAViewersReadOfAStoredCountSendsNoStatementForIt is TestAReadOfAStoredCountSendsNoStatementForIt
+// for a reader who does not see every row, since a private project exists: the stored read rides in
+// the issue row statement that binds the reader's visibility argument at
+// refs.StoredBacklinkCountRowParam, and sends as many statements, in as many batches, as the same
+// read with no count.
+func TestAViewersReadOfAStoredCountSendsNoStatementForIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newBacklinkFormRig(t, true)
+	createReferenceAPIProject(t, rig.handler, "PRIV")
+	tx, err := rig.raw.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the visibility write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, "PRIV", "alice", by); err != nil {
+		t.Fatalf("give PRIV to alice: %v", err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "PRIV", model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make PRIV private: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the visibility write: %v", err)
+	}
+	rig.settle(t)
+	viewerBound := refs.StoredBacklinkCountRowParam + "::jsonb"
+	for _, issue := range []string{rig.cited, rig.bare} {
+		stored := rig.stored(t, issue)
+		if q := rig.q(t, issue); !stored.Stored || stored.Count != q {
+			t.Fatalf("%s's stored read answers %+v and its Q(NULL) is %d, want that count stored", issue, stored, q)
+		}
+		v1, v2 := "/api/v1/issues/"+issue, "/api/v2/issues/"+issue
+		for _, row := range []struct{ target, without string }{
+			{v1, withCountForm(v1, "none")},
+			{withCountForm(v1, "stored_or_live"), withCountForm(v1, "none")},
+			{withCountForm(v1, "stored"), withCountForm(v1, "none")},
+			{v2 + "?include=referenced_by_count", v2},
+		} {
+			t.Run(row.target, func(t *testing.T) {
+				read := func(target string) (*httptest.ResponseRecorder, *issueReadStatements) {
+					t.Helper()
+					rig.read(t, target, "alice")
+					return rig.read(t, target, "alice")
+				}
+				answered, sent := read(row.target)
+				other, otherSent := read(row.without)
+				count := stored.Count
+				requireAnswerButCount(t, "GET "+row.target, answered, other, "GET "+row.without, &count)
+				if !slices.ContainsFunc(sent.all(), func(statement string) bool {
+					return strings.Contains(statement, "public.issue_backlink_counts") && strings.Contains(statement, viewerBound)
+				}) {
+					t.Errorf("GET %s sent no stored read that binds the reader's visibility at %s:\n%s", row.target, refs.StoredBacklinkCountRowParam, statementLines(sent))
+				}
+				if got, want := len(sent.all()), len(otherSent.all()); got != want {
+					t.Errorf("GET %s sent %d statements and GET %s, which reads no count, %d: want as many\n%s\nwhere the read with no count sent\n%s",
+						row.target, got, row.without, want, statementLines(sent), statementLines(otherSent))
+				}
+				if got, want := len(sent.batches()), len(otherSent.batches()); got != want {
+					t.Errorf("GET %s sent %d batches and GET %s, which reads no count, %d: want as many", row.target, got, row.without, want)
+				}
+			})
+		}
 	}
 }
 

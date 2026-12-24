@@ -8,7 +8,6 @@ name: CI test times
 # keep them current. The packer only places tests, so a fold that fails costs an hour's freshness
 # and nothing else: the next run folds what it left, and with no table at all the packer reads the
 # checked-in one.
-# why: .github/ci-notes/ci-job-targets.md#the-live-test-times
 on:
   # Off the hour, as codeql.yaml's cron is: a cron on the hour queues behind everyone else's.
   schedule:

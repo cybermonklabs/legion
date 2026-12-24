@@ -21,6 +21,9 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	bounded, cancel := boundedTransaction(r.Context())
+	defer cancel()
+	r = r.WithContext(bounded)
 	tx, artifact, _, ok := s.beginArtifactWrite(w, r)
 	if !ok {
 		return
@@ -29,10 +32,6 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	if refusal := testArtifactRemovalRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
@@ -144,7 +143,7 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitUnderBound(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
