@@ -1,9 +1,3 @@
-// packages/envoy-client/test/stack-start-failure.test.ts
-//
-// A Dispatch stack whose start fails stops what it started, and a stop that fails too is kept
-// behind the start's own failure, never in its place (failureAfterStop, test/dispatch-stack.ts).
-// Bun prints the errors of an AggregateError in order, so the start's own failure prints first.
-
 import { expect, test } from "bun:test";
 import { failureAfterStop } from "./dispatch-stack";
 

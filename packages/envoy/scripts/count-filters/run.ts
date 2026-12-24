@@ -4,12 +4,6 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
-// The stack's drop waits through @legion/test-fixtures/wait when a backend outlives it, and
-// outside `bun test` such a wait ends at LEGION_PROOF_DEADLINE_MS or refuses to start. This run's
-// deadline is Bazel's: bazel/sh/deadline.sh exports its end as LEGION_DEADLINE_END, in epoch
-// seconds rounded down, so its TERM comes up to 1 s after that end. The wait ends a margin before
-// it, in which a drop that gives up closes its client and writes the failure that names the
-// backends of the wait's last look before the TERM can cut it off.
 const DEADLINE_MARGIN_MS = 5_000;
 const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
 if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
