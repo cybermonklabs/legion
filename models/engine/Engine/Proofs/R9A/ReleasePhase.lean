@@ -183,9 +183,9 @@ private theorem changedReleaseKeepsMode {rules : Rules} {s t : RuleRunner.State}
   case fleet =>
     expose_names
     cases e <;> try exact keepsMode
-    cases move
-    cases ‹TimedFleet.Step _ _ .tick _›
-    exact (changed rfl).elim
+    cases move <;> first
+    | (cases ‹TimedFleet.Step _ _ .tick _›; exact (changed rfl).elim)
+    | cases ‹Audit.MovedParentEvent _ _ _ _›
   case gap =>
     expose_names
     cases e <;> try exact keepsMode
