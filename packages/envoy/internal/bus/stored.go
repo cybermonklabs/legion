@@ -161,7 +161,9 @@ func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, 
 	}
 	stored, err := c.StoredMessageAt(ctx, seq)
 	if err != nil {
-		return KeptSweepStart{}, false, err
+		// A record that left between the two reads is no proof of a drained lane to a caller that
+		// reads a lane through the record, so the error does not wrap nats.ErrMsgNotFound.
+		return KeptSweepStart{}, false, fmt.Errorf("bus: read the kept-role sweep's record at %d, which the stream listed: %v", seq, err)
 	}
 	var start KeptSweepStart
 	if err := json.Unmarshal(stored.Data, &start); err != nil {
