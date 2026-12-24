@@ -2,7 +2,7 @@
 
 - `leak-guard-image-job.sh`
 
-  the published worker image's own `git` and `jj` refuse a push that names something private and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role":
+  the published worker image's own `git` and `jj` refuse a push that names something private and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role":
   k1 of dispatch://INFRA-1527 — a commit whose message carries a refusable Tailscale MagicDNS host, one whose author identity carries it, one whose only hit is an added line of a tracked file, one whose only hit is the branch name, and a clean one — under `git push` and under `jj git push` in each shape jj's own help in that image enumerates (the bare shape, `--all`, `--change`, `--named` and `--deleted`, the last a ref change with no commit), with `git ls-remote` read before and after every push, the added-line case and the branch-name case reported as checks of their own, each refusal naming the record, the class, the text the rule matched and the line it stands on, and the run failed outright where a shape the script drives is gone from jj;
   a refusable push with no rule file named, which lands with no `LEAK CHECK` line printed;
   k7's four setup failures at those same call sites, on the clean case — the stand-in check removed so that none resolves, a stand-in that exits 2 for an internal error, and `LEGION_PRIVATE_NAME_RULES_FILE` naming a missing file or a file that is no TOML — each of which must refuse under both commands as a setup failure (`LEAK CHECK SETUP ERROR`) and name the failure it met;
@@ -21,7 +21,6 @@
     So the harness waits for that placement with no bound of its own but `kubectl wait`'s longest, a week, since a Job in the manager's queue has not failed, and reads the pod in the one context of `KUBECONFIG` whose name is the worker's or ends in `_<worker>`: it watches the pod's states there and follows its log while its container runs, and it creates, reads and deletes the Job on the manager.
     A worker that no context names, or that two name, or whose context is the manager's own, is refused with exit 2, and so is a Job that another controller manages; the Job is then deleted, and no pod is read anywhere else.
     Under a manager, run it as `KUBECONFIG=<manager kubeconfig>:<worker kubeconfigs> bash scripts/e2e/leak-guard-image-job.sh --namespace <build namespace> …`, with the manager's kubeconfig first, so that its context is the current one.
-    `scripts/leak-guard-image-job.test.sh` runs the harness against a stand-in `kubectl` that answers as such a manager and its worker do, and as a cluster that runs its Job itself.
 
   The Job runs no launcher, so the daemon hands it neither the shared check nor the deployment's rule file.
   It writes a stand-in of each into its `emptyDir`:

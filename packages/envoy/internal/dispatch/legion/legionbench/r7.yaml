@@ -1,43 +1,3 @@
-# R7's Job (dispatch://INFRA-5577, check k27) on the build farm: legionbench/r7.sh, whole, in one
-# pod, at HEAD, the commit it checks out: the stated load, one and a half times it, and the sleep
-# control, whose drain sleeps 150 ms under the change log's lock and must miss R7's hold bound,
-# each beside a first whole read of INFRA's facts (r7.sh says what each arm runs and how the
-# control is judged). The code arrives as a git bundle in the build farm's input bucket, so the Job
-# needs no GitHub token and no pushed branch: the pod clones the public repository, fetches every
-# head the bundle lists into it and checks out HEAD. The bundle holds the commits the public
-# repository lacks, under whatever heads it lists (one of a jj workspace's HEAD lists no branch):
-#   git bundle create legion.bundle HEAD --not origin/main
-#   gcloud storage cp legion.bundle gs://<input bucket>/in/builds/infra-5577/<RUN>/legion.bundle
-# The log is the evidence: judge it by its RESULT and FAIL lines and its closing VERDICT line, never
-# by the Job's phase. The container exits 0 once it has printed that verdict, FAIL lines or not, so
-# a failed check never runs the measurement again; only a pod that ends before its verdict is
-# retried. Each run's output goes to gs://<bucket>/out/builds/infra-5577/<RUN>/. Fill the ${…}
-# variables (and only those); LABEL_DOMAIN and BUCKET are the deployment's own, which this public
-# file names neither of, so the render refuses when one is unset, as it refuses any variable unset:
-#   export RUN=<run> HEAD=<commit> SCALE=1 AFTER=5m READ_TIMEOUT=30m ARMS="stated recorded sleep" \
-#     OWNER=<login> PROJECT=<project or empty to take LEGION_PROJECT> \
-#     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c '
-#   import os, re, sys
-#   names = ("RUN", "HEAD", "SCALE", "AFTER", "READ_TIMEOUT", "ARMS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET")
-#   values = dict(os.environ)
-#   values["PROJECT"] = values.get("PROJECT") or values.get("LEGION_PROJECT", "")
-#   missing = [n for n in names if not values.get(n)]
-#   if missing: sys.exit("r7.yaml: set " + ", ".join(missing))
-#   for name in ("OWNER", "PROJECT"):
-#       if not re.fullmatch(r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?", values[name]):
-#           sys.exit("r7.yaml: " + name + " breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters")
-#   sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: values[m[1]], sys.stdin.read()))
-#   ' < r7.yaml > "$TMPDIR/r7.yaml" &&
-#   kubectl -n builds create --dry-run=server -f "$TMPDIR/r7.yaml" && kubectl -n builds create -f "$TMPDIR/r7.yaml"
-# The pod holds no service-account token, so it cannot read its node's labels, and the downward
-# API gives it only the node's name, which its MARK start line prints. So the submitter reads the
-# node's machine type once the pod runs (and again for a retried pod, which may run on another
-# node), with <job> the name the create prints:
-#   node=$(kubectl -n builds get pods -l batch.kubernetes.io/job-name=<job> --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].spec.nodeName}')
-#   kubectl get node "$node" -o jsonpath='{.metadata.labels.node\.kubernetes\.io/instance-type}'
-# The submitter records that type with the run's result, beside the path of its log, and compares
-# the run only with runs on the same type.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -50,19 +10,12 @@ metadata:
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
-    # A run takes about 24 minutes on 8 CPUs and 32 GiB of an on-demand E2 machine, the first
-    # choice of the class default, which tries E2, then C4D, then other families: three builds, one
-    # load at ten times the run volume, and three arms of a whole read and 5 minutes after it. The
-    # cost is that time on a whole e2-standard-16, the node the class gives this pod, at E2's
-    # on-demand rate of about $0.54 an hour, rounded up to the next cent.
     ${LABEL_DOMAIN}/cost-usd: "0.22"
     ${LABEL_DOMAIN}/expected-cpu-hours: "4"
     ${LABEL_DOMAIN}/expected-memory-gib-hours: "13"
     ${LABEL_DOMAIN}/branch: "legion/INFRA-5577"
     ${LABEL_DOMAIN}/head: "${HEAD}"
 spec:
-  # A pod that ends before its verdict runs the measurement again from the start: it keeps nothing
-  # between pods. (backoffLimit + 1) x 14400 s.
   backoffLimit: 1
   podReplacementPolicy: Failed
   ttlSecondsAfterFinished: 86400
@@ -75,10 +28,6 @@ spec:
         lane: *lane
         owner: *owner
         project: *project
-        # A timed run: the holds and waits are milliseconds of this pod's CPU, which must not be
-        # shared. Without this label build-cpu-burst would set the CPU request from the kind's row
-        # in build-kind-sizes for this namespace and class where that is under the limit, or to
-        # under half the limit for a kind with no row, and the pod would share its CPU.
         ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: *omp-session-title
@@ -91,14 +40,10 @@ spec:
       nodeSelector:
         cloud.google.com/compute-class: default
       volumes:
-      # The clone and its sleep control's worktree, the Go caches, the builds, the Postgres data with
-      # its WAL (one database at ten times the run volume) and the logs.
       - name: scratch
         emptyDir: {sizeLimit: 46Gi}
       containers:
       - name: r7
-        # The worker image of release 23.16.4, the multi-architecture index digest: Go 1.27.3,
-        # PostgreSQL 18, psql, git and gcloud.
         image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
         env:
         - {name: HOME, value: /scratch/home}

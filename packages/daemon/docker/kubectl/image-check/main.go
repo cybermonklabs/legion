@@ -1,4 +1,3 @@
-// The worker image runs this probe with its real kubectl and temporary fake credentials.
 package main
 
 import (
@@ -121,8 +120,6 @@ func main() {
 	must(os.WriteFile(file, []byte("{}"), 0600))
 	check("create-file", nil, []string{"--request-timeout=5s", "create", "-f", file, "--raw", "/version"}, "Bearer FAKE-POD-TOKEN", "none")
 	check("explicit-token", nil, append([]string{"--server=" + target.URL, "--certificate-authority=" + cert, "--token=EXPLICIT-FAKE-TOKEN"}, raw...), "none", "Bearer EXPLICIT-FAKE-TOKEN")
-	// With no credentials and a non-interactive terminal kubectl may refuse with EOF before
-	// sending anything. If it sends a request, it must have no authorization header.
 	homeServerOnly := newHome("explicit-server")
 	pod.mu.Lock()
 	pod.requests = nil
@@ -169,8 +166,10 @@ func main() {
 	fmt.Println("kubectl config control: wrote HOME config, left fallback untouched")
 	plugins := filepath.Join(root, "plugins")
 	must(os.Mkdir(plugins, 0700))
+	stub := filepath.Join(root, "plugin-stub")
+	must(os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"${KUBECONFIG-UNSET}\"\n"), 0600))
 	for _, name := range []string{"kubectl-sample", "kubectl-create-sample"} {
-		must(os.WriteFile(filepath.Join(plugins, name), []byte("#!/bin/sh\nprintf '%s\\n' \"${KUBECONFIG-UNSET}\"\n"), 0755))
+		must(exec.Command("install", "-m", "0755", stub, filepath.Join(plugins, name)).Run())
 	}
 	pluginHome := newHome("plugin-home")
 	for _, args := range [][]string{{"sample", "--request-timeout=5s"}, {"create", "sample", "--request-timeout=5s"}} {

@@ -72,7 +72,9 @@ const (
 	recordTimeout = 10 * time.Second
 )
 
-const caller = "merge_group_cancel"
+// GitHubCaller is the caller kind of every call to GitHub the merge-group cancel's worker makes
+// (githubrate.WithCaller), which the rate reading and the github_rate messages count it by.
+const GitHubCaller = "merge_group_cancel"
 
 // errStopped ends a pass whose claim on its event has expired as it last confirmed it, or that
 // another pass has taken: the pass makes no further request and no further write but its release.
@@ -385,7 +387,7 @@ func (w *Worker) work(ctx context.Context, claimed Claimed) {
 			"workflow", ev.Workflow, "head_ref", ev.HeadRef, "head_sha", ev.HeadSHA, "reason", reason, "received_at", ev.ReceivedAt),
 	}
 	p.owner, p.name, _ = strings.Cut(ev.Repo, "/")
-	tagged := githubrate.WithCaller(ctx, caller)
+	tagged := githubrate.WithCaller(ctx, GitHubCaller)
 	p.hold = p.startHold(tagged)
 	if claimed.PreviousOwner != "" {
 		if r, ended := p.takeOver(ctx, claimed.PreviousOwner); ended {

@@ -371,7 +371,6 @@ describe("T47: a failing world check prints no home, client path or settings tex
     limit
   );
 
-  // The diagnostic gives the entry number, not the path, which can lie under the pane's HOME.
   test(
     "for a second client under the pane HOME on PATH, prints neither the home nor the path",
     () => {

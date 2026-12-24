@@ -30,7 +30,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - Fixtures captured from a system whose output the change parses.
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
-   - A step that needs a whole suite at the pull request's head names the job of the pull request's run that runs it. For a suite that run holds back, the step names that suite's own commands for the targets that the change reaches, within the pod's limits, such as `bazel test` with the flags of its CI configuration: the merge group runs the suite.
+   - A step needs no whole suite at the pull request's head: the merge group or train runs every test that the change reaches before it lands. A step that needs a test's result runs that test at the head with `bazel test` on its label, in the pod within its limits or, where the pod cannot run it, on the deployment's heavy-run route. No step needs a test only the merge group or train runs (timeout long or eternal, or tagged `external`): its check is decided at the group commit.
 3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
 4. **REQUIRED: complete** when step 3 approved a version. Call `handoff_complete` with your `plan` handoff as `report`. A plan waits on no merge of another pull request: write that need in the plan.
 
@@ -39,10 +39,10 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
 ## Working with Legion
 
 - **Your blocks in `plan.md`.** Write each task as a `plan_task` block under your task's block, with `dispatch doc-edit`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
-  - Its `parent` is `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
-  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
+  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write a top-level `plan_task` block with id `default`, no `parent` and no `steps`. Give it the start task's text.
+  - For each block you write under that task, set `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
-  - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
+  - Give each `plan_task` block you write a `size` for its expected working time, including the `default` block if you create it. Write a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`.
 - **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
 
 | Skill | Use it when | Where Legion differs |

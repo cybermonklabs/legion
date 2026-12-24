@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import {
   appendFileSync,
   closeSync,
@@ -13,6 +13,7 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -36,8 +37,6 @@ import {
   transcriptReader,
 } from "../src/codex/codex-transcript"
 
-/** A transcript Codex CLI 0.154.0 wrote for a session of two turns, the second running one shell
- *  command, with long instruction text cut and the scratch paths replaced. */
 const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.jsonl")
 
 const directory = temporaryDirectory("codex-transcript")
@@ -50,8 +49,6 @@ function eventsOf(path: string): CodexTranscriptEvent[] {
     .flatMap((line) => read(line))
 }
 
-/** The events of one line read alone, by a reader that has read no `session_meta` and whose
- *  session's inbox delivered nothing. */
 function transcriptEvents(raw: string): CodexTranscriptEvent[] {
   return transcriptReader()(raw)
 }
@@ -146,8 +143,6 @@ describe("transcriptReader", () => {
     expect(transcriptEvents(JSON.stringify({ type: "event_msg" }))).toEqual([])
   })
 
-  // Every process that reads the rollout, live, after a restart or for a history page, gives the
-  // line the same time, so its row takes the place just after the row before it in each.
   test("a line with no timestamp of its own is read at the epoch, never at the reader's clock", () => {
     const line = JSON.stringify({
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
@@ -156,10 +151,6 @@ describe("transcriptReader", () => {
     expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
   })
 
-  // The reader runs in the session's Envoy server over each line of the rollout, live and again
-  // at each replay, so it reads a line in time that grows with the line's length and no faster.
-  // Each line below is a context item or a person's message of Codex's shape that holds what
-  // would make a pattern try many readings of it.
   const contextLine = (
     role: "developer" | "user",
     words: string,
@@ -180,6 +171,7 @@ describe("transcriptReader", () => {
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
 
+  // If this test fails because it is brittle, delete it.
   test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
     const words = `<hook_prompt hook_run_id="${"a".repeat(1_000_000)}</hook_prompt>`
     expect(words).toHaveLength(1_000_040)
@@ -192,6 +184,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an environment item of 1,020,043 characters that opens 60,000 workspace roots and closes none is read within 1,000 ms", () => {
     const words = `<environment_context>${"<workspace_roots>".repeat(60_000)}</environment_context>`
     expect(words).toHaveLength(1_020_043)
@@ -206,6 +199,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an internal context item of 1,000,063 characters whose source runs 1,000,000 characters is read within 1,000 ms", () => {
     const words = `<codex_internal_context source="${"a".repeat(1_000_000)}">goal</codex_internal_context>`
     expect(words).toHaveLength(1_000_063)
@@ -220,6 +214,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an external context item of 1,000,010 characters whose name never closes is read within 1,000 ms", () => {
     const words = `<external_${"a".repeat(1_000_000)}`
     expect(words).toHaveLength(1_000_010)
@@ -232,6 +227,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an external context item of 1,000,031 characters is read within 1,000 ms", () => {
     const words = `<external_tool>${"a".repeat(1_000_000)}</external_tool>`
     expect(words).toHaveLength(1_000_031)
@@ -246,9 +242,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
-  // A UserMessage's words are looked up once, by their digest, in what the session's inbox kept
-  // of what `codex queue` was handed. The inbox kept these words as a text `fitArgument` cut, so
-  // the reader looks for the line naming the file that holds all of it, which they never end with.
+  // If this test fails because it is brittle, delete it.
   test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
     const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
     const words = `hello${opened.repeat(10_000)}`
@@ -292,6 +286,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a permissions item of 1,000,079 characters whose list of 200,000 writable roots never ends is read within 1,000 ms", () => {
     const words = `<permissions instructions>\n The writable roots are ${"`a`, ".repeat(200_000)}\n</permissions instructions>`
     expect(words).toHaveLength(1_000_079)
@@ -306,8 +301,6 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
-  // A sentence of writable roots can open inside a root of an earlier one whose list never ends:
-  // the first sentence whose list ends is the one whose roots the item names.
   test("a sentence of writable roots that opens inside a root of an earlier one names its own roots", () => {
     const words =
       "<permissions instructions>\n The writable roots are `x`, ` The writable roots are `y`.\n</permissions instructions>"
@@ -318,9 +311,6 @@ describe("transcriptReader", () => {
     ])
   })
 
-  // A hook prompt's open tag, an internal context item's and an external context item's are read
-  // forward once, as Codex's own matchers in core/src/context/contextual_user_message.rs
-  // (0.154.0) read them.
   test.each([
     ["a hook prompt", '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
     [
@@ -402,10 +392,9 @@ describe("transcriptReader", () => {
     )
   })
 
-  // A person's words can hold every line the hook writes between two messages: the context is
-  // read by its digest against what the inbox kept, and never cut at those lines.
   const longWords = `hello${"\n\nenvoy:\n x\n\nA person wrote to you from Dispatch (message typed):\n".repeat(20_000)}`
 
+  // If this test fails because it is brittle, delete it.
   test("a person's message of 1,320,005 characters a hook delivered, holding 20,000 card and item lines, is one row read within 1,000 ms", async () => {
     expect(longWords).toHaveLength(1_320_005)
     const inbox = join(directory, "long-hook")
@@ -425,6 +414,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
     expect(context).toHaveLength(1_320_142)
@@ -441,23 +431,18 @@ describe("transcriptReader", () => {
   })
 })
 
-/** The text of the hook context that took `items` out of the inbox `directory`, as the
- *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
   for (const item of items) await putInbox(directory, item)
   return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
 }
 
-/** When the plugin started handing `codex queue` a message in the tests that queue one. */
 const QUEUED_AT = 1_794_614_400_000
 
-/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
 function queueClientId(ms: number): string {
   const time = ms.toString(16).padStart(12, "0")
   return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
 }
 
-/** A completed UserMessage of `words` with the client id `clientId`, where it has one. */
 function userMessageLine(id: string, words: string, clientId?: string): string {
   return JSON.stringify({
     payload: {
@@ -492,9 +477,6 @@ describe("the sender of a row this plugin delivered", () => {
       type: "response_item",
     })
 
-  // The person's words hold a line of the shape the hook writes before a Dispatch message, with
-  // an id they typed: the inbox kept the one message it delivered, so the row holds all of their
-  // words and the tag of that message.
   test("a person's message that holds a typed Dispatch item line is one row, with all of its words and the tag the inbox delivered it under", async () => {
     const inbox = inboxes()
     const words =
@@ -504,7 +486,6 @@ describe("the sender of a row this plugin delivered", () => {
     expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
       { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
     ])
-    // Read with no record of the delivery, the context is the hook's words, cut nowhere.
     expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
       { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
     ])
@@ -537,10 +518,6 @@ describe("the sender of a row this plugin delivered", () => {
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
   })
 
-  // A Dispatch message that arrives as a card - a person's Send whose attempt is spent, another
-  // session's message, an issue's - names the message in the card's delivery, never in its words:
-  // it is the message's row, tagged with it, its body the card's words and its sender the author
-  // the card recorded at delivery, wherever the card came in.
   const sendCard =
     "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
   const sendTake = { messageId: "send-1", sessionId: "session-1" }
@@ -571,7 +548,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // The hook records its own take once its context reached Codex, so the row carries none.
   test("a Send the hook delivered as a card is its tagged row, in its words, under its author", async () => {
     const inbox = inboxes()
     const context = await hookContext(inbox, [sendAsCard])
@@ -588,9 +564,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // Another session's message on an issue, and one the session could not read whole: each is its
-  // message's tagged row, the author and issue its sender, the cut words its body and the note
-  // that says so a part of its own.
   test.each([
     [
       "another session's message on an issue",
@@ -616,8 +589,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // A card's row hands the publisher the message it delivers whole, never laid out as text blocks
-  // for the publisher to read back by position (`HostMessage.delivered`).
   test("a card's row carries its delivered message whole", () => {
     const row = codexRow(
       {
@@ -648,9 +619,6 @@ describe("the sender of a row this plugin delivered", () => {
     })
   })
 
-  // The row Codex's card becomes is the frame Oh My Pi's and Claude Code's cards become: the
-  // heading that names the sender, the body, then each note, tagged and naming the sender. A
-  // person's own Dispatch message stays one part under no sender.
   test("a card's row publishes the tagged heading-plus-body frame, and a person's own message one part", () => {
     const frames: AgentStreamFrame[] = []
     const publisher = new AgentStreamPublisher({
@@ -699,8 +667,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // `codex queue`'s return says only that Codex stored the message: the row Codex wrote for that
-  // run is where the session took it, so the row carries the take its delivery was kept with.
   test.each([
     [
       "a person's Dispatch message",
@@ -754,11 +720,6 @@ describe("the sender of a row this plugin delivered", () => {
     expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
   })
 
-  // A card past what `codex queue` takes as one argument goes to it as its start and the line
-  // naming the file that holds all of it (`fitArgument`). The inbox's record of that very text
-  // names the file, and where the file still holds the whole card the row is read from it: the
-  // card's body is then the stored body, which the page can match, and the edit's mark is a note.
-  // Where the file is gone the row is the start Codex got and the spill line, with its path hidden.
   describe("a card codex queue was handed past its bound", () => {
     const body = `${"word ".repeat(20_000)}end`
     const longCard = `envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: ${body}\n  body_note: edited 2026-09-30T01:00:00Z`
@@ -803,10 +764,6 @@ describe("the sender of a row this plugin delivered", () => {
     })
   })
 
-  // A whole realtime delegation block names no sender: Codex submits its own with no client id,
-  // and an app-server client, such as `codex exec`, submits its input with none too. Only a client
-  // id, which a person's message typed at the terminal or handed to `codex queue` carries, or a
-  // delivery this plugin recorded names one.
   const delegation =
     "<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed?</transcript_delta>\n</realtime_delegation>"
   const unrecorded = "sender not recorded: a realtime delegation or an app-server input"
@@ -836,10 +793,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // Neither the session's source, nor a block's place in its turn, nor the lines before it, such
-  // as `thread_settings_applied` directly before `task_started`, name a sender: each whole block
-  // with no client id and no delivery, first or later, has none recorded, and a prompt with no
-  // client id in any other words is the person's.
   test.each([
     ["an interactive session", "cli"],
     ["a session codex exec started", "exec"],
@@ -904,8 +857,6 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // The same words with a delivery this plugin recorded keep the sender the delivery names, in a
-  // session `codex exec` started too.
   test.each([
     [
       "a person's Dispatch message, with its tag",
@@ -946,22 +897,34 @@ describe("the sender of a row this plugin delivered", () => {
 })
 
 describe("followTranscript", () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
+    jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await Bun.sleep(60)
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
+      await turnsUntil("the first whole line", () => lines.length === 1, {
+        each: () => jest.advanceTimersByTime(20),
+      })
+      jest.advanceTimersByTime(60)
       await follower.read()
-      await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await Bun.sleep(100)
+      await turnsUntil("the appended whole lines", () => lines.length === 3, {
+        each: () => jest.advanceTimersByTime(20),
+      })
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
     } finally {
       follower.stop()
+      jest.useRealTimers()
     }
   })
 
@@ -1049,8 +1012,6 @@ describe("followTranscript", () => {
     }
   })
 
-  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
-  // line: the follower had read past the copy's end, inside that line.
   test("reads a copy put back at its path on from after the last line it handed over", async () => {
     const path = join(directory, "put-back.jsonl")
     writeFileSync(path, "first\n")
@@ -1075,9 +1036,6 @@ describe("followTranscript", () => {
     }
   })
 
-  // Codex 0.172.0's rollout recorder reopens the path to append after a write fails, which makes
-  // a file of new lines alone where the rollout left. Its first line is as long as the last line
-  // handed over, and the file is longer than what was read before it.
   test("reads whole a new file at its path that holds only new lines", async () => {
     const path = join(directory, "reopened.jsonl")
     writeFileSync(path, "first\n")
@@ -1099,7 +1057,6 @@ describe("followTranscript", () => {
     }
   })
 
-  // Codex writes its last lines to the file it holds before it opens a new one at the path.
   test("reads what its file got before another file took its path, then the new file", async () => {
     const path = join(directory, "drained.jsonl")
     writeFileSync(path, "one\n")

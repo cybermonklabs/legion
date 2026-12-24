@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_verified_github: the verified GitHub rows in the two-process OIDC profile.
-# UI and ACCOUNT run in one Playwright run, then CACHE in a second with DISPATCH_E2E_GITHUB_EVENTS=1,
-# which gives both servers the stack's JetStream and the Postgres notification relay. Each run lists
-# its rows with --list first, so a row a selection drops is seen rather than missing; each runs
-# Chromium with one worker and retries no row.
-#
-# Each stack's Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
-# (bazel/tools/defs.bzl, postgresql_server), which this script hands the harness as
-# DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries provider). Each run writes its traces under
-# a directory of its own beneath the target's undeclared outputs, so the second run empties nothing
-# of the first's.
-#
-# e2e/own-network.sh runs each Playwright run in a network namespace of its own, with a veth beside
-# its loopback: the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as
-# false, which changes how a page recovers from a failed script download
-# (web/src/features/shell/DeploymentResilience.tsx). The script's header says what else it avoids.
-# Each stack's Postgres is reached on its Unix socket, which the namespace does not change.
-#
-# Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
-# packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
-# programs.
 set -euo pipefail
 
 : "${PGBIN:?e2e/verified-github-run.sh starts each stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
@@ -27,15 +6,98 @@ export DISPATCH_E2E_PG_BIN=$PGBIN
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_verified_github}
 
-run() {
-  e2e/own-network.sh bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 "$@"
-}
+playwright=(bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
 
 ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
-cache=(e2e/github-snippet-cache.multiprocess.e2e.ts)
+cache=(e2e/github-snippet-cache.multiprocess.e2e.ts e2e/verification-ci.multiprocess.e2e.ts)
 
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
-run --list "${ui[@]}"
-run --output "$output/ui" "${ui[@]}"
-DISPATCH_E2E_GITHUB_EVENTS=1 run --list "${cache[@]}"
-DISPATCH_E2E_GITHUB_EVENTS=1 run --output "$output/cache" "${cache[@]}"
+pids=()
+names=()
+logs=$(mktemp -d)
+blobs=$logs/blobs
+mkdir -p "$blobs"
+cleanup() {
+  if ((${#pids[@]})); then
+    kill "${pids[@]}" 2>/dev/null || true
+    wait "${pids[@]}" 2>/dev/null || true
+  fi
+  rm -rf -- "$logs"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+count_cases() {
+  local events=$1
+  shift
+  DISPATCH_E2E_GITHUB_EVENTS=$events TEST_UNDECLARED_OUTPUTS_DIR='' XML_OUTPUT_FILE='' \
+    "${playwright[@]}" --list "$@" | sed -n 's/^Total: \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p'
+}
+
+count_cases "" "${ui[@]}" >"$logs/ui-count" &
+ui_lister=$!
+count_cases 1 "${cache[@]}" >"$logs/cache-count" &
+cache_lister=$!
+wait "$ui_lister"
+wait "$cache_lister"
+ui_cases=$(<"$logs/ui-count")
+cache_cases=$(<"$logs/cache-count")
+if ! ((${ui_cases:-0} > 0 && ${cache_cases:-0} > 0)); then
+  printf '::error::a verified GitHub profile selected no case: UI %s, cache %s\n' "${ui_cases:-0}" "${cache_cases:-0}" >&2
+  exit 1
+fi
+printf 'verified GitHub cases: UI %s, cache %s\n' "$ui_cases" "$cache_cases"
+
+start_shards() {
+  local lane=$1 events=$2 count=$3 shard name report
+  shift 3
+  for ((shard = 1; shard <= count; shard++)); do
+    name=$lane-$shard
+    report=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/$name}
+    if [[ -n $report ]]; then mkdir -p "$report"; fi
+    DISPATCH_E2E_GITHUB_EVENTS=$events TEST_UNDECLARED_OUTPUTS_DIR=$report XML_OUTPUT_FILE='' \
+      PLAYWRIGHT_BLOB_OUTPUT_DIR=$logs/$name-blob PLAYWRIGHT_BLOB_OUTPUT_NAME=${report:+"$name.zip"} \
+      exec "${playwright[@]}" --shard="$shard/$count" --output "$output/$name" "$@" >"$logs/$name" 2>&1 &
+    pids+=("$!")
+    names+=("$name")
+  done
+}
+
+start_shards ui "" 5 "${ui[@]}"
+start_shards cache 1 3 "${cache[@]}"
+
+status=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[i]}" || rc=$?
+  unset 'pids[i]'
+  cat -- "$logs/${names[i]}"
+  if ((rc != 0 && status == 0)); then
+    status=$rc
+  fi
+done
+
+if [[ -n ${TEST_UNDECLARED_OUTPUTS_DIR:-} ]]; then
+  missing=0
+  for name in "${names[@]}"; do
+    if [[ -s $logs/$name-blob/$name.zip ]]; then
+      mv -- "$logs/$name-blob/$name.zip" "$blobs/"
+    else
+      printf 'No Playwright blob report from %s\n' "$name" >&2
+      missing=1
+    fi
+  done
+  if ((missing == 0)); then
+    reporters=json
+    if [[ -n ${XML_OUTPUT_FILE:-} ]]; then reporters+=,junit; fi
+    PLAYWRIGHT_JSON_OUTPUT_FILE=$TEST_UNDECLARED_OUTPUTS_DIR/playwright-report.json \
+      PLAYWRIGHT_JUNIT_OUTPUT_FILE=${XML_OUTPUT_FILE:-} PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 \
+      bunx playwright merge-reports --reporter="$reporters" "$blobs" || {
+        if ((status == 0)); then status=1; fi
+      }
+  elif ((status == 0)); then
+    status=1
+  fi
+fi
+exit "$status"

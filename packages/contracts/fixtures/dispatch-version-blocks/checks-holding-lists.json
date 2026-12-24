@@ -1,0 +1,74 @@
+{
+  "markdown": "# Verification\n\n:::check{#k1 serves=\"dispatch://ACME-1/spec#b-p2\" surface=\"api\" when=\"before_merge\"}\nRead an invoice back:\n\n- its customer's legal name;\n- its billing address.\n:::\n\n:::check{#k2 serves=\"dispatch://ACME-1/spec#b-p%3A4\" surface=\"api\" when=\"before_merge\"}\nRead a refund back:\n\n- the invoice it refunds;\n- the amount.\n:::\n",
+  "number": 1,
+  "named": false,
+  "summary": null,
+  "authors": [
+    {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    }
+  ],
+  "created_at": "2026-12-21T08:12:27.932465Z",
+  "size": 334,
+  "sha256": "ef57a358b3f23524e0356bd21d850cbf43991c0303c99757dbb247c128da9104",
+  "blocks": [
+    {
+      "id": "k1",
+      "type": "check",
+      "from": 16,
+      "to": 179,
+      "token": "sha256:77f62d59f9861b6319d811f2419fc0fdb17e385e35f71971eed7378ba0f57220",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "serves",
+          "value": "dispatch://ACME-1/spec#b-p2",
+          "kind": "block[]"
+        },
+        {
+          "name": "surface",
+          "value": "api",
+          "kind": "enum"
+        },
+        {
+          "name": "when",
+          "value": "before_merge",
+          "kind": "enum"
+        }
+      ]
+    },
+    {
+      "id": "k2",
+      "type": "check",
+      "from": 181,
+      "to": 333,
+      "token": "sha256:dac0eaeb123db16d154487e1a6eb14042b05417fa71caa0445610a943a0feb76",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "serves",
+          "value": "dispatch://ACME-1/spec#b-p%3A4",
+          "kind": "block[]"
+        },
+        {
+          "name": "surface",
+          "value": "api",
+          "kind": "enum"
+        },
+        {
+          "name": "when",
+          "value": "before_merge",
+          "kind": "enum"
+        }
+      ]
+    }
+  ]
+}

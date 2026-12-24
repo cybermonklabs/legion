@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// linger_hours takes a decimal, so a proof can watch a tree's node released and then the tree
-// closed inside one run; every integer stays valid, under the same bound.
 func TestLingerHoursTakesAPositiveDecimal(t *testing.T) {
 	for _, tc := range []struct {
 		value string

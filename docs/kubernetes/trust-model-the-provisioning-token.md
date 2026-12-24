@@ -41,6 +41,9 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
   The container reads the provisioning token for its GitHub transfer and the cache's bearer token for the cache, and the gh refresher updates each live pod's provisioning Secret to the current lease and to the token the cache's own Secret holds.
   A failed provision is retried only by the kubelet's three-restart grace.
   Provisioning runs no hook and starts no git maintenance, whatever the clone's configuration says, and the clone's other git configuration applies to its fetch, as above.
+  Git reads the one-shot helper only for GitHub.
+  Provisioning clears helpers from configuration files before applying the container's numbered Git settings, which may install their own helper for an operator-supplied route.
+  A helper from the clone, user or system configuration does not receive the provisioning token.
 
 - Every other provisioning command is bounded by `workspace.CommandTimeout` (5 minutes, fixed), the commands that hold a bound of their own excepted — `workspace.CommandTimeout` names them where it is declared (`internal/workspace/config.go`), and the `workspace-init` bullet in [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) states each one that runs there — but a transfer's duration follows the repository's size and the network's speed, not a fixed step in provisioning:
   once the fetch may start — at once, or once the repository cache is ready, after a wait of at most 130 minutes, which covers the cache's own first clone
@@ -74,9 +77,10 @@ and when the workspace's `.jj/repo` names any other directory, followed through 
 The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj through the same code, the daemon refuses to start with a jj older than 0.38 (`resolveTools`, naming `LEGION_JJ_PATH`), since before 0.38 `.jj/repo/config.toml` is the repository's live configuration.
 
 The rules above concern the provisioning token alone.
-Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
-an implement role (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester, reviewer, each other role of `roles` and each role of the issue's plan of another type or of none) the review App's.
-Every directory of the bundle holds a lease of its owner's installation at the role's own permissions, the implement App's write set or the review App's review set, naming the claim's repositories of that owner and no other.
+Each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
+the implementer, the merger and each role of the issue's plan of type `implementation` hold the implement App's tokens; the other roles hold the review App's.
+Every directory of the bundle holds a lease of its owner's installation at the role's own permissions, the implement App's write set or the review App's review set.
+It reaches every repository that installation holds.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
 That is what makes it and an implement role's own token two different leases.

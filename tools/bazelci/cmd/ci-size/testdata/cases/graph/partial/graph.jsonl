@@ -1,0 +1,3 @@
+{"type":"TREE","pattern":"//packages/..."}
+{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_data","ruleClass":"filegroup","attribute":[{"name":"srcs","type":"LABEL_LIST","stringListValue":["//packages/dispatch:e2e/a.e2e.ts"]}],"ruleInput":["//packages/dispatch:e2e/a.e2e.ts"]}}
+{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_ask_card","ruleClass":"sh_test","attribute":[{"name":"srcs","type":"LABEL_LIST","stringListValue":["//packages/dispatch:e2e/pw-run.sh"]},{"name":"args","type":"STRING_LIST","stringListValue":["--project=chromium","e2e/a.e2e.ts"]},{"name":"data","type":"LABEL_LIST","stringListValue":["//packages/dispatch:e2e_data"]}],"ruleInput":["//packages/dispatch:e2e/pw-run.sh","//packages/dispatch:e2e_data"]}}

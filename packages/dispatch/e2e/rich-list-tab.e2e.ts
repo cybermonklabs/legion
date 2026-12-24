@@ -2,7 +2,8 @@
  * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
  * an issue-page row, and serves that Markdown again when each editor reopens. An Undo in a
  * priority description takes back the reader's own edits and never a load of the stored text, and
- * there and in an issue-page row a list key is an Undo step of its own. */
+ * there and in an issue-page row a list key is an Undo step of its own. In a document, the words
+ * typed after Tab nests a new empty item land in that item, and the editor carries no help text. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
@@ -16,6 +17,7 @@ import {
   patchPriority,
 } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
+import { expectNoHelpText } from "./help-text";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -24,7 +26,6 @@ import { pauseClock } from "./page-clock";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 
-/** The description Dispatch stores for the priority `id`, or "" while it stores none. */
 async function storedDescription(id: string): Promise<string> {
   return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
 }
@@ -109,16 +110,13 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       await place("Tail", 4);
       await page.keyboard.press("Enter");
       await page.keyboard.press("Shift+Tab");
-      // This synchronous list snapshot asserts the outdent result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
       await expect(editor).not.toContainText("<br />");
       await expect(editor).toBeFocused();
       await page.keyboard.press("Tab");
-      // This synchronous list snapshot asserts the indent result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", "Tail"]);
       await expect(editor).toBeFocused();
       await page.keyboard.press("ControlOrMeta+z");
-      // This synchronous list snapshot asserts the undo result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
       await page.keyboard.press("ControlOrMeta+z");
       expect(await listItems(editor)).toEqual(flat);
@@ -133,7 +131,6 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         await expect(editor).toContainText("Target");
       }
 
-      // Shift+Tab exits toward the row on the outline, and natively toward the previous control elsewhere.
       await place("Target");
       await page.keyboard.press("Control+m");
       await page.keyboard.press("Shift+Tab");
@@ -203,8 +200,89 @@ test("the keyboard exit arms only the next key in a document", async ({ page }) 
   await expect(editor).toBeFocused();
 });
 
+for (const [kind, first, last] of [
+  ["bullet", "-", "-"],
+  ["numbered", "1.", "2."],
+  ["task", "- [ ]", "- [ ]"],
+] as const) {
+  // SLOW(>=2s): Makes a new empty item after a real document's last list item, nests it with Tab, types in it and reads the saved Markdown.
+  test(`document: ${kind} list: the words typed after Tab nests a new empty item after the last one land in that item, in the editor and stored`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${first} First\n${last} Last\n`,
+      title: "Typing in a nested new item",
+    });
+    await openSpec(page, issue.key, "Last");
+    const editor = documentEditor(page);
+    const at = (number: number): [] | [number] => (kind === "numbered" ? [number] : []);
+    await placeCaretIn(editor, "after", "Last");
+    await page.keyboard.press("Enter");
+    expect(await listItems(editor), "the item Enter made").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", null, ...at(3)],
+    ]);
+    await page.keyboard.press("Tab");
+    expect(await listItems(editor), "the item Tab nested").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", "Last", ...at(1)],
+    ]);
+    await expect(editor, "the focus after Tab").toBeFocused();
+    await page.keyboard.type("Typed words");
+    const typed: Item[] = [
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["Typed words", "Last", ...at(1)],
+    ];
+    expect(await listItems(editor), "the words typed after Tab").toEqual(typed);
+    await expect(editor, "the focus after typing").toBeFocused();
+    const box = kind === "task" ? "[ ] " : "";
+    await expect
+      .poll(
+        async () => markdownItems((await getArtifactText(issue.primary_artifact_id)).markdown),
+        { message: "the stored Markdown" }
+      )
+      .toEqual(
+        typed.map(([words, parent]) => [box + words, parent === null ? null : box + parent])
+      );
+  });
+}
+
+// SLOW(>=2s): Opens a real document and reads its Spec panel for help text with a list of words, with the caret in a list item, in a new empty item and in an emptied document.
+test("document: no help text or help control on the editor, its box or under it", async ({
+  page,
+}) => {
+  const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
+  const panel = page.getByRole("tabpanel", { name: "Spec" });
+  await expect(
+    panel.getByRole("region", { exact: true, name: "Document editor" }).filter({ has: editor }),
+    "the panel holds the editor's box, and the box the editor"
+  ).toBeVisible();
+  await expectNoHelpText(editor, panel, "at rest, with a list of words");
+  await placeCaretIn(editor, "after", "Target");
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "with the caret in a list item");
+  await page.keyboard.press("Enter");
+  expect(await listItems(editor), "the item Enter made").toEqual([
+    ["Parent", null],
+    ["Target", null],
+    ["", null],
+  ]);
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "with the caret in an empty list item");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  expect(await listItems(editor), "the list items left in the emptied document").toEqual([]);
+  await expect(editor, "the emptied document's text").toHaveText("");
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "in an empty document");
+});
+
 // SLOW(>=2s): Leaves a real priority description by the keyboard exit, then reads its saved Markdown.
-// The new empty item stays an empty item: its saved line is the marker alone, never `<br />`.
 test("the keyboard exit leaves a new empty item's text as it was", async ({ page }) => {
   const priority = await createPriority({
     description: "- Before\n- Target\n",
@@ -225,8 +303,6 @@ test("the keyboard exit leaves a new empty item's text as it was", async ({ page
   await expect(editor).not.toContainText("<br");
 });
 
-/** The list items CommonMark reads in `markdown`, as `listItems` reads an editor's: each item's
- *  own words, those of its first paragraph, and its parent item's. */
 function markdownItems(markdown: string): Item[] {
   const items: Item[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
@@ -243,8 +319,6 @@ function markdownItems(markdown: string): Item[] {
 }
 
 // SLOW(>=2s): Saves a real priority description with a nested empty item, then reopens it.
-// A tight list writes an item's words and its sublist on consecutive lines, where the bare marker
-// of an empty item would read back as more of the words, or under `-` as a heading's underline.
 test("a priority description reopens a nested empty item under its parent", async ({ page }) => {
   const priority = await createPriority({
     description: "- Parent\n",
@@ -264,7 +338,6 @@ test("a priority description reopens a nested empty item under its parent", asyn
   expect(await listItems(editor)).toEqual(nested);
   await editor.blur();
   const stored = () => storedDescription(priority.id);
-  // Once the description has saved, its stored Markdown reads back as the same two items.
   await expect.poll(async () => markdownItems(await stored())).toEqual(nested);
   await page.reload();
   await expect(editor).toContainText("Parent");
@@ -273,8 +346,6 @@ test("a priority description reopens a nested empty item under its parent", asyn
 });
 
 // SLOW(>=2s): Clears the words of a real priority description's parent item, saves and reopens it.
-// The sub-item stays the child of the emptied item: the saved Markdown must not end that item
-// with a blank line, after which CommonMark reads the sub-item as the next item of the outer list.
 test("a priority description keeps a sub-item under its emptied parent", async ({ page }) => {
   const priority = await createPriority({
     description: "- A\n",
@@ -310,8 +381,6 @@ for (const [kind, description] of [
   ["numbered", "1. P\n"],
 ] as const) {
   // SLOW(>=2s): Tabs an item into a real priority description's emptied sub-item, saves and reopens it.
-  // Tab nests the item in the sub-item before it, as `sinkListItem` does, though Backspace cleared
-  // that sub-item's words; the saved Markdown must keep the item there, a sub-item of the empty one.
   test(`${kind} list: a priority description keeps a sub-item that Tab moves into an emptied sub-item`, async ({
     page,
   }) => {
@@ -338,12 +407,9 @@ for (const [kind, description] of [
       ["", "P"],
       ["B", ""],
     ];
-    // Each item's words and its parent's, as `markdownItems` reads them: no item numbers.
     expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);
     await editor.blur();
     const stored = () => storedDescription(priority.id);
-    // The description also saves 500 ms after typing stops, so its stored Markdown may hold an
-    // earlier step first; once it has saved, it reads back as the same items.
     await expect.poll(async () => markdownItems(await stored())).toEqual(moved);
     await page.reload();
     await expect(editor).toContainText("B");
@@ -351,32 +417,18 @@ for (const [kind, description] of [
   });
 }
 
-/** The items `listItems` reads of one flat list of `words`, numbered from 1 where it is ordered. */
 function flatItems(words: readonly string[], ordered = false): Item[] {
   return words.map((text, at): Item => (ordered ? [text, null, at + 1] : [text, null]));
 }
 
-/** The flat list the rows below open, and the items the editor draws of it. */
 const LIST = "- Alpha\n- Beta\n- Gamma\n";
 const LIST_ITEMS = flatItems(["Alpha", "Beta", "Gamma"]);
-/** Another person's description, which the page takes in while the reader's typing is unwritten. */
 const THEIRS = "- Their first\n- Their second";
 const THEIRS_ITEMS = flatItems(["Their first", "Their second"]);
-/** The reader's own text, which the page keeps beside the editor: `LIST` with her words after it. */
 const MINE_ITEMS = flatItems(["Alpha", "Beta", "Gamma mine"]);
-/** A description another person writes once the reader's last write has landed. */
 const NEWER = "- Newer first\n- Newer second";
 const NEWER_ITEMS = flatItems(["Newer first", "Newer second"]);
 
-/**
- * A priority whose description is `description`, open on its own page, and its editor once that
- * shows `shown`. The page's clock is installed before the page loads, so a row can hold it
- * (`pauseClock`) and spend it (`spendPageClock`). `settle` spends five seconds of it, which fire
- * the write that waits for the typing to rest, and answers once every write of the priority the
- * page sent has ended. `leave` takes the focus out of the editor, which writes what it holds at
- * once, settles, and answers the stored description. Leaving an editor that holds the text it
- * last matched writes nothing, so the store is read once no write is out, not when it changes.
- */
 async function openDescription(page: Page, title: string, description: string, shown: string) {
   const { id } = await createPriority({ description, owner: "alice", title });
   const writesOut = new Set<Request>();
@@ -394,8 +446,6 @@ async function openDescription(page: Page, title: string, description: string, s
   await expect(editor).toContainText(shown);
   const settle = () =>
     spendPageClock(page, 5_000, () => writesOut.size, 0, "a write of the description never ended");
-  // A row that then waits for another person's write lets its own write land in real time: after
-  // a jump of the page's clock (`settle`) the page took in no later frame of its live socket.
   const landed = (holds: (stored: string) => boolean, message: string) =>
     expect
       .poll(async () => writesOut.size === 0 && holds(await storedDescription(id)), { message })
@@ -408,8 +458,6 @@ async function openDescription(page: Page, title: string, description: string, s
   return { editor, id, landed, leave, settle };
 }
 
-/** An issue whose spec holds `LIST` in a note of its own, open on the issue page with that note's
- *  row in its editor, as the surface loop above opens an issue-page row. */
 async function openRowList(page: Page): Promise<Locator> {
   await createProject({ key: "CORE", name: "Core" });
   const spec = `:::callout{#summary kind="note"}\nSummary.\n:::\n\n:::callout{#row-list kind="note"}\n${LIST}:::\n`;
@@ -425,12 +473,6 @@ async function openRowList(page: Page): Promise<Locator> {
   return editor;
 }
 
-/**
- * Her words typed after the description's last item while another person, bob, writes `THEIRS`
- * through the API, and then her press of Use my text. The page's clock is held while she types,
- * so her typing is still unwritten when his text arrives: the page takes his text in, keeps hers
- * beside the editor and offers Use my text, which puts hers back in the editor.
- */
 async function useMyTextOverTheirs(page: Page, editor: Locator, id: string): Promise<void> {
   await placeCaretIn(editor, "after", "Gamma");
   await pauseClock(page);
@@ -444,7 +486,6 @@ async function useMyTextOverTheirs(page: Page, editor: Locator, id: string): Pro
   await expect.poll(() => listItems(editor), "her text put back").toEqual(MINE_ITEMS);
 }
 
-/** The first edits of U1 to U4, each made as soon as the editor shows the description. */
 const FIRST_EDITS: readonly {
   readonly id: string;
   readonly edit: string;
@@ -521,8 +562,6 @@ test("U5: two Undos of an edit made a second after a priority description shows 
 }) => {
   const { editor, leave } = await openDescription(page, "U5 edit after a second", LIST, "Gamma");
   expect(await listItems(editor), "the list as the editor opens").toEqual(LIST_ITEMS);
-  // An edit within 500 ms of the step before it joins that step (prosemirror-history's
-  // `newGroupDelay`), so an edit a second of the page's clock later is a step of its own.
   await page.clock.runFor(1_000);
   await placeCaretIn(editor, "after", "Beta");
   await page.keyboard.type("x");

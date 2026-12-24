@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -31,11 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writeDeadline is the receiver's server's write deadline (R4), armed when net/http has read a
-// request's headers, before the handler runs.
-const writeDeadline = 8 * time.Second
-
-func openReceiverServer(t *testing.T, c clock.Clock) (*receiver.Server, string) {
+func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver.Server)) (*receiver.Server, string) {
 	t.Helper()
 	var server *receiver.Server
 	var address string
@@ -46,14 +41,14 @@ func openReceiverServer(t *testing.T, c clock.Clock) (*receiver.Server, string) 
 		}
 		address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 		server = receiver.NewServer(address, net.JoinHostPort(host, strconv.Itoa(ports[1])), metrics.New(), logger(&logtest.Buffer{}), c)
+		for _, change := range configure {
+			change(server)
+		}
 		return server.Open()
 	}))
 	return server, address
 }
 
-// serveOnReceiverServer serves rig on a receiver.Server of its own on clock c, its receiver
-// recording net/http's header refusals, and answers the public address. The server stops when the
-// test ends.
 func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	t.Helper()
 	server, address := openReceiverServer(t, c)
@@ -66,36 +61,12 @@ func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	return address
 }
 
-// heldLine is a log handler that holds each line msg for hold before it writes it through the
-// handler under it, and sends the moment the hold began on reached.
-type heldLine struct {
-	slog.Handler
-	msg     string
-	hold    time.Duration
-	reached chan<- time.Time
-}
-
-func (h heldLine) Handle(ctx context.Context, record slog.Record) error {
-	if record.Message == h.msg {
-		h.reached <- time.Now()
-		time.Sleep(h.hold) // The server's write deadline runs on the wall clock, so the hold does too.
-	}
-	return h.Handler.Handle(ctx, record)
-}
-
-// The receiver's server sends no answer once its write deadline has passed, however late the
-// handler writes it (R4): the handler stores a delivery, passes its last check of its bound and
-// is then held, at the "intake stored" line it writes before its 2xx, until past the deadline. The
-// sender gets no answer at all, so no 2xx.
 func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
-	// Not parallel: it holds the handler past the server's 8-second write deadline on the wall clock.
-	server, address := openReceiverServer(t, clock.Real())
-	reached := make(chan time.Time, 1)
-	served := newRouteRig(t, func(c *receiver.Config) {
-		// The deadline was armed before the handler ran, so it has passed once this hold, which
-		// begins inside the handler, ends.
-		c.Logger = slog.New(heldLine{Handler: slog.NewJSONHandler(&logtest.Buffer{}, nil), msg: "intake stored", hold: writeDeadline + 500*time.Millisecond, reached: reached})
+	t.Parallel()
+	server, address := openReceiverServer(t, clock.Real(), func(s *receiver.Server) {
+		receiver.SetWriteTimeout(s, time.Nanosecond)
 	})
+	served := newRouteRig(t, nil)
 	returned := make(chan struct{})
 	server.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(returned)
@@ -110,24 +81,21 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, intaketest.GitHubRequest(t, "http://"+address+"/webhook/github", "push", "after-the-write-deadline", []byte(`{}`), nil).Write(conn))
-	held := testwait.Receive(t, "the handler to reach its line before the 2xx", reached)
-	// A 2xx the server let through comes when the hold ends; this read waits well past that.
-	require.NoError(t, conn.SetReadDeadline(held.Add(writeDeadline+5*time.Second)))
+	testwait.Receive(t, "the handler to return", returned)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err == nil {
 		_ = response.Body.Close()
-		t.Fatalf("the sender got %d %s after the handler's last check of its bound, past the write deadline", response.StatusCode, time.Since(held))
+		t.Fatalf("the sender got %d after the handler's last check of its bound, past the write deadline", response.StatusCode)
 	}
 	var timeout net.Error
 	require.False(t, errors.As(err, &timeout) && timeout.Timeout(), "the server neither answered nor closed the connection: %v", err)
-	testwait.Receive(t, "the handler to return", returned)
 	require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "stored"}),
 		"the handler did not store the delivery and go on to its 2xx:\n%s", served.registry.Text(receiver.DeliveriesMetric))
 	require.True(t, slices.ContainsFunc(served.store.Calls(), func(call string) bool { return strings.HasPrefix(call, "publish ") }), "the delivery never reached the store: %q", served.store.Calls())
 }
 
 func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
-	// Exercise Server's connection wrapper, not httptest's direct handler path.
 	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
 	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
@@ -153,8 +121,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok)
 			require.NoError(t, conn.SetDeadline(deadline))
-			// More than net/http's 256 KiB early-close drain remains unread, but
-			// far less than Content-Length arrives. The client never finishes.
 			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",
 				row.size, strings.Repeat("x", 512<<10))
 			_, err = io.WriteString(conn, upload)
@@ -167,8 +133,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			require.Equal(t, row.retry, response.Header.Get("Retry-After"))
 			_, err = io.ReadAll(response.Body)
 			require.NoError(t, err, "the refusal was truncated")
-			// A TCP half-close delivers FIN after the full response. Closing both
-			// directions with unread bytes instead delivers a reset to this peer.
 			_, err = reader.ReadByte()
 			require.ErrorIs(t, err, io.EOF, "the receiver reset the unfinished upload instead of half-closing its response")
 		})
@@ -176,8 +140,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	require.Empty(t, served.store.Calls(), "a refused upload reached storage")
 }
 
-// rawGitHubRequest is a signed GitHub request from sender with the fewest head bytes beside its
-// hook id: each other header the receiver reads, one byte long.
 func rawGitHubRequest(sender, hook string, body []byte) []byte {
 	head := "POST /webhook/github HTTP/1.1\r\nHost: a\r\nContent-Length: " + strconv.Itoa(len(body)) +
 		"\r\nX-Hub-Signature-256: " + intaketest.GitHubSignature(intaketest.GitHubSecret, body) +
@@ -186,9 +148,6 @@ func rawGitHubRequest(sender, hook string, body []byte) []byte {
 	return append([]byte(head), body...)
 }
 
-// exchange writes each request on one new connection to address, each after the answer to the one
-// before, and answers each status: 0 where the connection gave none, as when net/http closes it on
-// a sender still writing.
 func exchange(t *testing.T, address string, requests ...[]byte) []int {
 	t.Helper()
 	conn, err := net.Dial("tcp", address)
@@ -210,17 +169,6 @@ func exchange(t *testing.T, address string, requests ...[]byte) []int {
 	return codes
 }
 
-// net/http reads a request line and headers up to a fixed count of bytes, the public server's
-// bound and its 4,096 bytes of slop, on a new connection, and up to 4,096 more on a kept-alive
-// one, whose next request it reads ahead before it arms the bound; it answers one byte more 431
-// before any handler runs. Every request here runs on the real server and has the fewest head
-// bytes beside its hook id. The largest head a new connection takes, found by search, is stored,
-// and one byte more gets 431. On a kept-alive connection, the largest head net/http can read, with
-// an object body and a received time of the longest form, so that the stored header block is the
-// largest any request gives, is stored with its hook id whole and its block within the 65,535
-// bytes nats-server stores; one byte more gets 431. Each 431 is counted and logged as a refusal:
-// under github where it answers a connection's first request, whose line the receiver read whole,
-// and under none where it answers a later request on a kept-alive connection.
 func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil, intaketest.BodiesLimit(8<<20))
@@ -229,7 +177,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), delivery.InlineLimit+1)
 	hookOf := func(n int) string { return strings.Repeat("5", n) }
 	headOf := func(n int, body []byte) int { return len(rawGitHubRequest("x", hookOf(n), body)) - len(body) }
-	// Each probe's sender's id is one byte, as few head bytes as an id can take.
 	const ids = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	probes := 0
 	next := func() string {
@@ -237,10 +184,8 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		probes++
 		return ids[probes-1 : probes]
 	}
-	// net/http can answer a sender still writing its headers by closing the connection, so a
-	// sender with no answer is refused too.
 	refused := func(code int) bool { return code == http.StatusRequestHeaderFieldsTooLarge || code == 0 }
-	refusals := map[string]int{} // by the route each 431 counts under
+	refusals := map[string]int{}
 	count := func(codes []int) []int {
 		for i, code := range codes {
 			if refused(code) {
@@ -259,8 +204,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		statuses[n] = count(exchange(t, address, rawGitHubRequest(senders[n], hookOf(n), small)))[0]
 		return statuses[n]
 	}
-	// The search runs to twice net/http's default bound, so it ends whether or not the server
-	// sets one of its own.
 	read, cut := 1, 2<<20
 	require.False(t, refused(fresh(read)))
 	require.True(t, refused(fresh(cut)))
@@ -275,15 +218,15 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	freshSender := senders[read]
 	require.Equal(t, http.StatusRequestHeaderFieldsTooLarge, fresh(read+1), "a head of %d bytes on a new connection", headOf(read+1, small))
 
-	keptMax := headOf(read, small) + 4096
-	kept := read + keptMax - headOf(read, large)
+	const keptMax = (48 + 8) << 10
+	kept := keptMax - headOf(1, large) + 1
 	require.Equal(t, keptMax, headOf(kept, large))
 	keptSender := next()
 	require.Equal(t, []int{http.StatusOK, http.StatusOK},
 		count(exchange(t, address, rawGitHubRequest("primer-1", "1", small), rawGitHubRequest(keptSender, hookOf(kept), large))),
 		"a head of %d bytes on a kept-alive connection", keptMax)
 	require.Equal(t, []int{http.StatusOK, http.StatusRequestHeaderFieldsTooLarge},
-		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(read+4097), small))),
+		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(keptMax-headOf(1, small)+2), small))),
 		"a head of %d bytes on a kept-alive connection", keptMax+1)
 
 	bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
@@ -326,10 +269,6 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	}
 }
 
-// net/http answers a request whose Expect is not 100-continue with its own 417 before any handler
-// runs, in the request's own protocol: an HTTP/1.0 request's answer begins "HTTP/1.0 417". That
-// refusal is counted and logged as malformed, under the route its request line names, as an
-// HTTP/1.1 request's is (TestEveryRefusalReasonIsCountedAndLogged).
 func TestAnHTTP10RequestNetHTTPRefusesIsCountedAsMalformed(t *testing.T) {
 	t.Parallel()
 	served := newRouteRig(t, nil)
