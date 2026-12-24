@@ -924,7 +924,7 @@ func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
 
 func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
 	t.Parallel()
-	database := migratedOver(t, 20261223215101, 20261223224945, "the check-state Verification basis", []seedStatement{
+	database := migratedOver(t, 20261224031500, 20261224044221, "the check-state Verification basis", []seedStatement{
 		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
 			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},

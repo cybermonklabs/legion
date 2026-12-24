@@ -8,7 +8,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { newFormKey } from "@legion/proof-editor/pending-store";
+import { newFormKey } from "@legion/proof-editor/pending-rows";
 import {
   appendParagraph,
   artifactId,
@@ -171,7 +171,8 @@ async function withProvider(
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
   socketClass: typeof OpenSocket = OpenSocket,
-  deleteCount: number | undefined = undefined
+  deleteCount: number | undefined = undefined,
+  readUnreadInput: (() => void) | undefined = undefined
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -204,6 +205,7 @@ async function withProvider(
         synced = true;
       },
       onUpdateRefused: (dropped) => refused.push(dropped),
+      readUnreadInput,
       schemaCreatable: 1,
       schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
@@ -1001,7 +1003,7 @@ test.each([
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p",
+  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1009,6 +1011,7 @@ test.each([
         await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
         const query = new URL((OpenSocket.opened[0] as OpenSocket).url).searchParams;
         expect(query.get("delete_count")).toBe(sent);
+        expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
       },
       0,
@@ -1273,6 +1276,45 @@ test("a refused update stops the connection, which parks the refused row, its pa
   });
 });
 
+test("a refused update has the host read the editor's unread input first, so that input is a row the refusal judges", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  let reads = 0;
+  let typeUnread: (() => void) | undefined;
+  await withProvider(
+    artifact,
+    async ({ connection, refused, socket }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      typeUnread = () => typeInto(connection.doc, " unread");
+      await settle();
+      expect(
+        (await rowsOf(artifact)).filter(([, client]) => client === connection.doc.clientID),
+        "the page holds no row of its own before the refusal"
+      ).toEqual([]);
+      first.receive(syncStatusFrame(false, artifact));
+      first.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+      expect(refused).toHaveLength(1);
+      await refused[0];
+      expect(reads, "the host read the editor's unread input once").toBe(1);
+      const clientId = connection.doc.clientID;
+      await waitFor(async () =>
+        expect(
+          (await rowsOf(artifact)).some(([, client]) => client === clientId),
+          "a stored row of this page holds the input read at the refusal"
+        ).toBe(true)
+      );
+    },
+    0,
+    OpenSocket,
+    undefined,
+    () => {
+      reads += 1;
+      typeUnread?.();
+    }
+  );
+});
+
 test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -1363,6 +1405,48 @@ test("a page that restores another tab's refused row sends it once, parks it at 
     expect(payloadsOf(next, artifact).some((update) => carries(update, 9001))).toBe(false);
     expect(refused).toEqual([]);
     expect(outsideSchema()).toBe(0);
+  });
+});
+
+test("a refused-update close with no message and no answer keeps the frame's row to send again, and the next connection's refusal parks it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
+  const refusedKey = await storedRow(artifact, 9001, refusedRow);
+  await withProvider(artifact, async ({ refused, socket }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, server, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(first, artifact, 2)).toEqual([refusedRow]));
+    first.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+    expect(refused).toHaveLength(1);
+    expect(await refused[0], "the close names no update, so nothing parks").toEqual({
+      changed: false,
+      dropped: 0,
+      kept: 0,
+      keptInTab: 0,
+    });
+    expect(await rowsOf(artifact), "the row the close left unanswered stays").toEqual([refusedKey]);
+    expect(await sendableKeys(artifact), "the row stays to send again").toEqual([refusedKey]);
+    await settle();
+    expect(OpenSocket.opened, "the provider does not reconnect on its own").toHaveLength(1);
+  });
+  await withProvider(artifact, async ({ refused, socket }) => {
+    const next = await socket(0);
+    serveInYgoOrder(next, server, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(next, artifact, 2)).toEqual([refusedRow]));
+    refuseUpdate(next, artifact, [[9001, 0]]);
+    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+    expect(await rowsOf(artifact), "the refused row is kept").toContainEqual(refusedKey);
+    expect(await sendableKeys(artifact), "the refused row parks").not.toContainEqual(refusedKey);
+  });
+  await withProvider(artifact, async ({ refused, socket, synced }) => {
+    const last = await socket(0);
+    serveInYgoOrder(last, server, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    answerUpdates(last, server, artifact);
+    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([refusedKey]));
+    expect(payloadsOf(last, artifact).some((update) => carries(update, 9001))).toBe(false);
+    expect(refused).toEqual([]);
   });
 });
 

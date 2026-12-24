@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -115,6 +116,8 @@ type AppContextOptions struct {
 	ServerURL                    string
 	ServedOrigins                []string
 	FormerOrigins                []string
+	PushPublicKey                string
+	PushEndpointOrigins          []string
 	InsecureCookie               bool
 	EnvoyURL                     string
 	EnvoyToken                   string
@@ -152,6 +155,7 @@ type AppContextOptions struct {
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
+	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
@@ -167,9 +171,11 @@ type AppContextOptions struct {
 	ListenerRosterUncached       bool
 	StagedCI                     bool
 	CIRecords                    api.CIRecords
+	SafeDeleteHooks              *safedeletehooks.Switches
 	CheckStatesCurrentHeadExpiry bool
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
+	Shares                       *accesslog.Shares
 	AnswersLatency               *sessionanswers.Latency
 	DevSignIn                    bool
 	APIV1End                     time.Time
@@ -237,6 +243,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ServedOrigins:                opts.ServedOrigins,
 		FormerOrigins:                opts.FormerOrigins,
 		WhoamiOrigins:                hosts.origins,
+		PushPublicKey:                opts.PushPublicKey,
+		PushEndpointOrigins:          opts.PushEndpointOrigins,
 		EnvoyURL:                     opts.EnvoyURL,
 		EnvoyToken:                   opts.EnvoyToken,
 		EnvoyAccountTokenFile:        opts.EnvoyAccountTokenFile,
@@ -275,6 +283,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
+		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
@@ -289,9 +298,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached:       opts.ListenerRosterUncached,
 		StagedCI:                     opts.StagedCI,
 		CIRecords:                    opts.CIRecords,
+		SafeDeleteHooks:              opts.SafeDeleteHooks,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:               opts.DispatchChecks,
 		Metrics:                      opts.Metrics,
+		Shares:                       opts.Shares,
 		AnswersLatency:               opts.AnswersLatency,
 		DashboardEntry:               opts.DashboardEntry,
 		BuildCommit:                  opts.BuildCommit,
@@ -402,6 +413,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pagePolicies  pagePolicies
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -444,6 +456,7 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
+	shares := ctx.apiDeps.Shares
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := api.Register(mux, r.ctx.lifetime, deps)
@@ -451,20 +464,21 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
-	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
+	r.pageLogin = background.PageLogin
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
+	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
+	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
-		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
+		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
 	}
 	return r, background
 }
@@ -614,6 +628,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 
 type whoamiAnswer struct {
 	EventHead    string   `json:"event_head"`
+	Former       bool     `json:"former,omitempty"`
 	Kind         string   `json:"kind"`
 	Login        string   `json:"login"`
 	Origins      []string `json:"origins,omitempty"`
@@ -621,12 +636,27 @@ type whoamiAnswer struct {
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, err)
+	former := r.ctx.hosts.atFormer(req)
+	var formerHostOrigins []string
+	if former {
+		formerHostOrigins = r.ctx.hosts.origins[:1]
+	}
+	email, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
+	if !ok {
 		return
 	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if signIn {
+		principal, verified, err := r.principalOf(req, email)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		if verified {
+			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+		}
+	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		if req.Context().Err() == nil {
@@ -639,11 +669,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if verified {
-		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
-	}
+	answer.EventHead = strconv.FormatInt(head, 10)
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -699,7 +725,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1187,7 +1213,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
 		if r.apiV1Ended() {
-			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended)(w, req)
+			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
 			return
 		}
 		if sunset := r.apiV1Ending.sunset; sunset != "" {
