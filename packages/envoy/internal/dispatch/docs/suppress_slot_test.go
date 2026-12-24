@@ -12,18 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two writers queue suppression slots in one order, and their updates reach the room's worker in
-// the other: a published write and a settlement's repair each prepare a slot before their
-// transaction, and the document's lock can take the second one's first. Each update takes its own
-// writer's slot, wherever that slot stands, and no slot is left queued
-// (consumeSuppressedPersistence). Paired with the first slot instead, the update handed on first
-// went by as no slot's and left its own slot queued.
 func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	t.Parallel()
 	published, repaired := []byte("a published write's update"), []byte("a repair's update")
-	// A published write's slot is finished with its update as the room commits it
-	// (onLoadDocument); a repair's commit records its update on the slot, and its writer finishes
-	// the slot once its own transaction holds the update (finishSlots).
 	publish := func(service *Service, slot *suppressSlot) {
 		service.finishSuppressedPersistence(slot, published)
 	}
@@ -32,9 +23,7 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 		service.finishSuppressedPersistence(slot, repaired)
 	}
 	for _, test := range []struct {
-		name string
-		// queued are the writers in the order they prepared their slots; handed is the order the
-		// room's worker is handed their updates.
+		name   string
 		queued []func(*Service, *suppressSlot)
 		handed [][]byte
 	}{
@@ -61,14 +50,6 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	}
 }
 
-// A repair's update that reaches the room's worker while another writer's slot stands first, and
-// before the repair's own writer has stored it, waits for that writer: the worker removes the
-// repair's queued class (finishUpdateClass) only once the repair is stored (storeRepair), so the
-// class is still there for it. Taken by the first slot, the update went by at once, and the worker
-// removed the class the repair's writer had yet to read (errUnclassifiedRepair). The test sees the
-// worker's call parked on a slot before it finishes the repair's slot, so a call that waits for
-// nothing fails it.
-//
 //nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T) {
 	service := &Service{}
@@ -87,11 +68,6 @@ func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T
 	requireSlotsQueued(t, service, "room", 0)
 }
 
-// An update that is no writer's - a browser's - waits on the first slot queued, not on another,
-// until that slot's writer has finished, and then goes by as no slot's, taking neither slot. Two
-// writers' slots stand queued, neither finished: finishing the second leaves the call waiting, and
-// finishing the first lets it go by with both slots still queued for their own writers' updates.
-//
 //nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	service := &Service{}
@@ -99,8 +75,6 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
 	consumed := startParkedConsume(t, service, []byte("a browser's update"), "the browser's update")
 	service.finishSuppressedPersistence(second, secondUpdate)
-	// A call that waited on the second slot, or on any slot, goes by once it is finished; one that
-	// waits on the first does not.
 	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(consumed) > 0 }) {
 		t.Fatalf("the browser's update went by (took a slot: %t) once the second slot was finished, before the first", <-consumed)
 	}
@@ -117,11 +91,6 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	requireSlotsQueued(t, service, "room", 0)
 }
 
-// startParkedConsume hands update to service's persistence for "room" in a call of its own and
-// returns once that call is parked on a slot's ready channel - a goroutine in
-// consumeSuppressedPersistence whose state is [chan receive] - failing the test if the call returns
-// first. Counting any goroutine in the function would count a call on its way to returning. The
-// call's answer of whether the update took a slot (taken) arrives on the channel returned.
 func startParkedConsume(t *testing.T, service *Service, update []byte, what string) <-chan bool {
 	t.Helper()
 	parked := goroutinesIn("consumeSuppressedPersistence", "[chan receive]")
@@ -141,22 +110,6 @@ func startParkedConsume(t *testing.T, service *Service, update []byte, what stri
 	return consumed
 }
 
-// A settlement's block-id stamp is stored after two writers' updates reached the room in the
-// other order than they queued their slots, as a published write's and a repair's do when the
-// document's lock takes their transactions in the other order. Each update takes its own writer's
-// slot, so none is left queued, and the stamp's update keeps its class until the settlement has
-// stored the stamp. Paired with the first slot, the second writer's slot stayed queued, the stamp's
-// update met it first and went by as no slot's, and the worker removed the stamp's class before
-// the settlement read it: the room failed with "store document identity update: the room recorded
-// no class for a repair written into it" (TestStoredOrderSoak, job 140488601479).
-//
-// The two writers' updates are applied as a publish applies a committed live write's
-// (publishLiveUpdate), with slots queued ahead of their Applies. The store holds neither, and no
-// open live write stands for them: what this test pins is the worker's pairing, which reads
-// neither, their classes being queued stored. It is no test of a published write's durability.
-// The block the settlement stamps is written before them, so it builds only on stored history and
-// a load of the store holds it: the store check reads that block before the settlement, without
-// an id, and after it, with one.
 func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -192,9 +145,6 @@ func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T
 			return
 		}
 		reached = true
-		// The stamp has committed: its update reaches the room's worker before the settlement
-		// stores the stamp (commitRepairs). A class already gone is the worker's having removed
-		// it, which is the fault this test catches.
 		testwait.Eventually(t, "the stamp's update to reach the room's persistence", func() bool {
 			state := service.lockExistingState(artifactID)
 			if state == nil {
@@ -226,9 +176,6 @@ func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T
 	}
 }
 
-// storedBlocksWithoutID loads artifactID's document from the store and counts the blocks it holds
-// without a block id, once it has found the block "added" there: a load that misses the block
-// would count none, as a store that holds the stamp does.
 func storedBlocksWithoutID(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
 	stored := loadDocument(t, service.persistence.(*PgVersioned), artifactID)
@@ -242,7 +189,6 @@ func storedBlocksWithoutID(t *testing.T, service *Service, artifactID string) in
 	return pmdoc.BlockIDRepairCount(tree)
 }
 
-// requireSlotsQueued fails the test unless want suppression slots are queued for room.
 func requireSlotsQueued(t *testing.T, service *Service, room string, want int) {
 	t.Helper()
 	service.suppressMu.Lock()

@@ -212,6 +212,24 @@ func (d *LiveDelivery) stampLate(id int64) {
 	d.stampLocked(id, now.Add(-time.Minute), now)
 }
 
+// Delivered answers the time from the event's commit to the delivery where the event's stamp is
+// here, and nothing where the delivery waits for its stamp, rather than a time of none.
+func TestDeliveredAnswersTheCommitTimeOnlyWhereItsStampIsHere(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
+	d := NewLiveDelivery(metrics.New(), fake)
+	d.Heard("", strconv.FormatInt(fake.Now().Add(-250*time.Millisecond).UnixMicro(), 10)+":5")
+	if took, stamped := d.Delivered(DeliveredBus, 5, fake.Now().Add(-time.Hour), d.Now()); !stamped || took != 250*time.Millisecond {
+		t.Errorf("a delivery whose stamp is here answers %v (stamped %v), want 250ms from its commit", took, stamped)
+	}
+	if took, stamped := d.Delivered(DeliveredBus, 6, fake.Now().Add(-time.Hour), d.Now()); stamped || took != 0 {
+		t.Errorf("a delivery whose stamp has not come answers %v (stamped %v), want nothing", took, stamped)
+	}
+	if waiting := d.Waiting(); waiting != 1 {
+		t.Errorf("%d deliveries wait for their stamp, want the one whose stamp has not come", waiting)
+	}
+}
+
 // The stamps of one statement are split into notifications of at most stampPayloadBytes, every id
 // in one of them under its own commit's time, and read back as they were written.
 func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {

@@ -12,30 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// requireBootWorkSettled fails t naming each of the Works named that the database q reads still
-// owes: what seed-finish's boot work wait reads before it ends.
-func requireBootWorkSettled(t *testing.T, ctx context.Context, q store.Queryer, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		work, ok := bootWorkNamed(name)
-		if !ok {
-			t.Fatalf("no Work of bootwork.Works is named %s", name)
-		}
-		if n, err := work.Owed(ctx, q); err != nil || n != 0 {
-			t.Errorf("the database owes %s (%d, %v), which seed-finish waits for", name, n, err)
-		}
-	}
-}
-
-// oneWorkDB is a database that holds one Work's tables and none of any other's: its table check
-// (bootwork's presence statement, which names each relation the Work needs) reads true, and the
-// read right after it answers the next of reads, or readErr. Every other table check reads false,
-// the outbox and request_keys counts read 0. ran is every statement in order.
 type oneWorkDB struct {
 	needs   []string
 	reads   []int64
@@ -107,7 +87,6 @@ func (db *oneWorkDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comma
 	return pgconn.CommandTag{}, nil
 }
 
-// errRow is a row whose Scan answers err.
 type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }

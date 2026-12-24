@@ -8,17 +8,6 @@ import (
 	"time"
 )
 
-// testNextDump is -resume's args for the next dump at the fake clock's now, at the new head given
-// where it is not "".
-func testNextDump(tc *testCampaign, head string) []string {
-	snapshot := tc.clock.now().Truncate(time.Second)
-	args := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(snapshot) + "/", "-dump-snapshot", stampUTC(snapshot)}
-	if head != "" {
-		args = append(args, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
-	}
-	return args
-}
-
 // testStoppedOnTwoDumps is whether the campaign ended stopped on a copy whose recall check passed on
 // neither of two dumps in a row.
 func testStoppedOnTwoDumps(err error, st *campaignState) bool {

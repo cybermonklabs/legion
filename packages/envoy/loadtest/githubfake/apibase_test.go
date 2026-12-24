@@ -10,51 +10,21 @@ import (
 	"testing"
 )
 
-// apiBaseSetting is the setting the server reads GitHub's API base from, which names the fake in
-// a load stack.
 const apiBaseSetting = "DISPATCH_GITHUB_API_BASE"
 
-// gitHubOrigin is GitHub's own API origin, where a client of the server sends when no API base is
-// given.
 const gitHubOrigin = "https://api.github.com"
 
-// apiBaseFlow is where the server's code carries its GitHub API base: from each read of
-// apiBaseSetting (a call whose one argument is the setting's name, as env.get and os.Getenv take
-// it), through each local, parameter, struct field and function result that holds the base or
-// text made of it, to each request whose URL is made of it. Its clients, the packages that build
-// such a request, are the server's GitHub clients: the reading of the server's requests
-// (derivation) reads every request they build as one to GitHub.
-//
-// A function's result holds the base where it returns the base, and holds a parameter's value
-// where it returns text made of that parameter, so a call holds the base only where the argument
-// it gives that parameter does (redact.URL of the base, and of no other URL); each result by its
-// place, so an error made of the base gives the base to no other result. A call's result is read
-// only where the reader can say which function it calls, not of each method of its name. Of the
-// functions outside the server's code, the text and URL makers carry what their arguments hold
-// (passesText); no other does. A field is held by its struct's type, or, where the reader cannot
-// say the type, by its name among the fields of such structs; a call of a method of several
-// types of the server's (reader.callees) gives the base to each.
-//
-// So a flow through a field or a result the reader cannot type is not followed: a package that
-// builds requests on the base only through one is no client here.
-// TestEachPackageHoldingGitHubsOriginBuildsItsRequestsOnTheAPIBase names each package that holds
-// GitHub's origin, as a client holds it for where no base is given, and is no client here.
 type apiBaseFlow struct {
-	sources []string
-	locals  map[*codeFunc]map[string]held
-	params  map[*codeFunc]map[int]bool
-	fields  map[typeRef]map[string]bool
-	results map[*codeFunc][]held
-	// clients is each request built on the base by package: "function at file:line".
-	clients map[string][]string
-	// builders are the outside packages whose request maker a client calls with a URL made of the
-	// base: go-github.
+	sources  []string
+	locals   map[*codeFunc]map[string]held
+	params   map[*codeFunc]map[int]bool
+	fields   map[typeRef]map[string]bool
+	results  map[*codeFunc][]held
+	clients  map[string][]string
 	builders map[string]bool
 	marks    int
 }
 
-// held is what a value holds: the base, and the value of each parameter of the function it is
-// read in, by the parameter's index.
 type held struct {
 	base   bool
 	params uint64
@@ -64,7 +34,6 @@ func (h held) or(other held) held {
 	return held{base: h.base || other.base, params: h.params | other.params}
 }
 
-// readAPIBase follows the base through the server's code until nothing more holds it.
 func readAPIBase(code *serverCode) *apiBaseFlow {
 	f := &apiBaseFlow{
 		locals: map[*codeFunc]map[string]held{}, params: map[*codeFunc]map[int]bool{},
@@ -87,8 +56,6 @@ func readAPIBase(code *serverCode) *apiBaseFlow {
 	return f
 }
 
-// read reads fn's body once: what it gives the base to, what its results hold, and each request
-// it builds on the base.
 func (f *apiBaseFlow) read(code *serverCode, fn *codeFunc) {
 	base := &reader{code: code, fn: fn, file: fn.file, frames: []frame{{owner: fn.decl.Type, params: fn.params}}}
 	walkBody(fn, base, func(node ast.Node, r *reader) {
@@ -175,8 +142,6 @@ func (f *apiBaseFlow) read(code *serverCode, fn *codeFunc) {
 	})
 }
 
-// paramAt is the index of fn's parameter that a call's argument i is given to: the last where it
-// is variadic and i is past it.
 func paramAt(fn *codeFunc, i int) (int, bool) {
 	n := len(fn.params)
 	if i < n {
@@ -190,7 +155,6 @@ func paramAt(fn *codeFunc, i int) (int, bool) {
 	return 0, false
 }
 
-// isSettingRead is whether call reads apiBaseSetting: its one argument is the setting's name.
 func isSettingRead(call *ast.CallExpr) bool {
 	if len(call.Args) != 1 {
 		return false
@@ -203,8 +167,6 @@ func isSettingRead(call *ast.CallExpr) bool {
 	return err == nil && name == apiBaseSetting
 }
 
-// give holds value in what target names: a local of fn, or a struct's field where value holds the
-// base.
 func (f *apiBaseFlow) give(r *reader, fn *codeFunc, target ast.Expr, value held) {
 	if value == (held{}) {
 		return
@@ -248,7 +210,6 @@ func (f *apiBaseFlow) giveResult(fn *codeFunc, index int, value held) {
 	}
 }
 
-// resultCount is how many results a function of typ returns.
 func resultCount(typ *ast.FuncType) int {
 	if typ.Results == nil {
 		return 0
@@ -260,9 +221,6 @@ func resultCount(typ *ast.FuncType) int {
 	return n
 }
 
-// passesText is whether a function outside the server's code, named by its package's path and
-// its name, makes text or a URL of its arguments, so its result holds what they hold: strings',
-// net/url's, path's, fmt.Sprintf and cmp.Or.
 func passesText(external string) bool {
 	pkg, name, _ := strings.Cut(external, ".")
 	switch pkg {
@@ -276,25 +234,16 @@ func passesText(external string) bool {
 	return false
 }
 
-// textMethods are the methods of a URL or a text value whose result is made of it.
 var textMethods = map[string]bool{"String": true, "JoinPath": true, "ResolveReference": true}
 
-// fieldHeld is whether the field name of owner holds the base: a field of a struct whose type the
-// reader cannot say is one of all such fields of that name.
 func (f *apiBaseFlow) fieldHeld(owner typeRef, name string) bool {
 	return f.fields[owner][name]
 }
 
-// value is what expr, read in fn, holds (valueAt its first value).
 func (f *apiBaseFlow) value(r *reader, fn *codeFunc, expr ast.Expr) held {
 	return f.valueAt(r, fn, expr, 0)
 }
 
-// valueAt is what value index of expr, read in fn, holds: the base where it is a read of the
-// setting, a field that holds it, a parameter a caller gave it, or a local given it; a
-// parameter's value where it is the parameter; and what its parts hold where it is a sum, a
-// slice, a text method of a value (textMethods), a text maker outside the server's code
-// (passesText), or a call of a function of the server whose result at index holds them.
 func (f *apiBaseFlow) valueAt(r *reader, fn *codeFunc, expr ast.Expr, index int) held {
 	call, isCall := expr.(*ast.CallExpr)
 	if index > 0 && !isCall {
@@ -364,8 +313,6 @@ func (f *apiBaseFlow) valueAt(r *reader, fn *codeFunc, expr ast.Expr, index int)
 	return value
 }
 
-// originHolders is each package of the server whose code holds GitHub's own API origin as a
-// string of its own, by where.
 func originHolders(code *serverCode) map[string][]string {
 	holders := map[string][]string{}
 	for _, pkg := range code.pkgs {

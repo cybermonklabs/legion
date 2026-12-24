@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// prHeadsSourceIssues is the clone's issue count of the fixture project; its replicas follow
-// them, replica r of PRH-n being PRH-(n + r*10).
 const prHeadsSourceIssues = 10
 
-// writePRHeadsIssues writes project PRH as a copy at multiple holds it: the clone's ten issues and
-// each replica's ten.
 func writePRHeadsIssues(t *testing.T, tx pgx.Tx, multiple int) {
 	t.Helper()
 	ctx := context.Background()
@@ -45,11 +41,6 @@ func writePRHeadsIssues(t *testing.T, tx pgx.Tx, multiple int) {
 	}
 }
 
-// writePRHeadsFixture writes writePRHeadsIssues' project and the heads the copy keeps once (its
-// global rule), each attributed to a clone issue: PRH-1 an open head, PRH-2 a merged and a closed
-// one, PRH-3 a closed one, PRH-4 an open and a merged one, PRH-5 to PRH-10 none, and one merged head
-// attributed to no issue. One head carries attribution_complete false, a column only some builds
-// hold.
 func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,8 +72,6 @@ func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
 	}
 }
 
-// prHeadShares are the shares R10 keeps: of the project's issues, those with an open or merged
-// head; and of every head, the open, closed and merged ones.
 type prHeadShares struct {
 	issuesWithOpenOrMerged, issues int
 	byState                        map[string]int
@@ -116,8 +105,6 @@ func readPRHeadShares(t *testing.T, tx pgx.Tx) prHeadShares {
 	return s
 }
 
-// fakeCheckRuns is the total_count fake answers a read of the check runs of the head at sha of
-// repository, as the server reads it.
 func fakeCheckRuns(t *testing.T, fake *githubfake.Fake, repository, sha string) int {
 	t.Helper()
 	answer := httptest.NewRecorder()
@@ -166,8 +153,6 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 				t.Fatalf("seed: %v", err)
 			}
 			got := readPRHeadShares(t, tx)
-			// The clone: 3 of 10 issues with an open or merged head; 2 open, 2 closed and 3 merged
-			// heads of 7. The copy holds each of them times the multiple.
 			if got.issues != 10*multiple || got.issuesWithOpenOrMerged != 3*multiple {
 				t.Errorf("%d of %d issues hold an open or merged head, want %d of %d", got.issuesWithOpenOrMerged, got.issues, 3*multiple, 10*multiple)
 			}

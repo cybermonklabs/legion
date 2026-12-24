@@ -87,7 +87,7 @@ func graphBytes(t *testing.T, conn *pgx.Conn, graph string) int64 {
 // and answers a -pg-file naming it and a connection to it.
 func graphWalkableDB(t *testing.T, sql ...string) (string, *pgx.Conn) {
 	t.Helper()
-	admin, _ := restoreTestServer(t)
+	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	dsn := testdb.DatabaseOn(t, admin, "", "graph_walkable_test")
 	conn, err := pgx.Connect(ctx, dsn)

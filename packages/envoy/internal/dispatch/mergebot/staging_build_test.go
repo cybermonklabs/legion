@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +19,11 @@ import (
 const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/"
 
 type stagingBuildRig struct {
-	o                   *mergewindowtest.Origin
-	work, clone, gitDir string
-	client              *conflicts.Client
-	server              *httptest.Server
-	req                 conflicts.StageRequest
+	o            *mergewindowtest.Origin
+	work, gitDir string
+	client       *conflicts.Client
+	server       *httptest.Server
+	req          conflicts.StageRequest
 }
 
 func newStagingBuildRig(t *testing.T) *stagingBuildRig {
@@ -39,7 +38,7 @@ func newStagingBuildRig(t *testing.T) *stagingBuildRig {
 	gitDir := t.TempDir()
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
 	t.Cleanup(server.Close)
-	return &stagingBuildRig{o: o, work: work, gitDir: gitDir, clone: filepath.Join(gitDir, "o", "r"), server: server,
+	return &stagingBuildRig{o: o, work: work, gitDir: gitDir, server: server,
 		client: conflicts.NewClient(server.URL, server.Client()),
 		req:    conflicts.StageRequest{Repo: "o/r", Base: base, Members: []conflicts.StageMember{{Number: 11, Head: first}, {Number: 12, Head: second, Below: first}, {Number: 13, Head: third}}}}
 }
@@ -53,6 +52,19 @@ func (r *stagingBuildRig) stage(t *testing.T) conflicts.StageAnswer {
 	if ans.Conflict != nil || ans.Changed || ans.SHA == "" || ans.Tree == "" || ans.Method != conflicts.MethodVersion {
 		t.Fatalf("staging build = %+v", ans)
 	}
+	return ans
+}
+
+func (r *stagingBuildRig) push(t *testing.T, ref string) conflicts.StageAnswer {
+	t.Helper()
+	built := r.stage(t)
+	r.req.Push, r.req.Ref, r.req.ExpectSHA = true, ref, built.SHA
+	defer func() { r.req.Push, r.req.Ref, r.req.ExpectSHA = false, "", "" }()
+	ans := r.stage(t)
+	if !ans.Pushed || ans.SHA != built.SHA || !slices.Equal(ans.Commits, built.Commits) {
+		t.Fatalf("pushed staging = %+v, built %+v", ans, built)
+	}
+	r.o.Git(t, r.work, "fetch", "--quiet", "origin", "+refs/heads/"+ref+":refs/staged/"+ref)
 	return ans
 }
 
@@ -75,7 +87,6 @@ func (r *stagingBuildRig) assertRef(t *testing.T, ref, sha string) {
 	}
 }
 
-// The oracle applies the members' patches to an ordinary index. It never merges trees.
 func (r *stagingBuildRig) oracleTrees(t *testing.T) []string {
 	t.Helper()
 	oracle := r.o.Clone(t)
@@ -107,20 +118,20 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	r := newStagingBuildRig(t)
 	trees := r.oracleTrees(t)
-	ans := r.stage(t)
+	ans := r.push(t, stagingRef+"1")
 	if len(ans.Commits) != 3 {
 		t.Fatalf("commit count = %d, want 3", len(ans.Commits))
 	}
 	parent := r.req.Base
 	for i, commit := range ans.Commits {
-		if got := r.o.Git(t, r.clone, "rev-parse", commit+"^{tree}"); got != trees[i] {
+		if got := r.o.Git(t, r.work, "rev-parse", commit+"^{tree}"); got != trees[i] {
 			t.Fatalf("tree(C%d) = %s, want oracle %s", i+1, got, trees[i])
 		}
-		if got := r.o.Git(t, r.clone, "show", "-s", "--format=%P", commit); got != parent {
+		if got := r.o.Git(t, r.work, "show", "-s", "--format=%P", commit); got != parent {
 			t.Fatalf("parent(C%d) = %s, want %s", i+1, got, parent)
 		}
 		want := fmt.Sprintf("merge bot staging: %s (#%d)", r.req.Members[i].Head[:12], r.req.Members[i].Number)
-		if got := r.o.Git(t, r.clone, "show", "-s", "--format=%s", commit); got != want {
+		if got := r.o.Git(t, r.work, "show", "-s", "--format=%s", commit); got != want {
 			t.Fatalf("subject(C%d) = %q, want %q", i+1, got, want)
 		}
 		parent = commit
@@ -134,13 +145,12 @@ func TestMergeBotStagingStacksALayerOnTheLayerBelow(t *testing.T) {
 	r := newStagingBuildRig(t)
 	r.req.Members = r.req.Members[:2]
 	r.req.Members[1].Below = r.req.Members[0].Head
-	// Reverting the lower layer must not silently keep the lower layer's edit.
 	r.req.Members[1].Head = r.o.Commit(t, r.work, r.req.Members[0].Head, "upper layer reverts lower edit", map[string]string{"a.txt": "one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n"})
-	ans := r.stage(t)
+	ans := r.push(t, stagingRef+"1")
 	if len(ans.Commits) != 2 {
 		t.Fatalf("commit count = %d, want 2", len(ans.Commits))
 	}
-	got := r.o.Git(t, r.clone, "-c", "remote.origin.url="+r.o.URL()+"/o/r.git", "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none", "diff", ans.Commits[0], ans.Commits[1])
+	got := r.o.Git(t, r.work, "diff", ans.Commits[0], ans.Commits[1])
 	want := r.o.Git(t, r.work, "diff", r.req.Members[0].Head, r.req.Members[1].Head)
 	if got != want {
 		t.Fatalf("stacked layer diff:\n%s\nwant:\n%s", got, want)
@@ -189,14 +199,46 @@ func TestMergeBotStagingAppliesIndependentMembers(t *testing.T) {
 	r := newStagingBuildRig(t)
 	r.req.Members = []conflicts.StageMember{r.req.Members[0], r.req.Members[2]}
 	trees := r.oracleTrees(t)
-	ans := r.stage(t)
+	ans := r.push(t, stagingRef+"1")
 	if len(ans.Commits) != 2 {
 		t.Fatalf("commit count = %d, want 2", len(ans.Commits))
 	}
 	for i, commit := range ans.Commits {
-		if got := r.o.Git(t, r.clone, "rev-parse", commit+"^{tree}"); got != trees[i] {
+		if got := r.o.Git(t, r.work, "rev-parse", commit+"^{tree}"); got != trees[i] {
 			t.Fatalf("tree(C%d) = %s, want %s", i+1, got, trees[i])
 		}
+	}
+}
+
+// TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart: a second group staged on the first
+// group's staged commit, by a worker restarted on the same volume, reads that commit from the ref
+// the first staging pushed: the worker's clone never held it, and the restarted worker keeps none
+// of the first worker's memory. The second group's commit sits on the first group's, and holds
+// both groups' files.
+func TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart(t *testing.T) {
+	r := newStagingBuildRig(t)
+	first := r.push(t, stagingRef+"1")
+	r.server.Close()
+	restarted := httptest.NewServer(conflicts.NewHandler(r.gitDir, r.o.URL(), 2))
+	t.Cleanup(restarted.Close)
+	r.server, r.client = restarted, conflicts.NewClient(restarted.URL, restarted.Client())
+	fourth := r.o.Commit(t, r.work, r.req.Base, "fourth member", map[string]string{"c.txt": "fourth\n"})
+	r.req.Base, r.req.Members = first.SHA, []conflicts.StageMember{{Number: 14, Head: fourth}}
+	second := r.push(t, stagingRef+"2")
+	if len(second.Commits) != 1 {
+		t.Fatalf("commit count = %d, want 1", len(second.Commits))
+	}
+	commit := second.Commits[0]
+	if got := r.o.Git(t, r.work, "show", "-s", "--format=%P", commit); got != first.SHA {
+		t.Fatalf("parent of the second group's commit = %s, want the first group's staged commit %s", got, first.SHA)
+	}
+	for _, file := range []string{"a.txt", "b.txt", "first.txt"} {
+		if got, want := r.o.Git(t, r.work, "show", commit+":"+file), r.o.Git(t, r.work, "show", first.SHA+":"+file); got != want {
+			t.Fatalf("%s in the second group's commit = %q, want the first group's %q", file, got, want)
+		}
+	}
+	if got := r.o.Git(t, r.work, "show", commit+":c.txt"); got != "fourth" {
+		t.Fatalf("c.txt in the second group's commit = %q, want the fourth member's", got)
 	}
 }
 
@@ -304,7 +346,6 @@ func TestMergeBotStagingDeletesOnlyItsRefs(t *testing.T) {
 		}
 		r.assertNoRefs(t)
 	}
-	// Deletion also works after a worker restart, without a prior build in that worker.
 	r.o.Git(t, r.work, "push", "origin", r.req.Base+":refs/heads/"+stagingRef+"1")
 	fresh := httptest.NewServer(conflicts.NewHandler(t.TempDir(), r.o.URL(), 2))
 	defer fresh.Close()

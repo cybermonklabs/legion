@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// restoreTestMasks are the masking decision's rules as SQL over the masked table's row, as the
-// dump's writer applies them: a token hash is the SHA-256 of dispatch-copy: and the row's id (a
-// bytea column takes the raw bytes), a confirmed person's refresh token is dispatch-copy, and a
-// GitHub connection holds gh1:dispatch-copy where it is connected (and, for the refresh token,
-// where it has a refresh expiry).
 var restoreTestMasks = map[string]string{
 	"agent_read_tokens.token_hash":     `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
 	"agent_tokens.token_hash":          `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
@@ -34,17 +29,14 @@ var restoreTestMasks = map[string]string{
 	"people.refresh_token":             `case when confirmed_at is null then null else 'dispatch-copy' end`,
 }
 
-// restoreTestSecret is the seed's value of every credential column, which no restored row may hold.
 const restoreTestSecret = "gh1:production-secret"
 
-// restoreTestDump is a dump the restore reads, written from a seeded source database.
 type restoreTestDump struct {
 	dir    string
 	source *store.Store
 	srcDSN string
 }
 
-// restoreTestServer is the server storetest.Open makes its databases on.
 func restoreTestServer(t *testing.T) (string, url.URL) {
 	t.Helper()
 	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -54,25 +46,17 @@ func restoreTestServer(t *testing.T) (string, url.URL) {
 	admin = testdb.WithConnectDeadline(t, admin)
 	u, err := url.Parse(admin)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse")
 	}
 	return admin, *u
 }
 
-// restoreTestTarget is an empty database of this test's own on the test server.
 func restoreTestTarget(t *testing.T) string {
 	t.Helper()
 	admin, _ := restoreTestServer(t)
 	return testdb.DatabaseOn(t, admin, "", "restore_test")
 }
 
-// writeRestoreTestDump seeds a migrated source database (a project of three issues, people,
-// agent tokens and GitHub connections whose credential columns hold restoreTestSecret's kind of
-// value) and writes its dump in the manifest's form, as the writer does: pg_dump -Fc of every
-// table but the masked ones, the masked tables' structure from pg_dump --schema-only by section,
-// their rows as COPY text with each masked column by its rule, and manifest.json with each part's
-// SHA-256 and size and the load order that restores.
 func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	t.Helper()
 	ctx := context.Background()
@@ -180,8 +164,6 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
 }
 
-// restoreTestMaskedSelect is a masked table's columns in their order, and the select list of its
-// masked rows: each column as it is, a masked one by its rule.
 func restoreTestMaskedSelect(t *testing.T, source *store.Store, table string) (cols, exprs []string) {
 	t.Helper()
 	rows, err := source.Pool.Query(context.Background(), `select column_name from information_schema.columns
@@ -232,9 +214,6 @@ func readRestoreTestManifest(t *testing.T, dir string) map[string]any {
 	return m
 }
 
-// restoreTestTableDigests is each base table of public in the database dsn names with its row
-// count and a digest of its rows; a masked table's rows are read through its rules where masked
-// is true, as the restore should hold them.
 func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -274,7 +253,6 @@ func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[stri
 	return out
 }
 
-// restoreTestPublicTables counts the base tables of public in the database dsn names.
 func restoreTestPublicTables(t *testing.T, dsn string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -419,9 +397,6 @@ func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
 	}
 }
 
-// restoreRefusal restores a dump whose snapshot is at snapshot, with change applied to it, in a
-// restore that starts at start, and wants a refusal holding each of want, with the target database
-// left empty.
 func restoreRefusal(t *testing.T, snapshot, start time.Time, change func(dir string, manifest map[string]any), want ...string) {
 	t.Helper()
 	dump := writeRestoreTestDump(t, snapshot)
@@ -443,7 +418,6 @@ func restoreRefusal(t *testing.T, snapshot, start time.Time, change func(dir str
 	}
 }
 
-// restoreRecentSnapshot is a snapshot an hour before now, which a restore that starts now may load.
 func restoreRecentSnapshot() time.Time { return time.Now().Add(-time.Hour).UTC() }
 
 func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
@@ -460,9 +434,6 @@ func TestTheRestoreRefusesOtherMaskedColumnsThanTheDecisions(t *testing.T) {
 	}, "masked columns", "people.refresh_token")
 }
 
-// restoreTestTableMasks are the masked columns the masking decision names for a table once a
-// release's migrations create it, as the dump's writer names them: exactly when the dump holds
-// that table's rows.
 var restoreTestTableMasks = map[string][]string{
 	"passkey_links":      {"passkey_links.token_sha256"},
 	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},

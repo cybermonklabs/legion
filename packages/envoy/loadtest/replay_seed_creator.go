@@ -5,9 +5,6 @@ import "fmt"
 const replaySeedSchema = 114
 const replaySeedDumpSHA256 = "9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
 
-// The dump predates replay-seed's person-authored project creation. Preparing only that verified
-// fixture lets the migration's own fill choose the same person as the server's project create.
-// The caller supplies the checksum it verified while restoring the dump, not an unverified label.
 func replaySeedCreatorSQL(dumpSHA256 string) (string, error) {
 	if dumpSHA256 != replaySeedDumpSHA256 {
 		return "", fmt.Errorf("replay fixture preparation refuses seed dump sha256 %q; only the recorded replay seed %s is permitted", dumpSHA256, replaySeedDumpSHA256)

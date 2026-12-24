@@ -2,15 +2,6 @@ package main
 
 import "time"
 
-// The records below are what the replay and the reference seed read of Dispatch's answers and
-// event payloads, each named for the server type it reads (servedIssue for model.Issue) and holding
-// only the fields the load test reads or a bundle keeps, under the server's JSON names. The load
-// test does not import the server, so TestTheReplayDecodesOnlyFieldsOfTheServersShapes holds each
-// record that a decoder reads into to the server's own type: a field the server stops carrying
-// fails it by name. A bundle keeps what these records carry; a bundle written with more fields
-// still reads, since a decode passes over every field a record does not name.
-
-// servedEvent is a served event (model.Event) without its payload.
 type servedEvent struct {
 	ID        int64       `json:"id"`
 	IssueKey  *string     `json:"issue_key"`
@@ -20,23 +11,18 @@ type servedEvent struct {
 	CreatedAt time.Time   `json:"created_at"`
 }
 
-// servedActor is an event's or a record's actor (model.Actor).
 type servedActor struct {
 	Kind   string             `json:"kind"`
 	ID     string             `json:"id"`
 	Origin *servedActorOrigin `json:"origin,omitempty"`
 }
 
-// servedActorOrigin is the part of a session's origin (model.ActorOrigin) that the replay sends
-// again.
 type servedActorOrigin struct {
 	Machine      string `json:"machine,omitempty"`
 	Cwd          string `json:"cwd,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 }
 
-// servedIssue is an issue (model.Issue): the fields the seed writes, the replay compares and a
-// bundle keeps.
 type servedIssue struct {
 	Key               string            `json:"key"`
 	Number            int               `json:"number"`
@@ -53,18 +39,15 @@ type servedIssue struct {
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
 }
 
-// servedIssueClaim is an issue's claim (model.IssueClaim).
 type servedIssueClaim struct {
 	Actor servedActor `json:"actor"`
 	At    time.Time   `json:"at"`
 }
 
-// servedIssueSummary is one row of the issue list (model.IssueSummary).
 type servedIssueSummary struct {
 	Key string `json:"key"`
 }
 
-// servedArtifact is a listed artifact (model.Artifact).
 type servedArtifact struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
@@ -75,7 +58,6 @@ type servedArtifact struct {
 	Versions  []servedVersion `json:"versions"`
 }
 
-// servedVersion is one version of an artifact (model.Version).
 type servedVersion struct {
 	Number    int       `json:"number"`
 	Named     bool      `json:"named"`
@@ -85,8 +67,6 @@ type servedVersion struct {
 	MIME      *string   `json:"mime,omitempty"`
 }
 
-// servedArtifactBlock is one top-level block of a document (model.ArtifactBlock): its place in the
-// markdown and a table's rows and cells.
 type servedArtifactBlock struct {
 	ID    string            `json:"id"`
 	Type  string            `json:"type"`
@@ -95,24 +75,20 @@ type servedArtifactBlock struct {
 	Table *servedBlockTable `json:"table,omitempty"`
 }
 
-// servedBlockTable is a table block's rows (model.BlockTable).
 type servedBlockTable struct {
 	Rows []servedBlockTableRow `json:"rows"`
 }
 
-// servedBlockTableRow is one row of a table block (model.BlockTableRow).
 type servedBlockTableRow struct {
 	ID    string                 `json:"id"`
 	Cells []servedBlockTableCell `json:"cells"`
 }
 
-// servedBlockTableCell is one cell of a table block (model.BlockTableCell).
 type servedBlockTableCell struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
 }
 
-// servedAnchor is a comment's or an ask's anchor (model.Anchor).
 type servedAnchor struct {
 	ArtifactID string  `json:"artifact_id"`
 	BlockID    *string `json:"block_id"`
@@ -122,7 +98,6 @@ type servedAnchor struct {
 	Orphaned   bool    `json:"orphaned"`
 }
 
-// servedComment is a comment (model.Comment).
 type servedComment struct {
 	ID         string        `json:"id"`
 	ArtifactID *string       `json:"artifact_id"`
@@ -137,7 +112,6 @@ type servedComment struct {
 	CreatedAt  time.Time     `json:"created_at"`
 }
 
-// servedAsk is an ask (model.Ask).
 type servedAsk struct {
 	ID            string                  `json:"id"`
 	ArtifactID    *string                 `json:"artifact_id"`
@@ -158,18 +132,15 @@ type servedAsk struct {
 	CreatedAt     time.Time               `json:"created_at"`
 }
 
-// servedAskBlockArtifact is the document a typed ask block lives in (model.AskBlockArtifact).
 type servedAskBlockArtifact struct {
 	ID string `json:"id"`
 }
 
-// servedAskOption is one option of an ask (model.AskOption).
 type servedAskOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
 
-// servedAskAnswer is an ask's answer (model.AskAnswer).
 type servedAskAnswer struct {
 	User     string    `json:"user"`
 	Selected []string  `json:"selected"`
@@ -177,7 +148,6 @@ type servedAskAnswer struct {
 	At       time.Time `json:"at"`
 }
 
-// servedAskResolution is an ask's resolution (model.AskResolution).
 type servedAskResolution struct {
 	Kind   string      `json:"kind"`
 	Reason string      `json:"reason"`
@@ -185,35 +155,26 @@ type servedAskResolution struct {
 	At     time.Time   `json:"at"`
 }
 
-// servedAskApproval is the document version an approval ask asks about and the version whose
-// review was requested (model.AskApproval).
 type servedAskApproval struct {
 	ArtifactID       string `json:"artifact_id"`
 	Version          int    `json:"version"`
 	RequestedVersion int    `json:"requested_version"`
 }
 
-// servedIssueEventPayload is the payload of issue.created, issue.updated and issue.closed
-// (model.IssueEventPayload): the issue.
 type servedIssueEventPayload struct {
 	servedIssue
 }
 
-// servedIssueClaimEventPayload is the payload of issue.claimed and issue.released
-// (model.IssueClaimEventPayload).
 type servedIssueClaimEventPayload struct {
 	Status string            `json:"status"`
 	Claim  *servedIssueClaim `json:"claim"`
 }
 
-// servedCommentEventPayload is the payload of a comment.* event (model.CommentEventPayload): the
-// comment and its thread's root.
 type servedCommentEventPayload struct {
 	servedComment
 	ThreadRootID string `json:"thread_root_id,omitempty"`
 }
 
-// servedAskEventPayload is the payload of an ask.* event (model.AskEventPayload): the ask.
 type servedAskEventPayload struct {
 	servedAsk
 }

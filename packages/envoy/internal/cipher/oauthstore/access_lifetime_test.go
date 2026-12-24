@@ -9,17 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-// TestARestrictedTokensExpiryIsHeldToItsDeadline: an exchange session that decided a lifetime
-// (AccessLifetime, a restricted member's machine login's) holds its access token's expiry to the
-// deadline StartAccessLifetime set from the project check's return, whatever later expiry the
-// library asks, and keeps an earlier one it asks. One that decided a lifetime and never started it
-// expires at once, so a trade that skipped StartAccessLifetime mints a token that lives no time,
-// which every row that reads a restricted token's expires_in catches, rather than one living the
-// lifetime from its mint. A session that decided no lifetime takes the expiry asked, and no
-// refresh token's expiry is touched.
-//
-// Control: SetExpiresAt counting a lifetime with no deadline from now, as the head before this row
-// did, and the never-started row fails naming the expiry past now.
 func TestARestrictedTokensExpiryIsHeldToItsDeadline(t *testing.T) {
 	const lifetime = 270 * time.Second
 	checked := time.Now().UTC().Add(-10 * time.Second)

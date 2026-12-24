@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyEventPayloadNumbersSQL is every number in every event's payload, with its event's id and
-// type and its JSON path: each step .key, or [] for an array's element.
 const copyEventPayloadNumbersSQL = `
 	with recursive walk(id, type, path, value) as (
 		select e.id, e.type, '', e.payload from events e
@@ -30,14 +28,10 @@ const copyEventPayloadNumbersSQL = `
 	)
 	select id, type, path, (value #>> '{}')::numeric as v from walk where jsonb_typeof(value) = 'number'`
 
-// eventPayloadIDPath is one place, in the payloads of one event type, that holds event ids.
 type eventPayloadIDPath struct{ Type, Path string }
 
 func (p eventPayloadIDPath) String() string { return p.Type + " payload" + p.Path }
 
-// eventPayloadIDPaths are the places in events' payloads that hold event ids on database: each
-// path, by event type, whose every number stands above copyEventIDFloor and is the id of an
-// event.
 func eventPayloadIDPaths(t *testing.T, ctx context.Context, database *store.Store) []eventPayloadIDPath {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
@@ -65,9 +59,6 @@ func eventPayloadIDPaths(t *testing.T, ctx context.Context, database *store.Stor
 	return paths
 }
 
-// appendLatePublication appends, through the server's broker, the references.published event a
-// late block index appends for the event-id fixture's project document: the payload names the
-// document's version and the event that recorded it.
 func appendLatePublication(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	var document string
@@ -96,9 +87,6 @@ func appendLatePublication(t *testing.T, ctx context.Context, database *store.St
 	}
 }
 
-// appendPayloadProbes appends, through the server's broker, one event on the event-id fixture's
-// issue EVA-1 for each key, whose payload holds the id of the issue's first event under the key
-// at the top, in a nested object as an array, and in an object of an array.
 func appendPayloadProbes(t *testing.T, ctx context.Context, database *store.Store, keys []string) {
 	t.Helper()
 	var first int64

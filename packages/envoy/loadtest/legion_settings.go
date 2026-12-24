@@ -1,11 +1,5 @@
 package main
 
-// loadgen legion-settings: names the Legion daemons' stand-in (loadgen stub-legion) in each
-// project's Legion setting through Dispatch's own route, PUT /api/v2/projects/{key}/legion/daemon,
-// as a person the server knows (setPerson): on a cluster copy, which takes no person in a header,
-// that person signs in through the stand-in issuer the runner's environment names. A project the
-// copy lacks, as a seed does, is made first through POST /api/v1/projects.
-
 import (
 	"context"
 	"errors"
@@ -18,13 +12,10 @@ import (
 	"time"
 )
 
-// legionSettingsTimeout bounds the whole of one legion-settings run, its sign-in included.
 const legionSettingsTimeout = 5 * time.Minute
 
-// legionProjectKey is a project key as Dispatch takes one in a path.
 var legionProjectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
-// legionSettingsOptions is what `loadgen legion-settings` was given.
 type legionSettingsOptions struct {
 	dispatchURL, stateURL, person string
 	projects                      []string
@@ -84,9 +75,6 @@ func runLegionSettings(args []string) error {
 	return nil
 }
 
-// setLegionDaemons names opts.stateURL in each project's Legion setting, as opts.person, making a
-// project Dispatch answers 404 for first; any other answer than 200 to the setting, or than a 2xx
-// to the project's making, stops it, naming the project and the answer.
 func setLegionDaemons(ctx context.Context, a *api, opts legionSettingsOptions) error {
 	w := who{person: opts.person}
 	setting := map[string]string{"state_url": opts.stateURL}
@@ -107,7 +95,6 @@ func setLegionDaemons(ctx context.Context, a *api, opts legionSettingsOptions) e
 	return nil
 }
 
-// answerOf is a call's answer in words: its status and body, or the error that left it none.
 func answerOf(res callResult) string {
 	if res.err != nil {
 		return res.err.Error()

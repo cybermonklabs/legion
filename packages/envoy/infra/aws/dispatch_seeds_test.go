@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// constructDispatch constructs aws:Dispatch named name from args through the plugin's Construct,
-// with an aws, a command and a random provider.
 func constructDispatch(t *testing.T, name string, args *envoyaws.DispatchArgs) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := defaultDispatchMocks(t)
@@ -29,8 +27,6 @@ func constructDispatch(t *testing.T, name string, args *envoyaws.DispatchArgs) (
 	return m, resp, err
 }
 
-// seedDispatchArgs are listenerDispatchArgs with every optional object input set: a database
-// server, a peer and a GitHub App, so each nested input reaches a child.
 func seedDispatchArgs() *envoyaws.DispatchArgs {
 	args := listenerDispatchArgs()
 	args.ExistingDatabaseServer = &envoyaws.DispatchDatabaseServerArgs{
@@ -43,7 +39,6 @@ func seedDispatchArgs() *envoyaws.DispatchArgs {
 	return args
 }
 
-// dispatchSeedRows is one row per string input of aws:Dispatch, nested inputs by their path.
 func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 	type A = envoyaws.DispatchArgs
 	str := func(input string, set func(a *A, v string), seed, clean string) seedRow[A] {
@@ -71,7 +66,6 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("environment", func(a *A, v string) { a.Environment = v }, lowerSeed, "other-environment"),
 		str("permissionsBoundaryArn", func(a *A, v string) { a.PermissionsBoundaryArn = pulumi.String(v) }, exampleBoundary+"-"+testSeed, exampleBoundary+"-other"),
 		str("secretDeployers[0]", func(a *A, v string) { a.SecretDeployers = []string{v} }, "arn:aws:iam::000000000000:role/"+testSeed, "arn:aws:iam::000000000000:role/other-deployer"),
-		// With a deployer, which administrators need (TestDispatchRefusals).
 		str("secretAdministrators[0]", func(a *A, v string) {
 			a.SecretDeployers, a.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/other-deployer"}, []string{v}
 		}, "arn:aws:iam::000000000000:role/"+lowerSeed, "arn:aws:iam::000000000000:role/other-admin"),
@@ -144,12 +138,11 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 	}
 }
 
-// A seed in any of Dispatch's string inputs, nested inputs included, or in its name, is refused
-// naming the input by its path, with nothing carrying it; each row's clean value constructs.
 func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 	const name = "dispatch"
 	for _, row := range dispatchSeedRows() {
 		t.Run(row.input, func(t *testing.T) {
+			t.Parallel()
 			args := seedDispatchArgs()
 			row.set(args, true)
 			m, resp, err := constructDispatch(t, name, args)
@@ -178,7 +171,6 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 	})
 }
 
-// With startService false, Construct returns the component with the service's outputs empty.
 func TestDispatchStartServiceFalseLeavesTheServiceOutputsUnset(t *testing.T) {
 	args := seedDispatchArgs()
 	off := false

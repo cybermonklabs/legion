@@ -6,10 +6,6 @@ import (
 	"strings"
 )
 
-// The changes of a saved mix's replay (-mix-change): traffic added at a share of a route's
-// callers, or a share of them moved to another route.
-
-// mixChangeFlags is the repeatable -mix-change.
 type mixChangeFlags []string
 
 func (f *mixChangeFlags) String() string { return strings.Join(*f, "; ") }
@@ -19,16 +15,13 @@ func (f *mixChangeFlags) Set(v string) error {
 	return nil
 }
 
-// mixChange is one -mix-change: traffic added at a share of a source route's caller cohort, or a
-// share of that cohort moved to another route; Callers "" is every caller of the source.
 type mixChange struct {
-	Text    string  `json:"text"`
-	Op      string  `json:"op"`
-	Share   float64 `json:"share"`
-	Source  string  `json:"source"`
-	Target  string  `json:"target"`
-	Callers string  `json:"callers,omitempty"`
-	// target's parts
+	Text                 string  `json:"text"`
+	Op                   string  `json:"op"`
+	Share                float64 `json:"share"`
+	Source               string  `json:"source"`
+	Target               string  `json:"target"`
+	Callers              string  `json:"callers,omitempty"`
 	method, route, query string
 }
 
@@ -89,10 +82,6 @@ func parseMixChange(text string) (mixChange, error) {
 	return c, nil
 }
 
-// apply applies one change. An add sends the target at share of the source's cohort rate, beside
-// the source; a move takes share of the source's cohort rate from it to the target, so the total
-// stays. The target draws its items by the source's spreads, and keeps its template's query. The
-// requests a day the change gives the target are the same part of the source's as its rate.
 func (s *mixSetup) apply(c mixChange) error {
 	src := s.entry(c.Source)
 	if src == nil {

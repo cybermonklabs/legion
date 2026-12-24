@@ -276,16 +276,19 @@ func (d *LiveDelivery) committed(ids []int64) {
 
 // Delivered observes the delivery of event id, whose created_at is created (zero when the caller
 // has none), on path, made at at: from the event's commit when its stamp is here, or once the
-// stamp comes, or, when none comes within StampWait, as giveUpLocked says.
-func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.Time) {
+// stamp comes, or, when none comes within StampWait, as giveUpLocked says. It answers the time
+// from the commit to at, a negative one as none, and true where the stamp is here; where the
+// delivery waits for its stamp it answers false, and the time is known only to the series.
+func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.Time) (time.Duration, bool) {
 	if d == nil {
-		return
+		return 0, false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if commit, ok := d.stamps[id]; ok {
-		d.observeLocked(path, at.Sub(commit))
-		return
+		took := max(at.Sub(commit), 0)
+		d.observeLocked(path, took)
+		return took, true
 	}
 	waiting := &waitingDelivery{id: id, path: path, created: created, at: at}
 	d.waiting[id] = append(d.waiting[id], waiting)
@@ -293,6 +296,7 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.T
 	if d.expiry == nil {
 		d.expiry = d.clock.AfterFunc(at.Add(StampWait).Sub(d.clock.Now()), d.expire)
 	}
+	return 0, false
 }
 
 // series is the histogram series path's deliveries are observed on.

@@ -1,5 +1,3 @@
-// run.sh's txn mode: a trigger that refuses the record's insert fails the step or plan write with
-// nothing kept and nothing published, and the same write allowed again leaves one of each.
 import { frames } from "../driver/bus";
 import { iso, sleep } from "../driver/clock";
 import { sql } from "../driver/db";

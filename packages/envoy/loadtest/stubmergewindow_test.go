@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// stubMergeWindowSHA is a full commit SHA of n's last hex digit repeated, distinct for n < 16.
 func stubMergeWindowSHA(n int) string { return strings.Repeat(fmt.Sprintf("%x", n%16), 40) }
 
 // TestStubMergeWindowAnswersTheServersOwnClient: the merge window's own client
@@ -116,8 +115,6 @@ func TestStubMergeWindowArgs(t *testing.T) {
 	}
 }
 
-// writeStubSample writes a sample file of day and source holding lines, each as JSON, and returns
-// its path.
 func writeStubSample(t *testing.T, day, source string, lines ...any) string {
 	t.Helper()
 	b, err := json.Marshal(stubSample{Day: day, Source: source, Lines: mustRaw(t, lines...)})
@@ -225,7 +222,6 @@ func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 	}
 }
 
-// mustRaw is each value as JSON.
 func mustRaw(t *testing.T, values ...any) []json.RawMessage {
 	t.Helper()
 	raw := make([]json.RawMessage, len(values))

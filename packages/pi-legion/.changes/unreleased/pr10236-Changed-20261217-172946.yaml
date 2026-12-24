@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+    The `legion` tool's words follow the daemon, which reads no `roles` setting: `register_plan`'s
+    description names built-in step roles, the roles a plan's `plan_role` blocks define and the
+    roles a file `.legion/roles/<role>.md` of the issue's repository defines; `stop_task`'s says a
+    stopped task stays stopped while a step of it names a role of the plan on a model the
+    deployment no longer lists; an agent action that names no valid role is refused as needing one
+    of Legion's roles or a role of the issue's plan; and `handoff_complete`'s says a verdict, and a
+    fail's `return_to`,
+    come from the tester or a role of the issue's plan.
+
+    The skill-scenario rig's owner-cases set B3 gives its roles as role files of the case's
+    checkout, `.legion/roles/<name>.md`, which the label's launch reads from the workspace and its
+    plan-check reads as `rolesDir`: an owner's launch request carries no `roles`, the daemon
+    stand-in's `--roles` names that directory, and B3 runs where the owner's launch tells it a role
+    of its workspace's role files.
+time: 2026-12-17T17:29:46Z
+custom:
+    Issue: pr10236

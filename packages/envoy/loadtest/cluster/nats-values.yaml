@@ -1,49 +1,3 @@
-# nats-values.yaml: the values render-nats.sh gives chart nats/nats 2.15.1 to render
-# manifests/nats.yaml, the cluster copy's three-pod JetStream hub.
-#
-# They follow the clustered hub's design: a three-server cluster with noAdvertise, JetStream on a
-# PVC per server with no memory store, the monitor on 8222, 2 CPU / 4Gi per server (request =
-# limit), and a zone spread of maxSkew 1, DoNotSchedule, minDomains 3.
-#
-# The file store is production's rule (infra/gcp hubSizing, clusteredHubStoreBytes) applied to the
-# byte limits of the topology's streams and stores on file storage (packages/envoy/topology):
-# 48,424 MiB for the CI revisions, 128,590 MiB for the CI events, 1 MiB for the measurement job,
-# 27,648 MiB for the webhook intake's deliveries and 3,181 MiB for its body store, 202.97 GiB in
-# all, take S = 1.1 × 202.97 + 1 = 224.27 GiB, so 225Gi. JetStream reserves each stream's limit on
-# every replica against max_file_store, so production's streams place here as they do there.
-#
-# Each pod's claim is the copy's own, not production's ⌈225 / 0.9⌉ = 250Gi: it holds the run's own
-# writes into the pod's replica, not production's retention, so cluster.sh fills __NATS_CLAIM__
-# per run (hub_claim_gi). At multiple 1 the topology's measured loads write 1,351,454 B/s
-# (revision 84.73/s × 11,652 B, workflow_job 27.01/s × 10,615 B, workflow_run 3.10/s × 24,963 B,
-# rounded up); a run writes them at --background-multiple M over its pre-window phase T and at
-# --rate-multiple R over the window's 30 s warm-up and its --duration W, and under the store
-# watch's 80% stop line its claim is ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole
-# GiB, never below 20Gi for NATS's own state, the KV buckets and the Raft logs; up alone makes the
-# 114Gi default (R = M = 10, T = W = 1 h: 91.0 GiB, so ⌈91.0 / 0.8⌉ = 114Gi). The store is above
-# the claim, so the disk can fill before any stream's limit holds: cluster.sh's store watch reads
-# each pod's data volume and stops the run, naming the pod, its use and its claim, once a claim
-# passes 80%. cluster_hub_size_test.go holds the store, the rate and the default claim to the
-# topology.
-#
-# Differences from the clustered hub's design, each for the copy alone:
-#   - podDisruptionBudget off: the load-test Role writes no PodDisruptionBudget, and a budget at
-#     zero would hold up the drain of any node a copy pod runs on ("Running a copy");
-#   - no tailnet and no priority class: the namespace's quota refuses any pod naming one;
-#   - natsBox on: cluster.sh purges the stream and the KV buckets through it before every step;
-#   - no auth: production's users and nkeys stay production's, and the namespace's NetworkPolicy
-#     fences the copy;
-#   - no ServiceAccount (the Role writes none), and no service-account token in any pod.
-# The images are not set here: render-nats.sh resolves each one's tag to its digest and passes
-# it with --set, so every image in nats.yaml is pinned by digest. __NAMESPACE__, __STORAGE_CLASS__,
-# __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__ stay in nats.yaml as placeholders; cluster.sh
-# fills them from validated values, and leaves out the session label's line when no session runs
-# it.
-# The quota counts ephemeral-storage requests, so every container requests it explicitly.
-# The chart puts global.labels on every object and pod it renders, but not on the PVC template,
-# which gets the same two labels below so that down finds the claims by the run label. The
-# session label (theorem.dev/omp-session) is on the two pod templates alone, the pods whose cost
-# the compute spend accounting charges to the session that ran up.
 namespaceOverride: __NAMESPACE__
 global:
   labels:
@@ -99,7 +53,6 @@ reloader:
 statefulSet:
   merge:
     spec:
-      # down deletes the PVCs by the run label too; this deletes them with the StatefulSet.
       persistentVolumeClaimRetentionPolicy:
         whenDeleted: Delete
         whenScaled: Retain
@@ -130,7 +83,6 @@ natsBox:
   enabled: true
   container:
     merge:
-      # Autopilot raises a safe-to-evict "false" pod to at least 500m and 512Mi.
       resources:
         requests:
           cpu: 500m

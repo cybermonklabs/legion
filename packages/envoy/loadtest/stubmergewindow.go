@@ -1,28 +1,5 @@
 package main
 
-// loadgen stub-merge-window: the merge window's conflict worker (cmd/merge-window), stood in for a
-// copy of production. Production's worker answers from blobless git clones it fetches from GitHub;
-// the copy reaches no GitHub, and the GitHub fake serves no git. With the stand-in, each evaluation
-// of the copy's merge window asks its conflict and forward-merge questions and waits for their
-// answers as production's evaluations do, rather than skipping the step on a refused call.
-//
-// The server's client is the contract (internal/dispatch/mergewindow/conflicts: Client, and the
-// worker's handler, worker.go): the stand-in serves the two routes the evaluator posts to, refuses
-// what the worker refuses before it reads git (a body that is not one JSON request, more than 64
-// questions or pairs, a repository that is not owner/name, a commit that is not a full SHA), and
-// answers each question in the request's order, echoing it, at the worker's method version, which
-// the evaluator requires of an answer it keeps. Each conflict question is answered clean (landing
-// its head adds no conflict), and each forward-merge pair a merge of the base alone with no
-// conflict merge: the answers of a repository whose changes do not collide. The staging routes
-// serve the merge bot's stage, drain and land modes, so the stand-in refuses them.
-//
-// Each answer waits a time drawn from a sample of production's worker's answers on one named day
-// (-sample): the lines the worker logs as it answers a request, "merge window: answered conflict
-// questions" and "merge window: answered forward-merge questions" (worker.go), each with its
-// duration. A request draws from its own route's durations, or from every duration where its route
-// has none, with a fixed seed, as the GitHub fake draws from its sample. With no sample each
-// answer waits -latency, the fallback, and the stand-in says so.
-
 import (
 	"encoding/json"
 	"errors"
@@ -41,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// What the conflict worker takes and answers: its two question routes, the method version every
-// answer carries and the verdict of a clean question, which the server's conflicts package
-// exports; and, held here because that package does not export them, the most questions or pairs
-// one request carries (maxQuestions) and its rules for a repository and a commit (repoRule,
-// shaRule), which TestStubMergeWindowAnswersTheServersOwnClient holds the stand-in's to.
 const (
 	stubMergeWindowConflictsRoute     = conflicts.ConflictsPath
 	stubMergeWindowForwardMergesRoute = conflicts.ForwardMergesPath
@@ -59,20 +31,13 @@ var (
 	stubMergeWindowSHARule  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
-// stubMergeWindowMessages are the worker's two lines of an answered request (worker.go), by the
-// route each answers, as the sample holds them.
 var stubMergeWindowMessages = map[string]string{
 	"merge window: answered conflict questions":      stubMergeWindowConflictsRoute,
 	"merge window: answered forward-merge questions": stubMergeWindowForwardMergesRoute,
 }
 
-// stubMergeWindowLatencyDefault is the fallback answer time, for a stand-in given no sample. It is
-// chosen: one second, about one blobless fetch of a batch's commits from GitHub and the tree merges
-// of its questions, which is what a question neither the evaluator nor the worker has answered
-// before costs.
 const stubMergeWindowLatencyDefault = time.Second
 
-// stubMergeWindowRequestLimit is the worker's bound on a request body (decode, worker.go).
 const stubMergeWindowRequestLimit = 1 << 20
 
 type stubMergeWindowQuestion struct {
@@ -113,8 +78,6 @@ type stubMergeWindowForwardAnswer struct {
 	ConflictMerges   []string            `json:"conflict_merges"`
 }
 
-// stubMergeWindow answers the worker's question routes, each after a time drawn from delays, or
-// after latency where no sample was given.
 type stubMergeWindow struct {
 	latency time.Duration
 	delays  *stubDraws[time.Duration]
@@ -141,8 +104,6 @@ func (s *stubMergeWindow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answer is the status, the body (the answer, or the refusal's text) and the count of questions or
-// pairs of one request.
 func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 	if r.Method != http.MethodPost {
 		return http.StatusMethodNotAllowed, "the worker's routes are POST", 0
@@ -190,8 +151,6 @@ func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 	}
 }
 
-// stubMergeWindowDecode reads one JSON request, as the worker does: a body past its bound, a body
-// that is not JSON and one that holds a second value are each refused.
 func stubMergeWindowDecode(r *http.Request, value any) error {
 	decoder := json.NewDecoder(io.LimitReader(r.Body, stubMergeWindowRequestLimit+1))
 	if err := decoder.Decode(value); err != nil {
@@ -203,8 +162,6 @@ func stubMergeWindowDecode(r *http.Request, value any) error {
 	return nil
 }
 
-// stubMergeWindowCheck refuses what the worker's parse refuses: more than its questions or pairs,
-// a repository that is not owner/name, and a commit that is not a full lowercase SHA.
 func stubMergeWindowCheck(repo string, n int, commits []string) error {
 	if n > stubMergeWindowMaxQuestions {
 		return fmt.Errorf("a request carries at most %d questions, and this one carries %d", stubMergeWindowMaxQuestions, n)
@@ -220,22 +177,14 @@ func stubMergeWindowCheck(repo string, n int, commits []string) error {
 	return nil
 }
 
-// stubMergeWindowLine is the part of the worker's line of an answered request the stand-in reads:
-// the logging package's JSON handler names the message "message" and writes a duration as Go
-// writes one, such as "1.5s".
 type stubMergeWindowLine struct {
 	Time     time.Time `json:"time"`
 	Message  string    `json:"message"`
 	Duration string    `json:"duration"`
 }
 
-// stubMergeWindowSampleFields are the fields of stubMergeWindowLine, all a sample's line holds: the
-// worker's line names the repository it answered for, which the stand-in does not read.
 var stubMergeWindowSampleFields = []string{"time", "message", "duration"}
 
-// stubMergeWindowSample reads the worker's answer times from sample: every line must be one of
-// the worker's two lines of an answered request, of the sample's day, with its duration, holding
-// only stubMergeWindowSampleFields.
 func stubMergeWindowSample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
 	delays := newStubDraws[time.Duration]()
 	for i, raw := range sample.Lines {
@@ -267,7 +216,6 @@ func stubMergeWindowSample(sample stubSample) (*stubDraws[time.Duration], standI
 	return delays, answerTime, err
 }
 
-// stubMergeWindowOptions is what `loadgen stub-merge-window` was given.
 type stubMergeWindowOptions struct {
 	listen     string
 	latency    time.Duration
@@ -276,9 +224,6 @@ type stubMergeWindowOptions struct {
 	describe   bool
 }
 
-// stubMergeWindowArgs is what `loadgen stub-merge-window` was given: the address to serve on and
-// the answer time, its sample read. It is a function of its own so a test reads what a command
-// line resolves to.
 func stubMergeWindowArgs(args []string) (stubMergeWindowOptions, error) {
 	fs := newCommandFlagSet("stub-merge-window", "", "")
 	listen := fs.String("listen", "127.0.0.1:8780", "address to serve http on, the address DISPATCH_MERGE_WINDOW_WORKER_URL names")

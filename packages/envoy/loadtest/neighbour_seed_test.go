@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -246,7 +245,7 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 // admin URL and the seed's options.
 func seedNeighbourTestDatabases(t *testing.T, profile neighbourProfile, name func(string) string) (neighbourSeedRecord, string, neighbourSeedOptions) {
 	t.Helper()
-	admin, _ := restoreTestServer(t)
+	admin := shapeTestAdmin(t)
 	repo, first, _ := neighbourTestRepository(t)
 	schema, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first)
 	if err != nil {
@@ -388,7 +387,7 @@ func TestTheNeighbourSeedMakesEachDatabaseOfItsSchemaAtItsMeasuredSize(t *testin
 // any production database the profile names, before anything is written, and one whose address is
 // not the DSN host.
 func TestTheNeighbourSeedGuardRefusesProductionsDatabases(t *testing.T) {
-	admin, _ := restoreTestServer(t)
+	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {

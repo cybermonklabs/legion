@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// An event committed before the process's stamp listener first listened sent its stamp before the
-// process could hear it. The listener reads the newest committed event once its LISTEN is answered,
-// so the process's delivery of that event, 2 s after the event's created_at, is observed at 2 s in
-// its path's histogram, and counted in the before-start series, rather than in +Inf as unstamped.
 func TestTheStampListenerTimesADeliveryOfAnEarlierEventFromItsCreatedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// writePodCPUStep writes a step directory whose window is minutes long, and the run's cgroup.jsonl
-// holding a Postgres container sampled every 5 s from a minute before the window to its end, at
-// cores(minute) cores in each minute of the window (and 1 core before it), under a 32-core limit,
-// beside a dispatch container the reading leaves out. skip names minutes whose samples from 10 s to
-// 50 s into the minute are missing: a gap of 50 s, over the sampler's 30 s.
 func writePodCPUStep(t *testing.T, minutes int, cores func(minute int) float64, skip map[int]bool) (dir, samples string, ws time.Time) {
 	t.Helper()
 	dir = t.TempDir()

@@ -30,10 +30,6 @@ func dockerTestImage(t *testing.T) string {
 
 func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
 	image := dockerTestImage(t)
-	// Docker resolves a mount's source on the daemon's own host, and Bazel's sandbox gives the test
-	// a /tmp of its own, where t.TempDir is, which that host's /tmp is not. TEST_TMPDIR, where Bazel
-	// sets it, is a directory of the host's at the same path on both sides
-	// (packages/dispatch/e2e/visual-run.sh), so the mounted roots go there.
 	parent, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "quality-docker-mount-")
 	if err != nil {
 		t.Fatal(err)
@@ -68,9 +64,6 @@ func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
 	}
 }
 
-// TestCommandGivesTheChildRegularFiles: Bun drops what it has not yet flushed to a pipe when a
-// script exits (tsc does, after printing its file list or diagnostics), so a pipe returned a
-// silent prefix of tsc's output. A regular file takes every write synchronously.
 func TestCommandGivesTheChildRegularFiles(t *testing.T) {
 	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", `for fd in 1 2; do if [ -f /proc/self/fd/$fd ]; then echo "$fd file" >&$fd; else echo "$fd pipe" >&$fd; fi; done`)
 	if err != nil {
@@ -111,7 +104,6 @@ func TestCommandPastItsContextIsTheContextsError(t *testing.T) {
 	}
 }
 
-// The FIFO makes cancellation wait for the child's diagnostics, not an elapsed-time guess.
 func canceledCommandAfterWriting(t *testing.T, script string) (string, error) {
 	t.Helper()
 	captures := t.TempDir()
@@ -153,9 +145,6 @@ func canceledCommandAfterWriting(t *testing.T, script string) (string, error) {
 	return dir, err
 }
 
-// requireEndedCommandText fails t unless the error of a command its context ended names the
-// command run under sh with script, its directory and each of retained, and mentions standard
-// output exactly when withStdout is set.
 func requireEndedCommandText(t *testing.T, err error, script, dir string, withStdout bool, retained ...string) {
 	t.Helper()
 	sh, lookupErr := exec.LookPath("sh")
@@ -197,8 +186,6 @@ func TestCommandPastItsContextKeepsStandardOutput(t *testing.T) {
 	}
 }
 
-// TestCommandWhoseContextEndedBeforeItStartedSaysSo: a command whose context ended before it
-// started never ran, so its error, still the context's, names it as a command that did not start.
 func TestCommandWhoseContextEndedBeforeItStartedSaysSo(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -219,10 +206,6 @@ func TestCommandAddsItsEnvironment(t *testing.T) {
 	}
 }
 
-// integrationCache is the cache an integration test installs the real tools into: QUALITY_CACHE,
-// else the report's own default (run.DefaultCache), which outlives the test, so the package's
-// integration tests install each tool once and remove no install. A cache per test made each
-// test install the npm tools again and spend minutes removing them, past go test's 10m limit.
 func integrationCache(t *testing.T) string {
 	t.Helper()
 	if cache := run.DefaultCache(); cache != "" {
@@ -301,7 +284,6 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 	if _, err := f.WriteString("first\nsecond\nthird\n"); err != nil {
 		t.Fatal(err)
 	}
-	// A later write must still use this position after the diagnostic read.
 	if _, err := f.Seek(2, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
@@ -320,8 +302,6 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 	}
 }
 
-// requireTools skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// naming each program of programs that is not on PATH.
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
@@ -337,8 +317,6 @@ func requireTools(t *testing.T, programs ...string) {
 	}
 }
 
-// The separate Docker suite covers the daemon boundary. Run the declared native
-// binary here even on machines that also install a Docker client.
 func requireNativeLint(t *testing.T, tool string) {
 	t.Helper()
 	requireTools(t, tool, "sh", "git")

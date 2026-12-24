@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// copyHubSizeExceptions are the copy hub's sizes that do not follow production's rule (infra/gcp
-// hubSizing), by production's input, each with its reason. maxFileStoreGb follows the rule
-// (TestTheCopysHubFileStoreHoldsTheTopologysStreams), so it is no exception.
 var copyHubSizeExceptions = map[string]string{
 	"diskSizeGb": "the copy's claims hold the run's own writes, not production's retention, for which production's claim is ⌈maxFileStoreGb / 0.9⌉. " +
 		"At multiple 1 the topology's measured loads write revision 84.73/s × 11,652 B, workflow_job 27.01/s × 10,615 B and workflow_run 3.10/s × 24,963 B, 1,351,454 B/s rounded up; " +
@@ -35,16 +32,11 @@ var copyHubSizeExceptions = map[string]string{
 		"With max_file_store above the claim the disk can fill before a stream's limit holds, so the store watch stops the run, naming the pod, its use and its claim, once a claim passes 80%",
 }
 
-// copyHubRunMultiple and copyHubRunSeconds are the run the default hub claim, the claim of up alone,
-// holds: tenfold at --rate-multiple 10 and --background-multiple 10, over a pre-window phase of an
-// hour, the window's 30 s warm-up and a window of an hour.
 const (
 	copyHubRunMultiple = 10
 	copyHubRunSeconds  = 3600 + 30 + 3600
 )
 
-// copyHubStopShare is the store watch's stop line, the share of a claim past which it stops the run
-// (cluster.sh's HUB_STORE_STOP_PCT).
 var copyHubStopShare = big.NewRat(4, 5)
 
 var (
@@ -52,7 +44,6 @@ var (
 	hubReplicas     = regexp.MustCompile(`(?m)^kind: StatefulSet\n(?:.*\n)*?  replicas: ([0-9]+)$`)
 )
 
-// clusterShInt is cluster.sh's whole-number setting NAME, as its own line `NAME=N` sets it.
 func clusterShInt(t *testing.T, script []byte, name string) int64 {
 	t.Helper()
 	m := regexp.MustCompile(`(?m)^` + name + `=([0-9]+)$`).FindSubmatch(script)
@@ -66,9 +57,6 @@ func clusterShInt(t *testing.T, script []byte, name string) int64 {
 	return n
 }
 
-// copyHub is the copy hub as manifests/nats.yaml renders it, JetStream's max_file_store in GiB and
-// its pods, and the default claim cluster.sh fills each pod's claim with (HUB_CLAIM_DEFAULT_GI),
-// since the render leaves the claim to cluster.sh (__NATS_CLAIM__).
 func copyHub(t *testing.T) (store, claim, pods int64) {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("cluster", "manifests", "nats.yaml"))
@@ -98,9 +86,6 @@ func copyHub(t *testing.T) (store, claim, pods int64) {
 	return store, clusterShInt(t, script, "HUB_CLAIM_DEFAULT_GI"), pods
 }
 
-// productionHubStoreRule is production's file store rule (infra/gcp clusteredHubStoreBytes): a
-// stream of byte limit L takes L, the Raft log's headroom on L and the KV buckets' budget. It reads
-// the headroom and the budget from infra/gcp, so a change of either there moves the copy's need.
 func productionHubStoreRule(t *testing.T) (headroom, kv *big.Rat) {
 	t.Helper()
 	path := filepath.Join("..", "infra", "gcp", "clusteredhub.go")
@@ -135,8 +120,6 @@ func productionHubStoreRule(t *testing.T) (headroom, kv *big.Rat) {
 	return headroom, kv
 }
 
-// ratOf is the big.Rat expr makes, big.NewRat(a, b) or new(big.Rat).SetInt64(n), each argument a
-// constant expression.
 func ratOf(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) *big.Rat {
 	t.Helper()
 	if call, ok := expr.(*ast.CallExpr); ok {
@@ -153,7 +136,6 @@ func ratOf(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) *big.Ra
 	return nil
 }
 
-// constantInt is the integer constant expression expr, as Go evaluates it.
 func constantInt(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) int64 {
 	t.Helper()
 	text := string(src[fset.Position(expr.Pos()).Offset:fset.Position(expr.End()).Offset])
@@ -168,9 +150,6 @@ func constantInt(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) i
 	return n
 }
 
-// topologyFileLimits is L, the byte limits of the topology's rows on file storage summed: each
-// stream's and each bucket's that has one. A bucket with none sits in the KV buckets' budget; a
-// stream with none is refused, since no file store holds it to a limit.
 func topologyFileLimits(t *testing.T) *big.Rat {
 	t.Helper()
 	total := new(big.Rat)
@@ -191,7 +170,6 @@ func topologyFileLimits(t *testing.T) *big.Rat {
 
 var gibibyte = big.NewRat(1<<30, 1)
 
-// ceilGi is bytes in whole GiB, rounded up.
 func ceilGi(bytes *big.Rat) int64 {
 	q := new(big.Rat).Quo(bytes, gibibyte)
 	n := new(big.Int).Quo(q.Num(), q.Denom())

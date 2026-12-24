@@ -41,7 +41,6 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	// The test server's own address, as inet_server_addr() gives it over the TCP connection.
 	realProbe := pgCopyProbe{pool: database.Pool}
 	realAddr, err := realProbe.serverAddr(ctx)
 	if err != nil || realAddr == "" {
@@ -434,7 +433,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify no registered flag name looks like a test-target or guard-bypass flag.
 	var cfg copyCLIConfig
 	fs := newCopyFlagSet(&cfg)
 	fs.VisitAll(func(f *flag.Flag) {
@@ -446,7 +444,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		}
 	})
 
-	// Verify every non-cloudsql/non-incluster -target value is refused by parseCopyCLI.
 	for _, badTarget := range []string{"", "test", "storetest", "dispatch_test", "local", "postgres"} {
 		args := []string{"-dsn-file", dsnPath, "-target", badTarget, "-check-target"}
 		if _, _, err := parseCopyCLI(args); err == nil {
@@ -454,8 +451,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		}
 	}
 
-	// Verify cloudsql refuses missing required guard inputs (-instance, -prod-address,
-	// -instance-prefix) and that -project is now an unknown flag.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -473,7 +468,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		})
 	}
 
-	// Verify storeTestCopyTarget refuses any database not prefixed with dispatch_test_.
 	stTarget := storeTestCopyTarget{}
 	nonTestProbe := fakeCopyProbe{curDB: "dispatch", version: "18.7"}
 	if _, err := stTarget.guard(context.Background(), nonTestProbe); err == nil || !strings.Contains(err.Error(), "dispatch_test_") {

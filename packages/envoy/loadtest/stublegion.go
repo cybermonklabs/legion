@@ -1,42 +1,5 @@
 package main
 
-// loadgen stub-legion: the Legion daemons production's Dispatch reads, stood in for a copy of
-// production. Production's Dispatch reads each project's daemon whole (GET /legion/v1/state, at
-// the URL the project's Legion setting names, presenting the project's read-only bearer) for the
-// reasons its Legion state intake names (internal/dispatch/legion, whole_read.go), and takes each
-// daemon's state events from its state lane, notifications.legion.<token>.state, on the durable
-// legion-state-events; the copy may reach no daemon of production's.
-//
-// The stand-in is one daemon for each project its sample names, served on one address: it tells
-// the projects apart by the bearer Dispatch presents (DISPATCH_LEGION_STATE_TOKEN_DIR holds one
-// for each project, and -token-file the same). Each answer is a state document Dispatch's whole
-// read takes as a good read, in Dispatch's own types (legion.State): the project's issues, a
-// stateSeq, stateId and stateRun, and a dispatch_url, padded with a member no reader decodes to the
-// size drawn with its time.
-//
-// Its sample (-sample) is Dispatch's own "legion intake: whole read" lines of one named day, each
-// with the read's duration and bytes. Each answer waits a time and is the size drawn together from
-// one line of its project's (or every line's, for a project with none). A line's duration is the
-// call's whole time as Dispatch measured it, its own read and decode of the body among it, so the
-// copy's whole reads take at least production's time. A line of a failed read is answered as one:
-// 503 with a body of its size, which Dispatch's read records as failed, unless only Dispatch's
-// record of it failed (its error "record: ..."), where the daemon's answer was a good one. From the
-// same lines the stand-in reads each project's day: its whole reads, its events from the stateSeq of
-// its first and last good read of one store, and the issues its smallest answer holds. It
-// publishes, on the copy's NATS, each project's events of the day and a gap for each of its whole
-// reads of the day, both times -multiple, as one Poisson process: each message is one transaction
-// of one change event, and a gap skips one sequence, as a stream that lost an event does, so
-// Dispatch reads the project whole. Production's record counts events, not the transactions that
-// carried them, so the copy applies at least the day's transactions at the multiple. A project with
-// fewer than two good reads of one store has no rate of events in the record, and the stand-in
-// publishes only its gaps. A message it fails to publish is counted on its served route.
-//
-// The pre-window phase sets how it publishes (stubLegionPublishingRoute): nothing from the phase's
-// step 2, so the worker's stop holds only what the phase feeds; in step 3, each project's day at
-// multiple 1 for the phase's time, from a fixed seed, so a phase at multiple M draws the same
-// messages as one at multiple 1, each message M times, each copy a transaction of its own and so a
-// message id of its own, as the phase sends each write M times; and at -multiple again from step 7.
-
 import (
 	"bytes"
 	"cmp"
@@ -69,40 +32,27 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// stubLegionWholeReadLine is the message of the line Dispatch's intake logs for each whole read
-// it records (legion's wholeReadLine), the line a sample holds.
 const stubLegionWholeReadLine = "legion intake: whole read"
 
-// stubLegionStateRoute is the daemon route a whole read reads (legion.StatePath).
 const stubLegionStateRoute = "GET " + legion.StatePath
 
-// stubLegionSchemaVersion is the schema version every state the stand-in serves names: one
-// store, never migrated.
 const stubLegionSchemaVersion int64 = 1
 
-// stubLegionPadding is the member a state is padded with to its drawn size, which Dispatch's
-// loose decode ignores.
 const stubLegionPadding = "loadgenPadding"
 
-// stubLegionIssueKey is the longest issue key a state names: the longest project key and a
-// six-digit number, so the bytes of one issue never undercount the state a project's answer holds.
 const stubLegionIssueKey = "ABCDEFGHIJ-100000"
 
-// stubLegionPhases are the phases a change event moves an issue through, in turn.
 var stubLegionPhases = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing,
 	legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging, legion.PhaseDone}
 
 var stubLegionProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// stubLegionAnswer is one whole read of the sample: how long it took, how many bytes it read, and
-// whether the daemon's answer failed it.
 type stubLegionAnswer struct {
 	took   time.Duration
 	size   int
 	failed bool
 }
 
-// stubLegionProject is one project's day as the sample gives it.
 type stubLegionProject struct {
 	Project          string  `json:"project"`
 	EventsPerDay     float64 `json:"events_per_day"`
@@ -110,8 +60,6 @@ type stubLegionProject struct {
 	Issues           int     `json:"issues"`
 }
 
-// stubLegionRead is one line of the sample: when, of which project, whether it was a good read,
-// the stateSeq (-1 for none) and stateId it found, and its answer.
 type stubLegionRead struct {
 	at      time.Time
 	project string
@@ -121,10 +69,6 @@ type stubLegionRead struct {
 	answer  stubLegionAnswer
 }
 
-// stubLegionSample reads sample's lines, each one of Dispatch's whole read lines of the sample's
-// day, into each project's day, in project order, the draws of each project's answers and the
-// answer time of every line. A project's issues are those its smallest state answer holds; a
-// failed read's answer holds no state.
 func stubLegionSample(sample stubSample) ([]stubLegionProject, *stubDraws[stubLegionAnswer], standIn, error) {
 	byProject := map[string][]stubLegionRead{}
 	draws := newStubDraws[stubLegionAnswer]()
@@ -158,16 +102,10 @@ func stubLegionSample(sample stubSample) ([]stubLegionProject, *stubDraws[stubLe
 	return projects, draws, answerTime, nil
 }
 
-// stubLegionSampleFields are the fields of a whole read line the stand-in reads, all a sample's
-// line holds: the line also names the read's reasons, its start and, for a read whose bearer is
-// bound to no URL, the daemon URLs, which the stand-in does not read.
 var stubLegionSampleFields = []string{"time", "msg", "project", "ok", "error", "stateSeq", "stateId", "bytes", "duration"}
 
-// stubLegionRecordFailure starts the error of a read whose daemon answered well and whose record
-// Dispatch's database refused (legion's finishWhole).
 const stubLegionRecordFailure = "record: "
 
-// stubLegionLine reads line i of sample as one of Dispatch's whole read lines.
 func stubLegionLine(sample stubSample, i int) (stubLegionRead, error) {
 	fields, err := sample.textLine(i, "Dispatch's log", stubLegionSampleFields)
 	if err != nil {
@@ -200,9 +138,6 @@ func stubLegionLine(sample stubSample, i int) (stubLegionRead, error) {
 	return read, nil
 }
 
-// stubLegionEventsPerDay is the events a day of a project whose reads these are: the stateSeq its
-// last good read found less its first good read's of the same store, over the time between them;
-// 0 where the store has fewer than two good reads at different times.
 func stubLegionEventsPerDay(reads []stubLegionRead) float64 {
 	good := func(r stubLegionRead) bool { return r.ok && r.seq >= 0 && r.stateID != "" && r.stateID != "none" }
 	var last *stubLegionRead
@@ -227,17 +162,12 @@ func stubLegionEventsPerDay(reads []stubLegionRead) float64 {
 	return float64(last.seq-first.seq) / span * 86400
 }
 
-// stubLegionIssueOf is the issue key as a state the stand-in serves holds it, at the phase of
-// stubLegionPhases phase names: a claim of its architect and of two workers, as a worked issue
-// carries.
 func stubLegionIssueOf(key string, phase int) legion.Issue {
 	released := legion.Claim{State: "released"}
 	return legion.Issue{Key: key, Phase: stubLegionPhases[phase], Architect: &released,
 		Workers: map[string]legion.Worker{"implementer": {Claim: released}, "reviewer": {Claim: released}}}
 }
 
-// stubLegionIssueBytes is how many bytes one issue adds to a state: its entry under the longest
-// key a state names, and the comma between entries.
 func stubLegionIssueBytes() int {
 	b, err := json.Marshal(map[string]legion.Issue{stubLegionIssueKey: stubLegionIssueOf(stubLegionIssueKey, 0)})
 	if err != nil {
@@ -246,21 +176,16 @@ func stubLegionIssueBytes() int {
 	return len(b) - 1
 }
 
-// stubLegionSchedule draws a project's messages: events and gaps a second, as one Poisson process
-// whose every arrival is a gap with the gaps' share of the rate.
 type stubLegionSchedule struct {
 	r            *mathrand.Rand
 	events, gaps float64
 }
 
-// next is how long after the last message the next one comes, and whether it is a gap.
 func (s *stubLegionSchedule) next() (time.Duration, bool) {
 	rate := s.events + s.gaps
 	return time.Duration(s.r.ExpFloat64() / rate * float64(time.Second)), s.r.Float64()*rate < s.gaps
 }
 
-// stubLegionState is one project's daemon: its store and run, its newest state sequence, and the
-// phase of each of its issues.
 type stubLegionState struct {
 	project, stateID, run string
 
@@ -269,8 +194,6 @@ type stubLegionState struct {
 	phases []int
 }
 
-// newStubLegionState is project's daemon holding issues issues, its boot committed as sequence 1,
-// which a daemon commits before any other event.
 func newStubLegionState(project string, issues int) *stubLegionState {
 	return &stubLegionState{project: project, stateID: stubLegionUUID(), run: stubLegionUUID(), seq: 1, phases: make([]int, issues)}
 }
@@ -281,7 +204,6 @@ func (s *stubLegionState) currentSeq() int64 {
 	return s.seq
 }
 
-// stubLegionUUID is a fresh random UUID, as a daemon names its store and its run.
 func stubLegionUUID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -290,8 +212,6 @@ func stubLegionUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// stubLegionMessage is one message of a daemon's state lane, in the members Dispatch reads
-// (legion's stateMessage).
 type stubLegionMessage struct {
 	Project  string             `json:"project"`
 	Run      string             `json:"run"`
@@ -302,7 +222,6 @@ type stubLegionMessage struct {
 	Events   []stubLegionChange `json:"events"`
 }
 
-// stubLegionChange is one change event, of an issue's phase.
 type stubLegionChange struct {
 	Seq     int64             `json:"seq"`
 	Kind    string            `json:"kind"`
@@ -310,9 +229,6 @@ type stubLegionChange struct {
 	Changes []json.RawMessage `json:"changes"`
 }
 
-// change moves issue i (of its issues, taken modulo their count) to its next phase in a
-// transaction committed at at, and is its message: the sequence after the newest, or, for a gap,
-// the one after that.
 func (s *stubLegionState) change(i int, at time.Time, gap bool) stubLegionMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -331,8 +247,6 @@ func (s *stubLegionState) change(i int, at time.Time, gap bool) stubLegionMessag
 		Events: []stubLegionChange{{Seq: s.seq, Kind: "change", Issue: key, Changes: []json.RawMessage{change}}}}
 }
 
-// document is the state the daemon serves now, reflecting every event to its newest sequence,
-// with dispatchURL in its settings, padded to size bytes where it holds fewer.
 func (s *stubLegionState) document(dispatchURL string, size int) ([]byte, error) {
 	s.mu.Lock()
 	seq := s.seq
@@ -363,9 +277,6 @@ func (s *stubLegionState) document(dispatchURL string, size int) ([]byte, error)
 	return append(padded, `"}`...), nil
 }
 
-// natsMsg is m as a daemon's publish leaves it on the notification stream: the envelope the
-// listener's publish route builds (contracts.MessageEnvelope) on the project's state lane, its
-// payload the message, under a Nats-Msg-Id of its store and sequence.
 func (m stubLegionMessage) natsMsg() (*nats.Msg, error) {
 	payload, err := json.Marshal(m)
 	if err != nil {
@@ -386,8 +297,6 @@ func (m stubLegionMessage) natsMsg() (*nats.Msg, error) {
 	return msg, nil
 }
 
-// stubLegionToken is a project's token on the bus, as a daemon names its state lane: its key
-// lowercased, every character but a letter or digit dropped.
 func stubLegionToken(project string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -400,29 +309,20 @@ func stubLegionToken(project string) string {
 	}, project)
 }
 
-// stubLegionPublishingRoute is where the pre-window phase sets how the stand-in publishes
-// (stubLegion.control).
 const stubLegionPublishingRoute = "/loadgen/publishing"
 
-// How the stand-in publishes: each project's day at -multiple, as the window takes it; nothing,
-// from the pre-window phase's step 2 to its step 7; and the phase's step 3 (stubLegionPublishing).
 const (
 	stubLegionWindow = "window"
 	stubLegionHold   = "hold"
 	stubLegionPhase  = "phase"
 )
 
-// stubLegionPublishing is how the stand-in publishes: its mode, and for the phase the copies of
-// each message and how long it publishes before it holds.
 type stubLegionPublishing struct {
 	Mode   string        `json:"mode"`
 	Copies int           `json:"copies,omitempty"`
 	For    time.Duration `json:"-"`
 }
 
-// stubLegion is the stand-in: each project's daemon, the project each bearer reads, the answers
-// each project's whole read draws from, the count of what it served and failed to publish, how it
-// publishes, and what it published.
 type stubLegion struct {
 	opts      stubLegionOptions
 	states    map[string]*stubLegionState
@@ -454,8 +354,6 @@ func newStubLegion(opts stubLegionOptions, lg *log.Logger) *stubLegion {
 	return s
 }
 
-// handler serves the state route behind the count of what it served, and the route that sets how
-// it publishes, which no count holds.
 func (s *stubLegion) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(stubLegionPublishingRoute, s.control)
@@ -463,9 +361,6 @@ func (s *stubLegion) handler() http.Handler {
 	return mux
 }
 
-// control sets how the stand-in publishes, from the query: mode=hold publishes nothing;
-// mode=phase&copies=M&for=T publishes each project's day at multiple 1 for T, each message M times,
-// then holds; mode=window publishes at -multiple. It answers what it set.
 func (s *stubLegion) control(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -503,7 +398,6 @@ func (s *stubLegion) control(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(next)
 }
 
-// says is how p publishes, in words.
 func (p stubLegionPublishing) says() string {
 	switch p.Mode {
 	case stubLegionHold:
@@ -514,7 +408,6 @@ func (p stubLegionPublishing) says() string {
 	return "each project's day at the run's multiple"
 }
 
-// setPublishing makes p how the stand-in publishes, and wakes publish to it.
 func (s *stubLegion) setPublishing(p stubLegionPublishing) {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -525,10 +418,6 @@ func (s *stubLegion) setPublishing(p stubLegionPublishing) {
 	s.changed = make(chan struct{})
 }
 
-// serveState answers a whole read with the state of the project whose bearer it presents, after
-// the time and at the size drawn from that project's answers, or 403, as a daemon answers a caller
-// presenting none of its credentials. An answer drawn from a failed read is a 503 of its size,
-// which Dispatch records as a failed read, as production's was: the daemon's answer, counted so.
 func (s *stubLegion) serveState(w http.ResponseWriter, r *http.Request) {
 	bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	project, ok := s.byToken[bearer]
@@ -566,8 +455,6 @@ func (s *stubLegion) serveState(w http.ResponseWriter, r *http.Request) {
 	s.lg.Printf("%s %s: %s's state, %d bytes after %s", r.Method, r.URL.Path, project, len(body), answer.took)
 }
 
-// publishOne publishes copies messages of state's daemon, each a transaction of its own changing
-// issue i, gaps or not; a message it fails to publish is counted.
 func (s *stubLegion) publishOne(publish func(*nats.Msg) error, state *stubLegionState, i, copies int, gap bool) {
 	for range copies {
 		msg, err := state.change(i, time.Now().UTC(), gap).natsMsg()
@@ -583,11 +470,6 @@ func (s *stubLegion) publishOne(publish func(*nats.Msg) error, state *stubLegion
 	}
 }
 
-// publish publishes as the stand-in is set to (stubLegionPublishing) until ctx ends, each message
-// published with publish, and says each minute what it published. At the window's multiple, each
-// project's schedule (stubLegionOptions.schedule) goes on across holds; a phase draws each
-// project's day at multiple 1 afresh from fixed seeds, so every phase of one sample draws the same
-// messages, and holds once its time is up.
 func (s *stubLegion) publish(ctx context.Context, publish func(*nats.Msg) error) {
 	type project struct {
 		day                      stubLegionProject
@@ -674,8 +556,6 @@ func (s *stubLegion) publish(ctx context.Context, publish func(*nats.Msg) error)
 	}
 }
 
-// holdAfter holds once the phase publishing set at changed has had its time, unless another
-// publishing was set since.
 func (s *stubLegion) holdAfter(changed chan struct{}, phase stubLegionPublishing) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -688,7 +568,6 @@ func (s *stubLegion) holdAfter(changed chan struct{}, phase stubLegionPublishing
 	s.lg.Printf("publishing: the phase's %s is up, so %s", phase.For, s.publishing.says())
 }
 
-// stubLegionOptions is what `loadgen stub-legion` was given, its files read.
 type stubLegionOptions struct {
 	listen, dispatchURL, natsURL string
 	tokens                       map[string]string
@@ -699,14 +578,10 @@ type stubLegionOptions struct {
 	describe                     bool
 }
 
-// stubLegionScheduleOf is p's messages a second at multiple: its events of the day and one gap for
-// each of its whole reads of the day, each drawn from r.
 func stubLegionScheduleOf(p stubLegionProject, multiple float64, r *mathrand.Rand) stubLegionSchedule {
 	return stubLegionSchedule{r: r, events: p.EventsPerDay * multiple / 86400, gaps: float64(p.WholeReadsPerDay) * multiple / 86400}
 }
 
-// stubLegionArgs is what `loadgen stub-legion` was given, its files read, so a test reads what a
-// command line resolves to.
 func stubLegionArgs(args []string) (stubLegionOptions, error) {
 	fs := newCommandFlagSet("stub-legion", "", "")
 	listen := fs.String("listen", "127.0.0.1:8782", "address to serve http on: the state_url every project's Legion setting names, which DISPATCH_LEGION_STATE_TOKEN_URLS binds each project's bearer to")
@@ -776,8 +651,6 @@ func stubLegionArgs(args []string) (stubLegionOptions, error) {
 	return opts, nil
 }
 
-// stubLegionDescription is what -describe prints: the answer time, under the stand-in's
-// stand-ins.json key, and each project's day.
 type stubLegionDescription struct {
 	Legion   standIn             `json:"legion"`
 	Projects []stubLegionProject `json:"projects"`

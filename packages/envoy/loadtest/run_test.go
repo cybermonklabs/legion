@@ -22,15 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAForeignRunsMetaHoldsNoTokenOrPassword: under -allow-foreign the URLs are flags and the
-// tokens come from files, and meta.json records them as the normalized flag list: each token file
-// as its path alone, each URL without its userinfo, the user too, since nats.go takes a user with
-// no password as the auth token; a comma-separated -nats server list loses every element's, and
-// -pg is recorded from pgx's own parse as its hosts, ports and database alone. A -pg that sets a
-// password is refused before a run records anything (readCredentials), and the cases below that
-// give one hold the redactor itself to every spelling of it, since a URL read from -pg-file is
-// recorded through the same redactEndpoint. Neither meta.json nor the log holds a token, a
-// password or a NATS token user.
 func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	isolatePG(t)
@@ -45,15 +36,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 	for _, c := range []struct {
 		args, want []string
-		// Fragments of a case's own credentials, found in no output. meta.json and the log
-		// also hold text this machine supplies: the temporary root's path, the CPU model, the
-		// kernel release, and the login name and the resolver's address in pgx's connect
-		// error. Only the root's path changes between runs, in one run of decimal digits -
-		// os.MkdirTemp writes a uint32, so at most ten of them, between the test's name and a
-		// "/" - so every fragment here holds a character that is not a digit, or more than
-		// ten digits. A shorter run of digits, "123", matched that path by chance and failed
-		// the test at random on any pull request.
-		secrets []string
+		secrets    []string
 	}{
 		{
 			args: []string{"-allow-foreign", "-token-file", agentFile, "--listener-token-file=" + listenerFile, "-name", "-token", "-pg", pg},
@@ -74,12 +57,10 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -nats URL whose user is the NATS token.
 			args: []string{"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile, "-nats", "nats://" + natsToken + "@127.0.0.1:3"},
 			want: []string{"-allow-foreign=true", "-listener-token-file=" + listenerFile, "-nats=nats://127.0.0.1:3", "-token-file=" + agentFile},
 		},
 		{
-			// A -nats server list and a -pg host list, credentials in more than the first element.
 			args: []string{
 				"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile,
 				"-nats", "nats://" + natsToken + "@127.0.0.1:3,nats://loadgen:" + password + "@127.0.0.1:6",
@@ -91,10 +72,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -pg password or password parameter with a comma, which pgx reads whole: the
-			// value is one URL, not a list, and no fragment of the password is recorded. The
-			// password starts with digits, which net/url reads as a port, so a redactor built
-			// on net/url parses this value and records the fragment instead of refusing it.
 			args:    foreignPG("postgres://u:58302917406,zx-9k@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"58302917406", "zx-9k"},
@@ -110,8 +87,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"zq7-vk3", "63019458277", "mn5-jd"},
 		},
 		{
-			// pgx ends the userinfo at the first @ before any /, so a # or ? in the password
-			// stays in it, where net/url would read a fragment or a query.
 			args:    foreignPG("postgres://u:#hush-6rw3@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"hush-6rw3"},
@@ -127,8 +102,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"74120596338", "vr4-mq7"},
 		},
 		{
-			// pgx splits the query at & alone and reads no fragment, so ; and # stay in the
-			// password parameter; sslpassword is a secret too.
 			args:    foreignPG("postgres://h/db?sslmode=disable&password=ws4-kd9;jt6-pb"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"ws4-kd9", "jt6-pb"},
@@ -155,7 +128,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
 		var logged logtest.Buffer
-		// The endpoints hold the tokens as readCredentials reads them out of the two files.
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),
 			ep: endpoints{pg: ef.pg, token: agent, listenerToken: listener, pids: map[string]int{}},
@@ -176,9 +148,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheLoopListenersWithoutCredentials: -loop-listeners is a list of listener URLs,
-// and meta.json records every element of it without its userinfo, as it records the endpoint
-// flags (TestAForeignRunsMetaHoldsNoTokenOrPassword).
 func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.String("loop-listeners", "", "")
@@ -192,12 +161,8 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	}
 }
 
-// specLoopRouteMixName is the committed route mix of the Verified Linux spec loop, which a step
-// runs with -route-mix; the step gives it by path, as run-step.sh gives any route mix of its own.
 const specLoopRouteMixName = "routes-spec-loop-2026-11-03.txt"
 
-// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
-// comment ids every event kind needs, and its own spec document.
 func planFixtureSeed(n int) seedFile {
 	sf := seedFile{Projects: []string{"LGA"}}
 	for i := range n {
@@ -216,10 +181,6 @@ func planFixtureSeed(n int) seedFile {
 	return sf
 }
 
-// loopTestSeedProposals are three proposals of the shape the loop holds: one the driver is live on,
-// with part documents, spare quote rows, review pages, a review index and threads of both kinds;
-// one with a part document and threads but no review; and one with no requirement id at all, which
-// 336 of the loop's 891 rows have. The requirement ids are the weights a read or a write lands by.
 func loopTestSeedProposals() []loopSeedProposal {
 	return []loopSeedProposal{
 		{
@@ -250,8 +211,6 @@ func loopTestSeedProposals() []loopSeedProposal {
 	}
 }
 
-// loopTestSeed is that seed, prepared: the weighted draws are built and the proposals with no
-// issue key are gone, as a step's own seed is when it starts.
 func loopTestSeed(t *testing.T) *loopSeed {
 	t.Helper()
 	ls := &loopSeed{
@@ -267,11 +226,6 @@ func loopTestSeed(t *testing.T) *loopSeed {
 	return ls
 }
 
-// twoPopulationStep is a step driven at both seeds: production's own load from seed.json with
-// the production mix and the production routes loadgen holds embedded, and the spec loop's from
-// the loop seed with the loop mix and the loop's own route mix. It is the step vm.sh runs at a
-// factor: -events and -requests are the totals, -baseline-events and -baseline-requests the
-// portion production's own population sends.
 func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfig) {
 	t.Helper()
 	mix, err := parseEventMix(defaultEventMix)
@@ -321,7 +275,6 @@ func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// runLoad's config for -loop-seed with -loop-event-mix, -event-mix left at its default.
 	cfg := runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 30 * time.Second,
 		mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
 	st := newStep(cfg, ls.seedFile(), log.New(io.Discard, "", 0), 0)
@@ -369,8 +322,6 @@ func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	both, _ := twoPopulationStep(t, sf, ls)
-	// Each config is runLoad's: the loop seed alone with -loop-event-mix and -event-mix left at
-	// its default, and seed.json alone, where loopMix is mix.
 	for _, c := range []struct {
 		name string
 		st   *step
@@ -386,7 +337,6 @@ func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
 				sf, log.New(io.Discard, "", 0), 0)},
 		{name: "both seeds", want: defaultEventMix, st: both},
 	} {
-		// summary.json's config is this object as it is marshalled.
 		b, err := json.Marshal(c.st.summaryConfig())
 		if err != nil {
 			t.Fatal(err)
@@ -409,7 +359,7 @@ func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
 		mix: &mixRun{setup: &mixSetup{}},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the probe does no real work; only its client is under test
+	cancel()
 	p := st.startAccessProbe(ctx)
 	if p == nil {
 		t.Fatal("startAccessProbe returned no probe for a -probe run")

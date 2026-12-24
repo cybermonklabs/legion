@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// liveP99ID is the judge's live delivery line of path.
 func liveP99ID(path events.DeliveryPath) string { return fmt.Sprintf(measureLiveP99Format, path) }
 
-// serverDeliveryPaths are the constants of type DeliveryPath the server's events package declares,
-// by name, read from its source: each is a path its live delivery series can be observed on.
 func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 	t.Helper()
 	dir := filepath.Join("..", "internal", "dispatch", "events")

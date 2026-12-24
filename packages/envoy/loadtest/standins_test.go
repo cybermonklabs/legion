@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAStandInThatCannotTakeItsPortWritesNoCertificate: stub-chat and stub-embed take their port
@@ -121,8 +123,6 @@ func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
 	}
 }
 
-// standInServedAt is what the stand-in behind server answers on its served route, asked through
-// server's own client.
 func standInServedAt(t *testing.T, server *httptest.Server) map[string]standInServed {
 	t.Helper()
 	response, err := server.Client().Get(server.URL + standInServedRoute)
@@ -197,13 +197,10 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 		_ = response.Body.Close()
 	}
 	want := map[string]standInServed{"k": {Alive: true, Answered: 1, Refused: 1, Abandoned: 3}, "other": {Alive: true, Answered: 1}}
-	deadline := time.Now().Add(5 * time.Second)
-	for got := standInServedAt(t, server); !maps.Equal(got, want); got = standInServedAt(t, server) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the stand-in served %+v, want %+v: the waited, streamed and empty calls abandoned, the service's 404 answered, the other 404 refused", got, want)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the stand-in to count the waited, streamed and empty calls abandoned, the service's 404 answered and the other 404 refused", func() (map[string]standInServed, bool) {
+		got := standInServedAt(t, server)
+		return got, maps.Equal(got, want)
+	})
 	if got := strings.Count(logged.String(), "its caller left before an answer was written"); got != 3 {
 		t.Errorf("the log names %d abandoned calls, want 3:\n%s", got, logged.String())
 	}
@@ -335,8 +332,6 @@ func TestAStandInRefusesASampleOverWhatAConfigMapCarries(t *testing.T) {
 	}
 }
 
-// keepSampleLine is line, a text line as its process logged it, with only the fields read: the
-// line a sample of production's record holds.
 func keepSampleLine(t *testing.T, line string, read []string) string {
 	t.Helper()
 	fields, err := parseLineFields(line)

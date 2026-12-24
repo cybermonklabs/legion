@@ -23,7 +23,6 @@ type podDeletionEvent struct {
 	Object kubePod   `json:"object"`
 }
 
-// A missing container status or a counter that moved backwards cannot establish zero restarts.
 func podStatusesComplete(start, end kubePod) bool {
 	if len(start.Status.ContainerStatuses) == 0 {
 		return false
@@ -37,8 +36,6 @@ func podStatusesComplete(start, end kubePod) bool {
 	return true
 }
 
-// Only a watch continued from the exact start listing can establish the terminal status of a pod
-// that is no longer listed. Partial watches may prove a positive restart but cannot prove zero.
 func restartsWithDeletedPods(step string, start, end kubePodList, ws, we time.Time) podRestarts {
 	observed := podRestartsOf(start, end)
 	if len(observed.Gone) == 0 {

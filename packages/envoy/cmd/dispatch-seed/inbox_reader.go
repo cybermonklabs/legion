@@ -9,47 +9,28 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// --inbox-reader gives one login an Inbox of a heavy reader's size at every --scale, for the
-// server benchmark of the Inbox's one read (TestMeInboxNoSlowerOnSeededCorpus in package api,
-// INFRA-1152's plan, task A5). The sizes are the sources the plan names: about 600 Inbox threads
-// (user_threads_inbox rows), 1,000 dismissed threads (api/inbox_dismissed_scale_test.go) and 179
-// open asks (the performance research).
 const (
-	// inboxReaderAsksOfEachType open asks wait on the reader for each of the three ask types: a
-	// question, a decision (a document's ask block) and an approval request.
-	inboxReaderAsksOfEachType = 50
-	// inboxReaderAnswered asks the reader answered, which their own answer took out of their
-	// Inbox (INFRA-1152's R19).
-	inboxReaderAnswered = 300
-	// inboxReaderThreads comment threads are in the reader's Inbox, inboxReaderUnread of them
-	// unread; inboxReaderMentions of them are threads whose root mentions the reader.
-	inboxReaderThreads  = 600
-	inboxReaderUnread   = 80
-	inboxReaderMentions = 30
-	// inboxReaderDismissed comment threads the reader dismissed.
-	inboxReaderDismissed = 1000
-	// inboxReaderConversations one-off messages the reader sent an agent session, each with the
-	// session's reply; inboxReaderUnreadConversations of the replies are unread.
+	inboxReaderAsksOfEachType      = 50
+	inboxReaderAnswered            = 300
+	inboxReaderThreads             = 600
+	inboxReaderUnread              = 80
+	inboxReaderMentions            = 30
+	inboxReaderDismissed           = 1000
 	inboxReaderConversations       = 40
 	inboxReaderUnreadConversations = 10
 )
 
-// inboxReaderAsks is how many asks the flag adds to the plan, inboxReaderComments the comments
-// and inboxReaderMessages the messages, which the profile's required counts grow by.
 const (
 	inboxReaderAsks     = 3*inboxReaderAsksOfEachType + inboxReaderAnswered
 	inboxReaderComments = inboxReaderThreads + inboxReaderDismissed
 	inboxReaderMessages = 2 * inboxReaderConversations
 )
 
-// The sessions the reader's conversations are with: one whose replies the reader read, one whose
-// replies they did not.
 const (
 	inboxReaderReadSession   = "inbox-reader-read-session"
 	inboxReaderUnreadSession = "inbox-reader-unread-session"
 )
 
-// readerRows is rows where s names an inbox reader, else 0: what a required count grows by.
 func readerRows(s sizes, rows int) int {
 	if s.inboxReader == "" {
 		return 0
@@ -57,12 +38,6 @@ func readerRows(s sizes, rows int) int {
 	return rows
 }
 
-// readerPlan is where the flag's rows are in the plan: the plan indexes of the asks of each type
-// and of the answered asks, and of the comment threads' roots, the Inbox threads first. firstAsk
-// and firstComment are the first plan indexes of the flag's asks and comments, which come after
-// every base row; the delivery plan draws none of them (holdsAsk, holdsComment), so the base
-// corpus is the same with and without the flag, and no delivery answers or resolves a reader's
-// open ask.
 type readerPlan struct {
 	login                                     string
 	firstAsk, firstComment                    int
@@ -70,21 +45,14 @@ type readerPlan struct {
 	roots                                     []int
 }
 
-// holdsAsk says whether the plan's ask at index is one of the flag's.
 func (reader readerPlan) holdsAsk(index int) bool {
 	return reader.login != "" && index >= reader.firstAsk
 }
 
-// holdsComment says whether the plan's comment at index is one of the flag's.
 func (reader readerPlan) holdsComment(index int) bool {
 	return reader.login != "" && index >= reader.firstComment
 }
 
-// planInboxReader adds the reader's asks and comment threads at the end of the plan, after every
-// base row and after the mention targets, so the base corpus at a scale is the same with and
-// without the flag. The heavy reader has no private-project grant, so use public projects only.
-// Each issue is open; decisions use free paragraphs of briefs and notes (asks_block_id_unique),
-// and approval requests name their issue's spec.
 func (p *seedPlan) planInboxReader(login string) error {
 	private := p.expertPressPrivateProjects()
 	isPrivate := func(project int) bool {
@@ -171,16 +139,10 @@ func (p *seedPlan) planInboxReader(login string) error {
 	return nil
 }
 
-// personMention is the editor's person-picker form of a mention of login.
 func personMention(login string) string {
 	return "[@Inbox reader](dispatch://person/" + login + ")"
 }
 
-// writeInboxReader writes the reader's part of the rows the plan's asks and comments do not: who
-// each ask waits on and the approval requests' documents, the reader's thread marks, and their
-// conversations with agents. It runs after the owed work settled: a one-off message's node, which
-// a release before message nodes did not write, is the server's object pass's to mark, as for
-// such a message of production.
 func (r *seedRun) writeInboxReader(ctx context.Context) error {
 	reader := r.plan.reader
 	if reader.login == "" {
@@ -193,8 +155,6 @@ func (r *seedRun) writeInboxReader(ctx context.Context) error {
 		} else if tag.RowsAffected() != int64(len(asks)) {
 			return fmt.Errorf("the reader's asks: %d of %d rows", tag.RowsAffected(), len(asks))
 		}
-		// An approval request names its issue's spec at its latest version, which the request
-		// asked for, so the request is not moved and waits on the reader (WaitingOnExpression).
 		approvals := r.askIDs(reader.approvals)
 		if tag, err := tx.Exec(ctx, `
 			update asks a set kind = 'approval', options = '[]'::jsonb, approval = jsonb_build_object(
@@ -215,7 +175,6 @@ func (r *seedRun) writeInboxReader(ctx context.Context) error {
 	})
 }
 
-// askIDs is the ids of the plan's asks at the indexes of each of lists.
 func (r *seedRun) askIDs(lists ...[]int) []string {
 	var ids []string
 	for _, list := range lists {
@@ -226,9 +185,6 @@ func (r *seedRun) askIDs(lists ...[]int) []string {
 	return ids
 }
 
-// writeReaderThreads writes the reader's thread marks: the Inbox threads, the first unread and the
-// rest read just after the newest write; the dismissed threads, read and then dismissed; and the
-// answered asks' threads, dismissed by the reader's own answer.
 func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 	reader := r.plan.reader
 	var threads, kinds []string
@@ -248,8 +204,6 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 		threads, kinds = append(threads, r.plan.asks[index].ID), append(kinds, "ask")
 		readOffsets, dismissedOffsets = append(readOffsets, 60), append(dismissedOffsets, 120)
 	}
-	// Each thread's newest write is its root's, the comment or the ask, by somebody else: the
-	// mark's replied_at and last_reply_id. A dismissed offset of 0 is a thread not dismissed.
 	tag, err := tx.Exec(ctx, `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id, dismissed_at)
 		select $1, t.id, t.kind, i.project_key, i.key, w.at + make_interval(secs => t.read_offset), w.at, t.id,
@@ -270,8 +224,6 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeReaderConversations writes the reader's one-off messages to agent sessions, each answered
-// by its session a minute later, and the read mark of the session whose replies the reader read.
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
 	reader := r.plan.reader
 	author, err := json.Marshal(map[string]string{"kind": "user", "id": reader.login})
@@ -290,8 +242,6 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		if err != nil {
 			return err
 		}
-		// The message and the session's reply are one statement: the reply's in_reply_to finds the
-		// message, since a foreign key is checked at the end of the statement that writes it.
 		if _, err := tx.Exec(ctx, `
 			insert into messages (id, author, body, created_at, target, in_reply_to)
 			values ($1, $2::jsonb, $3, $4, 'session:' || $5, null),
@@ -309,7 +259,6 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 	return nil
 }
 
-// reportInboxReader prints the reader's Inbox as the seed left it.
 func (r *seedRun) reportInboxReader(ctx context.Context) error {
 	login := r.plan.reader.login
 	if login == "" {

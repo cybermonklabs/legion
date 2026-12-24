@@ -153,7 +153,7 @@ func TestTheMintedCredentialsAreTheBrokersEncoding(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select scopes from agent_tokens where name = 'loadgen replay'`).Scan(&scopes); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{oauthwire.ScopePerson, oauthwire.ScopeApprove, oauthwire.ScopeP0, oauthwire.ScopeIssueCreate}; !slices.Equal(scopes, want) {
-		t.Errorf("the personal replay token holds scopes %v; want the broker's %v", scopes, want)
+	if want := []string{oauthwire.ScopePerson, oauthwire.ScopeApprove, oauthwire.ScopeP0, oauthwire.ScopeSettings, oauthwire.ScopeIssueCreate}; !slices.Equal(scopes, want) {
+		t.Errorf("the personal replay token holds scopes %v; want each of oauthwire's person scopes, %v", scopes, want)
 	}
 }

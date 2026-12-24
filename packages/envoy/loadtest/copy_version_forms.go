@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// rehashPrivateVersionForms replaces each string a delta version of a private document inserts
-// with made-up text of the same byte length and lines (replacePrivateString), and records the
-// SHA-256 of the text each delta then builds from the versions it applies to, whose text the
-// private-text scrub replaced before it (versions.MapInserts). Each step of a chain still builds
-// its recorded text_length, and a read of a delta version (artifact_version_text) refuses a step
-// whose bytes do not hash to its text_sha256. A delta whose chain to a whole version is broken, or
-// that builds no text of its recorded length, keeps the hash it has, so the copy reads it as
-// corrupt, as the server reads it in the source.
 func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
 	where, err := scrubWhereClause(copyRules["artifact_versions"])
 	if err != nil {
@@ -49,14 +41,60 @@ func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privatePro
 	return tx.Commit(ctx)
 }
 
-// copyUnreadableVersionsNamed is how many replica versions a refusal of checkReplicaDeltaVersions
-// names; it counts the rest.
+// copyDeltaSearchSQL makes the function that sets the search vector of each delta version it is
+// handed from the text that version's chain builds, as artifact_versions_search sets a whole
+// version's: that trigger answers a null vector for the null markdown of each delta row the copy
+// writes, the private scrub's update and each replica's insert. A chain the server's read refuses
+// keeps the vector it holds, as it keeps its corrupt text.
+var copyDeltaSearchSQL = `
+create or replace function pg_temp.loadtest_delta_search(ids uuid[]) returns void
+language plpgsql as $f$
+declare
+	v uuid;
+begin
+	foreach v in array ids loop
+		begin
+			update public.artifact_versions t set ` + versions.SetSearch(`search_vector('', search_document_text(`+versions.TextOf("t")+`))`) + `
+			 where t.id = v;
+		exception when data_corrupted or character_not_in_repertoire then
+			null;
+		end;
+	end loop;
+end
+$f$`
+
+func rebuildDeltaSearch(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
+	if _, err := tx.Exec(ctx, copyDeltaSearchSQL); err != nil {
+		return fmt.Errorf("make the rebuild of the delta versions' search vectors: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_temp.loadtest_delta_search(array(select t.id from public.artifact_versions t
+		where `+versions.IsDocument("t")+` and not `+versions.IsWhole("t")+` and (`+where+`)))`, args...); err != nil {
+		return fmt.Errorf("rebuild the delta versions' search vectors: %w", err)
+	}
+	return nil
+}
+
+// rebuildPrivateDeltaSearch rebuilds the search vector of every delta version of the private
+// projects' documents, once the id rule has written the last of their text, so no vector holds a
+// word the scrub replaced.
+func rebuildPrivateDeltaSearch(ctx context.Context, pool *store.Pool, privateProjects []string) error {
+	where, err := scrubWhereClause(copyRules["artifact_versions"])
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := rebuildDeltaSearch(ctx, tx, where, privateProjects); err != nil {
+		return fmt.Errorf("private documents: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
 const copyUnreadableVersionsNamed = 20
 
-// copyUnreadableVersionsSQL makes the function that answers each delta version of a replica r
-// (1 to m - 1) whose id the multiply gave as md5(source id || ':' || r), a document version not
-// whole (versions.IsDocument, versions.IsWhole), that the server's read (versions.TextOf) refuses
-// while it reads the source version, with the refusal's message.
 var copyUnreadableVersionsSQL = `
 create function pg_temp.loadtest_unreadable_versions(m integer)
 returns table (source_version text, replica integer, replica_artifact text, replica_number integer, failure text)
@@ -93,20 +131,11 @@ begin
 end
 $f$`
 
-// checkReplicaDeltaVersions refuses the copy when the server's read of a delta version of a
-// replica fails while its read of the source version succeeds. A replica's delta holds its
-// source's copies and inserts, but the multiply rewrites each reference in the text of the
-// replica's version the delta applies to (remapTexts) and in its inserts (loadtest_copy.idsj), so
-// a reference whose replica has a key of another length leaves the delta building other bytes. A
-// delta the server cannot read in the source keeps that corruption in its replicas, as production
-// has it, and is not named. It finds the replicas by the source rows the maps step recorded, so it
-// runs before the rebuild drops them.
 func checkReplicaDeltaVersions(ctx context.Context, pool *store.Pool, multiple int) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	// The rollback drops the function, which is all the transaction writes.
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if _, err := tx.Exec(ctx, copyUnreadableVersionsSQL); err != nil {
 		return fmt.Errorf("make the read of the replicas' delta versions: %w", err)

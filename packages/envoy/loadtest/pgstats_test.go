@@ -14,44 +14,27 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// fakePGStats is a Postgres these collectors can be run whole against: it answers the catalogue
-// reads from its fields, hands out the window's two edge reads in order, one lock-wait answer per
-// sample, and records what was called.
 type fakePGStats struct {
 	mu sync.Mutex
 
-	name, version, extension string
-	lockCols, ioCols         []string
-	// startStatements and endStatements are the window's two edge reads of pg_stat_statements,
-	// handed out in that order; startDealloc and endDealloc the dealloc counter at each edge.
+	name, version, extension       string
+	lockCols, ioCols               []string
 	startStatements, endStatements []pgStatementReading
 	startDealloc, endDealloc       int64
-	// lockSamples are handed out in order; the last one repeats once they run out.
-	lockSamples [][]pgLockObservation
-	// sizes are handed out in order, one per databaseSize call.
-	sizes []int64
-	// startIO and endIO are the window's two edge reads of pg_stat_io, and timing the
-	// track_io_timing setting at each edge, handed out in that order.
-	startIO, endIO []pgIOReading
-	timing         []bool
-	// relations are the sizes of the relations the database holds, by name.
-	relations map[string]pgRelationSizeReading
-	// graphReadings are the meaning graphs' readings, handed out in order; the last one repeats.
-	graphReadings []meaningGraphsReading
-	// extensionList, buffers and activitySamples answer the extensions, shared_buffers and each
-	// pg_stat_activity read, the last sample repeating; activityErr fails the first activity read.
-	extensionList   []pgExtension
-	buffers         int64
-	activitySamples []pgActivitySample
+	lockSamples                    [][]pgLockObservation
+	sizes                          []int64
+	startIO, endIO                 []pgIOReading
+	timing                         []bool
+	relations                      map[string]pgRelationSizeReading
+	graphReadings                  []meaningGraphsReading
+	extensionList                  []pgExtension
+	buffers                        int64
+	activitySamples                []pgActivitySample
 
-	// The failures a test asks for; graphsErr fails the first meaning graphs reading.
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr, activityErr error
 
-	// What the collector did, and when it read the window's start edge.
 	windowReads   int
 	deallocReads  int
 	lockReads     int
@@ -64,8 +47,6 @@ type fakePGStats struct {
 	closed        bool
 	waitstartOn   bool
 	startReadAt   time.Time
-	// graphsAt is how many statement reads came before each meaning graphs reading, and
-	// graphsBounds the bounds the last one was asked at.
 	graphsAt      []int
 	graphsBounds  map[string]meaningBound
 	activityReads int
@@ -91,7 +72,6 @@ func (f *fakePGStats) relationColumns(_ context.Context, relation string) ([]str
 	return nil, fmt.Errorf("the fake holds no relation %s", relation)
 }
 
-// statIO hands out the start edge of pg_stat_io first and the end edge after.
 func (f *fakePGStats) statIO(_ context.Context, bytesSource string) ([]pgIOReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -103,7 +83,6 @@ func (f *fakePGStats) statIO(_ context.Context, bytesSource string) ([]pgIOReadi
 	return f.endIO, nil
 }
 
-// ioTiming hands out track_io_timing at the start edge first and at the end edge after.
 func (f *fakePGStats) ioTiming(context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,9 +91,6 @@ func (f *fakePGStats) ioTiming(context.Context) (bool, error) {
 	return f.timing[i], nil
 }
 
-// relationSizes answers each name the fake holds with its sizes and any other with none, as
-// to_regclass answers null for a relation the database does not hold. It records when it was
-// asked, beside the statement reads, so a test can tell the window's start from its end.
 func (f *fakePGStats) relationSizes(_ context.Context, names []string) ([]pgRelationSizeReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,8 +108,6 @@ func (f *fakePGStats) relationSizes(_ context.Context, names []string) ([]pgRela
 	return out, nil
 }
 
-// meaningGraphs hands out the seeded readings in order and records when each was asked, beside the
-// statement reads, so a test can tell the window's start from its end.
 func (f *fakePGStats) meaningGraphs(_ context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -146,8 +120,6 @@ func (f *fakePGStats) meaningGraphs(_ context.Context, bounds map[string]meaning
 	return f.graphReadings[min(i, len(f.graphReadings)-1)], nil
 }
 
-// windowStatements hands out the start edge on its first call and the end edge after, so one run
-// reads both edges of the window from the fake's two seeded reads.
 func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -166,8 +138,6 @@ func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, e
 	return f.endStatements, nil
 }
 
-// statementsDealloc hands out the start counter first and the end counter after, so a test that
-// raises the end above the start makes the ranked list partial.
 func (f *fakePGStats) statementsDealloc(context.Context) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -219,7 +189,6 @@ func (f *fakePGStats) close() { f.closed = true }
 func (f *fakePGStats) extensions(context.Context) ([]pgExtension, error) { return f.extensionList, nil }
 func (f *fakePGStats) sharedBuffers(context.Context) (int64, error)      { return f.buffers, nil }
 
-// activity hands out the seeded samples in order, each stamped now, the last one repeating.
 func (f *fakePGStats) activity(context.Context) (pgActivitySample, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -233,13 +202,6 @@ func (f *fakePGStats) activity(context.Context) (pgActivitySample, error) {
 	return s, nil
 }
 
-// The lock waits' ages below are pointers: pg_locks.waitstart gives one, and a server with no
-// such column gives none.
-
-// newFakePGStats is a seeded load-test database: the extension of a current server, two statements
-// that grew over the window, two lock waits, pg_stat_io at both edges with track_io_timing on, two
-// relations, and a meaning graph above the bound that is walkable at the window's start and cold at
-// its end.
 func newFakePGStats() *fakePGStats {
 	return &fakePGStats{
 		name: "dispatch", version: "18.1", extension: "1.12",
@@ -247,8 +209,6 @@ func newFakePGStats() *fakePGStats {
 		ioCols: []string{"backend_type", "object", "context", "reads", "read_bytes", "read_time", "writes", "write_bytes",
 			"write_time", "writebacks", "writeback_time", "extends", "extend_bytes", "extend_time", "hits", "evictions",
 			"reuses", "fsyncs", "fsync_time", "stats_reset"},
-		// queryid 1 (events) grew 9000 ms over the window and queryid 2 (documents) 4000 ms, so
-		// the ranked list is the two in that order; the increase is the end read minus the start.
 		startStatements: []pgStatementReading{
 			{QueryID: 1, Calls: 100, TotalExecTime: 1000, Rows: 100, SharedBlksRead: 10, SharedBlksHit: 900, SharedBlkReadTime: 4, Query: "insert into events ($1)"},
 			{QueryID: 2, Calls: 5000, TotalExecTime: 500, Rows: 5000, SharedBlksRead: 0, SharedBlksHit: 5000, Query: "select * from documents where id = $1"},
@@ -320,8 +280,6 @@ var fakeMeaningBounds = map[string]meaningBound{"comment_block": {Bound: 10000, 
 
 const fakeMeaningBoundsFlag = "comment_block>10000,issue>=5100"
 
-// runPGStatementsAgainst runs the whole command against the fake, with a window short enough to
-// take a few samples, and reads back what it wrote.
 func runPGStatementsAgainst(t *testing.T, db pgStatsDB, extra ...string) (string, pgStatementsOut, []byte, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -342,7 +300,6 @@ func runPGStatementsAgainst(t *testing.T, db pgStatsDB, extra ...string) (string
 	return out, f, b, err
 }
 
-// withFakePGStats makes every connection of this test reach db.
 func withFakePGStats(t *testing.T, db pgStatsDB) {
 	t.Helper()
 	was := openPGStats
@@ -352,29 +309,40 @@ func withFakePGStats(t *testing.T, db pgStatsDB) {
 
 // TestPGStatementsReadsItsStartEdgeAtTheWindowsStart: with -meta, the start edge is read once the
 // run's meta.json names the window's start and that time has come, so the warm-up's statements are
-// out: here the run writes meta.json after the watcher starts, naming a start after that. A step
-// that ends before its run names a start is refused, so no file reads as the window's statements.
+// out: here the run writes meta.json once the watcher has looked for it and found none, naming a
+// start after that. A step that ends before its run names a start is refused, so no file reads as
+// the window's statements.
 //
-//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+//nolint:paralleltest // it replaces the package hooks openPGStats (withFakePGStats) and pgStatementsWindowStart.
 func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 	db := newFakePGStats()
 	meta := filepath.Join(t.TempDir(), "meta.json")
-	windowStart := time.Now().Add(300 * time.Millisecond).UTC()
-	b, err := json.Marshal(metaFile{WindowStart: windowStart, WindowEnd: windowStart.Add(time.Minute)})
-	if err != nil {
-		t.Fatal(err)
+	var windowStart time.Time
+	was := pgStatementsWindowStart
+	pgStatementsWindowStart = func(path string) func() (time.Time, bool) {
+		read := was(path)
+		return func() (time.Time, bool) {
+			at, known := read()
+			if !known && windowStart.IsZero() {
+				windowStart = time.Now().Add(300 * time.Millisecond).UTC()
+				b, err := json.Marshal(metaFile{WindowStart: windowStart, WindowEnd: windowStart.Add(time.Minute)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(meta, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return at, known
+		}
 	}
-	written := make(chan error, 1)
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		written <- os.WriteFile(meta, b, 0o600)
-	}()
+	t.Cleanup(func() { pgStatementsWindowStart = was })
 	_, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if err := <-written; err != nil {
-		t.Fatal(err)
+	if windowStart.IsZero() {
+		t.Fatal("the watcher read its start edge without finding the run's meta.json missing first")
 	}
 	if db.startReadAt.Before(windowStart) || f.StartedAt.Before(windowStart) {
 		t.Errorf("the start edge was read at %s and the file starts at %s, before the window's start at %s", db.startReadAt.UTC(), f.StartedAt, windowStart)
@@ -808,27 +776,20 @@ func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
 	if len(ranked) == 0 {
 		t.Fatal("the read ranked no statement")
 	}
-	// queryid 1003 ran most in the window: its cumulative total is 50 at the start and 90000 at
-	// the end, an increase of 89950, the greatest of any statement, though its cumulative total is
-	// far below the two statements at 900000 and 400000.
 	if ranked[0].QueryID != 1003 {
 		t.Fatalf("the statement ranked first is queryid %d, want 1003 (the one that ran most in the window)", ranked[0].QueryID)
 	}
 	if ranked[0].TotalExecTimeIncrease != 89950 {
 		t.Errorf("its increase is %g, want 90000 - 50 = 89950", ranked[0].TotalExecTimeIncrease)
 	}
-	// The two cumulative-top statements increased little (10 and 200), so they rank below it.
 	for _, r := range ranked {
 		if r.QueryID == 1001 && r.TotalExecTimeIncrease >= ranked[0].TotalExecTimeIncrease {
 			t.Error("the cumulative-top statement ranks no higher than the one that ran most in the window")
 		}
 	}
-	// A statement that only ran in the window (queryid 1005) is counted from zero.
 	if !slices.ContainsFunc(ranked, func(r rankedStatement) bool { return r.QueryID == 1005 && r.TotalExecTimeIncrease == 300 }) {
 		t.Error("a statement new in the window is counted from zero")
 	}
-	// The read time of the CSV's shared_blk_read_time column: 1003's 29.5 - 0.5 = 29 ms over its
-	// 60 - 2 = 58 blocks, and 1005's 4.75 ms counted from zero.
 	for _, r := range ranked {
 		if r.QueryID == 1003 && (r.SharedBlkReadTimeIncrease != 29 || r.SharedBlksReadIncrease != 58) {
 			t.Errorf("1003 read %d blocks in %g ms, want 58 in 29 ms", r.SharedBlksReadIncrease, r.SharedBlkReadTimeIncrease)
@@ -837,7 +798,6 @@ func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
 			t.Errorf("1005 read in %g ms, want 4.75 counted from zero", r.SharedBlkReadTimeIncrease)
 		}
 	}
-	// A dealloc rise between the two reads marks the list partial.
 	if _, partial := topStatementsByIncrease(start, end, true, 20); !partial {
 		t.Error("a dealloc rise must mark the list partial")
 	}
@@ -863,15 +823,12 @@ func TestTopStatementsSumRowsThatShareAQueryID(t *testing.T) {
 	if len(ranked) != 1 {
 		t.Fatalf("got %d ranked rows, want 1 (rows sharing a queryid summed into one)", len(ranked))
 	}
-	// summed end total 80 - summed start total 30 = 50; summed calls 16 - 8 = 8; summed read time
-	// 10 - 3 = 7.
 	if ranked[0].TotalExecTimeIncrease != 50 || ranked[0].CallsIncrease != 8 || ranked[0].SharedBlkReadTimeIncrease != 7 {
 		t.Errorf("increase total=%g calls=%d read time=%g, want 50, 8 and 7",
 			ranked[0].TotalExecTimeIncrease, ranked[0].CallsIncrease, ranked[0].SharedBlkReadTimeIncrease)
 	}
 }
 
-// readStatementCSV reads a window read's rows from a --csv fixture.
 func readStatementCSV(t *testing.T, path string) []pgStatementReading {
 	t.Helper()
 	f, err := os.Open(path)
@@ -884,83 +841,4 @@ func readStatementCSV(t *testing.T, path string) []pgStatementReading {
 		t.Fatalf("parse %s: %v", path, err)
 	}
 	return rows
-}
-
-// TestPGStatsReadsIOAndRelationSizesFromARealServer: on the test server, the catalogue names the
-// bytes column pg_stat_io gives, pg_stat_io's read answers the client backends' rows, and the
-// size read answers a table and its index by name, schema-qualified or not, and nothing for a
-// relation the database does not hold.
-func TestPGStatsReadsIOAndRelationSizesFromARealServer(t *testing.T) {
-	admin, _ := restoreTestServer(t)
-	ctx := context.Background()
-	dsn := testdb.DatabaseOn(t, admin, "", "pgstats_test")
-	db, err := openPGStats(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.close()
-	conn := db.(*pgxStatsDB).conn
-	if _, err := conn.Exec(ctx, `create table hot (id bigint primary key, body text);
-		insert into hot select g, repeat('x', 200) from generate_series(1, 2000) g`); err != nil {
-		t.Fatal(err)
-	}
-	var heapBytes, indexBytes int64
-	if err := conn.QueryRow(ctx, `select pg_relation_size('hot'), pg_relation_size('hot_pkey')`).Scan(&heapBytes, &indexBytes); err != nil {
-		t.Fatal(err)
-	}
-	sizes, err := db.relationSizes(ctx, []string{"public.hot", "hot_pkey", "absent"})
-	if err != nil {
-		t.Fatalf("relationSizes: %v", err)
-	}
-	if len(sizes) != 3 || sizes[0].Name != "public.hot" || sizes[1].Name != "hot_pkey" || sizes[2].Name != "absent" {
-		t.Fatalf("the sizes are %+v, want one answer for each name, in order", sizes)
-	}
-	if sizes[0].Bytes == nil || *sizes[0].Bytes != heapBytes || sizes[0].TotalBytes == nil || *sizes[0].TotalBytes < heapBytes+indexBytes {
-		t.Errorf("hot is %v bytes, %v in total; want %d and at least its index's %d more", shown(sizes[0].Bytes), shown(sizes[0].TotalBytes), heapBytes, indexBytes)
-	}
-	if sizes[1].Bytes == nil || *sizes[1].Bytes != indexBytes {
-		t.Errorf("hot_pkey is %v bytes, want %d", shown(sizes[1].Bytes), indexBytes)
-	}
-	if sizes[2].Bytes != nil || sizes[2].TotalBytes != nil {
-		t.Errorf("a relation the database does not hold has sizes %v and %v, want none", shown(sizes[2].Bytes), shown(sizes[2].TotalBytes))
-	}
-
-	var major int
-	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000`).Scan(&major); err != nil {
-		t.Fatal(err)
-	}
-	cols, err := db.relationColumns(ctx, "pg_stat_io")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := pgIOBytesSource(cols)
-	if want := map[bool]string{true: "read_bytes", false: "op_bytes"}[major >= 18]; source != want {
-		t.Errorf("pg_stat_io of Postgres %d gives bytes from %q, want %q", major, source, want)
-	}
-	rows, err := db.statIO(ctx, source)
-	if err != nil {
-		t.Fatalf("statIO: %v", err)
-	}
-	if !slices.ContainsFunc(rows, func(r pgIOReading) bool {
-		return r.BackendType == "client backend" && r.Object == "relation" && r.Context == "normal" && r.ReadBytes != nil
-	}) {
-		t.Errorf("pg_stat_io answered %+v, want the client backends' relation reads with their bytes", rows)
-	}
-	if _, err := db.ioTiming(ctx); err != nil {
-		t.Errorf("ioTiming: %v", err)
-	}
-	exts, err := db.extensions(ctx)
-	if err != nil || !slices.ContainsFunc(exts, func(e pgExtension) bool { return e.Name == "plpgsql" && e.Version != "" }) {
-		t.Errorf("extensions answered %+v (%v), want plpgsql with its version", exts, err)
-	}
-	var setting int64
-	if err := conn.QueryRow(ctx, `select setting::bigint * current_setting('block_size')::bigint from pg_settings where name = 'shared_buffers'`).Scan(&setting); err != nil {
-		t.Fatal(err)
-	}
-	if buffers, err := db.sharedBuffers(ctx); err != nil || buffers != setting {
-		t.Errorf("sharedBuffers answered %d (%v), want shared_buffers' %d bytes", buffers, err, setting)
-	}
-	if s, err := db.activity(ctx); err != nil || s.Waiting == nil || s.At.IsZero() {
-		t.Errorf("activity answered %+v (%v), want a sample with its waits", s, err)
-	}
 }

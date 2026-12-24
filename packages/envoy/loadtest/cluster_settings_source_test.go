@@ -11,15 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// envExpansions are the entries of production's app env that name no setting where they stand,
-// each by the functions whose settings it holds.
 var envExpansions = map[string][]string{
 	"nats.env":                   {"natsTokenCredential", "natsSeedEnv"},
 	"brokerEnv":                  {"dispatchBroker.pod"},
 	"dispatchEventStoreEnv(...)": {"dispatchEventStoreEnv"},
 }
 
-// infraCode is the parsed non-test Go of infra/gcp and of the packages its constants come from.
 type infraCode struct {
 	t    *testing.T
 	fset *token.FileSet
@@ -46,7 +43,6 @@ func (c *infraCode) pkg(dir string) []*ast.File {
 	return files
 }
 
-// str is the string constant expr names in file, which lies in dir.
 func (c *infraCode) str(expr ast.Expr, file *ast.File, dir string) string {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -92,7 +88,6 @@ func (c *infraCode) constant(dir, name string) string {
 	return ""
 }
 
-// names adds to into the setting each env entry expr names, from file in dir.
 func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[string]bool) {
 	switch e := expr.(type) {
 	case *ast.UnaryExpr:
@@ -120,8 +115,6 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 	}
 }
 
-// expand adds to into the settings of each function envExpansions names for the app env's entry
-// text at pos.
 func (c *infraCode) expand(text string, pos token.Pos, dir string, into map[string]bool) {
 	funcs, ok := envExpansions[text]
 	if !ok {
@@ -148,7 +141,6 @@ func (c *infraCode) expand(text string, pos token.Pos, dir string, into map[stri
 	}
 }
 
-// function is the function or method ("Type.method") name of dir's package.
 func (c *infraCode) function(dir, name string) (*ast.FuncDecl, *ast.File) {
 	recv, method, isMethod := strings.Cut(name, ".")
 	for _, file := range c.pkg(dir) {
@@ -169,7 +161,6 @@ func (c *infraCode) function(dir, name string) (*ast.FuncDecl, *ast.File) {
 	return nil, nil
 }
 
-// types is expr's source text, for the few shapes an env entry takes.
 func types(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -184,8 +175,6 @@ func types(expr ast.Expr) string {
 	return "an expression"
 }
 
-// productionDispatchSettings is every setting production's Dispatch container can be rendered
-// with: each entry infra/gcp appends to the app container's env (appEnv), whatever input renders it.
 func productionDispatchSettings(t *testing.T) map[string]bool {
 	c := &infraCode{t: t, fset: token.NewFileSet(), pkgs: map[string][]*ast.File{}}
 	dir := filepath.Join("..", "infra", "gcp")
@@ -222,9 +211,6 @@ func productionDispatchSettings(t *testing.T) map[string]bool {
 	return settings
 }
 
-// serverSettings is every setting the Dispatch server reads, from its source: the Name of each row
-// of the setting groups cmd/dispatch declares (declareSettingGroup in its settings_<feature>.go
-// files), and NAME_FILE beside each row whose File is true.
 func serverSettings(t *testing.T) map[string]bool {
 	c := &infraCode{t: t, fset: token.NewFileSet(), pkgs: map[string][]*ast.File{}}
 	dir := filepath.Join("..", "cmd", "dispatch")

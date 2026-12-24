@@ -27,13 +27,9 @@ func TestSocketJitterRepeatsNoScheduleDraws(t *testing.T) {
 		mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 5, seedPath: "/loadtest/seed.json"}
 	st := newStep(cfg, planFixtureSeed(8), log.New(io.Discard, "", 0), 0)
 	st.openWindow(time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
-	// Without -live the dashboard opens no socket, and it still holds the settings every socket
-	// draws its jitter with.
 	d := st.startDashboard(context.Background(), "", nil)
 	defer d.wait()
 
-	// A schedule's draws are taken as the step walks it (runEvents, runRequests): at each of its
-	// first arrivals, the next number its stream hands the generator.
 	drawn := func(stream uint64, rate float64) map[uint64]bool {
 		out := map[uint64]bool{}
 		openLoopPlan(st.cfg.rngSeed, stream, st.ratePlan(rate), st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, _ bool) bool {

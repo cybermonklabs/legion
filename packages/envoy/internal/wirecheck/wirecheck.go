@@ -3,8 +3,8 @@
 // from an answer, whose type the wire package does not declare. The rule is type identity, not
 // field likeness: a struct of the client's own with one field of the wire body is a finding as
 // surely as a copy of the whole body, and so are a map, an anonymous struct and a value held as an
-// interface. It reads the compiler's export data for every package the clients import:
-// LEGION_TEST_GO_EXPORT_DATA under Bazel, or go list -deps -export when that variable is unset.
+// interface. It reads only the standard library, and the compiler's export data for every
+// package the clients import (go list -deps -export), so it adds no module to the one it runs in.
 package wirecheck
 
 import (
@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -23,12 +22,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // Finding is one value a call to the other party encodes or decodes with a type the wire package
@@ -50,7 +49,6 @@ func (f Finding) String() string {
 // check could hold to the wire package, so it is a finding of its own.
 const Untyped = "UNTYPED"
 
-// jsonCalls are the JSON calls whose value argument Check judges, each with that argument's index.
 var jsonCalls = map[string]int{
 	"encoding/json.Marshal":           0,
 	"encoding/json.MarshalIndent":     0,
@@ -59,15 +57,13 @@ var jsonCalls = map[string]int{
 	"(*encoding/json.Encoder).Encode": 0,
 }
 
-// requestBuilders are the calls that make a function a party call by building a request.
 var requestBuilders = map[string]bool{
 	"net/http.NewRequest":            true,
 	"net/http.NewRequestWithContext": true,
 }
 
-// Check type-checks pkgs in dir and returns every value their party calls encode or decode
-// whose type wirePkg, an import path, does not declare. With LEGION_TEST_GO_EXPORT_DATA set,
-// pkgs names packages of dir's module; otherwise the go command resolves its patterns.
+// Check type-checks pkgs, the patterns go list resolves in dir, and returns every value their
+// party calls encode or decode whose type wirePkg, an import path, does not declare.
 //
 // A party call is a function or method of pkgs (its function literals included) that sends a
 // request to the other party or reads its answer: one that calls net/http.NewRequest or
@@ -99,23 +95,31 @@ func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []
 		t.Fatalf("wirecheck: %v", err)
 		return nil
 	}
-	listed, lookup, err := packageInputs(dir, pkgs)
+	listed, err := goList(dir, pkgs)
 	if err != nil {
 		t.Fatalf("wirecheck: %v", err)
 		return nil
 	}
 	fset := token.NewFileSet()
+	exports := map[string]string{}
 	var targets []listedPackage
 	for _, p := range listed {
+		exports[p.ImportPath] = p.Export
 		if !p.DepOnly {
 			targets = append(targets, p)
 		}
 	}
 	if len(targets) == 0 {
-		t.Fatalf("wirecheck: UNKNOWN: %s matched no package of %v", dir, pkgs)
+		t.Fatalf("wirecheck: UNKNOWN: go list in %s matched no package of %v", dir, pkgs)
 		return nil
 	}
-	compiled := importer.ForCompiler(fset, "gc", lookup)
+	compiled := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		file := exports[path]
+		if file == "" {
+			return nil, fmt.Errorf("go list gave no export data for %s", path)
+		}
+		return os.Open(file)
+	})
 	a := &analysis{wirePkg: wirePkg, transport: map[string]bool{}, helpers: map[string]map[int]bool{}}
 	for _, name := range transport {
 		a.transport[name] = true
@@ -157,7 +161,6 @@ func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []
 	return findings
 }
 
-// listedPackage is what Check reads of one package go list names.
 type listedPackage struct {
 	ImportPath string
 	Dir        string
@@ -169,121 +172,13 @@ type listedPackage struct {
 	Error      *struct{ Err string }
 }
 
-func packageInputs(dir string, patterns []string) ([]listedPackage, importer.Lookup, error) {
-	if manifest := os.Getenv("LEGION_TEST_GO_EXPORT_DATA"); manifest != "" {
-		return declaredInputs(dir, patterns, manifest)
-	}
-	listed, err := goList(dir, patterns)
-	if err != nil {
-		return nil, nil, err
-	}
-	exports := make(map[string]string, len(listed))
-	for _, p := range listed {
-		exports[p.ImportPath] = p.Export
-	}
-	return listed, func(path string) (io.ReadCloser, error) {
-		file := exports[path]
-		if file == "" {
-			return nil, fmt.Errorf("go list gave no export data for %s", path)
-		}
-		return os.Open(file)
-	}, nil
-}
-
-func declaredInputs(dir string, patterns []string, manifest string) ([]listedPackage, importer.Lookup, error) {
-	resolve := func(path string) string {
-		if filepath.IsAbs(path) {
-			return path
-		}
-		return filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(path))
-	}
-	data, err := os.ReadFile(resolve(manifest))
-	if err != nil {
-		return nil, nil, fmt.Errorf("read export manifest %s: %w", manifest, err)
-	}
-	var exports struct {
-		Packages map[string]string `json:"packages"`
-		Stdlib   string            `json:"stdlib"`
-	}
-	if err := json.Unmarshal(data, &exports); err != nil {
-		return nil, nil, fmt.Errorf("read export manifest %s: %w", manifest, err)
-	}
-	if exports.Stdlib == "" {
-		return nil, nil, fmt.Errorf("export manifest %s names no standard library", manifest)
-	}
-	stdlib := resolve(exports.Stdlib)
-	platforms, err := filepath.Glob(filepath.Join(stdlib, runtime.GOOS+"_"+runtime.GOARCH+"*"))
-	if err != nil || len(platforms) != 1 {
-		return nil, nil, fmt.Errorf("export manifest %s: %s holds %d standard libraries for %s/%s, want one: %v",
-			manifest, stdlib, len(platforms), runtime.GOOS, runtime.GOARCH, err)
-	}
-	moduleFile := filepath.Join(dir, "go.mod")
-	moduleData, err := os.ReadFile(moduleFile)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read checked module %s: %w", moduleFile, err)
-	}
-	var module string
-	for line := range strings.Lines(string(moduleData)) {
-		code, _, _ := strings.Cut(line, "//")
-		fields := strings.Fields(code)
-		if len(fields) == 2 && fields[0] == "module" {
-			module = strings.Trim(fields[1], "\"`")
-			break
-		}
-	}
-	if module == "" {
-		return nil, nil, fmt.Errorf("%s declares no module", moduleFile)
-	}
-	listed := make([]listedPackage, 0, len(patterns))
-	for _, pattern := range patterns {
-		relative := pattern
-		if pattern == module {
-			relative = "."
-		} else if strings.HasPrefix(pattern, module+"/") {
-			relative = "./" + strings.TrimPrefix(pattern, module+"/")
-		} else if pattern != "." && !strings.HasPrefix(pattern, "./") {
-			return nil, nil, fmt.Errorf("declared export data: %s is no package of module %s", pattern, module)
-		}
-		sourceDir := filepath.Join(dir, relative)
-		source, err := build.ImportDir(sourceDir, 0)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read checked package %s: %w", pattern, err)
-		}
-		importPath := module
-		if relative = filepath.ToSlash(filepath.Clean(relative)); relative != "." {
-			importPath += "/" + relative
-		}
-		listed = append(listed, listedPackage{
-			ImportPath: importPath,
-			Dir:        sourceDir,
-			GoFiles:    source.GoFiles,
-			CgoFiles:   source.CgoFiles,
-		})
-	}
-	return listed, func(path string) (io.ReadCloser, error) {
-		if file := exports.Packages[path]; file != "" {
-			return os.Open(resolve(file))
-		}
-		file := filepath.Join(platforms[0], filepath.FromSlash(path)+".a")
-		input, err := os.Open(file)
-		if err != nil {
-			return nil, fmt.Errorf("export manifest %s has no readable compiled types for %s: %w", manifest, path, err)
-		}
-		return input, nil
-	}, nil
-}
-
-// goList is `go list -deps -export -json` of pkgs in dir: every package pkgs reach, each with the
-// export data the compiler wrote for it.
 func goList(dir string, pkgs []string) ([]listedPackage, error) {
 	args := append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,Export,GoFiles,CgoFiles,ImportMap,DepOnly,Error"}, pkgs...)
 	command := exec.Command("go", args...)
 	command.Dir = dir
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	out, err := command.Output()
+	out, err := testgo.Output(command)
 	if err != nil {
-		return nil, fmt.Errorf("go %s in %s: %v\n%s", strings.Join(args, " "), dir, err, stderr.String())
+		return nil, fmt.Errorf("go %s in %s: %w", strings.Join(args, " "), dir, err)
 	}
 	var listed []listedPackage
 	decoder := json.NewDecoder(bytes.NewReader(out))
@@ -302,30 +197,22 @@ func goList(dir string, pkgs []string) ([]listedPackage, error) {
 	return listed, nil
 }
 
-// checkedPackage is one package of pkgs, parsed and type-checked from its source.
 type checkedPackage struct {
 	path  string
 	info  *types.Info
 	funcs []*function
 }
 
-// function is one function or method declaration of a checked package.
 type function struct {
-	pkg  *checkedPackage
-	decl *ast.FuncDecl
-	name string
-	// party is whether it sends a request to the other party or reads its answer.
-	party bool
-	// bodyReader is whether it decodes bytes or a reader one of its own parameters carries.
+	pkg        *checkedPackage
+	decl       *ast.FuncDecl
+	name       string
+	party      bool
 	bodyReader bool
-	// parents maps each node of the body to the node holding it.
-	parents map[ast.Node]ast.Node
-	// params are its parameters of type any, by index.
-	params map[*types.Var]int
-	// codec are its JSON calls that are judged, each with its value argument.
-	codec []jsonUse
-	// calls are its calls of functions of pkgs, by callee full name.
-	calls []call
+	parents    map[ast.Node]ast.Node
+	params     map[*types.Var]int
+	codec      []jsonUse
+	calls      []call
 }
 
 type jsonUse struct {
@@ -338,8 +225,6 @@ type call struct {
 	args   []ast.Expr
 }
 
-// typeCheck parses p's Go files and type-checks them, importing every other package from the
-// export data go list wrote.
 func typeCheck(fset *token.FileSet, compiled types.Importer, p listedPackage) (*checkedPackage, error) {
 	if len(p.CgoFiles) > 0 {
 		return nil, fmt.Errorf("%s uses cgo, which this check does not type-check", p.ImportPath)
@@ -375,7 +260,6 @@ func typeCheck(fset *token.FileSet, compiled types.Importer, p listedPackage) (*
 	return checked, nil
 }
 
-// mappedImporter resolves an import path as the importing package's ImportMap names it.
 type mappedImporter struct {
 	compiled  types.Importer
 	importMap map[string]string
@@ -388,20 +272,14 @@ func (m mappedImporter) Import(path string) (*types.Package, error) {
 	return m.compiled.Import(path)
 }
 
-// analysis is one Check's reading of its packages.
 type analysis struct {
 	wirePkg   string
 	transport map[string]bool
 	packages  []*checkedPackage
-	// functions are the packages' functions by full name.
 	functions map[string]*function
-	// helpers are the transport helpers: full name to the indices of their any parameters that
-	// reach a JSON call.
-	helpers map[string]map[int]bool
+	helpers   map[string]map[int]bool
 }
 
-// collect reads every function: whether it is a party call, its judged JSON calls and its calls,
-// then the body readers party calls call and the transport helpers, each to a fixed point.
 func (a *analysis) collect() {
 	a.functions = map[string]*function{}
 	for _, p := range a.packages {
@@ -448,7 +326,6 @@ func (a *analysis) collect() {
 	}
 }
 
-// read records what f's body does: its party calls, JSON calls and calls of other functions.
 func (a *analysis) read(f *function) {
 	info := f.pkg.info
 	f.params = map[*types.Var]int{}
@@ -496,8 +373,6 @@ func (a *analysis) read(f *function) {
 	})
 }
 
-// helperParams are the indices of f's any parameters that reach a JSON call, directly or through
-// a transport helper known so far.
 func (f *function) helperParams(a *analysis) []int {
 	var indices []int
 	for _, use := range f.codec {
@@ -517,7 +392,6 @@ func (f *function) helperParams(a *analysis) []int {
 	return indices
 }
 
-// ownParam reports whether value is one of f's own any parameters, and its index.
 func (f *function) ownParam(value ast.Expr) (int, bool) {
 	ident, ok := ast.Unparen(value).(*ast.Ident)
 	if !ok {
@@ -531,8 +405,6 @@ func (f *function) ownParam(value ast.Expr) (int, bool) {
 	return index, ok
 }
 
-// findings judges every JSON value of a party call, and every argument a transport helper is
-// handed where the helper or its caller is a party call.
 func (a *analysis) findings(fset *token.FileSet, dir string) []Finding {
 	var findings []Finding
 	judge := func(f *function, value ast.Expr, callName string) {
@@ -565,7 +437,6 @@ func (a *analysis) findings(fset *token.FileSet, dir string) []Finding {
 	return findings
 }
 
-// judge reports whether a value of type t passes, and the name of its type when it does not.
 func (a *analysis) judge(t types.Type) (string, bool) {
 	base := types.Unalias(t)
 	if pointer, ok := base.(*types.Pointer); ok {
@@ -586,10 +457,6 @@ func (a *analysis) judge(t types.Type) (string, bool) {
 	return types.TypeString(base, func(p *types.Package) string { return p.Name() }), false
 }
 
-// carriedAsString reports whether marshal, a json.Marshal or MarshalIndent call, is assigned to a
-// variable whose every use is a conversion to a string type that goes into a wire type's field
-// (intoWireField), directly or through a variable held for one (heldForWireField): a payload
-// carried inside a body.
 func (a *analysis) carriedAsString(f *function, marshal *ast.CallExpr) bool {
 	variable, target := f.assignedTo(marshal)
 	if variable == nil {
@@ -607,10 +474,6 @@ func (a *analysis) carriedAsString(f *function, marshal *ast.CallExpr) bool {
 	})
 }
 
-// assignedTo is the variable an assignment or declaration of expr gives it to, and the identifier
-// that names it there: the first of a single value's left-hand sides (payload of `payload, err :=
-// json.Marshal(v)`), or the one matching its place among several values. It is nil for any other
-// use of expr and for the blank identifier.
 func (f *function) assignedTo(expr ast.Expr) (types.Object, *ast.Ident) {
 	var target *ast.Ident
 	switch parent := f.parents[expr].(type) {
@@ -648,9 +511,6 @@ func (f *function) assignedTo(expr ast.Expr) (types.Object, *ast.Ident) {
 	return f.pkg.info.Uses[target], target
 }
 
-// everyUse reports whether variable is used in f's body and every use passes ok. target, the
-// identifier the assignment of interest names it by, is passed over: go/types records the left
-// side of a plain `=` among the uses, and that assignment is the variable's own write.
 func (f *function) everyUse(variable types.Object, target *ast.Ident, ok func(*ast.Ident) bool) bool {
 	uses, passed := 0, true
 	ast.Inspect(f.decl.Body, func(node ast.Node) bool {
@@ -663,11 +523,6 @@ func (f *function) everyUse(variable types.Object, target *ast.Ident, ok func(*a
 	return uses > 0 && passed
 }
 
-// intoWireField reports whether expr goes into a field of a wire type's value: it is a composite
-// literal's field value whose literal is a wire type (wire.Body{Payload: expr}), or the value
-// assigned to a field of a wire-typed value (body.Payload = expr). A map, a struct of the client's
-// own and an anonymous struct are none, since nothing holds what such a value carries to the wire
-// package's types.
 func (a *analysis) intoWireField(f *function, expr ast.Expr) bool {
 	switch parent := f.parents[expr].(type) {
 	case *ast.KeyValueExpr:
@@ -687,8 +542,6 @@ func (a *analysis) intoWireField(f *function, expr ast.Expr) bool {
 	return false
 }
 
-// heldForWireField reports whether expr is assigned to a variable every use of which goes into a
-// wire type's field, by value or as its address (wire.Body{Detail: &text}).
 func (a *analysis) heldForWireField(f *function, expr ast.Expr) bool {
 	variable, target := f.assignedTo(expr)
 	if variable == nil {
@@ -703,8 +556,6 @@ func (a *analysis) heldForWireField(f *function, expr ast.Expr) bool {
 	})
 }
 
-// isWire reports whether a value of type t passes judge: a type the wire package declares, through
-// one pointer, then one slice, then one pointer. A missing type, as a package name's is, is none.
 func (a *analysis) isWire(t types.Type) bool {
 	if t == nil {
 		return false
@@ -713,7 +564,6 @@ func (a *analysis) isWire(t types.Type) bool {
 	return ok
 }
 
-// calleeOf is the function call names, nil for a call of a function value or a conversion.
 func calleeOf(info *types.Info, call *ast.CallExpr) *types.Func {
 	fun := ast.Unparen(call.Fun)
 	switch generic := fun.(type) {
@@ -737,7 +587,6 @@ func calleeOf(info *types.Info, call *ast.CallExpr) *types.Func {
 	return nil
 }
 
-// parentsOf maps each node under root to the node holding it.
 func parentsOf(root ast.Node) map[ast.Node]ast.Node {
 	parents := map[ast.Node]ast.Node{}
 	var stack []ast.Node
@@ -755,8 +604,6 @@ func parentsOf(root ast.Node) map[ast.Node]ast.Node {
 	return parents
 }
 
-// mentions reports whether expr names one of params anywhere in it, as bytes.NewReader(body) and
-// body[1:] name body.
 func mentions(info *types.Info, expr ast.Expr, params map[*types.Var]bool) bool {
 	found := false
 	ast.Inspect(expr, func(node ast.Node) bool {
@@ -779,7 +626,6 @@ func returnsResponse(signature *types.Signature) bool {
 	return false
 }
 
-// isHTTP reports whether t is a pointer to net/http's type of that name.
 func isHTTP(t types.Type, name string) bool {
 	pointer, ok := types.Unalias(t).(*types.Pointer)
 	if !ok {
@@ -799,7 +645,6 @@ func isString(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// position is pos, its file named relative to dir where it lies under it.
 func position(fset *token.FileSet, dir string, pos token.Pos) token.Position {
 	position := fset.Position(pos)
 	if base, err := filepath.Abs(dir); err == nil {

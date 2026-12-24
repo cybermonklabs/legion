@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "githubfake_test",
+    size = "small",
     srcs = [
         "apibase_test.go",
         "cancel_test.go",
@@ -34,11 +35,7 @@ go_test(
         "servercode_test.go",
         "testmain_test.go",
     ],
-    # servercode_test.go reads the non-test Go of the server's packages (cmd/dispatch and every
-    # package of the module it imports), which the module's go_tree holds.
     data = glob(["testdata/**"]) + ["//packages/envoy:go_tree"],  # keep
-    # TestTheFakeAnswersEachGraphQLQueryTheServerSends runs the merge window's and the CI
-    # reconcile's passes on a database of their own (storetest.Open), on this Postgres.
     services = ["postgres"],  # keep
     deps = [
         ":githubfake",
@@ -47,6 +44,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  CI result tests wait for positive log and exit-marker observations until the row's deadline.
+  Rows A1, A4, A6 and A7 run the job's step they wait on in a process group that ends with the
+  test process, however it ends, and that group ends on every way out of the row. Each wait while
+  the step lives ends at the row's deadline, a wait for an effect of the step fails at once with
+  the step's output when its end rules that effect out, and the first error is the one thrown.
+time: 2026-12-20T01:00:00Z
+custom:
+  Issue: pr10909

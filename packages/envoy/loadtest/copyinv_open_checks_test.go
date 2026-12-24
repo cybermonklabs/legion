@@ -41,9 +41,6 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 			t.Fatalf("%s: %v", strings.Join(strings.Fields(sql), " "), err)
 		}
 	}
-	// Each issue, whether it is closed, and whether the fan-out announces a deploy on it, which
-	// says which case of the results below it stands for; an issue of no repository holds none
-	// of its own, and one with a parent resolves its repository through it.
 	type openCheckIssue struct {
 		key               string
 		closed, announced bool
@@ -51,22 +48,22 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 		parent            string
 	}
 	issues := []openCheckIssue{
-		{key: "OPEN-1", announced: true},  // a live production result of no program
-		{key: "OPEN-2", announced: true},  // a live graph result of one program
-		{key: "OPEN-3", closed: true},     // closed
-		{key: "OPEN-4"},                   // a result of another subject
-		{key: "OPEN-5"},                   // a result of no subject
-		{key: "OPEN-6"},                   // a retracted result alone
-		{key: "OPEN-7", announced: true},  // records a result OPEN-8 owns
-		{key: "OPEN-8", announced: true},  // owns a result OPEN-7 records
-		{key: "OPEN-9", closed: true},     // closed, records a result OPEN-10 owns
-		{key: "OPEN-10", announced: true}, // owns a result a closed issue records
-		{key: "OPEN-11", announced: true}, // records a result a closed issue owns
-		{key: "OPEN-12", closed: true},    // closed, owns a result OPEN-11 records
-		{key: "OPEN-13", announced: true}, // a retracted result beside a live one
-		{key: "OPEN-14"},                  // no result
-		{key: "OPEN-15", noRepo: true},    // a live production result, and no repository
-		{key: "OPEN-16"},                  // the repository's issue the chain below it resolves to
+		{key: "OPEN-1", announced: true},
+		{key: "OPEN-2", announced: true},
+		{key: "OPEN-3", closed: true},
+		{key: "OPEN-4"},
+		{key: "OPEN-5"},
+		{key: "OPEN-6"},
+		{key: "OPEN-7", announced: true},
+		{key: "OPEN-8", announced: true},
+		{key: "OPEN-9", closed: true},
+		{key: "OPEN-10", announced: true},
+		{key: "OPEN-11", announced: true},
+		{key: "OPEN-12", closed: true},
+		{key: "OPEN-13", announced: true},
+		{key: "OPEN-14"},
+		{key: "OPEN-15", noRepo: true},
+		{key: "OPEN-16"},
 	}
 	chainEnd := 17 + refs.IssueDepthCap
 	for n := 17; n <= chainEnd; n++ {
@@ -168,7 +165,6 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 	}
 }
 
-// issueKeys is the set of the one text column the query selects.
 func issueKeys(t *testing.T, ctx context.Context, pool store.Queryer, query string) map[string]bool {
 	t.Helper()
 	rows, err := pool.Query(ctx, query)

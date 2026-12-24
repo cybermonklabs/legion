@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storeTestCopyTarget is the test target that ONLY tests backed by storetest can build: it lives
-// in a _test.go file, takes a *store.Store, and its guard refuses any database whose
-// current_database() carries neither storetest's "dispatch_test_" prefix nor that of its
-// templates, "dispatch_template_" (a fixture copied once per test binary, storetest.OpenFrom).
-// There is no CLI flag or production code path that can construct it.
 type storeTestCopyTarget struct {
 	database *store.Store
 }

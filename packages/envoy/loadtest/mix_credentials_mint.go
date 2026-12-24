@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// brokerIntrospection is the broker's answer to an introspection of one token, as the broker
-// stand-in serves it from introspections.json: the fields of oauthwire.Introspection the mint
-// sets, under their JSON names. The load test may import no Cipher package (dispatch-modules'
-// dispatch-cipher-published-only), so TestTheMintedCredentialsAreTheBrokersEncoding holds these
-// and the names below to oauthwire's.
 type brokerIntrospection struct {
 	Active       bool     `json:"active"`
 	Session      string   `json:"session,omitempty"`
@@ -46,9 +41,7 @@ const (
 	brokerScopeLegionStatus         = "legion-status"
 )
 
-// mixPersonalTokenScopes are the scopes of the replay's personal token: person, approve, p0 and
-// issue-create.
-var mixPersonalTokenScopes = []string{"person", "approve", "p0", "issue-create"}
+var mixPersonalTokenScopes = []string{"person", "approve", "p0", "settings", "issue-create"}
 
 func runMixCredentialsCommand(args []string) error {
 	fs := newCommandFlagSet("mix-credentials", "-pg-file <file> -copy <copy.json> -out <directory> -target cloudsql|incluster [flags]", "Creates throwaway replay credentials only after the copy target guard passes. The output directory must be private. Start the broker stand-in with introspections.json before replaying requests.")
@@ -167,16 +160,13 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		}
 		files[name] = string(b)
 	}
-	// A failed file write must not leave a usable database token whose plaintext was never saved.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	hash := sha256.Sum256([]byte(personal))
-	if _, err := tx.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'loadgen replay', $2, $3, $4)`,
-		owner, hash[:], personal[:12], mixPersonalTokenScopes); err != nil {
-		return fmt.Errorf("store the copy's personal replay token: %w", err)
+	if err := storeMixPersonalToken(ctx, tx, owner, personal); err != nil {
+		return err
 	}
 	for _, name := range sortedKeys(files) {
 		if err := writeTokenFile(filepath.Join(out, name), files[name]); err != nil {
@@ -184,6 +174,15 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func storeMixPersonalToken(ctx context.Context, db copyExecer, owner, personal string) error {
+	hash := sha256.Sum256([]byte(personal))
+	if _, err := db.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'loadgen replay', $2, $3, $4)`,
+		owner, hash[:], personal[:12], mixPersonalTokenScopes); err != nil {
+		return fmt.Errorf("store the copy's personal replay token: %w", err)
+	}
+	return nil
 }
 
 func newMixOpaqueToken(prefix string) (string, error) {
@@ -194,8 +193,6 @@ func newMixOpaqueToken(prefix string) (string, error) {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-// jwkThumbprint is RFC 7638's thumbprint of pub, base64url without padding: the cnf.jkt a broker
-// token is bound to. It is computed here because loadtest may import no Cipher package.
 func jwkThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
-// writeStepJSON writes v as path's JSON, its directory made first.
 func writeStepJSON(t *testing.T, path string, v any) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -27,16 +26,9 @@ func writeStepJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// prewindowStubEmbed is the stub embedder's record in state.json that the phase in prewindowStep
-// copies into phase.json: a sample of production's embeddings calls.
 var prewindowStubEmbed = standIn{AnswerTime: standInSample, Day: "2026-11-30", Source: "Cloud Logging, Dispatch's embeddings calls",
 	Answers: 4000, P50Seconds: 0.21, P95Seconds: 0.48}
 
-// prewindowStep writes a step whose phase ran at multiple 10 for 10 minutes: 9,000 writes, the
-// sender's last delivery 5 s after the writes' arrivals ended, two api and rooms pods found gone 40 s
-// and 75 s after those arrivals ended, the stub embedder's record of state.json, and the counts of
-// steps 0 to 2 and of a base run at multiple 1. It returns the step, the window's start and the
-// start counts.
 func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	t.Helper()
 	step := t.TempDir()
@@ -104,10 +96,6 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	return step, ws, &start
 }
 
-// prewindowProcs is one process whose scrape 15 s into the window reads an oldest unsent event of
-// 60 s, committed 45 s before the window, and whose scrape at 30 s reads one of 10 s, committed in
-// the window; and the window's deltas, in which it delivered 300 events on the bus and none on
-// sockets that were committed before it started.
 func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
 	procs := []dispatchProcess{{Pod: "dispatch-a", Scrapes: []processScrape{
 		{At: ws.Add(-10 * time.Second), Series: map[string]float64{outbox.OldestUnsentMetric: 600}},

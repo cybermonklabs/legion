@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// intakeSeed is the seed of a run of the plan intake property: LEGION_TEST_PLAN_INTAKE_SEED where
-// it is set, to run a failing case again, and the clock otherwise.
 func intakeSeed(t *testing.T) int64 {
 	t.Helper()
 	if s := os.Getenv("LEGION_TEST_PLAN_INTAKE_SEED"); s != "" {
@@ -29,7 +27,6 @@ func intakeSeed(t *testing.T) int64 {
 	return time.Now().UnixNano()
 }
 
-// drawnTask is one task the property draws: its steps, where it stands, and the work it holds.
 type drawnTask struct {
 	planTask
 	branch string
@@ -38,15 +35,10 @@ type drawnTask struct {
 	run    bool
 }
 
-// worked says whether the record holds implementation work of the task: a branch of its own, a
-// pull request or a run, the boot opening the run of a running task's step that has none.
 func (d drawnTask) worked() bool {
 	return d.branch != "" || d.pr != "" || d.run || d.state == record.TaskRunning
 }
 
-// drawTasks draws the tasks of a plan in force: a, running at a step, then one or two of b and c in
-// any state but held, each with any work its state can hold, and z, waiting with no work, which
-// needs them all and merges.
 func drawTasks(draw *rand.Rand) []drawnTask {
 	states := []record.TaskState{record.TaskWaiting, record.TaskRunning, record.TaskPassed, record.TaskStopped, record.TaskDone}
 	ids := []string{"a", "b", "c"}[:2+draw.IntN(2)]
@@ -79,11 +71,6 @@ func drawTasks(draw *rand.Rand) []drawnTask {
 		state: record.TaskWaiting}})
 }
 
-// drawVersion draws a later version over tasks: a new task n is added or not, z needs every task
-// the version holds but itself, and each other task is kept as it is, given new text, given new
-// steps, or removed. A version refused for a change of a running, passed or done task shows nothing
-// of a removal, so those are mostly kept or given new text, and a waiting or stopped task, whose
-// removal only the work check refuses, is removed half the time.
 func drawVersion(t *testing.T, draw *rand.Rand, tasks []drawnTask) []plan.Task {
 	t.Helper()
 	var blocks []plan.Task
@@ -127,29 +114,11 @@ func drawVersion(t *testing.T, draw *rand.Rand, tasks []drawnTask) []plan.Task {
 	return append(blocks, keyed(t, "z", "", []string{"reviewer:z"}, needs...))
 }
 
-// keptWork is what a task with implementation work keeps through a version taken over it: the
-// branch it held and the rows of its pull request.
 type keptWork struct {
 	branch string
 	prs    int
 }
 
-// Each task with implementation work keeps its work, or the version is refused and changes
-// nothing, and no refusal names a task without work as one with work. The property gives
-// register_plan's fact (with the route's own check of the version, plan.Refusals, first) over drawn
-// plans: task a running, one or two more in any state but held with any work their state can hold,
-// and z, which merges, and a later version that keeps, retexts, resteps or removes each task and
-// may add one. The root's pull request #42 is taken out first, so each pull request is one the draw
-// gave. Where the version is refused, the issue and its plan stand as they stood, and no reason says
-// that a task the draw gave no work has implementation work; where it is taken, each task that held
-// work is still in the plan, on the branch it held, with its pull request's rows, and the version
-// queued no close of a pull request and no removal of a working copy.
-//
-// The faults it catches are a version that removes a task with implementation work (its control:
-// compareVersion without the work check, under which a drawn case whose version removes a waiting
-// or stopped task with work is taken and the task's rows go), and a refusal of a task with no work
-// (its control: issueWork.of naming every task's state as work). A failing case names its seed,
-// which LEGION_TEST_PLAN_INTAKE_SEED runs again.
 func TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused(t *testing.T) {
 	t.Parallel()
 	seed := intakeSeed(t)
@@ -194,8 +163,6 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 		return
 	}
 	apply := applyFacts(t, pool, engine)
-	// The boot's open of each run no start counted comes before the fact, so the standing read
-	// before it is read after that open.
 	bootBefore(t, pool, engine)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 	kept := map[string]keptWork{}
@@ -212,8 +179,6 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 		if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the refused version changed the issue or its plan:\n before %+v (issue %+v)\n after  %+v (issue %+v)", before, before.issue, after, after.issue)
 		}
-		// A task the draw gave no work is named only where it passed, by the refusal of a change of
-		// a task that stands at its place (plan.RunningTaskChanged): a running task is drawn with work.
 		for _, reason := range result.Refusal.Reasons {
 			for _, task := range tasks {
 				if reason.Task == task.id && !task.worked() && (task.state != record.TaskPassed || reason != plan.RunningTaskChanged(task.id)) {
@@ -235,7 +200,6 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 		}
 		now := keptWork{branch: stored.Branch, prs: pullRequestRows(t, pool, task.number)}
 		if work.branch == "" {
-			// A restart gives a task that held no branch its first one; that takes no work away.
 			now.branch = ""
 		}
 		if now != work {

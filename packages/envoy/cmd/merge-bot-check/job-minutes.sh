@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Writes goal's job-minutes file (merge-bot-check goal --job-minutes-file) for --from and --days:
-# for the window [from, from + days*24h) and the week before it [from - 7d, from), the distinct
-# ci.yaml runs of cybermonklabs/legion and the minutes their jobs ran, from the spend dataset's job
-# table (ci_job_times), and every UTC day each window touches, with whether the dataset loaded that
-# day whole (ci_time_loads). Jobs a re-run copied (copy) and jobs that never ran (ran false) count
-# nothing. goal reads only its own two windows, and a day that is missing or not loaded whole makes
-# that week UNKNOWN; this script lists the days itself, so a day the load table has no row for
-# reads "no load recorded".
-#
-# usage: job-minutes.sh --dataset <project>.<dataset> --from <RFC 3339 time> --days <n> > job-minutes.json
-#
-# --dataset names the spend dataset, which the deployment's spend README gives. It needs bq, jq and
-# GNU date, and an identity that may read that dataset. One run scans about 869 MB for two weeks
-# of cybermonklabs/legion. It exits non-zero and writes nothing when an argument cannot be read or
-# a query fails.
 set -euo pipefail
 
 readonly owner=cybermonklabs repo=legion workflow=.github/workflows/ci.yaml
@@ -54,7 +39,6 @@ before=$(stamp "$before_s")
 start=$(stamp "$from_s")
 end=$(stamp "$to_s")
 
-# days_of FROM TO: each UTC day the seconds [FROM, TO) touch, as a JSON array of dates.
 days_of() {
 	local day=$(($1 / 86400 * 86400))
 	while [ "$day" -lt "$2" ]; do
@@ -70,7 +54,6 @@ query() {
 		"$1"
 }
 
-# One scan for both windows: a run belongs to the window its creation falls in.
 jobs=$(query "SELECT name, COUNT(DISTINCT run_id) AS runs,
   CAST(ROUND(SUM(TIMESTAMP_DIFF(completed_at, started_at, SECOND)) / 60) AS INT64) AS job_minutes
 FROM (

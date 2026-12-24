@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// closeCommentIssue writes the issue a close comment row names, which the table refers to.
 func closeCommentIssue(t *testing.T, st *store.Store, key string) {
 	t.Helper()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -23,12 +22,6 @@ func closeCommentIssue(t *testing.T, st *store.Store, key string) {
 	})
 }
 
-// A close comment is sent once: the first admit of its key answers Send with the attempt's time as
-// Postgres stored it, and every admit after it, while no outcome is recorded, answers Unresolved
-// with that same time, so the caller reads before it sends again. A reattempt moves that time only
-// from the time it names. Once the comment is recorded, every admit answers Posted, also of a later
-// close of the same pull request with the same comment. An attempt cleared after a refusal admits
-// a send again.
 func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -95,9 +88,6 @@ func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 	}
 }
 
-// Two runs that admit one key whose attempt was cleared at once send it once: transaction A admits
-// and holds the row, B admits on another connection and waits for A's lock, A commits, and B reads
-// A's attempt. The fault it catches is an admit that takes a row whose attempt another run set.
 func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -171,9 +161,6 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	}
 }
 
-// A close comment's key is the operation's (its target, its method and its body's digest), which a
-// later release reads rows by, so its form never changes: the literal is the key this release
-// wrote, and a repository's case changes nothing.
 func TestCloseCommentKeyIsStable(t *testing.T) {
 	t.Parallel()
 	const want = "2b36ee61512d4f598c2a5f31bcd86c813e54e08e4747d174148ad52d90ab8e6d"
@@ -188,14 +175,6 @@ func TestCloseCommentKeyIsStable(t *testing.T) {
 	}
 }
 
-// A rename of the repository moves each close comment of the issue onto the new name, its key made
-// again of it, so a close after the rename, which names the repository by its new name, finds the
-// comment it wrote before as written and writes none again; the row keeps the marker the comment
-// was sent with. #4's comment was written under the old name in another spelling. #5's was written
-// under the old name too, and a close under the new name already keeps it, unresolved: the rename
-// keeps that row, the one later closes read, and drops the old one. Another issue's comment on the
-// old name is left as it is. The control: the keys of one comment under the two names differ, so
-// with no rename the close after it would write again.
 func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

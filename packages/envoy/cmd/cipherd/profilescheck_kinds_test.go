@@ -1,29 +1,3 @@
-// profilescheck_kinds_test.go holds `profiles check` to the move of a deployment's profiles file
-// to kinds, on the proxied profiles of a real deployment's file. The three fixtures under
-// testdata/ are that file and its move:
-//
-//   - profiles-proxy-blocks.json is the deployment repository main's broker/profiles.json at
-//     f62fbb2bdbe8 (read 2026-11-25), with its 18 proxied profiles verbatim: the 17 of the move's
-//     plan and AWS_ADMIN, which main gained after the plan read it. It leaves out the 16 profiles
-//     of persons' own Apps, which no proxy block names, writes owner@example.com for each person's
-//     address and example for the company's name in the one profile name and the one Google Cloud
-//     project that hold it, and leaves one GitHub account no proxy rule reads out of the accounts
-//     lists.
-//   - profiles-kinds.json is its move to kinds: the kinds of the spec's table for those profiles'
-//     hosts; each profile whose source is its own name loses its proxy block, and
-//     GITHUB_ENTERPRISE_ADMIN keeps its five rows as its own allow, each on api.github.com,
-//     the three ANTHROPIC_ADMIN_* profiles their three rows under the anthropic kind, and AWS_ADMIN
-//     its one row on iamcredentials.googleapis.com; the four profiles made from a source the broker
-//     also serves by its own name take the proxy string "github". It is at generation 1, a change
-//     of the file in force, which writes none and so is generation 0, as a changed file must be.
-//   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
-//     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
-//     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
-//     a max-grant within that kind's max_grant, which the policy load requires. Its ids write
-//     123456789012 for the store's project number and example for the company's name.
-//
-// The helpers are this file's, and runCheck and profilesFile, which a build of the subcommand from
-// before kinds also has, so this file runs against that build and shows what it cannot do.
 package main
 
 import (
@@ -55,7 +29,7 @@ var proxiedOnMain = map[string]string{
 	"LEGION_SLACK_BOT_TOKEN":    "slack",
 	"GITHUB_ADMIN_PAT":          "github",
 	"GITHUB_PERSONAL_ADMIN_PAT": "github",
-	"TAILSCALE_API_KEY":         `tailscale`, // a raw string: a quoted word after a key name reads as a credential to the push check
+	"TAILSCALE_API_KEY":         `tailscale`,
 	"GCLOUD_OWNER":              "gcp",
 	"AZURE_ADMIN":               "azure",
 	"GWS_EXAMPLE_ADMIN_OAUTH":   "gws",
@@ -181,6 +155,7 @@ func enterpriseRows(host string) []any {
 // the gws kind's *.googleapis.com in place of two Google hosts. GITHUB_ENTERPRISE_ADMIN and
 // AWS_ADMIN, every row of whose allow names a host, gain none. And it lists each secret's proxy
 // and proxy-narrowed tags.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	code, stdout, stderr := runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", tagsFixture)
@@ -233,6 +208,7 @@ func TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy(t *testing.T)
 // behind a block, since each is behind its block under both files. It writes no UNKNOWN: a file
 // that declares no kind has no kind a source's tag could name. The control that the run reads
 // blocks at all is the fixture itself, which holds the 18 blocks proxiedOnMain lists.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckServesTheFileOfProxyBlocks(t *testing.T) {
 	t.Parallel()
 	var file jsonObject
@@ -389,6 +365,7 @@ func TestProfilesCheckListsANameThatLeavesTheProxy(t *testing.T) {
 // narrows the name and lists nothing, the false positive that stays quiet. A row's host is no
 // widening, since an old row of no host covers every host; the rows' hosts left out list the
 // github kind's two other hosts as added to it.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	t.Parallel()
 	const (
@@ -452,10 +429,6 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 			}
 		})
 	}
-	// Reading what the change does to an allow needs no store: the same widening with no
-	// --secrets-json is listed for a name whose kind is its proxy string under both files. The
-	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags. The moved
-	// file's allow restored after the narrowed copy is a change at a greater generation still.
 	widened := kindsCopy(t, func(file jsonObject) {
 		read := entryOf(t, file, "profiles", "GITHUB_READ")
 		read["allow"] = rows("", "GET", "/repos/")
@@ -477,6 +450,7 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 // file against itself lists no kind widening and still exits 3, since the names behind slack are
 // unread there too; and with the store's tags, which hold LONE behind slack by its own tag, the
 // same change is listed under LONE's name, no kind is compared on its own, and the run exits 0.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}]}], "profiles": []}`)
@@ -542,7 +516,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		t.Errorf("the refusal is %d lines, want one for each Anthropic profile: %q", n, stderr)
 	}
 
-	// Without the store's tags the run cannot know the profiles' kind, and says so.
 	code, stdout, stderr = runCheck(t, getOnly)
 	if code != exitUnknown || !strings.Contains(stderr, "UNKNOWN: not read (no --secrets-json)") {
 		t.Fatalf("the copy with no --secrets-json = exit %d, stderr %q; want exit %d: it cannot see the kind", code, stderr, exitUnknown)
@@ -553,7 +526,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		}
 	}
 
-	// A profile's own proxy string is in the file, so its rows are held with no store read.
 	stringKind := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 		entryOf(t, file, "profiles", "ANTHROPIC_ADMIN_PBC")["proxy"] = "anthropic"

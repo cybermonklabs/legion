@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "held": {
+      "type": "boolean"
+    },
+    "holder": {
+      "type": "boolean"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "restricted",
+        "none"
+      ],
+      "type": "string"
+    },
+    "not_held_until": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "person",
+    "member_kind",
+    "as_of"
+  ],
+  "type": "object"
+}

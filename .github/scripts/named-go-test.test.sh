@@ -173,9 +173,10 @@ package=example.com/module/pkg
 report() {
   status=0
   # An early exit must not leave the previous case's evidence looking current.
-  rm -f -- "$result" "$evidence/verdict.tsv"
+  rm -f -- "$result" "$evidence/verdict.tsv" "$evidence/envoy-skip-check.json"
   : > "$evidence/summary.md"
-  out=$(GITHUB_STEP_SUMMARY="$evidence/summary.md" bash "$runner" report "$evidence" "$package" "$1" "$2") || status=$?
+  out=$(cd "${report_checkout:-$PWD}" && GITHUB_STEP_SUMMARY="$evidence/summary.md" \
+    bash "$runner" report "$evidence" "$package" "$1" "$2" "${3:-packages/daemon}") || status=$?
   printf '%s\n' "$out"
 }
 field() { if [[ -s $result ]]; then jq -r "$1" "$result"; fi; }
@@ -206,6 +207,53 @@ check 'the Actions summary records the skipped test' \
 report 'TestPassed,TestAbsent' 0
 check 'a missing test fails the run' "$(is "$status" 1)"
 check 'reports MISSING only after a successful package exit' "$(is "$(field '.verdict + ":" + .tests.TestAbsent')" MISSING:MISSING)"
+
+cat > "$log" <<'JSON'
+{"Action":"start","Package":"example.com/module/pkg"}
+{"Action":"run","Package":"example.com/module/pkg","Test":"TestNeedsHelper"}
+{"Action":"run","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child"}
+{"Action":"attr","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child","Key":"legion.not_run","Value":"image-helper-absent"}
+{"Action":"skip","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child"}
+{"Action":"pass","Package":"example.com/module/pkg","Test":"TestNeedsHelper"}
+{"Action":"pass","Package":"example.com/module/pkg"}
+JSON
+cp "$log" "$work/marked.jsonl"
+report TestNeedsHelper 0
+check 'a marked missing helper is NOT_RUN and exits 4' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 4:SKIP:NOT_RUN)"
+check 'the summary names the test that could not run and its missing helper' \
+  "$(contains "$(< "$evidence/summary.md")" 'TestNeedsHelper.*image helper')"
+
+jq -c 'if .Action == "skip" then .Action = "pass" else . end' "$work/marked.jsonl" > "$log"
+report TestNeedsHelper 0
+check 'an attribute without a skip does not change a pass' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 0:PASS:PASS)"
+
+jq -c 'select(.Action == "run" or .Action == "pass") |
+  select(.Test == "TestNeedsHelper") | .Package = "example.com/module/other"' "$work/marked.jsonl" >> "$log"
+cat "$work/marked.jsonl" >> "$log"
+bash -c 'source "$1"; daemon_go_results "$2" '"'"'["TestNeedsHelper"]'"'"' example.com/module' _ \
+  "$here/../../scripts/e2e/lib/daemon-go-job-run.sh" "$log" > "$work/two-packages.tsv"
+check 'the non-run reason applies only to the same-named test that did not run' \
+  "$(is "$(< "$work/two-packages.tsv")" $'TestNeedsHelper\tNOT_RUN\t./pkg\t0')"
+
+jq -c 'select(.Action != "pass")' "$work/marked.jsonl" > "$log"
+printf '%s\n' '{"Action":"fail","Package":"example.com/module/pkg"}' >> "$log"
+report TestNeedsHelper 1
+check 'a marked skip cannot complete a parent with no terminal event' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 1:ERROR:ERROR)"
+
+jq -c '
+  if .Action == "pass" then
+    if .Test then
+      (. + {Action:"run",Test:"TestNeedsHelper/failing"}), (. + {Action:"fail",Test:"TestNeedsHelper/failing"})
+    else .Action = "fail" end
+  else . end
+' "$work/marked.jsonl" > "$log"
+bash -c 'source "$1"; daemon_go_results "$2" '"'"'["TestNeedsHelper"]'"'"' example.com/module' _ \
+  "$here/../../scripts/e2e/lib/daemon-go-job-run.sh" "$log" > "$work/failing-child.tsv"
+check 'a failing sibling wins over a marked skip even without a terminal parent' \
+  "$(contains "$(< "$work/failing-child.tsv")" $'^TestNeedsHelper\tFAIL\t')"
 
 cat > "$log" <<'JSON'
 {"Action":"start","Package":"example.com/module/pkg"}
@@ -263,4 +311,79 @@ check 'a selected terminal event without a run cannot pass' "$(is "$status:$(fie
 : > "$log"
 report 'TestAbsent' 0
 check 'an empty stream fails rather than reporting MISSING' "$(is "$status:$(field '.verdict + ":" + .tests.TestAbsent')" 1:ERROR:ERROR)"
+
+report_checkout="$work/envoy-checkout"
+mkdir -p "$report_checkout/packages/envoy/scripts"
+cp "$here/../../packages/envoy/scripts/database-skips.sh" "$report_checkout/packages/envoy/scripts/"
+package=github.com/sjawhar/envoy/internal/dispatch/api
+cat > "$log" <<'JSON'
+{"Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed/database"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed/database","Output":"    api_test.go:7: test fixture is unavailable\n"}
+{"Action":"skip","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed/database"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+JSON
+report TestPassed 0 packages/envoy
+check 'an unallowed Envoy subtest skip cannot pass the hosted run' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 4:SKIP:SKIP)"
+check 'the hosted verdict names the skipped subtest and its reason' \
+  "$(contains "$out" '^SKIP TestPassed/database .*test fixture is unavailable$')"
+
+cp "$log" "$work/envoy-ordinary-skip.jsonl"
+jq -c '
+  if .Action == "skip" then (. + {Action:"attr",Key:"legion.not_run",Value:"image-helper-absent"}), .
+  else . end
+' "$log" > "$work/envoy-missing-helper.jsonl"
+cp "$work/envoy-missing-helper.jsonl" "$log"
+report TestPassed 0 packages/envoy
+check 'Envoy skip validation does not turn a missing helper into an ordinary skip' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 4:SKIP:NOT_RUN)"
+check 'Envoy reports the verified missing helper, not an ordinary skip' \
+  "$(contains "$out" '^NOT RUN TestPassed/database .*image helper')"
+
+jq -c '
+  if .Action == "skip" then
+    ., (. + {Action:"run"}), (. + {Action:"output",Output:"    api_test.go:8: ordinary second skip\n"}), .
+  else . end
+' "$work/envoy-missing-helper.jsonl" > "$log"
+report TestPassed 0 packages/envoy
+check 'a new run of the same subtest keeps its ordinary skip reason' \
+  "$(contains "$out" '^SKIP TestPassed/database .*ordinary second skip$')"
+
+cp "$work/envoy-ordinary-skip.jsonl" "$log"
+
+mkdir "$work/malformed-policy-bin"
+cat > "$work/malformed-policy-bin/python3" <<'SH'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"status":0,"tests":[{"package":"github.com/sjawhar/envoy/internal/dispatch/api","test":"TestPassed/database","reason":"test fixture is unavailable","target":null}]}
+JSON
+SH
+chmod +x "$work/malformed-policy-bin/python3"
+PATH="$work/malformed-policy-bin:$PATH" report TestPassed 0 packages/envoy
+check 'the hosted route refuses a skip record with no disposition' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 1:ERROR:ERROR)"
+
+package=github.com/sjawhar/envoy/infra/seed
+jq -c --arg package "$package" '.Package = $package' "$log" > "$work/infra-go.jsonl"
+cp "$work/infra-go.jsonl" "$log"
+report TestPassed 0 packages/envoy/infra
+check 'a subtest skip in the separate Envoy infra module does not use the Envoy policy' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 0:PASS:PASS)"
+check 'the Envoy infra module does not write an Envoy policy report' "$([ ! -e "$evidence/envoy-skip-check.json" ] && echo true || echo false)"
+package=github.com/sjawhar/envoy/internal/dispatch/api
+
+cat > "$log" <<'JSON'
+{"Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPrioritiesReadTimeOnTheClock"}
+{"Action":"skip","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPrioritiesReadTimeOnTheClock"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+JSON
+report TestPassed,TestPrioritiesReadTimeOnTheClock 0 packages/envoy
+check 'an allowed Envoy skip keeps a passing hosted verdict' "$(is "$status:$(field '.verdict')" 0:PASS)"
+
 summary 'named Go dispatch'

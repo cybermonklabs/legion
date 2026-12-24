@@ -1,8 +1,3 @@
-// Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
-// API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
-// live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
 package main
 
 import (
@@ -45,13 +40,13 @@ var loadgenCommands = []struct {
 	{"loop-seed-write", "Write a spec loop seed through the Dispatch API", runLoopSeedWrite},
 	{"loop-seed-check", "Compare a written spec loop seed with its plan", runLoopSeedCheck},
 	{"loop-seed-export", "Export the IDs and inputs a spec loop run needs", runLoopSeedExport},
-	{"plan-docs", "Count planned document versions without a stack", runPlanDocs},
+	{"plan-docs", "Count planned document versions without a stack", func(args []string) error { return runPlanDocs(args, os.Stdout) }},
 	{"tables", "Render TABLES.md and pprof tops from step directories", runTables},
 	{"github-fake", "Serve the load stack's GitHub with the latency sample's delays and count each call", runGitHubFake},
 	{"pr-heads", "Write the copy's pull request heads at its multiple", runPRHeads},
 	{"delivery-settings", "Give a copy that holds no delivery settings agent-infra's through the Dispatch API, and record whether it gave them", runDeliverySettings},
+	{"attribution-passes", "Record a step's attribution passes and the load test's staging from the copy's database", runAttributionPasses},
 	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
-	{"ci-revisions-seed", "Fill the copy's CI record for every seeded head through Dispatch's reader", runCIRevisionsSeed},
 	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},
 	{"webhook-rates", "Count a day's deliveries to the listener's GitHub route by event, action and hour", runWebhookRates},
 	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
@@ -118,6 +113,7 @@ var loadgenCommands = []struct {
 	{"replay-checksum", "Print row counts and content checksums for a replay seed", runReplayChecksum},
 	{"replay-logical-dump", "Dump replay documents and comments with IDs and timestamps masked", runReplayLogicalDump},
 	{"replay-plan", "Count what a replay or saved-mix run would send without a stack", runReplayPlanCommand},
+	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
 }
 
 func main() {
@@ -125,7 +121,6 @@ func main() {
 	os.Exit(code)
 }
 
-// runGitHubFake runs the fake until SIGINT or SIGTERM.
 func runGitHubFake(args []string) error {
 	fs := newCommandFlagSet("github-fake", githubfake.Synopsis, githubfake.Description)
 	flags := githubfake.RegisterFlags(fs)
@@ -152,7 +147,6 @@ func printLoadgenUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "the server's /auth/start and /auth/callback at that issuer once and sends the session's cookies.")
 }
 
-// runLoadgen returns the exit status and, for subcommand help, the flag set it printed.
 func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	if len(args) == 0 {
 		printLoadgenUsage(stderr)
@@ -195,9 +189,6 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	return 2, nil
 }
 
-// newCommandFlagSet installs usage from a synopsis and description.
-// An empty synopsis prints only the command name on the usage line.
-// Commands that set their own fs.Usage can pass empty strings for both.
 func newCommandFlagSet(name, synopsis, description string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.Usage = func() {
@@ -217,12 +208,8 @@ type commandHelp struct{ flags *flag.FlagSet }
 func (commandHelp) Error() string { return flag.ErrHelp.Error() }
 func (commandHelp) Unwrap() error { return flag.ErrHelp }
 
-// commandFlagError retains the parser's diagnostic for callers but never
-// sends it to stderr unfiltered: Go's flag errors can quote arbitrary input.
 type commandFlagError struct{ error }
 
-// exitStatusError is an error a command ends with under a status of its own, which its help
-// names: loadgen judge's, whose 1 and 2 are its verdict's.
 type exitStatusError struct {
 	status int
 	err    error
@@ -234,12 +221,10 @@ func (e exitStatusError) Unwrap() error { return e.err }
 func safeFlagDiagnostic(text string) string {
 	switch {
 	case strings.HasPrefix(text, "flag needs an argument: -"):
-		return text // The parser names only the registered flag.
+		return text
 	case strings.HasPrefix(text, "flag provided but not defined: -"):
 		return "flag provided but not defined (argument not printed); see -h"
 	}
-	// Go words a bad value "invalid value %q for flag -NAME: ..." and a bad boolean
-	// "invalid boolean value %q for -NAME: ...".
 	for _, form := range []struct{ prefix, before string }{
 		{"invalid value ", " for flag -"},
 		{"invalid boolean value ", " for -"},
@@ -252,8 +237,6 @@ func safeFlagDiagnostic(text string) string {
 		if err != nil {
 			break
 		}
-		// The quoted value ends before the registered flag's name. The
-		// setters must not include raw argument values in their reasons.
 		tail, ok := strings.CutPrefix(value[len(quoted):], form.before)
 		if name, reason, found := strings.Cut(tail, ": "); ok && found {
 			return "invalid value for -" + name + " (value not printed): " + reason + "; see -h"
@@ -264,8 +247,6 @@ func safeFlagDiagnostic(text string) string {
 
 func parseCommandFlags(fs *flag.FlagSet, args []string) error {
 	out, usage := fs.Output(), fs.Usage
-	// The flag package prints errors itself, and can quote raw input. Leave
-	// printing to the dispatcher, which sends help and errors to separate streams.
 	var badFlags bool
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() { badFlags = true }
@@ -279,12 +260,10 @@ func parseCommandFlags(fs *flag.FlagSet, args []string) error {
 	case badFlags:
 		return commandFlagError{err}
 	default:
-		return err // Includes credential refusals from parseArgs, which omit the value.
+		return err
 	}
 }
 
-// loadtestRoot is where the stack keeps all its state: $LOADTEST_ROOT, or
-// ${TMPDIR:-/tmp}/dispatch-loadtest as stack.sh defaults it.
 func loadtestRoot() string {
 	if root := os.Getenv("LOADTEST_ROOT"); root != "" {
 		return root
@@ -292,9 +271,6 @@ func loadtestRoot() string {
 	return filepath.Join(os.TempDir(), "dispatch-loadtest")
 }
 
-// seriesSessions is the session count of the series step at load factor f: piecewise linear
-// through the spec's three points (100 at 0.25x, 400 at 1x, 1,000 at 10x), 400·f up to 1x and
-// 400 + 600·(f−1)/9 above it.
 func seriesSessions(f float64) int {
 	if f <= 1 {
 		return int(math.Round(400 * f))

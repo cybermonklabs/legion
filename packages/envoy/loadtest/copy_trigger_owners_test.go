@@ -13,23 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyTriggerSQLNoise is what the census strips from a function's source before it reads the
-// tables the function names: comments and quoted literals, which name a table in prose or as a
-// value (tg_table_name = 'issues') without the function reading it.
 var copyTriggerSQLNoise = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
 
-// copyTriggerCall is a call of a function by name.
 var copyTriggerCall = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])([a-z_][a-z0-9_]*)\s*\(`)
 
-// copyTriggerUse is one table that one trigger's function, or a function it calls, names; Inserts
-// where it inserts rows of it.
 type copyTriggerUse struct {
 	Owner, Trigger, Table string
 	Inserts               bool
 }
 
-// copyTriggerUses reads, from pg_trigger and the sources of public's functions, every table that
-// each insert or update trigger of a table names, through each function its function calls.
 func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copyTriggerUse {
 	t.Helper()
 	sources := map[string][]string{}
@@ -73,7 +65,6 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	// tgtype's bits 4 and 16 are insert and update, the triggers the copy's writes fire.
 	rows, err = pool.Query(ctx, `
 		select c.relname, t.tgname, p.proname
 		from pg_trigger t
@@ -133,12 +124,6 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 	return uses
 }
 
-// copyKeptWhole are the tables the copy leaves to triggers (KeptBy) whose rows each writer's
-// trigger computes whole from what it reads, so a row is right where the writer the copy writes
-// last follows every table any writer reads, and every other writer; copyKeptCounters are those
-// whose rows are counters each write moves, which take any order. Every other table a trigger
-// keeps takes its rows from what its writer reads at the write, so each table it reads is written
-// before it.
 var (
 	copyKeptWhole = map[string]string{
 		"search_coverage_issues": "search_coverage_issue_refresh recomputes an issue's row from its documents, versions, sources and embeddings, whichever table's trigger calls it",
@@ -176,8 +161,6 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	for _, table := range order {
 		written[table] = true
 	}
-	// after holds, for each table the copy writes, each table it is written after by structure:
-	// each its foreign keys name and copyWrittenAfter lists, and each of theirs.
 	after := map[string]map[string]bool{}
 	for _, table := range order {
 		seen := map[string]bool{}
@@ -198,8 +181,6 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	}
 
 	uses := copyTriggerUses(t, ctx, database.Pool)
-	// keeps holds, for each table a trigger keeps, the triggers of a table the copy writes that
-	// insert its rows; reads, for each such trigger, the tables the copy writes that it reads.
 	keeps := map[string][]copyTriggerUse{}
 	reads := map[[2]string][]string{}
 	for _, use := range uses {

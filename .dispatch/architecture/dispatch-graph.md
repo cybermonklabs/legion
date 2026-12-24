@@ -11,6 +11,8 @@ paths:
   - packages/envoy/internal/dispatch/bootwork
   - packages/envoy/internal/dispatch/decisionread
   - packages/envoy/internal/dispatch/model/graph_model.go
+  - packages/envoy/internal/dispatch/api/apicode/graph_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/graph_conditions.go
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
 ---

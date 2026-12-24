@@ -115,7 +115,6 @@ func TestProbeReportGatesOneLeak(t *testing.T) {
 // item does not answer 2xx, its family's line is unmeasured, not a pass or a leak.
 func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
 	t.Parallel()
-	// A stub that refuses the issue-read control and answers every other read with an empty object.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/api/v1/issues/"+probeA1 {
 			http.Error(w, "gone", http.StatusNotFound)
@@ -161,7 +160,6 @@ func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// copyProbe with no expectations: every count read's lookup misses.
 	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	p.readFamilies(context.Background())
 	if res := p.results.get(familyAsks); res.Unmeasured == "" {
@@ -177,7 +175,7 @@ func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{}`) // no PROBEA document to resolve, nothing to count
+		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
 
@@ -198,17 +196,13 @@ func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
 	t.Parallel()
 	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the window is already over, so the socket never dials or subscribes
+	cancel()
 	p.runSocket(ctx)
 	if res := p.results.get(familyWebsockets); res.Unmeasured == "" {
 		t.Fatalf("websockets family measured though the socket never subscribed; want unmeasured")
 	}
 }
 
-// plantedRankAnswer is the head's answer to the reversed-rank search as probe-ab reads it from the
-// server newProbeServer builds, trimmed to the fields rankInversions reads: copy_probe.go's PROBEB
-// middle issue ranks between its PROBEA high and low issues. Served to probe-a, it is the answer
-// of a server that leaks PROBEB's rows to a reader of PROBEA alone.
 func plantedRankAnswer(words []string, nonce string) string {
 	both := words[0] + " " + words[1]
 	hit := func(key, title string, rank float64) string {
@@ -274,7 +268,6 @@ func TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt(t *testing.T) {
 		name   string
 		path   string
 		family routeFamily
-		// onlyAB marks a read of PROBEB, which probe-ab may read and probe-a may not.
 		onlyAB bool
 	}
 	rows := []row{

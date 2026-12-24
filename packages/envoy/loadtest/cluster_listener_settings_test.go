@@ -13,34 +13,22 @@ import (
 	"testing"
 )
 
-// listenerSettingName is what a name the listener reads from its environment looks like; a
-// constant of another shape beside a getter is no setting (a word a parser compares).
 var listenerSettingName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
-// listenerRead is one place the listener's code reads a setting whose name this test could not
-// resolve to a constant: the file and line, and the function it lies in.
 type listenerRead struct {
 	at, function string
 }
 
-// listenerCode is the parsed non-test Go the listener links: cmd/listener and every package of
-// this module it imports, at any depth, and where its code hands os.Getenv or os.LookupEnv on.
 type listenerCode struct {
-	c     *infraCode
-	dirs  []string
-	decls map[string][]*ast.FuncDecl
-	file  map[*ast.FuncDecl]*ast.File
-	// getterParams are, by function, its parameters and local variables some code hands a getter
-	// (os.Getenv, os.LookupEnv, or a getter handed on); getterFields the struct fields, by name,
-	// and getterVars the package variables, by package directory, that hold one.
+	c            *infraCode
+	dirs         []string
+	decls        map[string][]*ast.FuncDecl
+	file         map[*ast.FuncDecl]*ast.File
 	getterParams map[*ast.FuncDecl]map[string]bool
 	getterFields map[string]bool
 	getterVars   map[string]map[string]bool
 }
 
-// newListenerCode reads cmd/listener and, from each file's imports, every package of this module
-// it reaches, then follows each getter its code hands on, to every function, field and variable
-// that takes one.
 func newListenerCode(t *testing.T) *listenerCode {
 	l := &listenerCode{c: &infraCode{t: t, fset: token.NewFileSet(), pkgs: map[string][]*ast.File{}},
 		decls: map[string][]*ast.FuncDecl{}, file: map[*ast.FuncDecl]*ast.File{},
@@ -95,9 +83,6 @@ func newListenerCode(t *testing.T) *listenerCode {
 	return l
 }
 
-// followGetters marks, until nothing more is marked, each parameter of a getter's type a call
-// hands a getter, each local variable and struct field a getter is assigned to, and each struct
-// field a composite literal sets to one.
 func (l *listenerCode) followGetters() {
 	for changed := true; changed; {
 		changed = false
@@ -147,9 +132,6 @@ func (l *listenerCode) followGetters() {
 	}
 }
 
-// callees are the functions of the listener's code fun may name: a function of the caller's own
-// package by its name, one of another package through its import name, or each method of the
-// name.
 func (l *listenerCode) callees(fun ast.Expr, file *ast.File, dir string) []*ast.FuncDecl {
 	var out []*ast.FuncDecl
 	switch f := fun.(type) {
@@ -181,7 +163,6 @@ func (l *listenerCode) callees(fun ast.Expr, file *ast.File, dir string) []*ast.
 	return out
 }
 
-// importedDir is the directory of the package of this module file imports as name, "" for none.
 func importedDir(file *ast.File, name string) string {
 	for _, spec := range file.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
@@ -194,7 +175,6 @@ func importedDir(file *ast.File, name string) string {
 	return ""
 }
 
-// param is the name and type of fn's parameter at index, "" for none.
 func param(fn *ast.FuncType, index int) (string, ast.Expr) {
 	i := 0
 	for _, field := range fn.Params.List {
@@ -211,7 +191,6 @@ func param(fn *ast.FuncType, index int) (string, ast.Expr) {
 	return "", nil
 }
 
-// paramIndex is the position of the parameter name of fn, -1 for none.
 func paramIndex(fn *ast.FuncType, name string) int {
 	i := 0
 	for _, field := range fn.Params.List {
@@ -228,7 +207,6 @@ func paramIndex(fn *ast.FuncType, name string) int {
 	return -1
 }
 
-// isGetterType is whether expr is the type of os.Getenv or of os.LookupEnv.
 func isGetterType(expr ast.Expr) bool {
 	fn, ok := expr.(*ast.FuncType)
 	if !ok || fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 || types(fn.Params.List[0].Type) != "string" || fn.Results == nil {
@@ -243,7 +221,6 @@ func isGetterType(expr ast.Expr) bool {
 	return slices.Equal(results, []string{"string"}) || slices.Equal(results, []string{"string", "bool"})
 }
 
-// isEnvGetter is whether expr names os.Getenv or os.LookupEnv in file.
 func isEnvGetter(expr ast.Expr, file *ast.File) bool {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
@@ -253,8 +230,6 @@ func isEnvGetter(expr ast.Expr, file *ast.File) bool {
 	return ok && x.Name == importName(file, "os")
 }
 
-// isGetterValue is whether expr, in fn of dir's file, is a getter: os.Getenv, os.LookupEnv, or a
-// parameter, local variable, field or package variable one was handed to.
 func (l *listenerCode) isGetterValue(expr ast.Expr, file *ast.File, dir string, fn *ast.FuncDecl) bool {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -272,7 +247,6 @@ func (l *listenerCode) isGetterValue(expr ast.Expr, file *ast.File, dir string, 
 	return false
 }
 
-// importName is the name file refers to the package of path by, "" where it imports none.
 func importName(file *ast.File, path string) string {
 	for _, spec := range file.Imports {
 		p, _ := strconv.Unquote(spec.Path.Value)
@@ -287,7 +261,6 @@ func importName(file *ast.File, path string) string {
 	return ""
 }
 
-// constant is the string constant expr names in file of dir, and whether it names one.
 func (l *listenerCode) constant(expr ast.Expr, file *ast.File, dir string) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -315,7 +288,6 @@ func (l *listenerCode) constant(expr ast.Expr, file *ast.File, dir string) (stri
 	return "", false
 }
 
-// declared is the string constant name declares in dir's package.
 func (l *listenerCode) declared(dir, name string) (string, bool) {
 	for _, file := range l.c.pkg(dir) {
 		for _, decl := range file.Decls {
@@ -336,10 +308,6 @@ func (l *listenerCode) declared(dir, name string) (string, bool) {
 	return "", false
 }
 
-// reads is every setting the listener reads, and each read whose name no constant gives: each
-// call of a getter, and each constant handed beside a getter to a helper that reads it
-// (envconf.Duration(logger, os.LookupEnv, "ENVOY_X", d)). A read of a parameter is followed to
-// every call of its function, up to three calls deep.
 func (l *listenerCode) reads() (map[string]bool, []listenerRead) {
 	names := map[string]bool{}
 	var unresolved []listenerRead
@@ -405,7 +373,6 @@ func (l *listenerCode) reads() (map[string]bool, []listenerRead) {
 	return names, unresolved
 }
 
-// at is pos as a path under packages/envoy and a line.
 func (l *listenerCode) at(pos token.Pos) string {
 	p := l.c.fset.Position(pos)
 	rel, err := filepath.Rel("..", p.Filename)
@@ -415,9 +382,6 @@ func (l *listenerCode) at(pos token.Pos) string {
 	return filepath.ToSlash(rel) + ":" + strconv.Itoa(p.Line)
 }
 
-// listenerSettings is every setting the listener reads from its environment, from its own code
-// (listenerCode.reads), with the names listenerReadsByHand gives for each read whose name is no
-// constant; a read neither resolves nor names fails the test, naming the read.
 func listenerSettings(t *testing.T) map[string]bool {
 	l := newListenerCode(t)
 	names, unresolved := l.reads()
@@ -445,15 +409,11 @@ func listenerSettings(t *testing.T) map[string]bool {
 	return names
 }
 
-// listenerHandRead names what one read of the listener's whose name is no constant reads, and why
-// it reads those.
 type listenerHandRead struct {
 	names []string
 	why   string
 }
 
-// listenerReadsByHand is each read of the listener's whose name no constant gives, by its function
-// and file, with the settings it reads.
 var listenerReadsByHand = map[string]listenerHandRead{
 	"ConnectsAsStaticUser internal/bus/credential.go": {[]string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"},
 		"its lookup reads the two seed variables and the service token's two variables, natscred's constants"},
@@ -467,7 +427,6 @@ var listenerReadsByHand = map[string]listenerHandRead{
 		"it reads the verdict App under the name envconf.Renamed answers, the current or the former one"},
 }
 
-// Production's renderer is private, so tests use its names and public values without a network read.
 const productionListenerFile = "testdata/production-listener-env.txt"
 
 type productionListener struct {
@@ -604,7 +563,6 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
 }
 
-// The runtime reads these without a getter in the listener's code (runtime's Environment Variables).
 var goRuntimeSettings = []string{"GOGC", "GODEBUG", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"}
 
 func TestEveryListenerSettingIsClassifiedForTheCopy(t *testing.T) {

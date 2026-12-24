@@ -1,24 +1,13 @@
 package pmdoc
 
-// A line read in columns, as micromark reads it: the cursor below is what every container's
-// continuation and every blankness test of the port runs on (prepare_list.go).
-
-// lineCursor is a position inside one line, counted in columns: a tab spans as many columns as it
-// takes to reach the next multiple of four, and a container takes part of one where its own
-// columns end inside it (micromark's preprocess.js turns a tab into a tab code and the virtual
-// spaces after it, which factorySpace counts one by one).
 type lineCursor struct {
 	source []byte
 	i      int
 	end    int
 	col    int
-	// tab is how many columns of the tab at i are taken, 0 where no tab is half taken.
-	tab int
+	tab    int
 }
 
-// offset is the position micromark records here: consuming a tab moves it one byte on, and the
-// virtual spaces that stand for the tab's remaining columns move it no further
-// (micromark/dev/lib/create-tokenizer.js, consume; preprocess.js).
 func (c *lineCursor) offset() int {
 	if c.tab > 0 {
 		return c.i + 1
@@ -61,17 +50,13 @@ func (c *lineCursor) take() {
 	c.col++
 }
 
-// step consumes one character that is no tab.
 func (c *lineCursor) step() {
 	c.i++
 	c.col++
 }
 
-// toEnd takes the cursor to the line's end.
 func (c *lineCursor) toEnd() { c.i = c.end }
 
-// blankFrom reports whether the rest of the line is whitespace, which is micromark's blankLine
-// check (micromark-core-commonmark/dev/lib/blank-line.js).
 func (m *lineMachine) blankFrom(cursor lineCursor) bool {
 	for index := cursor.i; index < cursor.end; index++ {
 		if m.source[index] != ' ' && m.source[index] != '\t' {

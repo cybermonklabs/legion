@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// credentialKinds is each credential kind githubrate's counter names the token of a call in its
-// native receipts, read from githubrate's code, with where: each string it gives a local or a
-// field named credential, or a parameter so named of one of its own functions.
 func credentialKinds(code *serverCode) (map[string][]string, error) {
 	pkg := code.pkgs[code.module+"/githubrate"]
 	if pkg == nil {
@@ -85,9 +82,6 @@ func credentialKinds(code *serverCode) (map[string][]string, error) {
 	return kinds, nil
 }
 
-// credentialCall is how this test makes a call of one credential kind: the bearer it carries ("":
-// none), how the server's counter is told of that token, and whether the token spends counters of
-// its own at GitHub, which GitHub names in each answer's X-RateLimit-* headers.
 type credentialCall struct {
 	bearer   string
 	register func(counter *githubrate.Counter, token string)
@@ -168,7 +162,6 @@ func TestTheFakeCountsEachCredentialKindOfTheServersCounterApart(t *testing.T) {
 	t.Logf("token classes by githubrate's credential kind: %v", counted)
 }
 
-// sendAs sends GET url through client with bearer ("": none) and is the answer's header.
 func sendAs(t *testing.T, client *http.Client, url, bearer string) http.Header {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
@@ -190,8 +183,6 @@ func sendAs(t *testing.T, client *http.Client, url, bearer string) http.Header {
 	return response.Header
 }
 
-// attemptCredentials is the credential of each attempt receipt in receipts, as githubrate's
-// receipt stream logs them.
 func attemptCredentials(t *testing.T, receipts io.Reader) []string {
 	t.Helper()
 	var credentials []string

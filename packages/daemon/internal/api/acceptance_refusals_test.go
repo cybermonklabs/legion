@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// acceptanceRoute is one of the two routes that write an acceptance's status in Dispatch ahead of
-// its fact (acceptStatus): the act its refusals name, its path, the status it writes, the words its
-// SIGNOFF_CHILD_OPEN refusal asks the act again with (foreignChildOpenRefusal), and what its body
-// carries beside the grant and the issue.
 type acceptanceRoute struct {
 	act, path, writes, again string
 	body                     map[string]any
@@ -32,9 +28,6 @@ var acceptanceRoutes = []acceptanceRoute{
 		body: map[string]any{"reason": "The human decided no change is needed."}},
 }
 
-// setBackUnqueued is a record store whose EnqueueID fails with err; every other queue of an outbox
-// row goes through the embedded store. An acceptance queues no row before its request's set-back
-// (queueSetBack), so the set-back is the queue that fails.
 type setBackUnqueued struct {
 	record.Store
 	err error
@@ -44,33 +37,15 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 	return 0, s.err
 }
 
-// Every refusal sign_off and close_root answer from their read of Dispatch on (acceptStatus), for an
-// act that writes its status in Dispatch ahead of its fact, the workflow's own refusal aside, names
-// its cause and what the architect does next, for each act: a read of the record to judge the act
-// that failed, a move of the issue the daemon has not taken, a move since the act's read, a change
-// under each write, each read or write of Dispatch that failed or that Dispatch left unsettled,
-// Dispatch's refusal under its own code or none, a child that holds the act, a set-back that could
-// not be queued, and a fact that could not be applied, its write back made or left unsettled. A
-// sign-off its plan moves to a later step writes nothing ahead and is applied as any fact
-// (applyFact), whose answers are the fact routes' own and no row of this test. A read after
-// Dispatch refused the write ISSUE_CHANGED that fails is answered as that read's failure,
-// DISPATCH_FAILED, whatever code the read carries: Dispatch refused no write for it. Dispatch shows
-// the issue in needs_review at sequence 7 to each act, and the record has taken that event
-// (newAcceptanceHarness), until a row's arrange changes it. A fact whose apply fails is none the
-// fake keeps (factRecorder.err), so every row holds that no fact was applied. A refusal that loses
-// its cause still has its step checked, so a row reports each one it lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
+	t.Parallel()
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
 	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-	// movedUntaken is a person's move of LEGION-208 to backlog at sequence 8, which the record has
-	// not taken.
 	movedUntaken := func(statuses *statusRecorder) {
 		statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", Status: "backlog", LastSeq: 8}
 		statuses.events = map[string][]statusEvent{"LEGION-208": {{seq: 8, kind: "user", id: "alice"}}}
 	}
-	// rereadFails lands a message on LEGION-208 under the act's first write, so Dispatch refuses it
-	// ISSUE_CHANGED, and fails every read of the issue after it with err.
 	rereadFails := func(err error) func(*statusRecorder) {
 		return func(statuses *statusRecorder) {
 			statuses.before = map[string]func(){"LEGION-208": func() {
@@ -79,8 +54,6 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			}}
 		}
 	}
-	// keyCommitted answers each acceptance write KEY_COMMITTED, naming its key back, once then has
-	// run, nil for nothing.
 	keyCommitted := func(statuses *statusRecorder, then func()) {
 		statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
 			if then != nil {
@@ -91,14 +64,9 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 	}
 	const dispatchRefusedStep = "read the issue, and make the {act} again only once that cause is gone"
 	for _, row := range []struct {
-		name string
-		// only, when set, is the one act the row drives; it drives both otherwise.
-		only string
-		// arrange, when set, sets what the fake Dispatch shows and answers before the act.
-		arrange func(statuses *statusRecorder)
-		// judgeErr, when set, fails the judgement's read of the record (acceptanceJudge.err);
-		// setBackErr, the queue of the request's set-back (setBackUnqueued); and applyErr, the
-		// apply of the act's fact (factRecorder.err).
+		name                           string
+		only                           string
+		arrange                        func(statuses *statusRecorder)
 		judgeErr, setBackErr, applyErr error
 		status                         int
 		code                           string
@@ -205,8 +173,6 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
 			step:  "{again} once each open child of another project is done or in icebox"},
-		// A close is refused for each open child and for the nearest open issue below each closed
-		// child (relation descendant), which the daemon's Dispatch client keeps in one list.
 		{name: "Dispatch's parent status rule names the issues below it", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's.",
@@ -245,7 +211,6 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 					h, facts, statuses := newAcceptanceHarness(t, judge, nil)
 					facts.err = row.applyErr
 					if row.setBackErr != nil {
-						// newAcceptanceHarness's server, over a record store that queues no set-back.
 						h.handler = NewServer("127.0.0.1", 8437, Options{
 							Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 							Grants: credential.New(nil), Pool: h.store.Pool(), Record: setBackUnqueued{Store: record.NewStore(), err: row.setBackErr},

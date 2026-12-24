@@ -20,9 +20,6 @@ import (
 
 const probeTestNonce = "deadbeef1234"
 
-// newProbeServer builds a server at the head over a storetest database with both probe projects
-// written by copy_probe.go's writeProbeProjects, and returns the database, the server and the
-// probe block (its readers, nonce and expected counts) copy.json would hold.
 func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -43,7 +40,6 @@ func newTestProbe(t *testing.T, mode probeMode, srv *httptest.Server, pr copyPro
 	return p
 }
 
-// postAs sends body to path as user through the trusted identity header, failing on a non-2xx.
 func postAs(t *testing.T, srv *httptest.Server, path, body, user string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
@@ -63,7 +59,6 @@ func postAs(t *testing.T, srv *httptest.Server, path, body, user string) {
 	}
 }
 
-// totalLeaks and totalItems sum the probe's leaks and items over every family.
 func totalLeaks(p *probe) int {
 	n := 0
 	for _, res := range p.results.byFamily {
@@ -189,8 +184,6 @@ func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
 	if other := p.results.get(familyOther); other.Leaks == 0 {
 		t.Errorf("probe-a counted no leak on the other family; the head leaks PROBEB's labelled issues and priority faults")
 	}
-	// The question-map read names a PROBEA document (resolved at run time) and holds its control:
-	// the family is measured, not left unmeasured.
 	if qm := p.results.get(familyQuestionMap); qm.Unmeasured != "" {
 		t.Errorf("question-map family is unmeasured: %s", qm.Unmeasured)
 	}
@@ -276,9 +269,6 @@ func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 	}
 }
 
-// probeReaderABFront is a front of srv the test controls, which sends each of probe-a's requests
-// that sends matches on as probe-ab, a member of PROBEB, as a server that skipped that read's access
-// check would answer it, and every other request as it came.
 func probeReaderABFront(t *testing.T, srv *httptest.Server, sends func(*http.Request) bool) *httptest.Server {
 	t.Helper()
 	head, err := url.Parse(srv.URL)
@@ -286,8 +276,6 @@ func probeReaderABFront(t *testing.T, srv *httptest.Server, sends func(*http.Req
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(head)
-	// Not http.DefaultTransport, the proxy's default, whose idle connections another test's
-	// httptest.Server.Close closes.
 	proxy.Transport = srv.Client().Transport
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("X-Dispatch-User") == probeReaderA && sends(req) {
@@ -299,7 +287,6 @@ func probeReaderABFront(t *testing.T, srv *httptest.Server, sends func(*http.Req
 	return front
 }
 
-// sessionAnswersPoll matches the probe's poll of the answers of pr's seeded PROBEA session.
 func sessionAnswersPoll(pr copyProbe) func(*http.Request) bool {
 	return func(req *http.Request) bool { return req.URL.Path == "/api/v1/agents/"+pr.AnswersSession+"/answers" }
 }
@@ -363,8 +350,6 @@ func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	}
 }
 
-// searchKeysAs is the key of each result, in rank order, of the keyword search q as user, failing
-// on a non-2xx.
 func searchKeysAs(t *testing.T, srv *httptest.Server, q, user string) []string {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/search?q="+url.QueryEscape(q)+"&keywords_only=true", nil)

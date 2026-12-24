@@ -1,10 +1,5 @@
 package main
 
-// The credentials a saved mix's replay presents. Each agent request goes with the copy's
-// credential of the kind its caller presented on the named day: the request line's caller_kind
-// (accesslog's caller kinds), or for a session, the credential the line says it named the session
-// under. A run whose mix holds a kind it holds no credential of is refused before it starts.
-
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -20,17 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
-// mixCredentialFiles are the flags of the files holding the copy's credential of each agent caller
-// kind beside the shared agent token, which the endpoint's -token-file holds; a broker's access
-// token also needs the key it is bound to (mixBrokerKeyFlag).
 var mixCredentialFiles = []struct{ kind, flag, holds string }{
 	{accesslog.KindToken, "personal-token-file", "a personal agent token of the copy"},
 	{accesslog.KindService, "service-token-file", "a service-account token the copy's Dispatch verifies"},
 	{accesslog.KindBrokerToken, "broker-token-file", "an access token the copy's secrets broker answers active, presented under DPoP"},
 }
 
-// mixBrokerKeyFlag is the flag of the file holding the PEM of the P-256 key the broker token of
-// -broker-token-file is bound to, which signs each request's DPoP proof.
 const mixBrokerKeyFlag = "broker-key-file"
 
 const mixDaemonTokensFlag = "daemon-broker-tokens-file"
@@ -39,15 +29,11 @@ func daemonCredentialKey(project string) string {
 	return accesslog.KindBrokerToken + ":daemon:" + project
 }
 
-// callerCredential is an agent credential a request presents in the shared bearer's place: a
-// bearer token, or with key a broker's access token under the DPoP scheme.
 type callerCredential struct {
 	token string
 	key   *ecdsa.PrivateKey
 }
 
-// present sets the request's credential on h: a bearer, or the DPoP token beside a proof of its
-// key naming method and target without its query (RFC 9449), signed for this one request.
 func (c *callerCredential) present(h http.Header, method, target string) error {
 	if c.key == nil {
 		h.Set("Authorization", "Bearer "+c.token)
@@ -63,13 +49,8 @@ func (c *callerCredential) present(h http.Header, method, target string) error {
 	return nil
 }
 
-// mixCredentials are the credentials a replay holds, by the caller kind that presents each: the
-// shared agent token, always held, as nil (api.send's own bearer), and each kind whose file the
-// run named.
 type mixCredentials map[string]*callerCredential
 
-// readMixCredentials reads the credential files o names, refusing a broker token without its key
-// or a key without its token, and a key that is no P-256 private key.
 func readMixCredentials(o mixReplayOptions) (mixCredentials, error) {
 	creds := mixCredentials{accesslog.KindSharedToken: nil}
 	for _, f := range mixCredentialFiles {
@@ -124,8 +105,6 @@ func readMixCredentials(o mixReplayOptions) (mixCredentials, error) {
 	return creds, nil
 }
 
-// parseBrokerKey reads a P-256 private key from PEM, in SEC 1 (EC PRIVATE KEY) or PKCS #8 (PRIVATE
-// KEY) form.
 func parseBrokerKey(raw []byte) (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode(raw)
 	if block == nil {
@@ -158,7 +137,6 @@ func parseBrokerKey(raw []byte) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// credentialFlags are the flags that give the credential of kind, for a refusal to name.
 func credentialFlags(kind string) string {
 	for _, f := range mixCredentialFiles {
 		if f.kind == kind {
@@ -174,13 +152,8 @@ func credentialFlags(kind string) string {
 	return "no flag: loadgen holds no credential of this kind"
 }
 
-// mixUnnamedCredential is the credential a session's request presents on a route whose mix names
-// none of its session requests' credentials: a mix read before the request line named them.
 const mixUnnamedCredential = "a session's credential the mix does not name"
 
-// credentialGaps refuses the plan where an entry the replay draws presents a credential creds
-// holds none of, naming each such credential, the entries that present it, their requests a second
-// and the flags that give it.
 func (s *mixSetup) credentialGaps(creds mixCredentials) error {
 	type gap struct {
 		perSecond float64
@@ -247,8 +220,6 @@ func (s *mixSetup) credentialGaps(creds mixCredentials) error {
 	return fmt.Errorf("the mix's callers present credentials this run holds none of:\n  %s", strings.Join(lines, "\n  "))
 }
 
-// sessionCredentials are the shares of the credentials the named day's session requests of e's
-// route named their session under, by kind (mixPeers.Credentials); none where the mix names none.
 func (e *mixEntry) sessionCredentials() map[string]float64 {
 	out := map[string]float64{}
 	if e.source == nil {

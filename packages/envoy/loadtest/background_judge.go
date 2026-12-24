@@ -6,23 +6,14 @@ import (
 	"time"
 )
 
-// The pre-window phase's pass (c-copy-background), judged where its start counts have a base:
-// each covered loop whose ratio is gated holds a base of at least prewindowBaseFloor units and a
-// start within prewindowStartBand of M times its base, or, where its lower side alone is gated
-// (backgroundLoopDef.lowerOnly), at least prewindowLowerShare of it; each pod step 4 stopped stops
-// within prewindowCompactionTail of the phase's last write; and the two runs' latest stops are
-// within prewindowStopsApart of each other.
 const (
-	prewindowBaseFloor  = 20
-	prewindowStartBand  = 0.1
-	prewindowLowerShare = 0.9
-	// prewindowCompactionTail is the server's compactTail (internal/dispatch/docs/compaction.go):
-	// a pod that stops later lets its compaction queue fold rows the phase wrote.
+	prewindowBaseFloor      = 20
+	prewindowStartBand      = 0.1
+	prewindowLowerShare     = 0.9
 	prewindowCompactionTail = 2 * time.Minute
 	prewindowStopsApart     = time.Minute
 )
 
-// The ids of the pre-window phase's measures, by loop or pod name.
 const (
 	measurePrewindowBaseFormat      = "background.%s.base"
 	measurePrewindowDeviationFormat = "background.%s.start_deviation"
@@ -32,8 +23,6 @@ const (
 	measurePrewindowLatestApart     = "background.pods.latest_stop_apart"
 )
 
-// prewindowMeasures are the pre-window phase's gated measures, none where the step holds no phase
-// or no base (prewindowBase).
 func prewindowMeasures(bg reportBackground) []measure {
 	p := bg.Prewindow
 	base, _ := prewindowBase(bg)
@@ -114,7 +103,6 @@ func prewindowMeasures(bg reportBackground) []measure {
 			latest.Pod, latest.SecondsAfterLastWrite, baseLatest.Pod, baseLatest.SecondsAfterLastWrite)))
 }
 
-// latestStop is the pod of pods that stopped longest after the phase's last write, nil for none.
 func latestStop(pods []reportPrewindowPod) *reportPrewindowPod {
 	var latest *reportPrewindowPod
 	for i := range pods {
@@ -125,8 +113,6 @@ func latestStop(pods []reportPrewindowPod) *reportPrewindowPod {
 	return latest
 }
 
-// prewindowMeasure is a gated measure of value against limit by compare, unmeasured where
-// unmeasured says why, its reason otherwise what the value was made of.
 func prewindowMeasure(id string, value, limit float64, compare measureComparison, unit, unmeasured, reason string) measure {
 	l := limit
 	if unmeasured != "" {

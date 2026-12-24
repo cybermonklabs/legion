@@ -143,8 +143,6 @@
   --color-diff-added: var(--color-emerald-100);
   --color-diff-added-ink: var(--color-emerald-950);
   --color-dot-success: var(--color-emerald-500);
-  --color-chart-empty: var(--color-slate-300);
-  --color-chart-target: var(--color-slate-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
      quote and reference rules, the backdrop, the navigation rail and the status scale. */
@@ -332,8 +330,6 @@
     --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
-    --color-chart-empty: var(--color-slate-600);
-    --color-chart-target: var(--color-slate-300);
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */

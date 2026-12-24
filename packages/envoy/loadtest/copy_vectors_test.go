@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyTestVector is a unit vector of embeddings' 1536 dimensions that seed turns.
 func copyTestVector(seed int) string {
 	xs := make([]float64, 1536)
 	norm := 0.0
@@ -27,9 +26,6 @@ func copyTestVector(seed int) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-// copyHNSWDistinctVectors is, for each HNSW index of embeddings, how many distinct vectors the
-// index holds: the rows its predicate admits, each vector normalised as its cosine operator class
-// compares it.
 func copyHNSWDistinctVectors(t *testing.T, ctx context.Context, database *store.Store) map[string]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `

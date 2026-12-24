@@ -1,16 +1,3 @@
-// packages/envoy/internal/cipher/requests/hide.go
-// hide.go is the private-project rule (dispatch://INFRA-3862) that every route taking a record,
-// request or grant id from a caller reads before it answers anything else of the row: the person
-// rule, for a person Dispatch's server relays or a person's own machine login (HideUnseen,
-// ReadRecordFor, hideUnseenGrant), and the session rule, for a session's own routes
-// (HideRequestFromSession, hideGrantFromSession). Each answers a row it hides exactly as an id no
-// row has, pgx.ErrNoRows, and a row Dispatch could not answer for ErrProjectAccessUnavailable,
-// which the route answers 503 having written nothing. What the rule reads of a row comes of one
-// column list (rowFactsColumns, over rowFactsJoins, read by rowFactsRead), keyed by the row it
-// starts from, so a column the rule reads is read for every route that judges a row: by
-// readRowFacts, for the approve path's decision (decisionFacts) too, and by readRecord, the one
-// read of a record for a person (ReadRecordFor), which selects it beside what it answers in one
-// statement, under the key HideUnseen reads (recordKey), so it answers the row it judged.
 package requests
 
 import (
@@ -112,9 +99,6 @@ func (r *rowFactsRead) dest() []any {
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
-	// Both rows carry the one roster reading this read rests on, so the projects a person's pod
-	// of a role namespace names (credentialProjects) and the person it acts for (operatorOf) are
-	// one roster's answer.
 	m.readRoster(&r.asked, &r.facts.holder)
 	r.facts.sessionProjects = m.credentialsProjects(r.asked, r.facts.holder)
 	return r.facts
@@ -352,7 +336,7 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}
-	person, named := m.credentialProjects(caller)
+	person, named := m.credentialProjects(m.principalOf(caller), caller)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
 	may, err := atDecision(read, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
@@ -360,9 +344,6 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		if err != nil {
 			return false, time.Time{}, err
 		}
-		// A project the session's credential names is asked about for its person, who sees it
-		// public or on its list; any other project for nobody, which Dispatch answers by its
-		// visibility alone, so only a public one, or a key of no project, passes.
 		var its, others []string
 		for _, project := range slices.Concat(privateProjects(tagged), facts.sessionProjects, record.ReasonProjects(facts.reason)) {
 			if slices.Contains(named, project) {

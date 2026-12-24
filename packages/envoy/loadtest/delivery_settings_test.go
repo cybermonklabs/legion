@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// deliverySettingsCall is one request the command sent the copy's Dispatch.
 type deliverySettingsCall struct{ method, path, authorization, body string }
 
 // TestDeliverySettingsGivesACopyThatHoldsNoneAgentInfrasThroughTheRoute: loadgen delivery-settings

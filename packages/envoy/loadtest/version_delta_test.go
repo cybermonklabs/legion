@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// storeVersionAsDelta stores version number of document artifactID, whole until now, as a delta
-// row, as a delta version of production is stored: its markdown null, and its form row holding the
-// reverse delta versions.Encode builds from the text of version number+1, which must be whole too,
-// with the SHA-256 and the byte length of the version's text. A delta's base is always the version
-// after it, so the newest version of a document is never a delta. It reads the version back through
-// versions.Text, which rebuilds the delta and checks its length and SHA-256, and answers its text.
 func storeVersionAsDelta(t *testing.T, ctx context.Context, pool *store.Pool, artifactID string, number int) string {
 	t.Helper()
 	texts, err := versions.Texts(ctx, pool, artifactID, []int{number, number + 1})

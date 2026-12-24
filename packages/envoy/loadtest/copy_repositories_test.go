@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// writeRepoRuleSource writes a public project RPUB with issue RPUB-1 and a private project RPRIV
-// with issues RPRIV-1, which holds a document, and RPRIV-2, and a repository mapping of its own,
-// and answers the private projects.
 func writeRepoRuleSource(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	const actor = `{"kind":"user","id":"alice"}`
@@ -52,7 +49,6 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 	type planted struct{ table, column, repo string }
 	var plants []planted
 	tables := slices.Sorted(maps.Keys(copyRules))
-	// The issues and projects go first: a trigger of another table may copy their repository.
 	slices.SortStableFunc(tables, func(a, b string) int {
 		first := func(name string) bool { return name == "issues" || name == "projects" }
 		switch {

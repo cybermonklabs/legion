@@ -46,6 +46,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	ready := make(chan struct{})
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.beforeServingLatched = func(context.Context) { close(ready) }
+	o.bootTimeout = 5 * time.Second
 	done := make(chan error, 1)
 	go func() { done <- run(bootCtx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	exited := false
@@ -80,7 +81,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 		t.Fatalf("daemon exited while the outbox migration was blocked: %v", err)
 	case <-ready:
 		t.Fatal("daemon served before the outbox migration completed")
-	case <-time.After(bootTimeout + time.Second):
+	case <-time.After(o.bootTimeout + time.Second):
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	if project != "LEGION" {
 		t.Fatalf("migrated project = %q, want LEGION", project)
 	}
-	t.Logf("outbox migration held for %s, longer than ordinary boot budget %s", time.Since(start), bootTimeout)
+	t.Logf("outbox migration held for %s, longer than the boot budget %s", time.Since(start), o.bootTimeout)
 }
 
 func TestDaemonShutdownCancelsABlockedMigration(t *testing.T) {

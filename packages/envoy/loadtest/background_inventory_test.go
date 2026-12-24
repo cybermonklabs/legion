@@ -1,10 +1,5 @@
 package main
 
-//ci:reads packages/envoy/cmd/dispatch/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses each start of background work in the server's command
-//ci:reads packages/envoy/internal/dispatch/docs/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses the document service for the in-process drains the inventory names
-//ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses the API server for the in-process drains the inventory names
-//ci:reads packages/envoy/**/*.go TestEveryBackgroundLoopOfTheServerHasOneClass follows each call of the server's command into the module's packages to the background work it leaves running
-
 import (
 	"maps"
 	"os"
@@ -36,7 +31,7 @@ var serverStartLoops = map[string]string{
 	"configureRuntime: liveDelivery.SendCommits":                         "commit stamps",
 	"startIssuers: state.signIn.Run":                                     "sign-in discovery",
 	"startIssuers: state.serviceTokens.Run":                              "service token discovery",
-	"startOutbox: outboxPublisher.Run":                                   "outbox publisher",
+	"startOutbox: running.Run":                                           "outbox publisher",
 	"prepareServer: textversions.Run":                                    "keyword fill",
 	"prepareServer: embedqueue.RunCounts":                                "search coverage counts",
 	"startEmbeddingQueue: embedqueue.Run":                                "embedding queue",
@@ -56,7 +51,7 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: mergewindow.RunJournalPrune":                       "merge window journal prune",
 	"startStoreLoops: documentService.RunSettlementResumption":           "settlement resumption",
 	"startStoreLoops: runRoomSync":                                       "room sync",
-	"startStoreLoops: listenerHub.Run":                                   "listener hub",
+	"prepareServer: state.listenerHub.Run":                               "listener hub",
 	"startStoreLoops: documentService.RunSchemaAdmission":                "schema admission",
 	"startStoreLoops: api.RunSearchTermStatsRefresh":                     "term statistics refresh",
 	"startStoreLoops: documentService.RunTaskProgressReconciliation":     "task progress reconciliation",
@@ -86,6 +81,7 @@ var serverStartLoops = map[string]string{
 	"startGitHubLoops: mergecancel.Worker.Run":                           "merge-group cancel",
 	"startGitHubLoops: architecture.Run":                                 "architecture import",
 	"startGitHubLoops: runRateReading":                                   "GitHub rate reading",
+	"startGitHubLoops: githubRatePass().Run":                             "GitHub rate messages",
 	"startDelivery: reconcile.Run":                                       "delivery reconcile",
 	"startDelivery: delivery.RunDeployFanOut":                            "deploy fan-out",
 	"startDelivery: delivery.StartIntakes":                               "delivery intakes",
@@ -169,8 +165,6 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 		started[loop] = append(started[loop], s.At)
 	}
 	for key, at := range byKey {
-		// Each connect of one function starts the same per-connection upkeep, so several of
-		// them under one key hide no other loop.
 		if len(at) > 1 && serverStartLoops[key] != "NATS connection upkeep" {
 			t.Errorf("%s starts at %v: one key for two starts, which the inventory cannot tell apart", key, at)
 		}

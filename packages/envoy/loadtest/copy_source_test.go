@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+)
+
+func isTextBearingType(dataType, udtName string) bool {
+	switch strings.ToLower(dataType) {
+	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
+		return true
+	}
+	u := strings.ToLower(udtName)
+	u = strings.TrimPrefix(u, "_")
+	switch u {
+	case "text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector":
+		return true
+	}
+	return false
+}
+
+func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	broker := events.NewBroker()
+	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
+	docSvc := docs.New(docs.Deps{
+		Store:    database,
+		Events:   broker,
+		Identity: ident,
+	})
+	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
+		Store:    database,
+		Identity: ident,
+		Docs:     docSvc,
+		Events:   broker,
+	})
+	if err != nil {
+		cancel()
+		t.Fatalf("api.NewDeps: %v", err)
+	}
+	mux := http.NewServeMux()
+	bg := dispatchapi.Register(mux, ctx, deps)
+	t.Cleanup(func() {
+		cancel()
+		bg.Wait()
+		if err := docSvc.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown docs service: %v", err)
+		}
+	})
+	return mux
+}
+
+func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
+	}
+	return rec.Body.Bytes()
+}
+
+const copyTestMultiple = 3
+
+func countTable(t testing.TB, ctx context.Context, pool *store.Pool, table string) int64 {
+	t.Helper()
+	var n int64
+	if err := pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+var copySmallTitles = []string{"Harbour crane calibration", "Glacier survey logistics", "Violin bridge repair", "Orchard pruning schedule"}
+
+func writeSmallCopySource(t *testing.T, database *store.Store, key string, n int) {
+	t.Helper()
+	t.Run("write "+key, func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"`+key+`","name":"Copy source"}`)
+		for i := 1; i <= n; i++ {
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"`+key+`","title":"`+copySmallTitles[i-1]+`","spec":"# Spec\n\nCopied text.\n"}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"-"+strconv.Itoa(i)+"/comments", `{"body":"A comment on the copied issue."}`)
+		}
+	})
+}
+
+func replicaKey(t testing.TB, key string, np, r int) string {
+	t.Helper()
+	i := strings.LastIndexByte(key, '-')
+	n, err := strconv.Atoi(key[i+1:])
+	if i < 0 || err != nil {
+		t.Fatalf("%q is no issue key", key)
+	}
+	return key[:i] + "-" + strconv.Itoa(n+r*np)
+}
+
+func writeResumeCopySource(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	t.Run("write resume source", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"RES","name":"Resume source"}`)
+		for i := 1; i <= 4; i++ {
+			key := "RES-" + strconv.Itoa(i)
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"RES","title":"`+copySmallTitles[i-1]+`","spec":"# Spec\n\nCopied text.\n"}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/comments", `{"body":"A comment on the copied issue."}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/messages", `{"body":"A message on the copied issue."}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/asks", `{"question":"Ship `+key+`?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
+			checkID := "k" + strconv.Itoa(i)
+			verification := ":::check{#" + checkID + " surface=\"cli\" run=\"go test ./...\" negative_control=\"Break the fixture check.\"}\nResume verification check.\n:::\n"
+			artifactBody, err := json.Marshal(map[string]any{"name": "verification.md", "content": verification})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/artifacts", string(artifactBody))
+			resultBody, err := json.Marshal(map[string]any{
+				"check": checkID, "surface": "cli", "run": "go test ./...",
+				"observed":         "fixture check " + checkID + " passed",
+				"commit":           fmt.Sprintf("%040x", i),
+				"negative_control": "fails when broken", "verdict": "pass",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/results", string(resultBody))
+		}
+	})
+	for i := 1; i <= 2; i++ {
+		sid := "resume-session-" + strconv.Itoa(i)
+		if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ($1, $2, now()) on conflict (session_id) do nothing`, sid, fmt.Sprintf("Resume session %d", i)); err != nil {
+			t.Fatalf("insert session_titles: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into session_owners (session_id, login, first_at) values ($1, 'alice', now())`, sid); err != nil {
+			t.Fatalf("insert session_owners: %v", err)
+		}
+	}
+}

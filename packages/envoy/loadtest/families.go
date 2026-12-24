@@ -8,15 +8,11 @@ import (
 	"sync"
 )
 
-// mountedRoute is one route a Dispatch process mounts: the method it takes, "" for a mount that
-// takes every method (the GitHub proxy), and the pattern it was registered under.
 type mountedRoute struct {
 	Method  string
 	Pattern string
 }
 
-// mountPattern is a mounted route as its mux pattern and familyTable spell it: "<method> <path>",
-// or the path alone for a mount that takes every method.
 func mountPattern(route mountedRoute) string {
 	if route.Method == "" {
 		return route.Pattern
@@ -24,25 +20,12 @@ func mountPattern(route mountedRoute) string {
 	return route.Method + " " + route.Pattern
 }
 
-// mountMatches is whether a request line's (or mix route's) method and route are the mount's: its
-// pattern, and its method unless the mount names every method.
 func mountMatches(mountMethod, mountPattern, method, route string) bool {
 	return route == mountPattern && (mountMethod == "" || method == mountMethod)
 }
 
-// The route families (K2 of dispatch://INFRA-7159's plan): the ten named families of the baseline
-// (dispatch://INFRA-6722/artifact/baseline-md, "Route families"), "other" for every other route of
-// the work Dispatch's clients send, and "none" for a mount that is no such work (the probes,
-// /metrics, the web app's files, the test hooks) and for a route the server does not mount. Each
-// route is a read (GET) or a write (every other method). mix-fetch, the replay, the judge, the
-// access probe and prod-latency each class a route by classifyRoute alone.
-
-// familiesVersion is the version of familyTable. A change of a route's family changes it, so a
-// mix or a report names the table it was classed by.
 const familiesVersion = 1
 
-// routeFamily is one family of routes, by the id a measure of the report names it by
-// (family.<id>.<kind>.<statistic>).
 type routeFamily string
 
 const (
@@ -60,7 +43,6 @@ const (
 	familyNone        routeFamily = "none"
 )
 
-// routeKind is whether a request reads (GET) or writes (every other method).
 type routeKind string
 
 const (
@@ -68,26 +50,17 @@ const (
 	kindWrite routeKind = "write"
 )
 
-// routeClass is a route's family and the kind of a request of it.
 type routeClass struct {
 	Family routeFamily `json:"family"`
 	Kind   routeKind   `json:"kind"`
 }
 
-// routeForm is one form of a route whose forms differ in cost and share one label: the request line
-// tells them apart by the answer's bytes alone, and the replay sends each with its own query.
 type routeForm struct {
-	Name string
-	// Query is what the replay sends the form with; "" for none.
-	Query string
-	// BelowBytes is the answer's bytes under which a line is of this form; 0 for the form of
-	// every other answer.
+	Name       string
+	Query      string
 	BelowBytes int64
 }
 
-// routeForms is the classifier's list of the routes whose forms differ in cost and share one
-// label, by mount pattern: version 1 holds GET /api/v1/priorities, whose summary
-// (?summary=true) answers under 1 KiB and whose full read answers more.
 var routeForms = map[string][]routeForm{
 	"GET /api/v1/priorities": {
 		{Name: "summary", Query: "summary=true", BelowBytes: 1 << 10},
@@ -95,17 +68,10 @@ var routeForms = map[string][]routeForm{
 	},
 }
 
-// familyTable is every route of the work Dispatch's clients send, each once under its family, as
-// its mount's pattern: "<method> <path>", or the path alone for a mount that takes every method
-// (the GitHub proxy). Each /api/v2 route stands beside the /api/v1 route it answers for. A route
-// the server mounts and this table does not hold fails TestEveryMountedRouteHasOneFamily by name,
-// so a route added to the server is classed before a run reads it.
 var familyTable = []struct {
 	family routeFamily
 	routes []string
 }{
-	// The poll's /api/v2 successor is a filter of GET /api/v2/asks (?source=), which a pattern
-	// does not tell apart from the asks it lists, so that route is of the asks family.
 	{familyQuestionMap, []string{
 		"GET /api/v1/references/questions",
 	}},
@@ -282,6 +248,8 @@ var familyTable = []struct {
 		"GET /api/v2/me/threads",
 		"POST /api/v1/asks/{id}/rewrites",
 		"POST /api/v2/asks/{id}/rewrites",
+		"GET /api/v1/asks/{id}/rewrites/stream",
+		"GET /api/v2/asks/{id}/rewrites/stream",
 		"GET /api/v1/me/asks/by-session",
 		"GET /api/v2/me/asks/by-session",
 		"GET /api/v1/me/asks/waiting-count",
@@ -305,6 +273,8 @@ var familyTable = []struct {
 		"GET /api/v1",
 		"GET /api/v2",
 		"GET /api/v2/access/projects/{key}/repositories",
+		"GET /api/v1/access/person",
+		"GET /api/v2/access/person",
 		"GET /api/v1/agents",
 		"GET /api/v2/agents",
 		"GET /api/v1/agents/known",
@@ -373,6 +343,7 @@ var familyTable = []struct {
 		"GET /api/v2/going-runs/{id}",
 		"GET /api/v2/going-runs/{id}/events",
 		"PUT /api/v2/going-runs/{id}/state",
+		"GET /api/v2/going-runs/{id}/plan",
 		"GET /api/v1/going/capability",
 		"GET /api/v1/going/catalogue",
 		"POST /api/v1/going/requests",
@@ -452,6 +423,10 @@ var familyTable = []struct {
 		"POST /api/v2/markdown-round-trips",
 		"POST /api/v1/markdown/file-round-trip",
 		"POST /api/v1/markdown/round-trip",
+		"GET /api/v1/members",
+		"GET /api/v2/members",
+		"PUT /api/v1/members/{email}",
+		"PUT /api/v2/members/{email}",
 		"GET /api/v2/me",
 		"GET /api/v1/me/agent-tokens",
 		"GET /api/v2/me/agent-tokens",
@@ -516,6 +491,14 @@ var familyTable = []struct {
 		"POST /api/v1/projects",
 		"POST /api/v2/projects",
 		"PATCH /api/v2/projects/{key}",
+		"GET /api/v1/projects/{key}/access",
+		"GET /api/v2/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access",
+		"PUT /api/v2/projects/{key}/access",
+		"DELETE /api/v1/projects/{key}/access/persons/{email}",
+		"DELETE /api/v2/projects/{key}/access/persons/{email}",
+		"PUT /api/v1/projects/{key}/access/persons/{email}",
+		"PUT /api/v2/projects/{key}/access/persons/{email}",
 		"GET /api/v1/projects/{key}/architecture",
 		"GET /api/v2/projects/{key}/architecture",
 		"GET /api/v1/projects/{key}/architecture-source",
@@ -531,6 +514,7 @@ var familyTable = []struct {
 		"POST /api/v2/projects/{key}/architecture-syncs",
 		"PUT /api/v1/projects/{key}/default-assignee",
 		"PUT /api/v1/projects/{key}/default-repository",
+		"GET /api/v2/projects/{key}/delivery",
 		"PUT /api/v1/projects/{key}/gated-steps",
 		"GET /api/v2/projects/{key}/issues",
 		"GET /api/v1/projects/{key}/legion/board",
@@ -541,7 +525,10 @@ var familyTable = []struct {
 		"GET /api/v2/projects/{key}/legion/daemon",
 		"PUT /api/v1/projects/{key}/legion/daemon",
 		"PUT /api/v2/projects/{key}/legion/daemon",
+		"GET /api/v1/projects/{key}/membership",
+		"GET /api/v2/projects/{key}/membership",
 		"GET /api/v2/projects/{key}/near-copy-checks",
+		"GET /api/v2/projects/{key}/pipeline",
 		"GET /api/v1/projects/{key}/plans",
 		"GET /api/v2/projects/{key}/plans",
 		"DELETE /api/v1/projects/{key}/proven-sessions",
@@ -582,6 +569,10 @@ var familyTable = []struct {
 		"PUT /api/v2/settings/delivery",
 		"GET /api/v1/settings/new-issue",
 		"GET /api/v2/settings/new-issue",
+		"PUT /api/v1/settings/new-issue",
+		"PUT /api/v2/settings/new-issue",
+		"DELETE /api/v1/settings/new-issue",
+		"DELETE /api/v2/settings/new-issue",
 		"GET /api/v1/settings/project-default-assignees",
 		"GET /api/v2/settings/text-model",
 		"GET /api/v1/signins",
@@ -649,7 +640,6 @@ var familyTable = []struct {
 	}},
 }
 
-// familyIndex is familyTable by mount pattern.
 var familyIndex = sync.OnceValue(func() map[string]routeFamily {
 	index := map[string]routeFamily{}
 	for _, group := range familyTable {
@@ -660,10 +650,6 @@ var familyIndex = sync.OnceValue(func() map[string]routeFamily {
 	return index
 })
 
-// workloadMounts is every workload route the server mounts, read from familyTable and sorted by
-// pattern and then method: the routes mix-fetch counts and route-census reads. The load test does
-// not import the server, so TestEveryMountedRouteHasOneFamily holds familyTable to the server's
-// own list of its mounts, which makes this list the build's own.
 var workloadMounts = sync.OnceValue(func() []mountedRoute {
 	var out []mountedRoute
 	for _, group := range familyTable {
@@ -681,7 +667,6 @@ var workloadMounts = sync.OnceValue(func() []mountedRoute {
 	return out
 })
 
-// familyMounts are the routes familyTable holds under family, in its order.
 func familyMounts(family routeFamily) []mountedRoute {
 	var out []mountedRoute
 	for _, group := range familyTable {
@@ -699,9 +684,6 @@ func familyMounts(family routeFamily) []mountedRoute {
 	return out
 }
 
-// classifyRoute is the family and kind of a request of method to the route pattern names, as a
-// request line and a series name them: pattern is the mount's pattern ("/api/v1/issues/{key}"),
-// "unmatched" for a path no route answered. A route the table does not hold is of family none.
 func classifyRoute(method, pattern string) routeClass {
 	class := routeClass{Family: familyNone, Kind: kindWrite}
 	if method == http.MethodGet {
@@ -711,7 +693,6 @@ func classifyRoute(method, pattern string) routeClass {
 	if family, ok := index[method+" "+pattern]; ok {
 		class.Family = family
 	} else if family, ok := index[pattern]; ok {
-		// A mount that takes every method is held under its path alone.
 		class.Family = family
 	}
 	return class

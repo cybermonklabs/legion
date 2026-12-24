@@ -8,8 +8,9 @@ import (
 // liveDeliveredFrame is a fresh frame of one event, as an events subscription's live loop sends
 // it (sendLiveEvent): the frame the page reads, and the event, with its created_at, whose delivery
 // the socket observes once its write returns (liveSocket.writeFrame, events.DeliveredSocket). A
-// frame of a replay or a catch-up after an overflow is sent as the bare LiveEventFrame, which the
-// socket observes nothing of: it is no fresh delivery of its event.
+// frame of a replay, of a catch-up after an overflow, or sent again after the socket's access
+// changed is sent as the bare LiveEventFrame, which the socket observes nothing of: it is no fresh
+// delivery of its event.
 type liveDeliveredFrame struct {
 	frame   LiveEventFrame
 	event   int64
@@ -28,12 +29,11 @@ type liveDeliverer interface {
 	sendLive(ctx context.Context, frame LiveEventFrame, event int64, created time.Time) error
 }
 
-// sendLiveEvent sends sub's frame of event, which the relay published live, through stream: a
-// fresh delivery of it, which a socket times from the event's commit.
-func sendLiveEvent(ctx context.Context, stream liveStreamer, sub string, event relayedEvent) error {
-	frame := liveEventFrame(sub, event)
+// sendLiveEvent sends frame, of an event the relay published live, through stream: a fresh
+// delivery of it, which a socket times from the event's commit.
+func sendLiveEvent(ctx context.Context, stream liveStreamer, frame LiveEventFrame) error {
 	if deliverer, ok := stream.(liveDeliverer); ok {
-		return deliverer.sendLive(ctx, frame, event.Event.ID, event.Event.CreatedAt)
+		return deliverer.sendLive(ctx, frame, frame.position, frame.createdAt)
 	}
 	return stream.SendWait(ctx, frame)
 }

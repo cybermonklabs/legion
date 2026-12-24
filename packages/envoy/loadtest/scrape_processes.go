@@ -15,20 +15,6 @@ import (
 	"time"
 )
 
-// loadgen scrape-processes samples each Dispatch process's /metrics over the measured window and
-// writes the step's envoy-processes.jsonl, the per-process scrapes loadgen judge-input assembles.
-// It runs in the run's Job's runner: cluster.sh adds the headless Service dispatch-pods, whose A
-// records are the ready Dispatch pods, and this command resolves it each interval and scrapes every
-// address with metrics.go's own scrape (a scrape that fails is a scrape with a null series, as
-// processScrape says). On SIGTERM it reads -pods, cluster.sh's record of each Dispatch pod it saw,
-// and writes one judgeProcessRecord for each pod at each address it scraped, an address pods held in
-// turn split among them, and one for each pod of -pods it never scraped, in judge-input.go's
-// layout; an address with no -pods record keeps an empty pod, a zero start and an empty final log.
-
-// podEntry is one line of the -pods file: cluster.sh's record of one Dispatch pod it saw, which
-// fills a process's edges the scrapes do not hold (its pod, its container start time, whether it
-// ended in the window, the name of its final metrics log file, and its last unstamped total). Its
-// address is the pod's when cluster.sh began to follow its log, so a pod gone by the end keeps it.
 type podEntry struct {
 	Pod       string    `json:"pod,omitempty"`
 	Address   string    `json:"address"`
@@ -94,13 +80,6 @@ func runScrapeProcesses(args []string) error {
 	return scraper.writeRecords(*out, podRecords)
 }
 
-// processScraper collects each address's scrapes over the window. seen and order keep each address
-// once, in the order it was first resolved, so a pod that appears mid-run gets its own record. To
-// bound its memory, it keeps the full series only at each process's newest good scrape at or before
-// the window's start, its newest good scrape and each counter-reset boundary (what sampleWindow and
-// the split read whole); every other scrape's series is cut to reducedScrapeSeries, which keeps its
-// time, the outbox gauge and the counter the split needs. windowStart is the window's start once the
-// run has named it; until then every scrape is at or before it.
 type processScraper struct {
 	resolve     func() ([]string, error)
 	now         func() time.Time
@@ -112,9 +91,6 @@ type processScraper struct {
 	track       map[string]*addrTrack
 }
 
-// addrTrack is one address's running state as the scraper decides which scrapes to keep whole: its
-// last good counter and scrape index, its newest good scrape at or before the window's start
-// (baseline, -1 before one) and each counter-reset boundary.
 type addrTrack struct {
 	hasGood     bool
 	lastCounter float64
@@ -135,8 +111,6 @@ func newProcessScraper(resolve func() ([]string, error), now func() time.Time, w
 	}
 }
 
-// metaWindowStart reads the window's start from the run's meta.json at path once the run has
-// written it, and keeps it once read.
 func metaWindowStart(path string) func() (time.Time, bool) {
 	var known time.Time
 	return func() (time.Time, bool) {
@@ -152,11 +126,6 @@ func metaWindowStart(path string) func() (time.Time, bool) {
 	}
 }
 
-// round resolves the targets and scrapes each address once, every address of the round at once so a
-// slow address does not shift a later address's time; a scrape that fails is kept with a null
-// series, as metrics.go's processScrape says, so the window sees its gap. A round that cannot
-// resolve the Service adds no scrape. The scrapes are recorded in address order, so the records and
-// their order do not depend on which address answered first.
 func (s *processScraper) round() {
 	addrs, err := s.resolve()
 	if err != nil {
@@ -190,10 +159,6 @@ func (s *processScraper) round() {
 	}
 }
 
-// record appends a scrape for addr and bounds the address's memory: it keeps whole the newest good
-// scrape at or before the window's start, each counter-reset boundary and the newest good scrape
-// until a newer one arrives, and cuts every other good scrape to reducedScrapeSeries. A failed
-// scrape (nil series) keeps only its time, so the window still sees its gap.
 func (s *processScraper) record(addr string, scrape processScrape) {
 	idx := len(s.scrapes[addr])
 	s.scrapes[addr] = append(s.scrapes[addr], scrape)
@@ -207,22 +172,17 @@ func (s *processScraper) record(addr string, scrape processScrape) {
 	}
 	c := processCounter(scrape.Series)
 	if t.hasGood && c < t.lastCounter {
-		// a counter reset: the previous good scrape ends one process and this one begins the
-		// next, and the split reads both whole.
 		t.boundary[t.lastGoodIdx], t.boundary[idx] = true, true
 	}
 	if ws, known := s.windowStart(); !known || !scrape.At.After(ws) {
 		t.baseline = idx
 	}
 	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && !t.boundary[prev] {
-		// the previous good scrape is interior now that a newer one arrived: keep only what
-		// every scrape needs.
 		s.scrapes[addr][prev].Series = reducedScrapeSeries(s.scrapes[addr][prev].Series)
 	}
 	t.hasGood, t.lastCounter, t.lastGoodIdx = true, c, idx
 }
 
-// runProcessScraper scrapes once at once and then every interval until ctx ends (SIGTERM).
 func runProcessScraper(ctx context.Context, s *processScraper, interval time.Duration) {
 	s.round()
 	ticker := time.NewTicker(interval)
@@ -237,11 +197,6 @@ func runProcessScraper(ctx context.Context, s *processScraper, interval time.Dur
 	}
 }
 
-// writeRecords writes, beside each scraped address's records, one with no scrape for each -pods
-// record whose address the scraper never reached: a pod that started and ended between two
-// scrapes, whose final log the judge still reads. An address pods held in turn (a pod gone and its
-// address given to a later one) has its scrapes split among them by their starts (scrapesByPod), so
-// each pod's record keeps its own final log.
 func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 	f, err := os.Create(out)
 	if err != nil {
@@ -285,10 +240,6 @@ func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 	return nil
 }
 
-// scrapesByPod splits one address's scrapes, oldest first, among the pods that held it, in the
-// order of their starts: each scrape goes to the latest pod started at or before it (a zero start
-// is a pod up before the window, so before every scrape), a scrape before every start to the first.
-// A pod none of whose scrapes is its own has none.
 func scrapesByPod(held []podEntry, scrapes []processScrape) [][]processScrape {
 	out := make([][]processScrape, len(held))
 	for i := range out {
@@ -306,8 +257,6 @@ func scrapesByPod(held []podEntry, scrapes []processScrape) [][]processScrape {
 	return out
 }
 
-// readPodsFile reads the -pods file's records; an empty path is no records, which leaves every
-// process's edges at their zero.
 func readPodsFile(path string) ([]podEntry, error) {
 	if path == "" {
 		return nil, nil

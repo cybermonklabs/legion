@@ -10,24 +10,15 @@ import (
 	"time"
 )
 
-// podCPUFileName is a step's db-cpu.json: the CPU and memory of the database the run's Postgres pod
-// is, in cloudsqlCPUFile's shape with Source podCPUSource, from the cgroup samples of the pod's
-// Postgres container.
 const podCPUFileName = "db-cpu.json"
 
-// The sources cloudsqlCPUFile.Source names: the run's Postgres pod, or a Cloud SQL instance read
-// from Cloud Monitoring.
 const (
 	podCPUSource      = "pod"
 	cloudsqlCPUSource = "cloudsql"
 )
 
-// podCPUDefaultRole is the sampler's role of the copy's Postgres container (cluster.sh SAMPLE_ROLES).
 const podCPUDefaultRole = "postgres"
 
-// summarizePodCPU is db-cpu.json of the role's samples over the window from ws to we: one point a
-// whole minute whose samples span it without a gap (cgroupMinutes), each the minute's mean cores
-// over the container's CPU limit, and the container's working set as its memory.
 func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCPUFile, error) {
 	_, good, cut := rs.series()
 	var last *cgroupSample

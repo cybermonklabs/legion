@@ -88,7 +88,6 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	// More open heads than the minute's merges, so each merge closes a head of its own.
 	var open []prHead
 	var heads []githubfake.Head
 	for number := 101; number <= 400; number++ {
@@ -219,7 +218,18 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	}))
 	t.Cleanup(withApp.Close)
 	record := filepath.Join(dir, "delivery-settings.json")
-	if err := runDeliverySettings([]string{"-url", withApp.URL, "-token-file", writeSecretFile(t, dir, "token", []byte(mixAgentToken)), "-out", record}); err != nil {
+	var owner string
+	if err := database.Pool.QueryRow(ctx, `select email from people order by email limit 1`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	personal, err := newMixOpaqueToken("dsp_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeMixPersonalToken(ctx, database.Pool, owner, personal); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDeliverySettings([]string{"-url", withApp.URL, "-token-file", writeSecretFile(t, dir, "token", []byte(personal)), "-out", record}); err != nil {
 		t.Fatalf("delivery-settings on the seed's copy: %v", err)
 	}
 	if st.cfg.merges.settingsGiven, err = readMergeSettings(record); err != nil {

@@ -10,23 +10,18 @@ import (
 
 const backgroundFactsEvents = `select count(*) from events where id > coalesce((select position from issue_facts_cursor where name = 'events'), 0)`
 
-// The recovery compares tuple counts, not their largest sequence: concurrent writers can commit
-// out of sequence. A plan and a run that both moved leave one stored issue owed (workflowMoved).
 var backgroundFactsWorkflow = `select count(*) from issue_facts fact
 	where fact.plan_tuples <> ` + workflowstore.PlanTuplesOf("fact.issue_key") + `
 	   or fact.run_tuples <> ` + workflowstore.RunTuplesOf("fact.issue_key")
 
-// backgroundLoops are the loops loadgen background counts, in the order the files list them.
 var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
-		// embedqueue's pending rows, as its scan and nextPendingDue read them.
 		count: `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`,
 		class: classReMark, raise: raiseEmbeddings,
 	},
 	{
 		name: "keyword fill", unit: "events", tables: []string{"events", "search_text_versions", "search_text_versions_fill", "search_text_versions_spec"},
-		// textversions' fill reads every event above its cursor.
 		count: `select count(*) from events where id > coalesce((select event_id from search_text_versions_fill where id = 1), 0)`,
 		class: classReMark, raise: raiseKeywordFill,
 	},
@@ -37,8 +32,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "reference excerpt reconciliation", unit: "mentions", tables: []string{"refs", "artifact_retirements"},
-		// refs' drift: a document's mention whose excerpt_version is null, a retired document's
-		// apart, which the reconciliation never lists.
 		count: `select count(*) from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
 			and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)`,
 		class: classReMark, raise: raiseReferenceExcerpts,
@@ -61,15 +54,12 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},
 		count: `select count(*) from events where id > coalesce((select event_id from suggestion_outcome_cursor), 0)`,
 		class: classReMark, raise: raiseSuggestionSweep,
-		// The copy keeps the cursor row with a null cursor, which only a serving process's first pass
-		// sets; the pre-window phase reads B once Dispatch serves the copy.
 		unmeasuredWhen: `select coalesce((select event_id is null from suggestion_outcome_cursor), true)`,
 		unmeasuredWhy: "its cursor is null, so its next pass judges every pending suggestion once against all its events and then " +
 			"sets the cursor to the newest event (internal/dispatch/api/suggestion_outcomes.go:316-361): no count of events past a cursor measures that",
 	},
 	{
 		name: "outbox publisher", unit: "events", tables: []string{"events"},
-		// outbox's owed events, as readOldestUnsentSQL reads them.
 		count: `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
 		class: classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
 			"(events.Broker.QueueAppendWithLogins), and marking a published event unpublished would send it again",
@@ -115,6 +105,22 @@ var backgroundLoops = []backgroundLoopDef{
 			"documents settlements (internal/dispatch/docs/pending_authors.go:589-613)",
 		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/docs.SettlementResumeInterval",
 			how: "the resumption arms each settlement owed a minute or more, every minute (docs.SettlementResumeInterval)"},
+	},
+	{
+		name: "task progress reconciliation", unit: "issues", tables: []string{"task_progress_owed"},
+		count: `select count(distinct issue_key) from task_progress_owed`,
+		class: classUngated, why: "an issue is owed its count where a write left its stored count behind its primary document's " +
+			"latest version or with no stamp of this build's rule (internal/dispatch/docs/task_progress.go:136-154), and every version " +
+			"writer of this build records the count and its stamp in the transaction that writes the version " +
+			"(internal/dispatch/docs/task_progress.go:35-45), so what the loop owes at a start is what a write that records no count " +
+			"or another build's stamps left, near 0 and not M times anything: the report gives its count in both runs with this reason, " +
+			"and no run of c-copy-background shows R20's \"at a chosen multiple of today's\" for it. The copy's rebuild owes each " +
+			"copied issue whose count is drift (copyMultiplier.rebuild), which step 0's setup wait drains; step 1 drains it as a phase " +
+			"loop, step 3's versions owe it only where they record no count, and step 4's stop of the pods changes the registry's " +
+			"members, after which the loop owes each issue another build's stamp vouches for",
+		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/docs.taskProgressRetryCeiling",
+			how: "the loop counts the owed issues in batches at each commit that owed one (docs.TaskProgressOwedChannel), and passes " +
+				"again over an issue it could not lock a second later, doubling to a minute (docs.taskProgressRetryCeiling)"},
 	},
 	{
 		name: "term statistics refresh", unit: "queued changes", tables: []string{"search_term_queue"},
@@ -193,7 +199,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "kept backlink counts", unit: "marked asks and pending changes", tables: []string{"backlink_marks", "backlink_pending"},
-		// refs.KeptCounts' marks, by ask as its recount reads them, and its pending changes.
 		count: `select (select count(distinct target_id) from backlink_marks where target_kind = 'ask') + (select count(*) from backlink_pending)`,
 		class: classPhase, why: "step 1 waits for the worker to turn every pending change into marks and count every marked ask " +
 			"again; step 3's writes that link to an ask or a part of one, or change a block, a node or a document the count reads, " +
@@ -268,7 +273,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 }
 
-// backgroundOutLoops are the loops out of R20 that hold no owed work loadgen background counts.
 var backgroundOutLoops = []backgroundOut{
 	{"pprof", "this process's profiling listener (cmd/dispatch/pprof.go:76-86); it owes no stored work"},
 	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go:136-149): its work is the window's own requests, which the replay sends at its rate multiple"},
@@ -280,7 +284,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go:67-69); its work is the project list, not the load"},
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/main.go:45, cmd/dispatch/cireconcile.go:182-201)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go:307-317)"},
-	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_store_loops.go:166-167); it owes no stored work"},
+	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_http.go:182); it owes no stored work"},
 	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, in memory (cmd/dispatch/startup_store_loops.go:156-165); no owed work stands"},
 	{"schema installer", "reads the stored block schema again at each supertag write's announce (cmd/dispatch/startup_store_loops.go:32-52), one read however many announces; no owed work stands"},
 	{"schema admission", "checks this process's open document sockets against the live processes' schema numbers (cmd/dispatch/startup_store_loops.go:168-174); per-process state"},
@@ -308,7 +312,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:135-141)"},
 	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:142-147)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go:269-277); a write of this build stores its tree"},
-	{"task progress reconciliation", "a boot pass over the counts an earlier build wrote, which then rests until the process ends (cmd/dispatch/startup_store_loops.go:179-190)"},
 	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks (cmd/dispatch/startup_store_loops.go:225-230); this build's version write indexes in its own transaction (migration 0122)"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go:242-250); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go:83-86,97-102)"},
@@ -320,4 +323,5 @@ var backgroundOutLoops = []backgroundOut{
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go:208-213); no owed work stands between passes"},
 	{"delivery reconcile", "a leased pass every 5 minutes over GitHub's pull requests (cmd/dispatch/startup_delivery.go:35-49); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go:215-224), a fixed count of reads"},
+	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go:264-280); per-process state, which no write owes work"},
 }

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// The server reads no token: a value starting with `!` is a command only the clients run, so Load
-// accepts it, as written, from the user file or the checkout's, and runs nothing.
 func TestLoadRunsNoTokenCommand(t *testing.T) {
 	home := t.TempDir()
 	cwd := t.TempDir()

@@ -1,16 +1,5 @@
 package main
 
-// loadgen pr-heads writes the copy's pull request heads at the multiple. The copy keeps each row
-// of pull_request_heads once (its global rule: a replica cannot hold a repository's number twice),
-// so without this seed a replica issue holds no head, and the copy has the clone's heads, not the
-// multiple of them. For each replica of each issue the seed writes the heads its clone issue
-// holds, in the same states, and for each head attributed to no issue m-1 more, so the copy keeps
-// the clone's share of issues with an open or merged head and of open, closed and merged heads.
-// Each new head takes the next number of its repository, the sha githubfake.HeadSHA gives that
-// number (the head the fake answers the pull request at), and every other column as its source
-// holds it. The list of every head with the check runs the fake answers for it is seeded-heads.json,
-// which loadgen ci-revisions-seed reads.
-
 import (
 	"context"
 	"crypto/sha1"
@@ -26,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// prHead is one head of the copy, with the check runs the GitHub fake answers for its sha, and
-// whether the seed wrote it.
 type prHead struct {
 	Repo      string `json:"repo"`
 	Number    int    `json:"number"`
@@ -38,46 +25,29 @@ type prHead struct {
 	Seeded    bool   `json:"seeded"`
 }
 
-// seededHeads is seeded-heads.json: every head the copy holds after the seed, and how many the
-// seed wrote (0 for a copy it had seeded already).
 type seededHeads struct {
 	Multiple int      `json:"multiple"`
 	Written  int      `json:"written"`
 	Heads    []prHead `json:"heads"`
 }
 
-// selectCopyHeads reads every head with its whole row as JSON, so the seed copies each column a
-// build's schema holds (attribution_complete is in some builds and not others), and its issue's
-// project and number.
 const selectCopyHeads = `
 	select h.repo, h.number, h.head_sha, h.state, coalesce(h.issue_key, ''), coalesce(i.project_key, ''),
 		coalesce(i.number, 0), to_jsonb(h)
 	from pull_request_heads h left join issues i on i.key = h.issue_key
 	order by h.repo, h.number`
 
-// insertCopyHeads writes a batch of rows given as JSON in the table's own shape.
 const insertCopyHeads = `insert into pull_request_heads select * from jsonb_populate_recordset(null::pull_request_heads, $1::jsonb)`
 
-// prHeadsBatch is how many rows one insert writes.
 const prHeadsBatch = 1000
 
-// seedCloneHeadsQuery lists the clone issues of a seed's copy, the issues a project's span covers,
-// in project and number order.
 const seedCloneHeadsQuery = `
 	select key from issues where project_key = $1 and number <= $2 order by number`
 
-// seedHeadsColumnQuery says whether this build's pull_request_heads has attribution_complete, which
-// intake's writer sets true and only some builds hold.
 const seedHeadsColumnQuery = `
 	select exists (select 1 from information_schema.columns
 		where table_name = 'pull_request_heads' and column_name = 'attribution_complete')`
 
-// writeSeedCloneHeads writes, on the copy of a seed, the clone heads a copy of production holds and
-// a seed does not, since no GitHub intake ran on it: one head for each clone issue, in repos in
-// turn, numbered from 1 in each repository, attributed to the issue by its title as intake's writer
-// stores a head, and open, merged or closed as the issue's place in its project's span ends in 1
-// to 6, 7 to 9 or 0. Each sha is no githubfake.HeadSHA, which marks a head the replica seed wrote.
-// A copy that holds any head keeps it and gets none: it returns 0.
 func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan, repos []string) (int, error) {
 	var held bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_request_heads)`).Scan(&held); err != nil {
@@ -140,9 +110,6 @@ type copyHeadRow struct {
 	seededAlready bool
 }
 
-// seedPullRequestHeads writes, in tx, the heads of each replica of the copy whose clone holds
-// spans (each project's N_P) at multiple, and returns every head. A copy that holds a head at its
-// own HeadSHA has been seeded: the seed writes nothing and lists what it holds.
 func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, multiple int, sample *githubfake.Sample) (seededHeads, error) {
 	rows, err := tx.Query(ctx, selectCopyHeads)
 	if err != nil {
@@ -171,7 +138,6 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	if err := rows.Err(); err != nil {
 		return seededHeads{}, fmt.Errorf("read pull_request_heads: %w", err)
 	}
-	// A copy with no head lists [], not null: cluster.sh's jq iterates .heads.
 	out := seededHeads{Multiple: multiple, Heads: []prHead{}}
 	list := func(h prHead, written bool) {
 		h.CheckRuns = sample.CheckRunCount(h.SHA)
@@ -206,8 +172,6 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			if source.head.IssueKey != "" {
 				span, ok := spans[source.project]
 				if !ok || source.issueNumber > span {
-					// A head of a project the copy did not multiply, or of an issue that is no
-					// clone issue, has no replica to hold its copy.
 					continue
 				}
 				replicaKey = source.project + "-" + strconv.Itoa(source.issueNumber+r*span)

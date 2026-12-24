@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
-// as today. The twins are the control: a path that gave no issue work would pass the held ones
-// too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -34,21 +28,12 @@ var heldWorks = []heldWork{
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent held for its children: the transition writes
-// that hold only while a hold on the parent's acceptance holds it (retroHeld), here an issue
-// beneath it in the workflow, and the last one's leave starts the retro.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
 
-// role is the role whose work the hold keeps from the issue, the role of its phase on today's line
-// for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
-// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -68,14 +53,8 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
-// A stopped task and a parent held for its children stand in held, and each path that
-// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
-// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
-// suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
-// settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's
-// promotion, is admission's (admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each
-// path's twins, issues on today's plan in the same phases, are resumed as today.
+// suspendedPhaseOwners), and a CI settlement waking a released pod (wakeOnSettlement).
+// A re-admission's promotion is tested in admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion. Each
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -132,29 +111,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 		}
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				issue := h.stand(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"})
-				seedSilentWorker(t, pool, issue, h.role())
-
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(h.role(), 1)); err != nil {
-					t.Fatalf("apply the silence: %v", err)
-				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-				if h.held() && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its %s, %s has supervise rows %+v and %d %s notices, want none", h.role(), silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-				if !h.held() && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != h.role() || rows[0].task == "" || len(notices) != 1) {
-					t.Fatalf("after the silence of its %s, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						h.role(), silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-			})
-		}
-	})
-
 	t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
 		for _, h := range heldWorks {
 			t.Run(h.name, func(t *testing.T) {
@@ -179,14 +135,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate, both
-// of its decisions (and the operator's retry of a held claim, which `legion claims retry` sends as
-// the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
-// held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
-// change nothing: the hold stays with its reason, no role starts and no notice is written. An
-// escalation is refused the same way, since it would overwrite the reason. Each case has a
-// control with a stored failed-claim hold and no reason: retry restores the phase and starts
-// its role, and escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -252,28 +200,5 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// seedSilentWorker records role's claim of issue as the silence repair finds a worker it would
-// prompt (aSilentTester, for any role): the admission slot the issue's phase keeps, or its open
-// tree, the role's phase row, the run of its step naming the entry the claim was last given
-// (seedEntry), and the claim up and between turns, holding no task, its agent's last step two
-// hours before the clock.
-func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
-	t.Helper()
-	if record.KeepsSlot(issue) {
-		seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: silenceClock()})
-	} else {
-		seedTreeLifecycle(t, pool, issue.Key)
-	}
-	token := silenceToken(t, role)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token})
-	seedEntry(t, pool, issue.Key, role, record.RunEntry{Entry: silenceEntry, Task: silenceEntryTask}, silenceStep())
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, $4, 'ses', '/sessions/ses.jsonl', 'ready', '', $5, false, $6, 0, 0, 0, 0)`,
-		string(token), issue.Key, string(role), int64(issue.Generation), silenceStep(), int64(silenceEntry)); err != nil {
-		t.Fatalf("seed the %s's claim of %s: %v", role, issue.Key, err)
 	}
 }

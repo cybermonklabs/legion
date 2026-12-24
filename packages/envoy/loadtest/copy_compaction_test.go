@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyCompactionOwedSQL is migration 20261028195714's rule for the documents that owe a
-// compaction: each holding more than one doc_updates row.
 const copyCompactionOwedSQL = `select artifact_id::text from doc_updates group by artifact_id having count(*) > 1 order by 1`
 
 func copyTestStrings(t *testing.T, ctx context.Context, pool *store.Pool, query string) []string {

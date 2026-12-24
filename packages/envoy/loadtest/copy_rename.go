@@ -16,34 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// copyRename is one made-up name the copy writes over a name wherever a value names it whole.
 type copyRename struct{ old, new string }
 
-// copyNameForm is how a kind of name stands in a value: the SQL regular expressions of the
-// characters before it (a group, written back) and after it (a lookahead), and whether a name is
-// matched in any case, its renames then holding it lower-cased.
 type copyNameForm struct {
 	before, after string
 	fold          bool
 }
 
-// copyRepoNameForm is a repository's name, which stands between characters no repository name
-// holds, whatever the value's length: as the value itself, in a GitHub URL or remote, as
-// owner/repo#42 or owner/repo@sha, in prose, or as a JSON string; a trailing .git is its remote's.
-// GitHub matches a repository in any case.
 var copyRepoNameForm = copyNameForm{
 	before: `(^|[^A-Za-z0-9_.-])`,
 	after:  `(?=$|[^A-Za-z0-9_.-]|\.(?:git)?(?:$|[^A-Za-z0-9_.-]))`,
 	fold:   true,
 }
 
-// copyKeyNameForm is a project's key, which stands between characters that are no letter or digit:
-// alone, in each of its issue keys (KEY-12), and in a reference to either.
 var copyKeyNameForm = copyNameForm{before: `(^|[^A-Za-z0-9])`, after: `(?=$|[^A-Za-z0-9])`}
 
-// renameFunctionsSQL are form's functions, in the session's own schema: each writes, for each row
-// of pg_temp.loadtest_rename_map, its new name over each place a value names its old one whole.
-// The bytea form reads a value as UTF-8 text and leaves one that is no such text as it is.
 func renameFunctionsSQL(form copyNameForm) string {
 	held, flags := "strpos(o, m.old) > 0", "g"
 	if form.fold {
@@ -75,19 +62,13 @@ end
 $f$;`, held, sqlLiteral(form.before), sqlLiteral(form.after), sqlLiteral(flags))
 }
 
-// sqlLiteral is s as a SQL string literal.
 func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-// copyRepoColumn is one column a rename reads: its table, name and type, and the type's category
-// (pg_type.typcategory) or its elements' for an array.
 type copyRepoColumn struct {
 	table, name, typ, category string
 	array                      bool
 }
 
-// copyRepoColumnsSQL lists every column of a base table of public with its type's category, an
-// array's being its elements'. A partition is left out: a statement on its partitioned table
-// reaches its rows, and two statements of one query must not write one row.
 const copyRepoColumnsSQL = `
 	select c.relname::text, a.attname::text, coalesce(el.typname, ty.typname)::text,
 		coalesce(el.typcategory, ty.typcategory)::text, el.oid is not null
@@ -100,11 +81,6 @@ const copyRepoColumnsSQL = `
 	  and a.attgenerated = ''
 	order by 1, 2`
 
-// repoValueSQL is the value of column c with each name of pg_temp.loadtest_rename_map renamed, and
-// the test that a row's c names one ($1, the names as like patterns, lower-cased where fold) and
-// changes: text of the string category, and arrays of it; JSON, and arrays of it; and bytea read as
-// UTF-8 text. ok is false for a type that can hold no name: an enum, whose labels the schema fixes,
-// and every type that is no text, such as a number, a time, a UUID or a vector.
 func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	col := quoteIdent(c.name)
 	var held, before, after string
@@ -144,9 +120,6 @@ func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	return set, fmt.Sprintf("(%s and %s is distinct from %s)", held, after, before), true
 }
 
-// keptTextColumns is each column that can hold text (repoValueSQL) of each table the copy keeps,
-// by table, but the document rooms (copyDocumentRoomTables), whose Yjs state no text rule can
-// rewrite. A column of a composite type is refused by name, since no rule can read its fields.
 func keptTextColumns(ctx context.Context, pool *store.Pool) (map[string][]copyRepoColumn, error) {
 	rows, err := pool.Query(ctx, copyRepoColumnsSQL)
 	if err != nil {
@@ -172,11 +145,6 @@ func keptTextColumns(ctx context.Context, pool *store.Pool) (map[string][]copyRe
 	return byTable, nil
 }
 
-// renameWholeNames writes, in tx, each rename's new name over its old one wherever a value of a
-// column of byTable names it whole, as form says a name stands, in every table that holds one in
-// one statement, so a foreign key that does not cascade is checked once every table holds the new
-// name. It answers the documents whose newest version's markdown it changed, whose rooms then need
-// seeding again from that markdown (reseedDocuments).
 func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename, form copyNameForm) ([]string, error) {
 	if len(renames) == 0 {
 		return nil, nil
@@ -194,8 +162,6 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 	if _, err := tx.Exec(ctx, renameFunctionsSQL(form)); err != nil {
 		return nil, fmt.Errorf("make the rename's functions: %w", err)
 	}
-	// Each table's update is a data-modifying query of one statement; the documents whose versions
-	// it changes are the ones artifact_versions' update returns.
 	var updates []string
 	versions := "select null::uuid where false"
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
@@ -248,9 +214,6 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 	return reseed, nil
 }
 
-// reseedDocuments gives each document of ids a room of one update made from its newest version's
-// text (versions.Newest), the empty one where it has no version or its newest is a file: the
-// document rooms (copyDocumentRoomTables) hold Yjs state, which no text rule can rewrite.
 func reseedDocuments(ctx context.Context, database *store.Store, ids []string) error {
 	persist := docs.NewPgVersioned(database)
 	for _, id := range ids {

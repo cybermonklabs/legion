@@ -1,14 +1,5 @@
 package main
 
-// loadgen pr-subscribers holds the copy's subscriptions to pull request topics. The webhook
-// listener owes a merge-state read only of a pull request a session subscribes to by its number
-// (internal/mergestate), and the mix replay's sessions follow no topic, so this command registers
-// sessions of its own: production's sessions and subscribed pull requests at the named day's peak
-// (prSubscriptionsReading) times the multiple, on the pull request heads the copy holds
-// (seeded-heads.json), slot j of each of replicas 0 to M-1 as the webhook sender places a
-// delivery's copies (webhookReplicas). Each session takes its consumer's frames and beats as the
-// plugin does (relay.go, sessions.go), so the subscriptions stand until the command is stopped.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -36,17 +27,11 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// prSubscriptionsDefaultName is the committed reading pr-subscribers holds when -reading is
-// empty; the binary carries it.
 const prSubscriptionsDefaultName = "pr-subscriptions-2026-11-30.json"
 
 //go:embed pr-subscriptions-2026-11-30.json
 var prSubscriptionsDefault []byte
 
-// prSubscriptionsReading is a day of production's subscriptions to pull request topics, from the
-// listener's record (its rule and commands say how it was read): the peak of the pull requests
-// live sessions subscribed to in one live window, with the sessions that held them, and the
-// shares of the day's deliveries that owe a merge-state read, which the webhook sender sends at.
 type prSubscriptionsReading struct {
 	Day                 string             `json:"day"`
 	From                time.Time          `json:"from"`
@@ -62,16 +47,12 @@ type prSubscriptionsReading struct {
 	PullRequestTriggers prReadingShare     `json:"pull_request_triggers"`
 }
 
-// prSubscriptionPeak is the window of the day whose subscriptions named the most pull requests.
 type prSubscriptionPeak struct {
 	At           time.Time `json:"at"`
 	PullRequests int       `json:"pull_requests"`
 	Sessions     int       `json:"sessions"`
 }
 
-// prReadingShare is a kind of delivery of the day: how many there were, how many of them owed a
-// merge-state read (a push to a base branch, or a pull_request delivery of a trigger action that
-// named a subscribed pull request), and the rule that says which.
 type prReadingShare struct {
 	Deliveries int    `json:"deliveries"`
 	Owing      int    `json:"owing"`
@@ -85,8 +66,6 @@ func (s prReadingShare) share() float64 {
 	return float64(s.Owing) / float64(s.Deliveries)
 }
 
-// readPRSubscriptions reads path, or the committed reading for "", refusing one that names no
-// peak, no session or no delivery of either kind.
 func readPRSubscriptions(path string) (prSubscriptionsReading, string, error) {
 	b, name := prSubscriptionsDefault, prSubscriptionsDefaultName+" (embedded)"
 	if path != "" {
@@ -112,13 +91,8 @@ func readPRSubscriptions(path string) (prSubscriptionsReading, string, error) {
 	return r, name + " sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// prSubscribersFile is where replay-mix's step keeps the command's record.
 const prSubscribersFile = "pr-subscribers.json"
 
-// prSubscribersRecord is pr-subscribers.json: the reading the subscriptions come from, the
-// multiple, each session and the pull requests it subscribes, the shares the webhook sender sends
-// at, and, once the command ends, how the sessions' beats and deliveries went. The judge takes the
-// sessions it held to the window's end from the listener's live sessions (prSubscribersHeld).
 type prSubscribersRecord struct {
 	Reading          string                  `json:"reading"`
 	Day              string                  `json:"day"`
@@ -136,15 +110,12 @@ type prSubscribersRecord struct {
 	Delivery         *sessionDeliverySummary `json:"delivery,omitempty"`
 }
 
-// prSubscriberRecord is one session: its id, the replica of its pull requests, and those pull
-// requests.
 type prSubscriberRecord struct {
 	Session      string         `json:"session"`
 	Replica      int            `json:"replica"`
 	PullRequests []prSubscribed `json:"pull_requests"`
 }
 
-// prSubscribed is one subscribed pull request by its repository and number.
 type prSubscribed struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
@@ -152,23 +123,14 @@ type prSubscribed struct {
 
 func (p prSubscribed) key() string { return p.Repo + "#" + strconv.Itoa(p.Number) }
 
-// prSubscriberID is the copy's subscriber session i, apart from the mix replay's sessions
-// (sessionID), so the replay's registrations neither take nor drop these sessions' topics.
 func prSubscriberID(i int) string { return fmt.Sprintf("ses-prsub-%05d", i) }
 
-// prSubscriptionTopics are the topics a session subscribes to for p, as production's sessions
-// write them: the pull request's own topic and every topic under it, the merge-state topic among
-// them (mergestate.NamesPullRequest reads the second).
 func prSubscriptionTopics(p prSubscribed) []string {
 	owner, repo, _ := strings.Cut(p.Repo, "/")
 	pr := "pr." + strconv.Itoa(p.Number)
 	return []string{contracts.GithubSubject(owner, repo, pr), contracts.GithubSubject(owner, repo, pr+".>")}
 }
 
-// planPRSubscribers places the reading's peak at multiple: its pull requests on as many slots of
-// the copy's open heads (webhookReplicas), spread evenly over them, on each of replicas 0 to
-// multiple-1, and its sessions times multiple, each replica's pull requests dealt in turn to that
-// replica's sessions. A copy with fewer slots than the peak's pull requests is refused.
 func planPRSubscribers(r prSubscriptionsReading, heads []prHead, spans map[string]int, multiple int) ([]prSubscriberRecord, error) {
 	replicas, err := webhookReplicas(heads, spans, multiple)
 	if err != nil {
@@ -192,7 +154,6 @@ func planPRSubscribers(r prSubscriptionsReading, heads []prHead, spans map[strin
 	return sessions, nil
 }
 
-// readPRSubscribers reads the record -subscribed names.
 func readPRSubscribers(path string) (prSubscribersRecord, error) {
 	var rec prSubscribersRecord
 	b, err := os.ReadFile(path)
@@ -208,15 +169,11 @@ func readPRSubscribers(path string) (prSubscribersRecord, error) {
 	return rec, nil
 }
 
-// prSubscriberSessions are the subscriber sessions' registrations and NATS side.
 type prSubscriberSessions struct {
 	ns  *natsSessions
 	reg *registrar
 }
 
-// startPRSubscribers subscribes each session's relay subject on one connection to natsURL and
-// registers every session with the listener, 16 at a time, naming its pull requests' topics and
-// asking for consumer delivery. Any session the listener refuses is an error naming how many.
 func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerclient.Client, sessions []prSubscriberRecord) (*prSubscriberSessions, error) {
 	nc, err := nats.Connect(natsURL, nats.Name("loadgen-pr-subscribers"), nats.MaxReconnects(-1))
 	if err != nil {
@@ -263,8 +220,6 @@ func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerc
 	return p, nil
 }
 
-// beat registers one session again every contracts.SessionHeartbeat / sessions, in turn, so each
-// session beats once a heartbeat, until ctx ends.
 func (p *prSubscriberSessions) beat(ctx context.Context) {
 	t := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(p.reg.bodies)))
 	defer t.Stop()

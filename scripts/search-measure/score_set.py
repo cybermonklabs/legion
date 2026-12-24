@@ -223,7 +223,7 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     judging = prepare_judgments(judging, args.judgments.read_bytes() if args.judgments else b"")
     cache = _cache_dir(args)
-    # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
+
     for directory in (cache, *cache.parents):
         if directory.is_symlink() or directory.exists():
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
@@ -300,8 +300,8 @@ def _score(args):
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
     if args.no_save:
-        # A run that saves nothing uploads no grades either: its new grades stay in the cache, and
-        # the next --no-save run with the same cache reads them back.
+
+
         judging = replace(judging, store=KeptJudgments(judging.store, _cache_dir(args) / "judgments" / args.set_issue))
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, inputs, runs, groups,
@@ -361,7 +361,7 @@ def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
     if baseline is None:
         baseline = read_baseline_data(artifacts.read_file("baseline-answers-jsonl-gz"))
     validate_run_queries(query_set, {baseline_label(mode): run for mode, run in baseline.items()})
-    # Version 2 added only context; its query IDs, pools, and grades equal version 1's.
+
     version_one = query_set if query_set.version <= 2 else artifacts.read(1)
     grading_set = query_set
     if version_one is not query_set:
@@ -447,7 +447,7 @@ def _production(args):
         later = {}
         for mode in MODES:
             if later:
-                # The runner paces within a mode; keep that bound across modes too.
+
                 time.sleep(args.pace)
             label = f"production-{mode}"
             name = _answers_name(label)
@@ -502,7 +502,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
             upload(name, mode, pair["change"])
 
 
-# A cases file to leave out: the issue that holds it, its file name and the version scored.
+
 _CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
 
 
@@ -545,7 +545,7 @@ def _gate(args):
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
     left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
-    # A scratch gate can use stored grades without publishing a prompt.
+
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
     model = args.judge_model or meta["judge_model"]

@@ -2,21 +2,6 @@
 
 package main
 
-// TestTheMergesDriverMovesTheHubsSeries is the live proof of the live hub's two series and of
-// intake's completion of each merge: it starts envoy-dispatch built from this checkout on a
-// database of its own, with a NATS of its own that holds the notification stream, and this
-// branch's GitHub fake as the server's GitHub under a throwaway App; saves the delivery settings;
-// opens three delivery views of the deploy repository as the run's views do (openDeliveryViews);
-// publishes five merges, each told to the fake first and published as the driver's own messages
-// (mergeEnvelopes) by a population author; reads the server's /metrics; and finds a row of
-// delivery_pull_requests for each merge that is not partial, names its author and holds a merge
-// time.
-//
-// It runs from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the Postgres server the test
-// makes its database on (storetest.Open):
-//
-//	go test -tags e2e -count=1 -run '^TestTheMergesDriverMovesTheHubsSeries$' ./loadtest/
-
 import (
 	"bytes"
 	"context"
@@ -43,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The deploy repository and workflow of the test's delivery settings, the population author whose
-// merges it publishes, and the views it opens and the merges it publishes.
 const (
 	mergesE2ERepo     = "acme/widgets"
 	mergesE2EWorkflow = ".github/workflows/deploy.yml"
@@ -53,7 +36,6 @@ const (
 	mergesE2EMerges   = 5
 )
 
-// hubSeriesCounts are the counts of the hub's two series on the /metrics of the server at base.
 func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
 	series, err := scrapeEnvoyMetrics(base)
 	if err != nil {
@@ -62,9 +44,6 @@ func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
 	return series[dispatchapi.DeliveryViewDirtyAgeMetric+"_count"], series[dispatchapi.DeliveryViewRecomputeMetric+"_count"], nil
 }
 
-// startMergesE2EDispatch starts envoy-dispatch built from this checkout on databaseURL, NATS at
-// natsURL and the GitHub at github, on a loopback port the test holds, and answers its base URL
-// once /healthz answers 200.
 func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
@@ -105,8 +84,6 @@ func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (
 	return base, process
 }
 
-// putMergesE2ESettings saves the delivery settings whose deploy repository, workflow and
-// population author the merges name, as mergeActor.
 func putMergesE2ESettings(t *testing.T, base string) {
 	t.Helper()
 	settings, err := json.Marshal(map[string]any{
@@ -205,8 +182,6 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 				t.Fatalf("the stream refused merge %d's %s: %v", n, m.subject, err)
 			}
 		}
-		// A recompute comes within viewMaxWait of the merge, so a series that has not moved within
-		// Eventually's minute is one the server does not observe, and the wait names it.
 		last := ""
 		testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to pass %g, a recompute of a delivery view after merge %d", dispatchapi.DeliveryViewRecomputeMetric, before, n), func() bool {
 			select {

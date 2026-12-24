@@ -31,7 +31,6 @@ func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
 	}
 	fp := keys.Fingerprints()
 
-	// Two builds registering with the same key set, so the second is admitted beside the first.
 	named, err := processes.Register(ctx, database.Pool, processes.Instance{
 		Commit: "buildnamed", SigningKeys: fp,
 		SchemaVersion: 7, SchemaCreatable: 9, EmbedderIdentity: "embedder-a", FileStore: true,
@@ -109,7 +108,6 @@ func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
 		t.Errorf("missing_images = %+v, want only buildmissing", fleet.MissingImages)
 	}
 
-	// judge-input assembles fleet.json into judge-input.json, and the report carries it.
 	step := judgeInputFixture(t)
 	if err := os.WriteFile(filepath.Join(step, fleetFile), fleetBytes, 0o600); err != nil {
 		t.Fatal(err)
@@ -145,7 +143,7 @@ func TestJudgeInputWithoutFleetHasNoFleetSection(t *testing.T) {
 // head parsed with fs.Parse, which accepts it, and failed later on the connection instead.
 func TestFleetPeersRefusesAPasswordOnTheCommandLine(t *testing.T) {
 	t.Parallel()
-	pw := "s" + "ecret" // built at run time, never a credential-looking literal
+	pw := "s" + "ecret"
 	err := runFleetPeers([]string{
 		"-pg", "postgres://u:" + pw + "@127.0.0.1:5432/db",
 		"-images", "x", "-out", filepath.Join(t.TempDir(), "fleet.json"),

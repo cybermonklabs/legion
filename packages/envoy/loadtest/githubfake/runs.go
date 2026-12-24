@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// workflowRuns is GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs. A listing of one
-// head on one branch (head_sha and branch, as the merge-group cancel lists a group's runs) answers
-// the one unfinished run of that workflow at that head, created a minute before the read, of the
-// event the listing names (merge_group where it names none); a listing filtered to another status
-// than in_progress, and any other listing, answers none: the fake holds no run of its own, so the
-// cancel finds the group's run, decides on it and sends its force-cancel, which the fake counts.
 func (c *call) workflowRuns() answer {
 	q := c.request.URL.Query()
 	head, branch := q.Get("head_sha"), q.Get("branch")

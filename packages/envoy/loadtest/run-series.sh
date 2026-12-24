@@ -55,7 +55,6 @@ resolve_paths
 check_cpu_pinning
 lock_root "$ROOT"
 
-# Setup and seed once, before the series directory exists, so a failed setup leaves no empty series.
 prepare_stack
 export LOADTEST_SERIES_BUILD=$BUILD
 
@@ -63,7 +62,6 @@ series=$ROOT/runs/series-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p -- "$series"
 dirs=()
 failed=""
-#       factor events requests live
 steps=("0.25 1 15 1" "0.5 2 30 1" "1 4 60 2" "2 8 120 4" "5 20 300 10" "10 40 600 20")
 for step in "${steps[@]}"; do
   read -r f events requests live <<<"$step"
@@ -77,7 +75,6 @@ for step in "${steps[@]}"; do
   fi
   dirs+=("$dir")
 done
-# Each step's run-step.sh already wrote its pprof tops and goroutine summary.
 if [ ${#dirs[@]} -gt 0 ]; then
   "$stack" loadgen tables -tops=false -out "$series/TABLES.md" "${dirs[@]}"
 fi

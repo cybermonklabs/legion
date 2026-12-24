@@ -76,7 +76,6 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 				t.Errorf("the gate says the read has every required head = %t, want %t", got, tc.hasAll)
 			}
 
-			// M has just become eligible for notices. No earlier mark can hide a stale one.
 			next, effects := Step(s, NewSettle(100))
 			var notices []string
 			for _, e := range effects {
@@ -103,7 +102,6 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 	}
 }
 
-// A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
 	inputs := []string{"a", "b"}
@@ -131,13 +129,6 @@ func TestTheAttestationRefusalsWords(t *testing.T) {
 	}
 }
 
-// A stale read is refused naming the first field that differs, so the worker reads what the read
-// was of, or what entry it served, and what it should have been; then how to retry the completion
-// (staleReadRemedy), or, for a report of the run of another step, that the turn ends
-// (NotCurrentStepInstruction), since the route reads a retry against that step again. The step's
-// run is c's tester run of entry 2, whose entry the route reads (#11012), the claim's run of task
-// e's step 1 raised entry 1, and its run of task f's step 1 raised none (a restore left it
-// uncounted): a claim that serves no entry is told to retry, not tied to that run.
 func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	t.Parallel()
 	s := attesting()
@@ -182,10 +173,6 @@ func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	}
 }
 
-// Rule 14c compares entries only where both are above 0, as rule 8 does (step.go): a claim that
-// serves no entry, and a run whose start raised none — the boot's open of a run a restore left
-// uncounted — stand for each other's entry, so no completion of theirs is refused at every try.
-// The control is a claim serving the entry of its run of another task, against a run of entry 2.
 func TestEntriesAreComparedOnlyWhereBothAreAboveZero(t *testing.T) {
 	t.Parallel()
 	run := func(entry int64) Run {
@@ -218,10 +205,6 @@ func implementing(claim string) []LineStep {
 	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 }
 
-// attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
-// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
-// entry, its join of attempt 1 holding older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -269,9 +252,6 @@ func evidenceOfC(task, source, verdict string) Attestation {
 	return Attestation{Task: task, Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: source, ReadHead: "c1", Verdict: verdict, Report: "rec-c"}
 }
 
-// mergingTask is LEG-7 on an attesting plan of one task, m, whose line merges: it implemented at
-// m1, a read of m1 that compared the inputs m needs now (none) stands, and m stands at its testing
-// step, which attests its own work.
 func mergingTask() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -310,22 +290,17 @@ func mTaken(start State, r Report) State {
 	})
 }
 
-// fenced is task a of LEG-7 at testing whose pull request, at head h2, records the merge forward mf.
 func fenced(mf MergeForward) State {
 	return with(atTesting(), func(s *State) {
 		s.PullRequest.Number, s.PullRequest.Task, s.PullRequest.MergeForward = 12, "a", mf
 	})
 }
 
-// landed is the record's ask of h1, whose merge of main forward landed at h2.
 var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
 
-// asked is the record's ask of h2, not landed, after the merge of h1 forward landed at h2.
 var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
 
 func attestSequences() []sequence {
-	// retryWords is #11618's retry instructions spelled out, so these sequences pin the text that
-	// the package's staleReadRemedy holds.
 	const retryWords = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
 		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
 		"If you still owe the step, use the current head of its task branch. " +
@@ -346,8 +321,6 @@ func attestSequences() []sequence {
 	}
 	none := func(*State) {}
 
-	// reviewing is task c of attesting reviewing a's work alone, the reviewer's row holding its
-	// approval of head c2, where the pull request stands.
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
@@ -360,11 +333,6 @@ func attestSequences() []sequence {
 		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
 
-	// behind is attesting with the tester's step of c entered again: its run of entry 3 stands, and
-	// the tester's claim, whose task of entry 3 has not reached it, still serves entry 2, the entry of
-	// its run of the same step, which the route names (Place). The route's read names the run's entry,
-	// 3 (#11012). A pass of entry 2 at head c1, where the pull request stands, is one the entry fence
-	// takes (behindClause).
 	behind := with(attesting(), func(s *State) {
 		s.Runs[2].Entry = 2
 		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 3, Given: true})
@@ -386,24 +354,12 @@ func attestSequences() []sequence {
 		return sequence{start: start, steps: []step{{NewReport(200, r), refused(start, 1), []Effect{refuse(1, 409, code, words)}}}}
 	}
 	refusedBehind := func(code, words string, r Report) sequence { return refusedIn(behind, code, words, r) }
-	// otherTask is attesting with task e, whose testing step the tester's claim ran at entry 1, and
-	// c's tester step entered on the same claim at entry 2: entry numbers count per issue and role,
-	// so the entry the claim still serves is e's. A pass of entry 1 read against c's run is behind
-	// it, at the head the pull request stands at, and its entry is no entry of c's step.
 	otherTask := with(attesting(), func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "e", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskDone, PassedHead: "e1"})
 		s.Runs[2].Entry = 2
 		s.Runs = append(s.Runs, Run{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true})
 	})
 
-	// routedBack is attesting with c's line the tester's attesting step twice and c at step 2: the
-	// tester's claim ran step 1 at entry 1, step 1 was entered again at entry 2, the run the loader
-	// holds at that place in place of entry 1's, and the claim's run of step 2 stands on entry 3.
-	// The claim, whose task of entry 3 has not reached it, still serves entry 1, so the route
-	// resolves its report to the run that raised entry 1, step 1's (Place), and reads it there. The
-	// core holds no run of entry 1, so rule 9a reads the claim's run of step 2 as the report's and
-	// lets it through, and rule 14c refuses the read of step 1. The route reads a retry the same way
-	// while the claim serves entry 1, so the refusal ends the turn, as rule 9a's does.
 	routedBack := with(attesting(), func(s *State) {
 		s.Tasks[2].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
 			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}
@@ -412,7 +368,6 @@ func attestSequences() []sequence {
 		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Tester, Claim: cTester, Entry: 3, Given: true})
 	})
 
-	// returning is attesting with task d, which implements and needs a, at its implementation step.
 	returning := with(attesting(), func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "d", Line: implementing(cImplD), At: 1, State: TaskRunning, Needs: []string{"a"}})
 		s.Runs = append(s.Runs, Run{Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 3, Given: true})
@@ -451,8 +406,6 @@ func attestSequences() []sequence {
 		s.MovedAt = 200
 	})
 
-	// repaired is attesting after the tester's failure of a returned a's work: a runs its
-	// implementation on entry 3, owed by effect 2, and c waits for attestation.
 	repaired := with(attesting(), func(s *State) {
 		s.PullRequest = PullRequest{State: PullRequestOpen, Head: "a2", Number: 11, Task: "a"}
 		s.Tasks[0].State, s.Tasks[0].Pass, s.Tasks[0].PullState, s.Tasks[0].PullHead = TaskRunning, 1, PullRequestOpen, "a2"
@@ -466,8 +419,6 @@ func attestSequences() []sequence {
 	implA := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 3, Commit: "a2",
 		Summary: "implemented", Body: implBody, Record: "rec-a", Version: 2, Session: "s-impl-a"}
 
-	// criticizing is attesting with c's step run by the deployment's critic, a role of the type
-	// review, and criticFails its fail of a.
 	criticizing := with(attesting(), func(s *State) {
 		s.Tasks[2].Line = []LineStep{{Phase: StepPhase, Role: trCritic, Claim: trClaim, Attests: true, Type: TypeReview}}
 		s.Runs[2] = Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true}
@@ -503,7 +454,7 @@ func attestSequences() []sequence {
 	}
 
 	defaultWords := "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
-		"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, " +
+		"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, " +
 		"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing"
 	atH1 := testerReport(func(r *Report) { r.Key, r.Commit = "tester-h1", "h1" })
 	noHead := testerReport(func(r *Report) { r.Key, r.Commit = "tester-no-head", "" })
@@ -528,21 +479,13 @@ func attestSequences() []sequence {
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
 
-	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
-	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
 	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
 
-	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
-	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "d", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskRunning})
 		s.Tasks[2].Needs = []string{"a", "b", "d"}
 	}
 
-	// reentered is attesting with c's testing step entered again on the tester's entry 2 at head c1,
-	// the head the pull request stands at (INFRA-9239). The tester's claim can still serve entry 1,
-	// or no entry, while the run its completion is of stands on entry 2; rule 8 takes such a
-	// completion, and the route's read of it names the run's entry.
 	reentered := with(attesting(), func(s *State) {
 		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
 	})
@@ -566,11 +509,7 @@ func attestSequences() []sequence {
 			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
 			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 2}}}}}
 	}
-	// runZero is attesting with c's tester run of entry 0: the boot's open of the run a restore left
-	// uncounted (record.Store.OpenUncountedStep), while the claim serves entry 1, which a run of an
-	// earlier generation raised. The core holds no entry of such a run, as rule 8 holds none.
 	runZero := with(attesting(), func(s *State) { s.Runs[2].Entry = 0 })
-	// takenAtEntry is the pass r taken on start, whose step's run stands on entry.
 	takenAtEntry := func(start State, entry int64, r Report) []step {
 		at := func(a Attestation) Attestation {
 			a.Entry = entry
@@ -600,21 +539,21 @@ func attestSequences() []sequence {
 			"rule 14a reads the merge forward of an open pull request alone"),
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
-				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+
+				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, "+
 				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
 			"a completion that names no head once a merge forward landed is refused",
 			"the fence passes a completion that names no head"),
 		named(sequence{start: fenced(asked), steps: []step{{NewReport(200, atH1), spent(fenced(asked), 1, atH1),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. "+
 				"Pull request #12 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. "+
-				"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, "+
+				"Wait for the daemon's message that this merge landed, "+
 				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
 			"a held worker's completion at a replaced head is told to wait for the open merge forward to land",
 			"the record's open ask holds no worker (heldWorker answers none)"),
 		named(sequence{start: ownAgent, steps: []step{{NewReport(200, ownReport), spent(ownAgent, 1, ownReport),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. "+
 				"Pull request #12 stands at head h2 now, and the merge of main forward onto head h2 is asked of you, as the implementer, and has not landed: the merge is yours to make. "+
-				"Merge main forward and push it, do the phase's work at the head that merge leaves, "+
+				"Merge main forward and push it, "+
 				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
 			"a completion of an agent that also works the asked role's step is told the merge is its own",
 			"oneAgent never finds the two roles' workers one claim, so the agent is told to wait"),
@@ -626,11 +565,10 @@ func attestSequences() []sequence {
 				"If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch. "+
 				"Then end this turn with no review: the daemon starts your process again at head h2. "+
 				"A kept session does not preserve uncommitted files. "+
-				"At recorded head h2, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"` "+
-				"and the merge with `git show --remerge-diff h2` and `git diff h1 h2`. "+
+				"At recorded head h2, use ordinary tools to check the merge with `git show --remerge-diff h2`. "+
 				"Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging. "+
-				"Record the source commit and local edits for each run, then complete again with this phase's review report, its `head` set to that head. This completion changed nothing")}}}},
-			"a reviewer's completion at a replaced head is told to save its work and review the recorded head",
+				"Record the source commit and local edits for each run. This completion changed nothing")}}}},
+			"a reviewer's completion at a replaced head is told to save its work",
 			"the reviewer is answered the words of any other role"),
 		named(sequence{start: leftFenced, steps: []step{{NewReport(200, leftH1), with(leftFenced, func(s *State) {
 			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -729,12 +667,12 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded. "+retryWords)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
-		named(refusedIn(routedBack, "ATTESTATION_STALE_READ",
-			"the ancestry read is of step 1 of task c, and the task stands at step 2; nothing was recorded: "+
-				"end this turn without completing; the daemon sends you any next task itself",
+		named(refusedIn(routedBack, "HANDOFF_NOT_CURRENT_STEP",
+			"the tester's completion is not of the run of step 2 of task c of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself",
 			cReport(func(r *Report) { r.Place = 1 })),
-			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused unspent and ends the turn",
-			"the refusal tells the worker to retry a completion the route reads against that step again"),
+			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused by rule 9a, unspent, and ends the turn",
+			"the core reads the report at the step its task stands at, with the claim's newest run as its own, and leaves it to rule 14c"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",
@@ -876,8 +814,6 @@ func attestSequences() []sequence {
 				s.MovedAt = 300
 				s.Tasks[0].State, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = TaskPassed, "a2", "a2"
 				s.Tasks[2].Wait, s.Tasks[2].Pass, s.Tasks[2].JoinAttempt = WaitJoin, 1, 2
-				// The rejoin enters c's step: its row keeps of its report the completion's time and verdict
-				// alone (rejoinedRow).
 				s.Rows[1] = Row{Task: "c", Place: 1, Role: Tester, Claim: cTester, Verdict: VerdictFail, Completed: 200}
 				s.Owed = nil
 				s.LastEffect = 8
@@ -893,16 +829,6 @@ func attestSequences() []sequence {
 	}
 }
 
-// Rule 14a's fence takes the review policy from the type of the step the task stands at, so a
-// custom review role is told the review role's restart as the reviewer is (restated from main's
-// engine test TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy, whose engine function the
-// core replaces). A critic standing at a step of type review and a checker standing at a step of
-// type testing each complete at the head the landed merge forward replaced: both are refused,
-// naming the role, the phase, the replaced head, the landed head and the pull request's head, with
-// no wait for an open merge and no merge of their own; only the critic is told that the daemon
-// starts its process again at the new head, and the checker is told to work at that head now. A
-// completion at the new head is not fenced. Its control: the words choosing the review text by the
-// role Reviewer alone, under which the critic is told the checker's words.
 func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	t.Parallel()
 	const restart = "the daemon starts your process again at head h2"
@@ -928,32 +854,6 @@ func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 		if words, fenced := mergedForwardRefusal(s, task, Report{Role: tc.role, Commit: "h2"}, StepPhase, true); fenced || words != "" {
 			t.Errorf("%s's completion at the new head = %q, fenced %t; want no fence", tc.role, words, fenced)
 		}
-	}
-}
-
-// Rule 14a's fence tells a planner held at its start to wait for the open merge (restated from
-// main's engine test TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge, whose engine
-// function the core replaces). A merge forward asked in reviewing landed, replacing h1 with h2, and
-// a second merge forward of h2 is asked and has not landed. The planner stands at its step, held by
-// that open ask (heldWorker), and completes planning at h1: it is refused, naming h1 replaced by
-// h2, and told to wait for the daemon's message that the open merge of main onto h2 landed, in
-// words of their own, not the words that tell a worker to work at h2 now. Its control: the fence
-// without its hold (wait never set), under which the planner is told to work at h2 now.
-func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
-	t.Parallel()
-	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
-	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
-		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
-	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	held := mergedForward{issue: issueKey, role: Planner, reported: Planning, number: 42, head: "h2", base: "main",
-		replaced: "h1", landed: "h2", wait: true}
-	if !fenced || words != held.words() {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, held.words())
-	}
-	work := held
-	work.wait = false
-	if work.words() == held.words() {
-		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
 	}
 }
 

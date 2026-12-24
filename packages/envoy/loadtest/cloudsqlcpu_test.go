@@ -31,17 +31,10 @@ var (
 	cgWinEnd   = cgWinStart.Add(10 * time.Minute)
 )
 
-// cloudsqlTestTokens is the command's token source in a test: a static token, as a Google identity
-// gives one.
 func cloudsqlTestTokens(context.Context) (oauth2.TokenSource, error) {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cloudsqlTestToken, TokenType: "Bearer"}), nil
 }
 
-// cloudsqlSeriesAnswer is Cloud Monitoring's answer to projects.timeSeries.list in its recorded
-// shape for any of the three series the command reads: one cloudsql_database series, its points
-// newest first, with the alignment's unit. An INT64 series -- the memory's bytes and the
-// instance's RAM -- carries int64Value, which protobuf's JSON writes as a string, and a DOUBLE
-// series carries doubleValue.
 func cloudsqlSeriesAnswer(metric string, int64Value bool, nextPageToken string, points ...cloudsqlPoint) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `{"timeSeries":[{"metric":{"type":%q,"labels":{}},`, metric)
@@ -71,8 +64,6 @@ func cloudsqlSeriesAnswer(metric string, int64Value bool, nextPageToken string, 
 	return b.String()
 }
 
-// cloudsqlLabeledAnswer is Cloud Monitoring's answer for a DOUBLE metric with a label: one series
-// for each value of label, each of its points.
 func cloudsqlLabeledAnswer(metric, label string, series map[string][]cloudsqlPoint) string {
 	var b strings.Builder
 	b.WriteString(`{"timeSeries":[`)
@@ -95,10 +86,6 @@ func cloudsqlLabeledAnswer(metric, label string, series map[string][]cloudsqlPoi
 	return b.String()
 }
 
-// TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute: the IO read takes the disk's writes
-// and bytes written, each with its minutes' p95 a second, the memory's components by their label,
-// each with its mean and highest minute, and the data cache's use and hit ratio of each minute, a
-// minute no read reached left out.
 func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		metric := cloudsqlMetricOf(r)
@@ -127,7 +114,6 @@ func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T)
 	if err != nil {
 		t.Fatalf("readCloudSQLIOForWindow: %v", err)
 	}
-	// 600 to 2,400 writes a minute are 10 to 40 a second; the p95 of four minutes is the fourth.
 	if f.WriteOps.Total != 6000 || f.WriteOps.PerSP95 == nil || *f.WriteOps.PerSP95 != 40 || f.WriteOps.PerSMax1m == nil || *f.WriteOps.PerSMax1m != 40 {
 		t.Errorf("write_ops is %+v (p95 %v), want 6000 over four minutes, p95 and highest 40 a second", f.WriteOps, shown(f.WriteOps.PerSP95))
 	}
@@ -150,7 +136,6 @@ func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T)
 	}
 }
 
-// The memory the test instance reports: two points of its total usage, and its RAM.
 var (
 	cloudsqlTestMemory = []cloudsqlPoint{
 		{At: cgWinStart.Add(time.Minute), Value: 20 << 30},
@@ -159,7 +144,6 @@ var (
 	cloudsqlTestQuota = []cloudsqlPoint{{At: cgWinStart.Add(time.Minute), Value: 60 << 30}}
 )
 
-// cloudsqlMetricOf is the metric a read's filter names.
 func cloudsqlMetricOf(r *http.Request) string {
 	_, rest, ok := strings.Cut(r.URL.Query().Get("filter"), `metric.type="`)
 	if !ok {
@@ -169,8 +153,6 @@ func cloudsqlMetricOf(r *http.Request) string {
 	return metric
 }
 
-// cloudsqlMemoryAnswer answers the two memory reads of a test whose subject is the CPU, so each
-// such test serves the whole command and not only the series it is about.
 func cloudsqlMemoryAnswer(r *http.Request) (string, bool) {
 	switch cloudsqlMetricOf(r) {
 	case cloudsqlMemoryMetric:
@@ -181,7 +163,6 @@ func cloudsqlMemoryAnswer(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// cloudsqlStepDir is a step directory whose meta.json holds the test window.
 func cloudsqlStepDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -195,9 +176,6 @@ func cloudsqlStepDir(t *testing.T) string {
 	return dir
 }
 
-// runCloudSQLCPUAgainst runs the command against the test Monitoring server with the static token
-// source and reads back what it wrote. It states a 16-vCPU instance, so the tests' core figures do
-// not move with the default, which follows production's tier.
 func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, cloudsqlCPUFile, error) {
 	t.Helper()
 	dir := cloudsqlStepDir(t)
@@ -215,8 +193,6 @@ func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, c
 	return out, f, err
 }
 
-// TestCloudSQLCPURefusesAnIdentityWithNoToken: a process whose Google identity gives no access
-// token says so, rather than reading Cloud Monitoring without one.
 func TestCloudSQLCPURefusesAnIdentityWithNoToken(t *testing.T) {
 	t.Parallel()
 	var read atomic.Bool
@@ -238,14 +214,10 @@ func TestCloudSQLCPURefusesAnIdentityWithNoToken(t *testing.T) {
 	}
 }
 
-// failingTokenSource is a Google identity that gives no token.
 type failingTokenSource struct{ err error }
 
 func (s failingTokenSource) Token() (*oauth2.Token, error) { return nil, s.err }
 
-// cloudsqlIOServer answers the IO read's series from series, by metric, each a DELTA count of
-// INT64 points or a GAUGE of bytes as Cloud Monitoring writes them, and an empty window for any
-// other; it records the aligner each read asked for.
 func cloudsqlIOServer(t *testing.T, series map[string][]cloudsqlPoint) (*httptest.Server, map[string]string) {
 	t.Helper()
 	aligners := map[string]string{}
@@ -263,7 +235,6 @@ func cloudsqlIOServer(t *testing.T, series map[string][]cloudsqlPoint) (*httptes
 	return srv, aligners
 }
 
-// minutePoints are points at the window's first minutes, one value a minute.
 func minutePoints(values ...float64) []cloudsqlPoint {
 	points := make([]cloudsqlPoint, len(values))
 	for i, v := range values {
@@ -272,13 +243,8 @@ func minutePoints(values ...float64) []cloudsqlPoint {
 	return points
 }
 
-// cloudsqlIOTestCPU is the CPU read of the same window, whose memory the IO file carries.
 var cloudsqlIOTestCPU = cloudsqlCPUFile{MemoryBytesMax: 24 << 30, MemoryLimitBytes: new(float64(60 << 30))}
 
-// TestCloudSQLIOReadsTheDiskAndTheDataCache: each minute's disk reads are its delta over 60 s, so
-// the file holds their mean and highest minute as reads a second and the bytes read a second, the
-// data cache's highest use and its quota, and the cache's hits over its hits and misses; the
-// counts are summed in each minute (ALIGN_SUM) and the sizes averaged (ALIGN_MEAN).
 func TestCloudSQLIOReadsTheDiskAndTheDataCache(t *testing.T) {
 	srv, aligners := cloudsqlIOServer(t, map[string][]cloudsqlPoint{
 		cloudsqlDiskReadOpsMetric:     minutePoints(6000, 12000, 3000),
@@ -302,7 +268,6 @@ func TestCloudSQLIOReadsTheDiskAndTheDataCache(t *testing.T) {
 			t.Errorf("%s was read with %q, want %s", metric, aligners[metric], want)
 		}
 	}
-	// 6,000, 12,000 and 3,000 reads in three minutes: 100, 200 and 50 a second.
 	for _, c := range []struct {
 		what string
 		got  *float64
@@ -331,9 +296,6 @@ func TestCloudSQLIOReadsTheDiskAndTheDataCache(t *testing.T) {
 	}
 }
 
-// TestCloudSQLIOOfAnInstanceWithNoDataCacheHoldsNoCacheReading: an instance with no data cache
-// writes no quota point of it, so the file says the cache is absent and holds null, never 0, for
-// its use, its quota and its hit ratio; and a cache no read reached in the window has no hit ratio.
 func TestCloudSQLIOOfAnInstanceWithNoDataCacheHoldsNoCacheReading(t *testing.T) {
 	tokens, _ := cloudsqlTestTokens(context.Background())
 	srv, _ := cloudsqlIOServer(t, map[string][]cloudsqlPoint{
@@ -370,12 +332,6 @@ func TestCloudSQLIOOfAnInstanceWithNoDataCacheHoldsNoCacheReading(t *testing.T) 
 	}
 }
 
-// TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute: against the recorded 60 s ALIGN_MEAN
-// read of production's instance (testdata/cloudsql-cpu-60s.json, project and instance redacted),
-// the file's utilization_p95_1m is the p95 of the 60 minute means and utilization_max the highest
-// minute. The expected values are computed from the fixture's own doubleValues, sorted by hand,
-// never from the summary under test.
-//
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient in sample.go), whose idle connections another test's httptest.Server.Close closes.
 func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
 	raw, err := os.ReadFile("testdata/cloudsql-cpu-60s.json")
@@ -406,7 +362,6 @@ func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
 	}
 	slices.Sort(values)
 	wantMax := values[len(values)-1]
-	// Nearest rank: p95 of 60 values is the value at rank ceil(0.95*60)=57, the 57th low to high.
 	wantP95 := values[57-1]
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

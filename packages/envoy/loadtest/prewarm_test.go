@@ -23,12 +23,6 @@ var (
 	prewarmReadyAt     = time.Date(2026, 12, 22, 10, 5, 0, 0, time.UTC)
 )
 
-// requestLineAt is one Dispatch request line as its slog text handler writes it.
-func requestLineAt(at time.Time, method, route string, status int, elapsedMS int64) string {
-	return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s path=/x caller_kind=user caller=person-1 status=%d elapsed_ms=%d bytes=10 db_ms=1`,
-		at.Format(time.RFC3339Nano), method, route, status, elapsedMS)
-}
-
 // prewarmStep writes a step directory whose meta.json window starts before the restart and ends
 // whole windows of 60 s after prewarmReadyAt (plus tailS seconds), and whose two Dispatch pod logs
 // hold, in window k after the ready time, 20 search requests each taking perWindowMS[k] ms (none

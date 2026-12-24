@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// A comparison has only the registry directory and changed-path facts the immutability check
-// reads. A new directory also needs the two complete trees and the raw Git map-ordering logs.
 type comparison struct {
 	Base     string
 	Head     string
@@ -87,7 +86,7 @@ func checkDeclared(t *testing.T) {
 	ctx := t.Context()
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
-		setupMoveTools(t)
+		setupMoveTools(t, runfile(t, "LEGION_REGISTRY_MODULES"))
 		var stopBridge func() error
 		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
 		t.Cleanup(func() {
@@ -140,7 +139,7 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 	return report, nil
 }
 
-func setupMoveTools(t *testing.T) {
+func setupMoveTools(t *testing.T, modules string) {
 	t.Helper()
 	goBin, err := filepath.EvalSymlinks(runfile(t, "LEGION_REGISTRY_GO"))
 	if err != nil {
@@ -149,13 +148,61 @@ func setupMoveTools(t *testing.T) {
 	bun := runfile(t, "LEGION_REGISTRY_BUN")
 	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GOROOT", filepath.Dir(filepath.Dir(goBin)))
+	declaredGo(t, modules)
+}
+
+func declaredGo(t *testing.T, modules string) {
+	t.Helper()
 	tmp := t.TempDir()
+	cache := filepath.Join(tmp, "modcache")
 	t.Setenv("GOCACHE", filepath.Join(tmp, "cache"))
-	t.Setenv("GOMODCACHE", filepath.Join(tmp, "modcache"))
+	t.Setenv("GOMODCACHE", cache)
 	t.Setenv("GOPATH", filepath.Join(tmp, "gopath"))
 	t.Setenv("GOTOOLCHAIN", "local")
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	if err := seedModules(cache, modules); err != nil {
+		t.Fatal(err)
+	}
+	goExe, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd := exec.Command(goExe, "clean", "-modcache")
+		cmd.Env = append(os.Environ(), "GOMODCACHE="+cache, "GOFLAGS=")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("go clean -modcache: %v\n%s", err, out)
+		}
+	})
+}
+
+func seedModules(cache, modules string) error {
+	if modules == "" {
+		return nil
+	}
+	root, err := filepath.EvalSymlinks(modules)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return err
+	}
+	download := filepath.Join(cache, "cache", "download")
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(download, rel), 0o755)
+		}
+		return os.Symlink(path, filepath.Join(download, rel))
+	})
 }
 
 func loadTrees(t *testing.T, path, format string) *gitx.Repo {

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read every attestation of the issue, one declaration that /api/v1 and /api/v2 serve and answer alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting task and place; [] for an issue no Legion daemon attested. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "Read the issue's named and unnamed attestations on /api/v1 or /api/v2, ordered by generation, attested task, attesting task, place, lowercase repository and pull request number, unnamed first. An unnamed record has null repo and pull_request. Each named pass counts only for the pull request whose head it attested. A fail or read from another source at an equal or newer attempt and entry supplies the fact under the record's own pull request, including the revoking run's read_head. Correcting that run withdraws its revocation. The latest plan of each generation selects evidence by task slug and block ID; without task block IDs in the plan only evidence without block IDs is visible. An issue with no matching evidence answers []. Closed issues can be read; an unknown issue is 404 ISSUE_NOT_FOUND.",
     "operationId": "getApiV1IssuesByKeyAttestations",
     "parameters": [
       {

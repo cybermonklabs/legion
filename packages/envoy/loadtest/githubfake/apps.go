@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// appOf is the App r is made as: the issuer of its bearer when that is an App's JSON Web Token,
-// or of the token that minted its installation token; "" for any other bearer. The fake checks no
-// signature, so the issuer is what the token claims, which is all a count needs.
 func (f *Fake) appOf(r *http.Request) string {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
@@ -25,7 +22,6 @@ func (f *Fake) appOf(r *http.Request) string {
 	return jwtIssuer(token)
 }
 
-// jwtIssuer is the iss claim of token, a JSON Web Token, as a string; "" for a token that is none.
 func jwtIssuer(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

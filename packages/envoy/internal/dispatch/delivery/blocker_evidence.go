@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A closed pull request can rule out a past window, and a link can do so before Dispatch has its head.
 const blockerEvidencePulls = `
 	select distinct on (lower(repo), number) repo, number
 	from (

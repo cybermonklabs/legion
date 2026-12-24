@@ -1,49 +1,5 @@
 #!/usr/bin/env bash
-# The issue-clone live proof on a throwaway kind cluster. An issue pod that the daemon's own code
-# launches under gVisor holds one repository at `/legion/repos/github.com/<owner>/<repo>`, with no
-# `/legion/feed`. The pod's one `workspace-init` container receives the provisioning token, unpacks
-# the repository cache's tar into the clone's `.git`, verifies that history, fetches the default
-# branch and its own issue branches from GitHub, then creates the colocated jj workspace. The clone
-# has no tags and exposes only its default and issue branches through its refspecs.
-#
-# The pods are built by Legion's own code: the daemon's loader reads the legion.yaml, and its
-# sandboxOptions builds the Agent Sandbox runtime that launches each issue's root through Agent
-# Sandbox v1.0.3's controller (internal/daemon's shared_clone_live_test.go), as the share-volumes
-# proof's driver launches its pod, on a public repository of some tens of megabytes. Two pods run:
-# the first creates the repository cache, and the second starts once that cache is Ready. The
-# checks read each pod as its roles container sees it. They prove one init container, the absence
-# of the legacy repository path and mount, the narrow refs and clone configuration, the launcher's
-# pack of the loose refs under the clone's refs/jj (none loose after its first pass, and 500 written
-# loose packed at their commit by a clock pass within 150 s), plain and named fetches as a launched
-# role, a cache-backed second provision with a small GitHub delta, and a cache whose tar has only
-# the default branch's objects. They also retain the gVisor, fsck and git/jj log checks. Each check
-# prints `== <name>`, what it observed and `ok <name> (<s>s)`; the first that fails ends the run
-# non-zero, naming it.
 
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release, kind's binary and
-# the static binaries it builds are amd64 only — as
-#   bash scripts/e2e/shared-clone-kind.sh
-# with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It installs
-# kind v0.33.0 by sha256 and makes the cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
-# unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
-# busybox is the copy that file makes too. The pods run the worker image of the checkout's own
-# commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
-# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none. The
-# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
-# under proof. That is why
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, not on the nightly's main. Production builds the worker image only for verified
-# main sources, so the nightly cannot rely on every main commit's tag. The cluster is
-# lib/kind-sandbox.sh's, the run's own, and every kubectl call
-# names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
-# deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
-# printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server
-# holds them.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -69,11 +25,8 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
-# lines_in prints the count of the non-empty lines of its argument.
 lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement.
 cleanup() {
   local status=$? ended
   ended=$(run_status "$status")
@@ -86,8 +39,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# worker_image is the image the run's pod runs: LEGION_E2E_IMAGE, or the worker image of the
-# checkout's own commit (lib/kind-sandbox.sh's kind_sandbox_worker_image).
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
     echo "$LEGION_E2E_IMAGE"
@@ -157,9 +108,6 @@ pass
 container=roles
 in_pod() { kind_k -n legion exec "$pod" -c "$container" -- "$@"; }
 clone=/legion/repos/github.com/$repo
-# expected_refs <pod>: the refs the pod's clone holds outside refs/jj/: its issue's own bookmark,
-# which the workspace's creation exports to git (CLONE-1 in the first pod, CLONE-2 in the second),
-# the default branch, and origin's HEAD and default branch, in for-each-ref's order.
 expected_refs() {
   local issue=CLONE-1
   [ "$1" = "$second" ] && issue=CLONE-2
@@ -238,18 +186,8 @@ done
 pass
 
 begin keep-refs-packed
-# On the first pod, before any row runs jj as a role. Provisioning's jj import leaves loose keep
-# refs under the clone's refs/jj; the launcher, PID 1, packs every loose ref there at its first
-# pass, before it serves a role, and at a clock pass (once a minute) once 64 or more are loose
-# (internal/launcher/gitpack.go). Each pack that lowers the count writes a line of its own.
 jj_refs=$clone/.git/refs/jj
-# jj_loose prints the loose refs under the clone's refs/jj as the launcher counts them (gitpack.go's
-# looseRefsUnder): every regular file whose name neither begins with a dot nor ends in .lock. git
-# reads no ref of a dot name, so refs/jj/keep/.keep, which the launcher writes before each pack to
-# keep that directory from emptying, is not one.
 jj_loose() { in_pod find "$jj_refs" -type f ! -name '.*' ! -name '*.lock'; }
-# packed_lines prints the lines of the roles container's log that say a pack lowered the count of
-# the clone's refs/jj. They are the launcher's own lines, so no role prefix precedes them.
 packed_lines() {
   local log
   log=$(kind_k -n legion logs "$pod" -c "$container") || fail "read pod $pod's $container log"
@@ -268,14 +206,6 @@ while IFS= read -r line; do note "$line"; done <<<"$first_packs"
 pod_mounts=$(in_pod mount) || fail "run mount in pod $pod"
 note "mount of /legion: $(awk '$3 == "/legion"' <<<"$pod_mounts" | tr '\n' ' ')"
 
-# The refs are written through kubectl exec, whose process runs as the container's own user. The
-# pod's securityContext sets runAsUser and runAsGroup 1000 (internal/runtime/sandbox/manifest.go's
-# podUser; $evidence/pod.yaml) and the roles container sets no user of its own, so exec runs as
-# uid 1000, as the launcher (PID 1) and the workspace-init that made the clone do. Each role's user
-# namespaces map their users onto that uid (internal/launcher/roleinit_linux.go), so every file a
-# role writes in the clone is uid 1000's too. The ref files and directories update-ref makes are
-# then the uid's that owns the rest of the clone, and no later git, jj or pack is refused one. The
-# row reads that rather than assumes it: exec's ids must be PID 1's and those of refs/jj's owner.
 manifest_ids=$(kind_k -n legion get pod "$pod" -o jsonpath='{.spec.securityContext.runAsUser}:{.spec.securityContext.runAsGroup}') ||
   fail "read pod $pod's securityContext"
 # shellcheck disable=SC2016 # expanded by the pod's shell
@@ -296,8 +226,6 @@ note "wrote 500 loose refs under refs/jj/check-e2e/ at refs/remotes/origin/maste
 
 written=$SECONDS
 while :; do
-  # A find that fails is read again at the next poll: a pack prunes each directory it empties,
-  # and find may be walking one.
   if loose=$(jj_loose); then
     loose_count=$(lines_in "$loose")
     why="$loose_count loose refs under $jj_refs, want fewer than 64"
@@ -334,9 +262,6 @@ note "deleted the 500 refs under refs/jj/check-e2e/"
 pass
 
 begin logs
-# As the launched architect's agent runs them (role_enter_sh): inside its role-init's namespaces,
-# as its shim's user. The launch driver's worker stream is gone once it exits, and the shim redials
-# it without end, so the role's namespaces stay up for the checks.
 role=architect
 role_exec() { kind_k -n legion exec "$pod" -c "$container" -- sh -c "$role_enter_sh" role-enter "$role" "$@"; }
 for _ in $(seq 1 90); do
@@ -403,8 +328,6 @@ cache_refs=$(kind_k -n legion exec "$cache_sandbox" -c cache -- git --git-dir="$
   fail "list cache refs: $cache_refs"
 [ "$cache_refs" = refs/heads/master ] || fail "cache refs are $(printf %q "$cache_refs"), want refs/heads/master alone"
 # shellcheck disable=SC2016 # expanded by the cache pod's shell
-# `git show-index` runs inside the cache's repository (--git-dir), which names the object format:
-# the image's git segfaults (exit 139) reading an index outside any repository.
 index_objects=$(kind_k -n legion exec "$cache_sandbox" -c cache -- sh -c 'tmp=$(mktemp) || exit; trap "rm -f \"$tmp\"" EXIT; for index in "$1"/objects/pack/*.idx; do [ -e "$index" ] || continue; git --git-dir="$1" show-index < "$index" > "$tmp" || exit; cut -d" " -f2 < "$tmp" || exit; done' sh "$cache_clone") ||
   fail "list cache pack indexes: $index_objects"
 [ -n "$index_objects" ] || fail "cache $cache_sandbox has no pack index under $cache_clone/objects/pack"

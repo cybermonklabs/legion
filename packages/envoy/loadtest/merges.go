@@ -24,61 +24,20 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// The merges driver of loadgen run (-merges-per-day). While the run's delivery views are open on
-// GET /ws/live, it publishes the envelopes of one merge for each arrival of an open-loop Poisson
-// process: a pull_request envelope that closes an open head of the copy as merged, by an author of
-// the copy's delivery population, and the completed run of the deploy workflow that
-// DeliverySettings names, for the merge's commit (githubfake.MergeCommitSHA). Before it publishes
-// a merge it tells the GitHub fake of it (githubfake.TellMerge), so the server's read of the pull
-// request that completes the merge finds it merged by that author. Each envelope is built by the
-// listener's normalizer (contracts.GithubEnvelope), so its payload's kind is pr or workflow as
-// Dispatch's intake routes it, and published to the notification stream over JetStream on the
-// subject the normalizer gives, under a Nats-Msg-Id of its own. Every merge is in the deploy
-// repository, which every view's filter names, so each merge marks each view: the live hub's worst
-// overlap. The run writes what it published and what the stream acknowledged to the step's
-// merges.json, from which the judge reads hub.merges.unacked and the GitHub requests of each
-// changed head.
-
-// mergesFile is the step file of the merges driver's record (mergesRecord).
 const mergesFile = "merges.json"
 
-// mergesPerDayTenfold is ten times the 145 merges a day of the window the live hub was read at:
-// one merge each 59.6 s on average.
 const mergesPerDayTenfold = 1450
 
-// mergeViewsPerMultiple is the delivery views a run holds for each multiple of the copy: 200 at
-// multiple 10, where at 1,450 merges a day and a recompute at the p95 limit of 0.3 s the hub's one
-// worker is busy for the whole of each second, so a hub that meets its limits is at its edge.
 const mergeViewsPerMultiple = 20
 
-// mergeViewDays is each delivery view's window: from that many days before the run to a day past
-// it, so every merge of the run falls inside it. Each view's from is a second earlier than the one
-// before, which gives each its own key, since the hub shares one recompute between identical
-// views.
 const mergeViewDays = 7
 
-// mergeAckWait is how long the driver waits for the stream's acknowledgements once the window's
-// last merge is sent.
 const mergeAckWait = time.Minute
 
-// mergeActor is the Dispatch identity the driver reads the copy's delivery settings and holds its
-// delivery views as.
 const mergeActor = "loadgen-merges"
 
-// mergeLabels are the labels each merged pull request carries: GitHub's classifier marks a pull
-// request of the deploy repository that is no task "non-task", which keeps it in the delivery
-// population (delivery.IsTaskPR), and every merge is one of the deploy repository.
 var mergeLabels = []string{"non-task"}
 
-// mergesRecord is merges.json: the rate, the deploy repository and workflow the merges named, the
-// open heads they closed, the views the run held and how many of them were answered, the merges
-// the fake was told of and their envelopes published, and the envelopes the stream acknowledged
-// among those. A merge publishes two envelopes. Unacked counts each envelope the stream did not
-// acknowledge: one it refused, one whose publish failed, one of a merge the fake could not be told
-// of, which is not published and no merge of Merges, and one whose acknowledgement had not come
-// within mergeAckWait of the last merge, or before the run ended. SettingsGiven says the delivery
-// settings the merges named are those the load test gave the copy (loadgen delivery-settings'
-// record, -merge-settings), which are not production's.
 type mergesRecord struct {
 	PerDay        float64 `json:"merges_per_day"`
 	Seed          uint64  `json:"seed"`
@@ -97,8 +56,6 @@ type mergesRecord struct {
 	FirstError    string  `json:"first_error,omitempty"`
 }
 
-// mergeArrivals are the arrival times of an open-loop Poisson process at perDay a day over
-// [from, to): exponential gaps of mean 86,400/perDay s drawn from r.
 func mergeArrivals(r *rand.Rand, perDay float64, from, to time.Time) []time.Time {
 	if perDay <= 0 {
 		return nil
@@ -111,16 +68,11 @@ func mergeArrivals(r *rand.Rand, perDay float64, from, to time.Time) []time.Time
 	return out
 }
 
-// mergeMessage is one envelope of a merge: the subject it goes on, its Nats-Msg-Id and the
-// envelope.
 type mergeMessage struct {
 	subject, msgID string
 	envelope       contracts.Envelope
 }
 
-// mergeOf is one merge the driver publishes: the head it closes, its author, when, the n-th of its
-// run, and the run's id (the window's start in Unix seconds), which keeps a delivery, a workflow
-// run and a message id apart from another run's.
 type mergeOf struct {
 	head         prHead
 	author       string
@@ -130,8 +82,6 @@ type mergeOf struct {
 	run          int64
 }
 
-// mergeEnvelopes are the two envelopes of m: the pull request closed as merged by its author, and
-// the completed run of the deploy workflow on the default branch at the merge's commit.
 func mergeEnvelopes(m mergeOf) []mergeMessage {
 	owner, name, _ := strings.Cut(m.head.Repo, "/")
 	repository := map[string]any{
@@ -193,14 +143,10 @@ func mergeEnvelopes(m mergeOf) []mergeMessage {
 	}
 }
 
-// told is what the driver tells the GitHub fake of m before it publishes m: its time in whole
-// seconds, as its envelope names it and GitHub answers it.
 func (m mergeOf) told() githubfake.Merge {
 	return githubfake.Merge{Repository: m.head.Repo, Number: m.head.Number, Author: m.author, Labels: mergeLabels, MergedAt: m.at.UTC().Truncate(time.Second)}
 }
 
-// natsMsg is m as the driver publishes it: the envelope's JSON on its subject, under its
-// Nats-Msg-Id, which the stream drops a repeat of.
 func (m mergeMessage) natsMsg() (*nats.Msg, error) {
 	data, err := json.Marshal(m.envelope)
 	if err != nil {
@@ -211,13 +157,6 @@ func (m mergeMessage) natsMsg() (*nats.Msg, error) {
 	return msg, nil
 }
 
-// mergesDriver publishes the merges of a run: at perDay a day from seed, closing heads in turn
-// (a run with more merges than heads closes the first again), each by the next of authors in
-// turn, with the deploy workflow at workflowPath. tell tells the GitHub fake of a merge, and
-// publish sends one message and answers its acknowledgement's future. In the pre-window phase
-// (copies above 0) each merge is published copies times at its arrival, copy k closing replica
-// k's head of the same source head (replicas, aligned as webhookReplicas aligns them), each copy a
-// merge of its own, with its own delivery, workflow run and message ids.
 type mergesDriver struct {
 	perDay        float64
 	seed          uint64
@@ -232,7 +171,6 @@ type mergesDriver struct {
 	ackWait       time.Duration
 }
 
-// mergesOf are the merges of the n-th arrival at at: one in a window, each copy in the phase.
 func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
 	if d.copies == 0 {
 		return []mergeOf{{head: d.heads[n%len(d.heads)], author: d.authors[n%len(d.authors)], workflowPath: d.workflowPath, at: at, n: n, run: run}}
@@ -244,9 +182,6 @@ func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
 	return out
 }
 
-// run publishes the merges whose arrivals fall in [from, to), each once sleep has waited for its
-// arrival and the fake has been told of it, and answers what it published and what the stream
-// acknowledged. A sleep that ends early (the run's end) ends the publishing.
 func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(context.Context, time.Time) bool) mergesRecord {
 	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, SettingsGiven: d.settingsGiven, OpenHeads: len(d.heads), Copies: d.copies}
 	if len(d.heads) > 0 {
@@ -326,8 +261,6 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 	return rec
 }
 
-// readMergeHeads reads -merge-heads, seeded-heads.json of loadgen pr-heads, before the run
-// connects to anything.
 func readMergeHeads(path string) ([]prHead, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -343,8 +276,6 @@ func readMergeHeads(path string) ([]prHead, error) {
 	return seeded.Heads, nil
 }
 
-// readMergeSettings reads -merge-settings, the record of loadgen delivery-settings, before the run
-// connects to anything: whether the load test gave the copy the delivery settings the merges name.
 func readMergeSettings(path string) (bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -357,7 +288,6 @@ func readMergeSettings(path string) (bool, error) {
 	return rec.Given, nil
 }
 
-// openHeadsOf is the open heads of repo among heads, in their order: the ones the merges close.
 func openHeadsOf(heads []prHead, repo string) []prHead {
 	var open []prHead
 	for _, h := range heads {
@@ -368,18 +298,12 @@ func openHeadsOf(heads []prHead, repo string) []prHead {
 	return open
 }
 
-// deliverySettings is what the driver's merges and workflow runs name of the copy's delivery
-// settings (GET /api/v1/settings/delivery): the deploy repository and workflow path, and the
-// population's authors, whose merges intake completes.
 type deliverySettings struct {
 	DeployRepo         string   `json:"deploy_repo"`
 	DeployWorkflowPath string   `json:"deploy_workflow_path"`
 	PopulationAuthors  []string `json:"population_authors"`
 }
 
-// deliverySettingsOf reads the copy's delivery settings, and refuses settings with no deploy
-// repository or workflow, whose merges mark no delivery view, or with no population author, whose
-// merges intake skips before it reads them.
 func deliverySettingsOf(ctx context.Context, a *api) (deliverySettings, error) {
 	res := a.call(ctx, http.MethodGet, "/api/v1/settings/delivery", who{person: mergeActor}, nil)
 	if res.err != nil {
@@ -401,8 +325,6 @@ func deliverySettingsOf(ctx context.Context, a *api) (deliverySettings, error) {
 	return settings, nil
 }
 
-// deliveryViewFrame is the subscribe frame of the i-th delivery view: a timeline of the
-// deploy repository over [start - mergeViewDays - i s, start + 1 day).
 func deliveryViewFrame(i int, repo string, start time.Time) map[string]any {
 	from := start.Add(-mergeViewDays*24*time.Hour - time.Duration(i)*time.Second).UTC().Format(time.RFC3339)
 	to := start.Add(24 * time.Hour).UTC().Format(time.RFC3339)
@@ -412,16 +334,11 @@ func deliveryViewFrame(i int, repo string, start time.Time) map[string]any {
 	}}
 }
 
-// deliveryViews are the delivery views a run holds open, and how many of them their snapshot
-// answered.
 type deliveryViews struct {
 	answered atomic.Int64
 	done     sync.WaitGroup
 }
 
-// openDeliveryViews holds n delivery views open on the live socket of dispatch until ctx ends, one
-// socket each, as a viewer of its own (personHeader), and counts each view whose snapshot came. A
-// socket that ends is opened again.
 func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start time.Time) (*deliveryViews, error) {
 	url, err := liveSocketURL(dispatch)
 	if err != nil {
@@ -469,8 +386,6 @@ func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start 
 	return v, nil
 }
 
-// jetStreamPublisher is the publish of a mergesDriver on the NATS at url, and the close of its
-// connection.
 func jetStreamPublisher(url string) (func(*nats.Msg) (nats.PubAckFuture, error), func(), error) {
 	nc, err := nats.Connect(url, nats.Name("loadgen-merges"), nats.MaxReconnects(-1))
 	if err != nil {
@@ -484,9 +399,6 @@ func jetStreamPublisher(url string) (func(*nats.Msg) (nats.PubAckFuture, error),
 	return func(msg *nats.Msg) (nats.PubAckFuture, error) { return js.PublishMsgAsync(msg) }, nc.Close, nil
 }
 
-// mergesConfig is loadgen run's merges driver: its rate (0 for none), the seeded heads it closes,
-// the delivery views the run holds while it publishes, and whether the load test gave the copy the
-// delivery settings the merges name (-merge-settings).
 type mergesConfig struct {
 	perDay        float64
 	headsPath     string
@@ -495,9 +407,6 @@ type mergesConfig struct {
 	settingsGiven bool
 }
 
-// mergesRun is a run's merges driver under way: its views, opened before the window so their
-// snapshots are in before the first merge, on a context of their own that stop ends, and the
-// record its publishing answers.
 type mergesRun struct {
 	driver   *mergesDriver
 	views    *deliveryViews
@@ -507,10 +416,6 @@ type mergesRun struct {
 	close    func()
 }
 
-// startMerges reads the copy's deploy repository, workflow and population authors, the open heads
-// of that repository, connects to the stream and opens the run's delivery views: everything the
-// publishing needs, refused before the window starts. Each merge is told to the GitHub fake the
-// run names (-github-fake) before it is published.
 func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	cfg := st.cfg.merges
 	settings, err := deliverySettingsOf(ctx, a)
@@ -556,13 +461,10 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	}, nil
 }
 
-// publish publishes the merges of [from, to) on a goroutine of its own.
 func (m *mergesRun) publish(ctx context.Context, from, to time.Time) {
 	go func() { m.record <- m.driver.run(ctx, from, to, sleepUntil) }()
 }
 
-// finish waits for the publishing and writes merges.json, with the views the run held and those
-// their snapshot answered, while the views are still open.
 func (m *mergesRun) finish(out string, lg *log.Logger) {
 	rec := <-m.record
 	rec.Views, rec.ViewsAnswered = m.count, m.views.answered.Load()
@@ -572,7 +474,6 @@ func (m *mergesRun) finish(out string, lg *log.Logger) {
 	writeJSONFile(filepath.Join(out, mergesFile), rec, 0o644, lg)
 }
 
-// stop closes the views and waits for them, and closes the stream's connection.
 func (m *mergesRun) stop() {
 	m.endViews()
 	m.views.done.Wait()

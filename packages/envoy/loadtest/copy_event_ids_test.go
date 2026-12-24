@@ -19,16 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// copyEventIDFloor is where the event-id census moves the events id sequence before the server
-// writes its fixture: every id an event takes is above it, and no count, number or per-owner
-// sequence of so small a fixture reaches it, so a column whose values all stand above it, each
-// the id of an event, holds event ids.
 const copyEventIDFloor = 1_000_000_000_000
 
-// writeEventIDFixture writes, through the server, issues of two projects whose specs, comments,
-// asks, messages and a project document each mention an issue, then runs the server's own
-// reference rebuild (refs.RebuildAll) and graph backfill (graphcensus.Backfill), so each writer
-// that stores an event's id beside a row has stored one.
 func writeEventIDFixture(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `select setval('events_id_seq', $1)`, copyEventIDFloor); err != nil {
@@ -53,9 +45,6 @@ func writeEventIDFixture(t *testing.T, ctx context.Context, database *store.Stor
 	}
 }
 
-// eventIDColumns are the int8 columns of public's base tables that hold event ids: each a foreign
-// key names to events(id), and each whose values, on database, all stand above copyEventIDFloor,
-// each the id of an event. Each is "table.column".
 func eventIDColumns(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	found := map[string]bool{}

@@ -1,9 +1,3 @@
-// Usage: bun finalize-cyclic-bins.mjs INSTALL_ROOT
-// Only the creator of a fresh frozen install runs this pass. In a dependency cycle, Bun can
-// link an owner's bins for a dependency before that dependency's files exist, and then leaves
-// the link out (oven-sh/bun#30209), on either side of the cycle. Once installation ends, the
-// resolved package links and bin metadata suffice to finish those links without resolving
-// dependencies again.
 import {
   lstatSync,
   mkdirSync,
@@ -53,7 +47,6 @@ function reaches(start, goal) {
 
 function finalize(root) {
   const storePath = join(root, "node_modules/.bun");
-  // A workspace with no installed dependencies has no isolated store.
   if (!lstatSync(storePath, { throwIfNoEntry: false })) return;
   const store = realpathSync(storePath);
   const nodes = new Map();
@@ -102,8 +95,6 @@ function finalize(root) {
           `${pkg.path}/package.json: bin ${JSON.stringify(name)} is not a path string`
         );
       }
-      // Bun uses the unscoped package name for string bins, and the last path
-      // component for map keys (including scoped command names).
       const command = name.split(/[/\\:]/).pop();
       if (!command || !file) return [];
       const target = resolve(pkg.path, file);
@@ -123,8 +114,6 @@ function finalize(root) {
     });
   }
 
-  // Validate every proposed addition before writing any of them. The bins of a dependency
-  // outside a cycle with its owner stay untouched, missing or not.
   const additions = [];
   for (const node of nodes.values()) {
     const metadata = manifest(node.owner);
@@ -135,8 +124,6 @@ function finalize(root) {
     const commands = new Set();
     for (const name of [...names].sort()) {
       const dependency = node.packages.find((pkg) => pkg.name === name);
-      // An absent dependency, such as an optional one or a peer left out, supplies no
-      // resolved bin. This pass never chooses or installs a package for it.
       if (!dependency?.link) continue;
       const dependencyBins = bins(dependency);
       if (!dependencyBins.length) continue;
@@ -156,8 +143,6 @@ function finalize(root) {
       throw new Error(`${binDirectory}: expected a directory, refusing to follow or replace it`);
     }
     const candidates = new Map();
-    // The owner's and its other dependencies' bins can collide with a cyclic dependency's
-    // bin. Include them as evidence, never as additional repair targets or a precedence policy.
     for (const pkg of node.packages) {
       for (const { command, target } of bins(pkg)) {
         if (!commands.has(command)) continue;

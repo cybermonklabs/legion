@@ -27,6 +27,7 @@ go_binary(
 
 go_test(
     name = "natsmem_test",
+    size = "small",
     srcs = ["help_test.go"],
     embed = [":natsmem_lib"],
 )

@@ -19,56 +19,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// leStr is a bucket bound as its le label, +Inf for the top bucket.
-func leStr(le float64) string {
-	if math.IsInf(le, 1) {
-		return "+Inf"
-	}
-	return strconv.FormatFloat(le, 'g', -1, 64)
-}
-
-// histObs adds each latency (seconds) as one observation of metric's histogram under labels, as
-// the cumulative _bucket, _count and _sum series the exposition carries, at the bounds of the
-// server's request, pool and live delivery histograms (metrics.LimitBuckets).
-func histObs(delta map[string]float64, metric string, labels map[string]string, latencies ...float64) {
-	histObsAt(delta, metric, labels, metrics.LimitBuckets, latencies...)
-}
-
-// histObsAt is histObs at the bounds of another histogram.
-func histObsAt(delta map[string]float64, metric string, labels map[string]string, bounds []float64, latencies ...float64) {
-	withLE := func(le string) map[string]string {
-		m := map[string]string{"le": le}
-		for k, v := range labels {
-			m[k] = v
-		}
-		return m
-	}
-	// The series keys do not depend on the latency, so build them once, not per observation.
-	bucketKeys := make([]string, len(bounds))
-	for i, b := range bounds {
-		bucketKeys[i] = metricKey(metric+"_bucket", withLE(leStr(b)))
-	}
-	infKey := metricKey(metric+"_bucket", withLE("+Inf"))
-	countKey := metricKey(metric+"_count", labels)
-	sumKey := metricKey(metric+"_sum", labels)
-	for _, lat := range latencies {
-		for i, b := range bounds {
-			if lat <= b {
-				delta[bucketKeys[i]]++
-			}
-		}
-		delta[infKey]++
-		delta[countKey]++
-		delta[sumKey] += lat
-	}
-}
-
-// httpObs adds HTTP request observations of one (method, route, code).
-func httpObs(delta map[string]float64, method, route, code string, latencies ...float64) {
-	histObs(delta, httpDurationMetric, map[string]string{"method": method, "route": route, "code": code}, latencies...)
-}
-
-// subMaps is a minus b over every key.
 func subMaps(a, b map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for k, v := range a {
@@ -81,8 +31,6 @@ func subMaps(a, b map[string]float64) map[string]float64 {
 	}
 	return out
 }
-
-var winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // Two processes, each pre-existing at the window's start, sum per bucket: the window's delta is the
 // sum over the two of each process's last scrape minus its first.
@@ -162,7 +110,6 @@ func TestALostScrapeIsUnmeasuredNotZero(t *testing.T) {
 		Address: "10.0.0.1:8080",
 		Scrapes: []processScrape{
 			{At: winStart, Series: first},
-			// 3 intervals later: a scrape was lost.
 			{At: winStart.Add(3 * judgeScrapeInterval), Series: last},
 		},
 	}}
@@ -182,9 +129,9 @@ func TestAFullyObservedRolloutGivesAVerdict(t *testing.T) {
 	outFirst := map[string]float64{}
 	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	outFinal := map[string]float64{}
-	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 150)...) // 50 more in the window
+	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 150)...)
 	inLast := map[string]float64{}
-	httpObs(inLast, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 40)...) // 40 from its start
+	httpObs(inLast, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 40)...)
 
 	procs := []dispatchProcess{
 		{Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
@@ -213,7 +160,7 @@ func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 	outFirst := map[string]float64{}
 	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	procs := []dispatchProcess{{
-		Address: "10.0.0.1:8080", Ended: true, // ended with no Final
+		Address: "10.0.0.1:8080", Ended: true,
 		Scrapes: []processScrape{{At: winStart, Series: outFirst}},
 	}}
 	got := sampleWindow(winStart, procs, judgeScrapeInterval)
@@ -230,7 +177,6 @@ func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
 	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 50)...)
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
-		// up before the window (StartTime zero), and every scrape failed (nil Series).
 		Scrapes: []processScrape{{At: winStart}},
 	}}
 	got := sampleWindow(winStart, procs, judgeScrapeInterval)
@@ -248,13 +194,10 @@ func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
 func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	t.Parallel()
 	socket := map[string]string{"path": string(events.DeliveredSocket)}
-	first := map[string]float64{} // the warm-up baseline, subtracted out
-	// After the drain the last scrape holds the window's last frames observed at +Inf (lost
-	// stamps): 60 of them, so more than 1% are above 1 s.
+	first := map[string]float64{}
 	afterDrain := map[string]float64{}
 	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{unstampedSecondsTest}, 60)...)
-	// At the window's end, without the drain, those frames are not yet observed.
 	atEnd := map[string]float64{}
 	histObs(atEnd, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 
@@ -280,8 +223,6 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	}
 }
 
-// unstampedSecondsTest is a latency just past the top bound, as a frame whose commit time never
-// came is observed (events.unstampedSeconds), so it lands in +Inf.
 var unstampedSecondsTest = math.Nextafter(60, math.Inf(1))
 
 // Every percentile limit the judge holds a request to is a bound of metrics.LimitBuckets, so a
@@ -305,7 +246,6 @@ func TestEveryLimitIsABucketBound(t *testing.T) {
 	}
 }
 
-// measureStateOf and measureValueOf find a measure in a report by its id.
 func measureStateOf(t *testing.T, measures []measure, id string) measureState {
 	t.Helper()
 	for _, m := range measures {
@@ -335,8 +275,6 @@ func measureValueOf(t *testing.T, measures []measure, id string) float64 {
 func TestJudgeVerdictTable(t *testing.T) {
 	t.Parallel()
 	readClass := routeClass{Family: familyIssueRead, Kind: kindRead}
-	// A read family's p95 at its 0.3 s limit: 95 of 100 at 0.1 s pass; 94 of 100 with 6 at 0.4 s
-	// (one bucket over 0.3) fail; an empty window is unmeasured.
 	passDelta := map[string]float64{}
 	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 95)...)
 	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.5}, 5)...)
@@ -358,7 +296,6 @@ func TestJudgeVerdictTable(t *testing.T) {
 		t.Errorf("no request: %s is %s, want unmeasured", id95, s)
 	}
 
-	// db.cpu.p95_1m at its 0.65 limit; the highest minute at 0.85.
 	passCPU := &cloudsqlCPUFile{UtilizationP95: 0.65, UtilizationMax: 0.85, Samples: 60}
 	failCPU := &cloudsqlCPUFile{UtilizationP95: 0.66, UtilizationMax: 0.85, Samples: 60}
 	cpuPass := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, CPU: passCPU, CPUMinutesExpected: 60})
@@ -375,7 +312,6 @@ func TestJudgeVerdictTable(t *testing.T) {
 		t.Errorf("CPU of 40 of 60 minutes: %s, want unmeasured", s)
 	}
 
-	// pods.restarts 0 passes, 1 fails.
 	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{}}), measurePodsRestarts); s != measurePass {
 		t.Errorf("0 restarts: %s", s)
 	}
@@ -389,10 +325,9 @@ func TestJudgeVerdictTable(t *testing.T) {
 func TestOnlyTheGlobalErrorLimitFails(t *testing.T) {
 	t.Parallel()
 	delta := map[string]float64{}
-	// Two families, each with 9 of 10,000 responses 5xx (0.0009 < 0.001, and 0.0009 > 0.0005).
 	for _, route := range []struct{ method, route string }{
-		{"GET", "/api/v1/issues/{key}"},          // issue-read
-		{"GET", "/api/v1/issues/{key}/comments"}, // comments
+		{"GET", "/api/v1/issues/{key}"},
+		{"GET", "/api/v1/issues/{key}/comments"},
 	} {
 		httpObs(delta, route.method, route.route, "2xx", slices.Repeat([]float64{0.1}, 9991)...)
 		httpObs(delta, route.method, route.route, "5xx", slices.Repeat([]float64{0.1}, 9)...)
@@ -426,19 +361,9 @@ func TestARouteOf1000ADayIsNotJudgedAloneAndOf1001Is(t *testing.T) {
 	}
 }
 
-func hasMeasure(measures []measure, id string) bool {
-	for _, m := range measures {
-		if m.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // The judge exits 1 naming each failed gated measure, and 2 naming each unmeasured when none fails.
 func TestJudgeExitsOneNamingEachFailAndTwoWhenUnmeasured(t *testing.T) {
 	t.Parallel()
-	// A window with a failing CPU and a failing restart: exit 1 naming both.
 	failing := runJudgeMeasures(judgeInput{
 		Window:             windowSeries{Delta: map[string]float64{}},
 		CPU:                &cloudsqlCPUFile{UtilizationP95: 0.9, UtilizationMax: 0.9, Samples: 60},
@@ -449,7 +374,6 @@ func TestJudgeExitsOneNamingEachFailAndTwoWhenUnmeasured(t *testing.T) {
 	if code != exitFailed || !slices.Contains(named, measureDBCPUP95) || !slices.Contains(named, measurePodsRestarts) {
 		t.Errorf("a run with fails exits %d naming %v, want 1 naming the CPU and restarts", code, named)
 	}
-	// A window whose series is unmeasured and nothing fails: exit 2 naming the unmeasured.
 	unmeasured := runJudgeMeasures(judgeInput{
 		Window:   windowSeries{Delta: map[string]float64{}, Unmeasured: true, Reason: "a scrape was lost"},
 		Families: []routeClass{{familyIssueRead, kindRead}},
@@ -472,18 +396,6 @@ func TestJudgeFailsARunWithOneLeak(t *testing.T) {
 	if code != exitFailed || !slices.Contains(named, "probe.events.leaks") {
 		t.Errorf("a run with one leak exits %d naming %v, want 1 naming probe.events.leaks", code, named)
 	}
-}
-
-// measureByID finds a measure, failing when it is absent.
-func measureByID(t *testing.T, measures []measure, id string) measure {
-	t.Helper()
-	for _, m := range measures {
-		if m.ID == id {
-			return m
-		}
-	}
-	t.Fatalf("no measure %s", id)
-	return measure{}
 }
 
 // The judge reports the R3 diagnostics beside its gated verdicts, each ungated: the count, p50 and
@@ -763,36 +675,6 @@ func TestJudgeWritesTheVoidLines(t *testing.T) {
 		!hasMeasure(ms, "void.dispatch.dispatch-a.cpu_p95") {
 		t.Error("the report holds no void line")
 	}
-}
-
-// The marks a search's request line carries when its answer was degraded, by reason and cause,
-// with the statement shape that tells a busy search from an embedder's failure; the today* marks
-// are a build's whose lines carry no search_degraded, only the shape and the fallback.
-const (
-	markMeaningTimeout   = " search_degraded=meaning_timeout"
-	markGraphCold        = " search_degraded=meaning_partial search_meaning_partial=graph_cold"
-	markGraphMissing     = " search_degraded=meaning_partial search_meaning_partial=graph_missing"
-	markReachFailed      = " search_degraded=meaning_partial search_meaning_partial=reach_failed"
-	markIndexesBuilding  = " search_degraded=indexes_building"
-	markBusy             = " search_shape=keyword-busy search_degraded=embedder_unavailable"
-	markEmbedderDegraded = " search_shape=keyword-degraded search_degraded=embedder_unavailable"
-	todayBusy            = " search_shape=keyword-busy"
-	todayEmbedder        = " search_shape=keyword-degraded"
-	todayTimeout         = " search_shape=meaning-every search_fallback=keyword"
-)
-
-// searchAnswers are n request lines of the search family a second apart from at, each carrying
-// marks ("" for none), every other one the related-issues search.
-func searchAnswers(at time.Time, n int, marks string) []string {
-	var out []string
-	for i := range n {
-		method, route := "GET", "/api/v1/search"
-		if i%2 == 1 {
-			method, route = "POST", "/api/v1/projects/{key}/related"
-		}
-		out = append(out, requestLineAt(at.Add(time.Duration(i)*time.Second), method, route, 200, 40)+marks)
-	}
-	return out
 }
 
 // searchLinesRun is what the judge reads of judgeInputFixture's step, whose measured window is 30
@@ -1247,8 +1129,6 @@ func TestJudgeHoldsABaseBuildToNoSearchVoidRule(t *testing.T) {
 // the window for the family, read from the Dispatch pods' request lines (slog text).
 func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	t.Parallel()
-	// Two request lines of the issue read, at 100 ms and 300 ms: the nearest-rank p95 of the two
-	// is the 300 ms line, 0.3 s.
 	log := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=100` + "\n" +
 		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=300` + "\n"
 	byFamily, err := requestLineP95ByFamily(strings.NewReader(log))
@@ -1270,15 +1150,11 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	}
 }
 
-// The two results routes and a write beside them that the family leaves out.
 const (
 	resultsV1 = "/api/v1/issues/{key}/results"
 	resultsV2 = "/api/v2/issues/{key}/checks"
 )
 
-// resultsWindow is 1,000 results reads, 500 on each route: 950 at 0.3 s (the p95 limit), 40 at
-// 1 s (the p99 limit) and 10 at 2.5 s, of which one is a 5xx answer (1 in 1,000, the limit); and
-// 100 slow 5xx answers of POST /api/v1/issues/{key}/results, a write the family does not hold.
 func resultsWindow() map[string]float64 {
 	delta := map[string]float64{}
 	for _, route := range []string{resultsV1, resultsV2} {
@@ -1292,7 +1168,6 @@ func resultsWindow() map[string]float64 {
 	return delta
 }
 
-// moveObs moves one observation of (method, route) from code at latency from to toCode at to.
 func moveObs(delta map[string]float64, method, route, code string, from float64, toCode string, to float64) {
 	gone := map[string]float64{}
 	httpObs(gone, method, route, code, from)
@@ -1394,8 +1269,6 @@ func TestTheResultsFamilyFollowsTheRunsMix(t *testing.T) {
 	}
 }
 
-// githubRequests adds n calls the server counted under caller, for installation 101's core
-// budget, answered 2xx.
 func githubRequests(delta map[string]float64, caller string, n float64) {
 	delta[metricKey(githubRequestsMetric, map[string]string{
 		"installation": "101", "resource": "core", "caller": caller, "status_class": "2xx",
@@ -1446,8 +1319,6 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 	}
 }
 
-// budgetCounts is the fake's counts with inst-1 and inst-2 charged as given, and appJWT calls of
-// the token mint.
 func budgetCounts(core1, graphql1, core2, graphql2, appJWT, unhandled int) *githubfake.Counts {
 	counts := &githubfake.Counts{
 		Requests:      map[string]map[string]int{"POST /app/installations/{installation}/access_tokens": {"app_jwt": appJWT}},
@@ -1457,8 +1328,6 @@ func budgetCounts(core1, graphql1, core2, graphql2, appJWT, unhandled int) *gith
 	return withInstallation(withInstallation(counts, "inst-1", core1, graphql1), "inst-2", core2, graphql2)
 }
 
-// withInstallation adds to counts the installation label, its core and graphql counters charged as
-// given at production's limits.
 func withInstallation(counts *githubfake.Counts, label string, core, graphql int) *githubfake.Counts {
 	counts.Installations[label] = githubfake.InstallationCounts{
 		Core:    githubfake.Budget{Limit: 15000, Charged: core},
@@ -1482,8 +1351,6 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 			"inst-3", 5999, 10001), "inst-4", 12000, 4999), "inst-5", 6000, 10000), "inst-6", 6001, 5001), "inst-7", 7501, 5000),
 	}}
 	ms := runJudgeMeasures(in)
-	// The limits: core 7,500 (half), 12,000 (busiest hour) and 6,000 (40%); graphql 6,250, 10,000
-	// and 5,000.
 	for _, c := range []struct {
 		id    string
 		value float64
@@ -1606,9 +1473,6 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	}
 }
 
-// deployWindow is 100 deploy writes, 50 on each route: 95 at 0.5 s (the p95 limit), 4 at 2 s (the
-// p99 limit) and 1 at 2.5 s; and 100 slow answers of GET /api/v1/deploys, a read the family does
-// not hold.
 func deployWindow() map[string]float64 {
 	delta := map[string]float64{}
 	httpObs(delta, "POST", "/api/v1/deploys", "2xx", slices.Repeat([]float64{0.5}, 48)...)
@@ -1668,7 +1532,6 @@ func TestTheDeployWriteMeasuresJudgeTheWriteLimits(t *testing.T) {
 	}
 }
 
-// openChecks is copy facts at multiple with the source's and the copy's open checks.
 func openChecks(multiple int, source, copied int64) *copyFacts {
 	return &copyFacts{Multiple: multiple, SourceOpenChecks: &source, CopyOpenChecks: &copied}
 }
@@ -1739,7 +1602,6 @@ func TestTheDeployOpenChecksBelowTheMultipleFailTheRun(t *testing.T) {
 	}
 }
 
-// The hub's histograms at the server's own bounds.
 func dirtyAges(delta map[string]float64, seconds ...float64) {
 	histObsAt(delta, hubDirtyAgeMetric, nil, dispatchapi.DeliveryViewDirtyAgeBuckets, seconds...)
 }
@@ -1876,7 +1738,7 @@ func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
 	t.Parallel()
 	for _, name := range []struct{ judged, server string }{
 		{githubRequestsMetric, dispatchapi.GitHubRequestsMetric},
-		{githubResultsCaller, dispatchapi.GitHubResultsCaller},
+		{githubResultsCaller, dispatchapi.ResultsCaller},
 	} {
 		if name.judged != name.server {
 			t.Errorf("the judge reads %q, and the server names it %q", name.judged, name.server)
@@ -1884,8 +1746,6 @@ func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
 	}
 }
 
-// writeJudgeStep writes a step that holds judge-input.json of a one-hour window and each CPU file
-// given, by its name.
 func writeJudgeStep(t *testing.T, cpu map[string]cloudsqlCPUFile) string {
 	t.Helper()
 	step := t.TempDir()
@@ -1973,10 +1833,6 @@ func TestTheDatabaseCPULinesAreUnmeasuredWithNoSampleAndFailAboveTheirLimits(t *
 	}
 }
 
-// tenfoldLoad is a run at the root's ten-times load: its copy's build started 24 hours after the
-// dump's snapshot and the run 24 hours after the copy was ready, 3,340 requests a second offered
-// over the hour and 96% of them sent, the kept mix's 13,550,000 a day at the rate multiple 11.6,
-// R2's of the kept mix, and 22,890 sessions held of 23,000 scheduled.
 func tenfoldLoad() judgeInput {
 	ready := winStart.Add(-24 * time.Hour)
 	built := ready.Add(-6 * time.Hour)

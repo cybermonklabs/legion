@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// githubFakeFile is the step file of the GitHub fake's counts at the window's start and end,
-// which loadgen run -github-fake writes and judge-input reads.
 const githubFakeFile = "github-fake.json"
 
-// githubFakeWindow is githubFakeFile: the fake's URL and its counts read at the measured window's
-// start (From) and end (To), or why a read failed (Error), in which case the budgets are
-// unmeasured.
 type githubFakeWindow struct {
 	URL   string             `json:"url"`
 	From  *githubfake.Counts `json:"from,omitempty"`
@@ -25,9 +20,6 @@ type githubFakeWindow struct {
 	Error string             `json:"error,omitempty"`
 }
 
-// readGitHubFakeWindow reads the fake's counts at url once until(from) returns and once until(to)
-// returns. A wait the run's end cut short, or a read that failed, is the window's Error, with no
-// counts: a budget of one end alone would be no window's.
 func readGitHubFakeWindow(ctx context.Context, client *http.Client, url string, from, to time.Time, until func(context.Context, time.Time) bool) githubFakeWindow {
 	read := func(at time.Time) (*githubfake.Counts, error) {
 		if !until(ctx, at) {

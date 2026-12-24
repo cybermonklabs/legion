@@ -15,11 +15,6 @@ import (
 	"time"
 )
 
-// fakeJudgeMonitoring answers the series judge -job reads over its window: the CPU (0.5), the
-// memory and its quota, the disk read and write operations, whose two points sum to 250 and 110
-// over the window, the bytes read, 6 and 12 MB, and written, 3 and 6 MB, and the memory's usage and
-// cache components; with dataCache, the data cache's quota of 1,500 GiB, its use and its 1,700 hits
-// and 300 misses, and without it no point of them, as an instance with no data cache writes none.
 func fakeJudgeMonitoring(dataCache bool) http.Handler {
 	pts := func(a, b float64) []cloudsqlPoint {
 		return []cloudsqlPoint{{At: winStart.Add(time.Minute), Value: a}, {At: winStart.Add(2 * time.Minute), Value: b}}

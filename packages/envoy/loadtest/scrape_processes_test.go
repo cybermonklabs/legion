@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// envoyMetricsBody is a minimal envoy_dispatch_* exposition a pod's /metrics serves, enough for
-// scrapeEnvoyMetrics to keep a series.
 const envoyMetricsBody = "envoy_dispatch_http_request_duration_seconds_count{method=\"GET\",route=\"/api/v1/issues/{key}\",code=\"2xx\"} 42\n"
 
 func envoyMetricsServer() *httptest.Server {
@@ -29,7 +27,6 @@ func envoyMetricsServer() *httptest.Server {
 	}))
 }
 
-// readProcessRecords reads envoy-processes.jsonl back into its records.
 func readProcessRecords(t *testing.T, path string) []judgeProcessRecord {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -66,7 +63,7 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	rounds := 0
 	resolve := func() ([]string, error) {
 		rounds++
-		if rounds <= 2 { // B appears from the third round
+		if rounds <= 2 {
 			return []string{addrA}, nil
 		}
 		return []string{addrA, addrB}, nil
@@ -82,11 +79,11 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	}
 	s := newProcessScraper(resolve, now, noWindowStart)
 
-	s.round() // 1: A answers
-	s.round() // 2: A answers
+	s.round()
+	s.round()
 	srvA.Close()
-	s.round() // 3: A stopped answering (null series); B answers
-	s.round() // 4: A still gone; B answers
+	s.round()
+	s.round()
 
 	podsPath := filepath.Join(t.TempDir(), "pods.json")
 	pb, err := json.Marshal([]podEntry{{Address: addrA, Ended: true, FinalLog: "final-a.log", Unstamped: 7}})
@@ -132,30 +129,41 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 }
 
 // TestRoundScrapesAddressesConcurrently: one slow address does not shift a later address's scrape
-// time, because a round scrapes every address at once. Seen failing first: round scraped the
-// addresses one after another, so the fast address's At trailed the slow one's whole read.
+// time, because a round scrapes every address at once: the slow address answers only once the fast
+// address has been asked, so a round that scraped them one after another would see the slow
+// scrape give up at its client's bound with no series.
 //
-//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes; its 100 ms bound is time the load of tests running beside it could use up.
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
 func TestRoundScrapesAddressesConcurrently(t *testing.T) {
+	asked := make(chan struct{})
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(asked)
+		_, _ = io.WriteString(w, envoyMetricsBody)
+	}))
+	defer fast.Close()
+	answered := make(chan time.Time, 1)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-asked:
+		case <-r.Context().Done():
+			return
+		}
+		answered <- time.Now()
 		_, _ = io.WriteString(w, envoyMetricsBody)
 	}))
 	defer slow.Close()
-	fast := envoyMetricsServer()
-	defer fast.Close()
 	slowAddr := strings.TrimPrefix(slow.URL, "http://")
 	fastAddr := strings.TrimPrefix(fast.URL, "http://")
-	// resolve returns the slow address first, so a sequential round would scrape it before the fast
-	// one and stamp the fast one 200 ms late.
 	s := newProcessScraper(func() ([]string, error) { return []string{slowAddr, fastAddr}, nil }, time.Now, noWindowStart)
-	start := time.Now()
 	s.round()
-	if len(s.scrapes[fastAddr]) != 1 {
-		t.Fatalf("the fast address has %d scrapes, want 1", len(s.scrapes[fastAddr]))
+	if len(s.scrapes[fastAddr]) != 1 || len(s.scrapes[slowAddr]) != 1 {
+		t.Fatalf("the fast address has %d scrapes and the slow %d, want 1 each", len(s.scrapes[fastAddr]), len(s.scrapes[slowAddr]))
 	}
-	if d := s.scrapes[fastAddr][0].At.Sub(start); d > 100*time.Millisecond {
-		t.Errorf("the fast address was stamped %s after the round's start; a slow address shifted it", d)
+	if s.scrapes[slowAddr][0].Series == nil {
+		t.Fatal("the slow address's scrape gave up before the fast address was asked: the round scraped them one after another")
+	}
+	if at, slowAt := s.scrapes[fastAddr][0].At, <-answered; at.After(slowAt) {
+		t.Errorf("the fast address was stamped at %s, after the slow address answered at %s; a slow address shifted it", at, slowAt)
 	}
 }
 

@@ -20,27 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Part B step 7: the largest issues, ranked apart on the clone and on the copy by the bytes
-// GET /api/v1/issues/{key} answers the service identity with no query.
-
-// copyLargestCount is how many largest issues copy.json keeps of each side.
 const copyLargestCount = 20
 
-// copyLargestRule is the ranking's rule as copy.json and the report state it.
 const copyLargestRule = "the 20 issues whose GET /api/v1/issues/{key}, read through a server built at the head as the " +
 	"service identity with no query, answers the most bytes, among the candidates: the issues with the most stored text " +
 	"(their documents' newest versions' markdown, comments, asks and messages, summed by SQL) together with the issues " +
 	"with the most comments plus references (comments rows plus refs and block_refs rows naming the issue); the copy's " +
 	"20 largest each within 10% of the clone issue it copies, and those clone issues the clone's ceil(20 / m) largest"
 
-// copyRankDatabase is the ranking copy: a file copy of the source, on the source's server, that a
-// server of the head reads the source's answers through. No server starts on the source itself
-// before it multiplies, since a start writes.
 const copyRankDatabase = "dispatch_rank"
 
-// rankCopyDatabase drops copyRankDatabase from the server dsn names and, with create, makes it
-// again as a file copy of from. Both run on a connection to the server's postgres database, since
-// Postgres copies a database no session is connected to.
 func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger *log.Logger) error {
 	if dsn == "" {
 		return errors.New("the ranking copy is made on a server a DSN names")
@@ -73,9 +62,6 @@ func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger
 	return nil
 }
 
-// copyStoredTextCandidatesSQL is the $1 issues with the most stored text, the probe projects left
-// out. A version's bytes are its text's (versions.Form.DocumentSizeOf), read in form, the
-// database's (versionForm).
 func copyStoredTextCandidatesSQL(form versions.Form) string {
 	return `
 	select i.key from issues i
@@ -91,7 +77,6 @@ func copyStoredTextCandidatesSQL(form versions.Form) string {
 	limit $1`
 }
 
-// copyTalkCandidatesSQL is the $1 issues with the most comments plus references.
 const copyTalkCandidatesSQL = `
 	select i.key from issues i
 	where i.project_key <> all($2::text[])
@@ -102,13 +87,8 @@ const copyTalkCandidatesSQL = `
 		i.key
 	limit $1`
 
-// copyAnswerReader answers the bytes of GET /api/v1/issues/{key} as the service identity.
 type copyAnswerReader func(ctx context.Context, key string) (int64, error)
 
-// httpAnswerReader reads each answer from the server at base with header (the service
-// identity's credential), no query. An answer's bytes are its uncompressed body: the request asks
-// for identity, which also turns off Go's own gzip, and an answer the server compressed anyway is
-// refused rather than counted at its compressed size.
 func httpAnswerReader(client *http.Client, base string, header http.Header) copyAnswerReader {
 	return func(ctx context.Context, key string) (int64, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/issues/"+url.PathEscape(key), nil)
@@ -140,7 +120,6 @@ func httpAnswerReader(client *http.Client, base string, header http.Header) copy
 	}
 }
 
-// copyCandidateLists are the two candidate lists of a ranking.
 type copyCandidateLists struct {
 	StoredText []string
 	Talk       []string
@@ -177,7 +156,6 @@ func readCopyCandidates(ctx context.Context, pool *store.Pool, n int) (copyCandi
 	return lists, nil
 }
 
-// union is both lists, each key once, in the order first met.
 func (l copyCandidateLists) union() []string {
 	out := slices.Clone(l.StoredText)
 	for _, key := range l.Talk {
@@ -188,11 +166,8 @@ func (l copyCandidateLists) union() []string {
 	return out
 }
 
-// copyRankConcurrency bounds how many answer reads a ranking runs at once.
 const copyRankConcurrency = 16
 
-// readAnswerSlots reads read(key) for every key with at most copyRankConcurrency workers, each
-// answer in its own slot so the result matches keys in order. The first error ends the reads.
 func readAnswerSlots(ctx context.Context, keys []string, read copyAnswerReader) ([]int64, error) {
 	out := make([]int64, len(keys))
 	if len(keys) == 0 {
@@ -239,7 +214,6 @@ feed:
 	return out, nil
 }
 
-// rankAnswers reads the answer of every key and keeps the copyLargestCount largest, largest first.
 func rankAnswers(ctx context.Context, keys []string, read copyAnswerReader) ([]copyLargeIssue, error) {
 	answers, err := readAnswerSlots(ctx, keys, read)
 	if err != nil {
@@ -261,7 +235,6 @@ func rankAnswers(ctx context.Context, keys []string, read copyAnswerReader) ([]c
 	return ranked, nil
 }
 
-// rankLargest reads the candidate lists and ranks their union's answers, the opening both rankers share.
 func rankLargest(ctx context.Context, pool *store.Pool, candidates int, read copyAnswerReader) ([]copyLargeIssue, error) {
 	lists, err := readCopyCandidates(ctx, pool, candidates)
 	if err != nil {
@@ -270,8 +243,6 @@ func rankLargest(ctx context.Context, pool *store.Pool, candidates int, read cop
 	return rankAnswers(ctx, lists.union(), read)
 }
 
-// rankCloneLargest ranks the clone (the ranking clone, on which a server built at the head
-// serves before anything multiplies) into rec.Largest.Clone.
 func rankCloneLargest(ctx context.Context, pool *store.Pool, rec *copyRecord, candidates int, read copyAnswerReader) error {
 	largest, err := rankLargest(ctx, pool, candidates, read)
 	if err != nil {
@@ -283,8 +254,6 @@ func rankCloneLargest(ctx context.Context, pool *store.Pool, rec *copyRecord, ca
 	return nil
 }
 
-// rankCopyLargest ranks the copy by the same rule into rec.Largest.Copy, each with the clone issue
-// it copies, and reads each replica of the clone's largest into rec.Largest.Clone.
 func rankCopyLargest(ctx context.Context, pool *store.Pool, rec *copyRecord, candidates int, read copyAnswerReader) error {
 	largest, err := rankLargest(ctx, pool, candidates, read)
 	if err != nil {
@@ -350,8 +319,6 @@ func splitIssueKey(key string) (string, int, error) {
 	return key[:i], n, nil
 }
 
-// copySourceOf is the clone issue that issue key of the copy copies: P-k copies
-// P-((k-1) mod N_P + 1).
 func copySourceOf(key string, spans map[string]int) (string, error) {
 	project, k, err := splitIssueKey(key)
 	if err != nil {
@@ -364,10 +331,6 @@ func copySourceOf(key string, spans map[string]int) (string, error) {
 	return project + "-" + strconv.Itoa((k-1)%np+1), nil
 }
 
-// checkCopyLargest is the largest-issue rule (decision 5): each of the copy's largest is within 10%
-// of the clone issue it copies, and those clone issues are the clone's ceil(20 / m) largest. loadgen
-// copy -rank -rank-side copy runs it and writes its verdict into copy.json's checks, which c-copy
-// reads.
 func checkCopyLargest(rec *copyRecord) error {
 	if len(rec.Largest.Clone) == 0 || len(rec.Largest.Copy) == 0 {
 		return fmt.Errorf("copy.json ranks %d clone and %d copy issues", len(rec.Largest.Clone), len(rec.Largest.Copy))
@@ -410,11 +373,8 @@ func checkCopyLargest(rec *copyRecord) error {
 	return nil
 }
 
-// copyProjectNP is each project's N_P (its next_number - 1, or its largest issue number where that
-// is larger), shared by the multiply's maps step and readProjectSpans so both compute it one way.
 const copyProjectNP = `greatest(p.next_number - 1, coalesce(max(i.number), 0))::integer`
 
-// readProjectSpans reads each project's N_P as the multiply's maps step computes it.
 func readProjectSpans(ctx context.Context, pool *store.Pool) ([]copyProjectSpan, error) {
 	rows, err := pool.Query(ctx, `
 		select p.key, `+copyProjectNP+`

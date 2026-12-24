@@ -35,15 +35,6 @@ func runCampaignPlanOn(t *testing.T, args ...string) campaignPlan {
 	return plan
 }
 
-func at(t *testing.T, s string) time.Time {
-	t.Helper()
-	v, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
 // planRun is the run named name in wave (1 for the first) of plan.
 func planRun(t *testing.T, plan campaignPlan, wave int, name string) campaignRun {
 	t.Helper()

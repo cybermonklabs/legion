@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -32,12 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// legionReadLine is one of Dispatch's whole read lines as a sample holds it: the fields the
-// stand-in reads of the textPayload production's log keeps, ok with stateSeq and stateId, or a read
-// the daemon's state failed, naming none.
 func legionReadLine(at, project string, seq, stateID string, size int, took string) string {
 	ok := seq != "none"
 	line := fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=%s stateId=%s bytes=%d duration=%s ok=%t`,
@@ -48,13 +47,11 @@ func legionReadLine(at, project string, seq, stateID string, size int, took stri
 	return line
 }
 
-// legionFailedReadLine is a sample's whole read line of a read that failed with failure.
 func legionFailedReadLine(at, project, failure string, size int, took string) string {
 	return fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=none stateId=none bytes=%d duration=%s ok=false error=%q`,
 		at, project, size, took, failure)
 }
 
-// writeLegionTokens writes the run's tokens file, project key to bearer, and returns its path.
 func writeLegionTokens(t *testing.T, tokens map[string]string) string {
 	t.Helper()
 	b, err := json.Marshal(tokens)
@@ -68,8 +65,6 @@ func writeLegionTokens(t *testing.T, tokens map[string]string) string {
 	return path
 }
 
-// writeLegionSample writes a sample of the named day 2026-11-30, its window from 04:00Z to 04:00Z
-// the next day, holding lines, and returns its path.
 func writeLegionSample(t *testing.T, lines ...any) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{"day": "2026-11-30", "from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z",
@@ -295,6 +290,11 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 
 	var lines syncBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&lines, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", lines.String())
+		}
+	})
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatal(err)
@@ -327,17 +327,10 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	}
 	waitFor := func(what string, done func(cursor) bool) cursor {
 		t.Helper()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
+		return testwait.Until(t, "Dispatch's intake to "+what, func() (cursor, bool) {
 			c := read()
-			if done(c) {
-				return c
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("Dispatch's intake did not %s within 30 s: cursor %+v, log:\n%s", what, c, lines.String())
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+			return c, done(c)
+		})
 	}
 	state := stand.states["LGA"]
 	c := waitFor("read the stand-in whole", func(c cursor) bool { return c.goodRead && c.stateID != nil })
@@ -388,7 +381,6 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	}
 }
 
-// syncBuffer is a buffer the intake's goroutines write to while the test reads it.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -406,16 +398,12 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// legionPhaseSample is a sample of one project, LGA, whose day holds 1,000 events a second at
-// multiple 1 and the issues of a 200,000-byte state, so a phase of a fraction of a second publishes.
 func legionPhaseSample(t *testing.T) string {
 	return writeStubSample(t, "2026-11-30", "a test",
 		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 200000, "1ms"),
 		legionReadLine("2026-11-30T09:00:00Z", "LGA", "3601000", "s1", 200000, "1ms"))
 }
 
-// legionPublished is the state messages a stand-in publishes, read back as Dispatch reads them,
-// each with its Nats-Msg-Id.
 type legionPublished struct {
 	mu       sync.Mutex
 	messages []stubLegionMessage
@@ -450,12 +438,7 @@ func (p *legionPublished) since(n int) ([]stubLegionMessage, []string) {
 	return slices.Clone(p.messages[n:]), slices.Clone(p.ids[n:])
 }
 
-// legionPublishing starts stand's publisher into published until the test ends, and is the
-// function that sets how it publishes through its route, as cluster.sh does, with its answer's
-// status.
-func legionPublishing(t *testing.T, stand *stubLegion, published *legionPublished) func(query string) int {
-	server := httptest.NewServer(stand.handler())
-	t.Cleanup(server.Close)
+func legionPublishing(t testing.TB, stand *stubLegion, published *legionPublished) func(query string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -463,14 +446,11 @@ func legionPublishing(t *testing.T, stand *stubLegion, published *legionPublishe
 		close(done)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
+	handler := stand.handler()
 	return func(query string) int {
-		t.Helper()
-		response, err := http.Post(server.URL+stubLegionPublishingRoute+"?"+query, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		return response.StatusCode
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, stubLegionPublishingRoute+"?"+query, nil))
+		return response.Code
 	}
 }
 
@@ -500,91 +480,89 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 // multiple again; and a phase at multiple 3, after a longer window, draws the same messages as one
 // at multiple 1: the phase draws afresh, whatever the window published. A setting the route cannot
 // read is refused 400.
-//
-//nolint:paralleltest // it sends on http.DefaultTransport (legionPublishing's http.Post), whose idle connections another test's httptest.Server.Close closes; its 300 ms phase and its 200 ms and 300 ms waits for the publisher to hold still are time the load of tests running beside it could use up.
 func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t *testing.T) {
-	start := func() (*stubLegion, *legionPublished, func(string) int) {
-		opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stand, published := newStubLegion(opts, log.New(io.Discard, "", 0)), &legionPublished{}
-		return stand, published, legionPublishing(t, stand, published)
-	}
-	waitFor := func(what string, done func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the stand-in did not %s within 10 s", what)
+	t.Parallel()
+	sample, tokens := legionPhaseSample(t), writeLegionTokens(t, map[string]string{"LGA": "token-a"})
+	testwait.Bubble(t, func(t testing.TB) {
+		start := func() (*stubLegion, *legionPublished, func(string) int) {
+			opts, err := stubLegionArgs([]string{"-sample", sample, "-token-file", tokens, "-nats", "nats://127.0.0.1:1"})
+			if err != nil {
+				t.Fatal(err)
 			}
+			stand, published := newStubLegion(opts, log.New(io.Discard, "", 0)), &legionPublished{}
+			return stand, published, legionPublishing(t, stand, published)
 		}
-	}
-	heldStill := func(published *legionPublished, when string) int {
-		t.Helper()
-		time.Sleep(200 * time.Millisecond)
-		held := published.count()
-		time.Sleep(300 * time.Millisecond)
-		if got := published.count(); got != held {
-			t.Errorf("%s the stand-in published %d messages, want none", when, got-held)
+		waitFor := func(what string, done func() bool) {
+			t.Helper()
+			testwait.Eventually(t, "the stand-in to "+what, done)
 		}
-		return held
-	}
-	phase := func(copies, window int) []stubLegionMessage {
-		t.Helper()
-		stand, published, set := start()
-		waitFor("publish at the window's multiple", func() bool { return published.count() >= window })
-		if status := set("mode=hold"); status != http.StatusOK {
-			t.Fatalf("mode=hold answered %d", status)
+		heldStill := func(published *legionPublished, when string) int {
+			t.Helper()
+			synctest.Wait()
+			held := published.count()
+			testwait.Idle(t, time.Second, "the schedule's waits between a project's messages, 24 ms on average at the sample's 3.6 million events a day, and the phase's 300 ms: a loop left publishing would publish inside the second")
+			if got := published.count(); got != held {
+				t.Errorf("%s the stand-in published %d messages, want none", when, got-held)
+			}
+			return held
 		}
-		stopped := published.count()
-		held := heldStill(published, "held from step 2,")
-		if held != stopped {
-			t.Errorf("mode=hold returned before publishing stopped: %d messages followed its answer", held-stopped)
-		}
-		if status := set("mode=phase&copies=" + strconv.Itoa(copies) + "&for=300ms"); status != http.StatusOK {
-			t.Fatalf("mode=phase answered %d", status)
-		}
-		waitFor("hold once the phase's 300ms are up", func() bool {
-			stand.mu.Lock()
-			defer stand.mu.Unlock()
-			return stand.publishing.Mode == stubLegionHold
-		})
-		after := heldStill(published, "after the phase's time, before step 7,")
-		messages, ids := published.since(held)
-		messages, ids = messages[:after-held], ids[:after-held]
-		if len(messages) == 0 || len(messages)%copies != 0 {
-			t.Fatalf("the phase published %d messages, want a whole number of %d copies of each, at least one", len(messages), copies)
-		}
-		if distinct := len(slices.Compact(slices.Sorted(slices.Values(ids)))); distinct != len(ids) {
-			t.Errorf("the phase's %d messages carry %d message ids, want each its own", len(ids), distinct)
-		}
-		var groups []stubLegionMessage
-		for i := 0; i < len(messages); i += copies {
-			group := messages[i : i+copies]
-			for k := 1; k < len(group); k++ {
-				step := group[k].FirstSeq - group[k-1].Seq
-				if group[k].Events[0].Issue != group[0].Events[0].Issue || step < 1 || step > 2 || step != group[1].FirstSeq-group[0].Seq {
-					t.Fatalf("copy %d of message %d is %+v, want the same issue as copy 0 (%+v), a transaction of its own at the next sequence", k, i/copies, group[k], group[0])
+		phase := func(copies, window int) []stubLegionMessage {
+			t.Helper()
+			stand, published, set := start()
+			waitFor("publish at the window's multiple", func() bool { return published.count() >= window })
+			if status := set("mode=hold"); status != http.StatusOK {
+				t.Fatalf("mode=hold answered %d", status)
+			}
+			stopped := published.count()
+			held := heldStill(published, "held from step 2,")
+			if held != stopped {
+				t.Errorf("mode=hold returned before publishing stopped: %d messages followed its answer", held-stopped)
+			}
+			if status := set("mode=phase&copies=" + strconv.Itoa(copies) + "&for=300ms"); status != http.StatusOK {
+				t.Fatalf("mode=phase answered %d", status)
+			}
+			waitFor("hold once the phase's 300ms are up", func() bool {
+				stand.mu.Lock()
+				defer stand.mu.Unlock()
+				return stand.publishing.Mode == stubLegionHold
+			})
+			after := heldStill(published, "after the phase's time, before step 7,")
+			messages, ids := published.since(held)
+			messages, ids = messages[:after-held], ids[:after-held]
+			if len(messages) == 0 || len(messages)%copies != 0 {
+				t.Fatalf("the phase published %d messages, want a whole number of %d copies of each, at least one", len(messages), copies)
+			}
+			if distinct := len(slices.Compact(slices.Sorted(slices.Values(ids)))); distinct != len(ids) {
+				t.Errorf("the phase's %d messages carry %d message ids, want each its own", len(ids), distinct)
+			}
+			var groups []stubLegionMessage
+			for i := 0; i < len(messages); i += copies {
+				group := messages[i : i+copies]
+				for k := 1; k < len(group); k++ {
+					step := group[k].FirstSeq - group[k-1].Seq
+					if group[k].Events[0].Issue != group[0].Events[0].Issue || step < 1 || step > 2 || step != group[1].FirstSeq-group[0].Seq {
+						t.Fatalf("copy %d of message %d is %+v, want the same issue as copy 0 (%+v), a transaction of its own at the next sequence", k, i/copies, group[k], group[0])
+					}
+				}
+				groups = append(groups, group[0])
+			}
+			if status := set("mode=window"); status != http.StatusOK {
+				t.Fatalf("mode=window answered %d", status)
+			}
+			waitFor("publish again at step 7", func() bool { return published.count() > after })
+			for _, bad := range []string{"mode=phase&copies=0&for=1s", "mode=phase&copies=2&for=0s", "mode=phase&copies=2", "mode=fly", "mode=hold&copies=2"} {
+				if status := set(bad); status != http.StatusBadRequest {
+					t.Errorf("%s answered %d, want 400", bad, status)
 				}
 			}
-			groups = append(groups, group[0])
+			return groups
 		}
-		if status := set("mode=window"); status != http.StatusOK {
-			t.Fatalf("mode=window answered %d", status)
-		}
-		waitFor("publish again at step 7", func() bool { return published.count() > after })
-		for _, bad := range []string{"mode=phase&copies=0&for=1s", "mode=phase&copies=2&for=0s", "mode=phase&copies=2", "mode=fly", "mode=hold&copies=2"} {
-			if status := set(bad); status != http.StatusBadRequest {
-				t.Errorf("%s answered %d, want 400", bad, status)
+		once, thrice := phase(1, 1), phase(3, 40)
+		n := min(len(once), len(thrice))
+		for i := range n {
+			if once[i].Events[0].Issue != thrice[i].Events[0].Issue {
+				t.Fatalf("message %d of the phase at multiple 3 changes %s, and the phase at multiple 1 %s: the two do not draw the same messages", i, thrice[i].Events[0].Issue, once[i].Events[0].Issue)
 			}
 		}
-		return groups
-	}
-	once, thrice := phase(1, 1), phase(3, 40)
-	n := min(len(once), len(thrice))
-	for i := range n {
-		if once[i].Events[0].Issue != thrice[i].Events[0].Issue {
-			t.Fatalf("message %d of the phase at multiple 3 changes %s, and the phase at multiple 1 %s: the two do not draw the same messages", i, thrice[i].Events[0].Issue, once[i].Events[0].Issue)
-		}
-	}
+	})
 }

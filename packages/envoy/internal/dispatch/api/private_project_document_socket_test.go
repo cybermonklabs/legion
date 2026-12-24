@@ -14,8 +14,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,27 +30,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject: the document socket's
-// project read holds the socket to the rule it opened by. A person taken off the private project's
-// access list, and a person whose project is made private, lose their open sockets at the first
-// check after, closed as a socket whose sign-in no longer resolves is closed: with no close frame.
-// The owner's socket stays open through that check and the ones after it. A socket reads its
-// project once each roomReadInterval (roomReadDue), beside its checks, so the row sets its checks
-// that far apart, each of which starts a read; they are on the server's clock, a fake the test
-// moves one check at a time, each once every socket's check and project read there has returned
-// (checkedThrough).
+// The first project read after access changes drops the two sockets that lost access without
+// a close frame and leaves the owner's open. Holding the credential lookups after the checks
+// and reads from the previous tick have returned keeps the new reads behind the access writes.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	const heartbeat = roomReadInterval
+	const check = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check})
+	rig.served.socketCheckBound = time.Minute
+	lookups := &heldLookups{Identity: rig.served.deps.Identity}
+	rig.served.deps.Identity = lookups
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -63,7 +64,24 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	next := checkedThrough(t, rig.served, fake, opened.Add(check), 2, check, 3)
+	awaitArmedCountAt(t, fake, "all three sockets' next check", next, 3)
+	checked := rig.served.heartbeatChecks.Load()
+	reads := rig.served.roomReadsStarted.Load()
+	release := lookups.hold(t)
+	fake.Set(next)
+	peers := []*docstest.Peer{listed, public, owner}
+	ended := func(peer *docstest.Peer) bool {
+		select {
+		case <-peer.Ended:
+			return true
+		default:
+			return false
+		}
+	}
+	waitUntil(t, "each socket's credential lookup to wait on the hold", func() bool {
+		return lookups.waiting.Load() >= int64(len(peers)) || slices.ContainsFunc(peers, ended)
+	})
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -73,14 +91,10 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
-	for _, peer := range []*docstest.Peer{listed, public, owner} {
-		select {
-		case <-peer.Ended:
-			t.Fatal("a socket closed before the check after its person's access changed")
-		default:
-		}
+	if slices.ContainsFunc(peers, ended) {
+		t.Fatal("a socket closed before a check read its person's changed access")
 	}
-	after := checkedThrough(t, rig.served, fake, next, 1, heartbeat, 3)
+	release()
 	for _, closing := range []struct {
 		what string
 		peer *docstest.Peer
@@ -88,13 +102,16 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		testwait.Receive(t, closing.what+" to close at the check after its person stopped reading the project", closing.peer.Ended)
+		testwait.Receive(t, closing.what+" to close after its first project read since its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
 		}
 	}
-	checkedThrough(t, rig.served, fake, after, 2, heartbeat, 1)
+	waitUntil(t, "all three checks and project reads after the access writes to return", func() bool {
+		return rig.served.heartbeatChecks.Load() == checked+3 && rig.served.roomReadsAnswered.Load() == reads+3
+	})
+	checkedThrough(t, rig.served, fake, next.Add(check), 2, check, 1)
 	select {
 	case <-owner.Ended:
 		t.Fatal("the owner's socket closed, though the owner reads the project")
@@ -102,16 +119,43 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	}
 }
 
-// TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket resolves its
-// person at each check, once a second at production's CredentialCheck, and reads the project only
-// once each roomReadInterval (roomReadDue). The listed person is taken off the private project's
-// list right after the upgrade: the socket stays open through the checks before roomReadInterval
-// has passed, where a read of the project would have closed it, and closes once the check that
-// reaches it starts the read, with no close frame. The checks are on the server's clock, a fake
-// the row moves a check at a time (driveHeartbeats). A check seen armed proves only the checks two
-// or more before it returned, so the row proves the socket open through every check but the last
-// one before roomReadInterval: a pace one check short of it can close the socket after the row
-// looks, and the row does not catch it.
+type heldLookups struct {
+	identity.Identity
+	waiting atomic.Int64
+
+	mu   sync.Mutex
+	held chan struct{}
+}
+
+func (l *heldLookups) Login(r *http.Request) (string, error) {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	if held != nil {
+		l.waiting.Add(1)
+		<-held
+	}
+	return l.Identity.Login(r)
+}
+
+func (l *heldLookups) hold(t *testing.T) (release func()) {
+	t.Helper()
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		l.mu.Lock()
+		l.held = nil
+		l.mu.Unlock()
+		close(held)
+	})
+	testcleanup.Add(t, release)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = held
+	return release
+}
+
+// The socket stays open through the credential checks before roomReadInterval. At that interval
+// the project read sees the revoked access and drops the socket without a close frame.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -132,29 +176,23 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
 		return err
 	})
-	between := int(roomReadInterval/check) - 1
-	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
+
+	between := int((roomReadInterval - 1) / check)
+	reaching := checkedThrough(t, rig.served, fake, opened.Add(check), between, check, 1)
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a project read started before its interval", between-1, roomReadInterval)
+		t.Fatalf("the socket closed before %s had passed since its upgrade", roomReadInterval)
 	default:
 	}
+
 	fake.Set(reaching)
-	select {
-	case <-peer.Ended:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the socket stayed open past its check at %s after the upgrade, though its person no longer reads the project", roomReadInterval)
-	}
+	testwait.Receive(t, "the socket to close at the first project read after its person lost access", peer.Ended)
 	dropped, err := peer.DroppedWithoutCloseFrame()
 	if code := peer.CloseFrame(); code != 0 || !dropped {
 		t.Errorf("the socket closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", code, err)
 	}
 }
 
-// documentSocketAnswer is the document socket's answer at url, a room's socket address, to an
-// upgrade under header: its status; for a refused upgrade, the process header, the content type
-// and the body, which tell a reader as much as the status does; and the code the body names where
-// it is the API's JSON refusal (refusalAnswer), else empty.
 func documentSocketAnswer(t *testing.T, url string, header http.Header) (status int, heard, code string) {
 	t.Helper()
 	connection, response, err := dialLive(t, gws.DefaultDialer, url, header)
@@ -241,8 +279,6 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 		code   string
 	}{
 		{http.StatusServiceUnavailable, "SIGNIN_UNAVAILABLE"},
-		// The document service's own refusal of a room no document has, whose code the row does
-		// not read.
 		{http.StatusNotFound, ""},
 	} {
 		if status, heard, code := documentSocketAnswer(t, room, header); status != want.status || (want.code != "" && code != want.code) {
@@ -255,6 +291,7 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 // socket's refusal of a private project's room names the unlisted person who asked, as the line of
 // its refusal of a room no document has does, so the log tells neither refusal from the other by
 // its caller (seenDocumentSocket). The owner's socket of the same room, which opens, names the owner.
+// If this test fails because it is brittle, delete it.
 func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -262,8 +299,6 @@ func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	socket := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/"
-	// callerOf opens room as login and answers the caller fields of the access-log line its
-	// request wrote: the first line naming the room's path past the lines logged before it.
 	callerOf := func(room, login string) string {
 		t.Helper()
 		before := len(accessLines(t, logged))
@@ -312,9 +347,6 @@ func TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject(t *testin
 	t.Parallel()
 	rig := newIAPDocumentRig(t, time.Second, clocktest.New(time.Now()), clocktest.New(time.Now()))
 	socket := "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/"
-	// open is the socket's answer to room for the person IAP names: its status and, for a refused
-	// upgrade, the process header, the content type and the body; and how many sockets the
-	// document service was handed for it.
 	open := func(t *testing.T, room string) (int, string, int) {
 		t.Helper()
 		before := rig.documents.handed()

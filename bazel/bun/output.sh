@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# The action of bun_output (bazel/bun/defs.bzl): runs a command in a copy of the files the target
-# declares, with the workspace's install published into the copy as bun_build's build.sh publishes
-# it, and gives the command the target's output directory as its last argument.
-#
-# Usage (the rule writes it):
-#   output.sh <bun> <bun-checkout.sh> <install.tar> <files> <output> <command>...
-# <bun> is the pinned Bun; <bun-checkout.sh> and <install.tar> the declared install's publisher
-# and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
-# <files> a file listing every declared input, one path from the execution root a line; <output>
-# the declared directory, from the execution root. The command runs from the copy's root, with
-# PATH, HOME and TMPDIR as build.sh gives a package script, and each program BUN_OUTPUT_TOOLS names
-# (the rule's tools, paths from the execution root, space-separated) first on PATH under its own
-# name. The output directory lies outside the copy, which the plugin packs
-# (scripts/e2e/lib/pack-plugin.sh) and claude-envoy's build (scripts/build.ts --out) each require
-# of the directory they write.
 set -euo pipefail
 
 bun=$(readlink -f "$1")
@@ -24,7 +9,6 @@ output=$PWD/$5
 shift 5
 
 work=$(mktemp -d "$PWD/bun-output.XXXXXX")
-# A package can ship a directory without its write bit, which rm needs to empty it.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"

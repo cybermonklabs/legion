@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// counted is a meaning graph of a count, an index on a partition of meaning_vectors, with its bytes
-// and distinct values; countedEmbeddings is an index of embeddings.
-func counted(name string, bytes, distinct int64) hnswIndexCount {
-	return hnswIndexCount{Name: name, Meaning: true, Bytes: bytes, Distinct: distinct}
-}
-
+// countedEmbeddings is an index of embeddings, with its bytes and distinct values (counted is a
+// meaning graph's).
 func countedEmbeddings(name string, bytes, distinct int64) hnswIndexCount {
 	return hnswIndexCount{Name: name, Bytes: bytes, Distinct: distinct}
 }
@@ -225,7 +221,7 @@ func TestHNSWCountRefusesBadFlags(t *testing.T) {
 // and the copy is not refused. The test skips where the server offers no pgvector or its login
 // cannot create it.
 func TestHNSWCountCountsEachIndexsDistinctValuesOnARealServer(t *testing.T) {
-	admin, _ := restoreTestServer(t)
+	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	var vector bool
 	adminConn, err := pgx.Connect(ctx, admin)

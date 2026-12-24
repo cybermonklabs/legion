@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seriesCount is the value of the one exposition line of text that starts with sample and a space.
 func seriesCount(t *testing.T, text, sample string) float64 {
 	t.Helper()
 	for line := range strings.SplitSeq(text, "\n") {
@@ -43,16 +42,12 @@ func seriesCount(t *testing.T, text, sample string) float64 {
 	return 0
 }
 
-// observedBy is handler with each request's context carrying observer, as the base context of
-// main's server carries it to every request (newHTTPServer).
 func observedBy(observer *accesslog.Observer, handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
 	})
 }
 
-// observedRouter is the router main serves for overrides, under the request series as main
-// serves it (observedBy), with the series' registry.
 func observedRouter(t *testing.T, overrides map[string]string, database *store.Store) (http.Handler, *metrics.Registry) {
 	t.Helper()
 	registry := metrics.New()
@@ -60,7 +55,6 @@ func observedRouter(t *testing.T, overrides map[string]string, database *store.S
 	return observedBy(accesslog.NewObserver(registry, mountedMethods()), router), registry
 }
 
-// agentGet is GET target from handler under the deployment's shared agent token.
 func agentGet(handler http.Handler, target string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
@@ -69,10 +63,6 @@ func agentGet(handler http.Handler, target string) *httptest.ResponseRecorder {
 	return response
 }
 
-// DISPATCH_TEST_ROUTE_DELAY delays its route alone, inside the time the request series records:
-// the hooked GET /api/v1/whoami is observed at no less than its delay, and GET /api/v1/projects,
-// served by the same router, well under it.
-//
 //nolint:paralleltest // it holds GET /api/v1/projects under the hook's 1 s delay, a wall-clock bound the load of tests running beside it could use up.
 func TestTheRouteDelayHookDelaysOnlyItsRoute(t *testing.T) {
 	const delay = time.Second
@@ -94,9 +84,6 @@ func TestTheRouteDelayHookDelaysOnlyItsRoute(t *testing.T) {
 	}
 }
 
-// DISPATCH_TEST_ROUTE_DELAY is refused without DISPATCH_TEST_HOOKS=1, and with it for a value that
-// is not a route and a positive duration. A route the API table does not mount is refused where the
-// server registers its routes (TestARouteHookOnAnUnmountedRouteStopsTheRegistration).
 func TestTheRouteDelayHookIsRefusedWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_TEST_ROUTE_DELAY": "GET /api/v1/whoami=1s"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROUTE_DELAY")
@@ -111,9 +98,6 @@ func TestTheRouteDelayHookIsRefusedWithoutTestHooks(t *testing.T) {
 	}
 }
 
-// DISPATCH_TEST_PLANT_ITEM adds the issue it names, as the server's own viewer reads it, to every
-// 2xx JSON answer of its route and to no other route's: GET /api/v1/projects answers one element
-// more holding TT-2's read, and GET /api/v1/issues/TT-1 answers no planted member.
 func TestThePlantHookAddsTheItemToOnlyItsRoute(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -170,9 +154,6 @@ func TestThePlantHookAddsTheItemToOnlyItsRoute(t *testing.T) {
 	}
 }
 
-// DISPATCH_TEST_PLANT_ITEM is refused without DISPATCH_TEST_HOOKS=1, and with it for a value that
-// is not a route and an issue key. A route the API table does not mount is refused where the server
-// registers its routes (TestARouteHookOnAnUnmountedRouteStopsTheRegistration).
 func TestThePlantHookIsRefusedWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_TEST_PLANT_ITEM": "GET /api/v1/projects=TT-2"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_PLANT_ITEM")
@@ -187,10 +168,6 @@ func TestThePlantHookIsRefusedWithoutTestHooks(t *testing.T) {
 	}
 }
 
-// A hook whose route the API table does not mount - a route nothing serves, a socket, a sign-in
-// route, each mounted beside the table if at all - passes the boot configuration, which reads its
-// syntax alone, and stops the server's registration of its routes (api.Register), before it
-// serves, with a refusal naming the hook's setting and its route.
 func TestARouteHookOnAnUnmountedRouteStopsTheRegistration(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ setting, value, route string }{
@@ -215,8 +192,6 @@ func TestARouteHookOnAnUnmountedRouteStopsTheRegistration(t *testing.T) {
 	}
 }
 
-// DISPATCH_FINAL_METRICS_LOG=1 turns the shutdown's final step on, which writes the load test's series
-// line by line and the end line; unset it is off, and any other value refuses the start.
 func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_FINAL_METRICS_LOG": "yes"}, "DISPATCH_FINAL_METRICS_LOG")
@@ -238,8 +213,6 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	}
 }
 
-// finalLines is every final line logged holds, each the exposition line it carries, and the end
-// line.
 func finalLines(t *testing.T, logged *logtest.Buffer) ([]string, map[string]any) {
 	t.Helper()
 	var lines []string
@@ -258,8 +231,6 @@ func finalLines(t *testing.T, logged *logtest.Buffer) ([]string, map[string]any)
 	return lines, end
 }
 
-// stopRig is one server process's stop as main runs it (serveUntilStopped), with its final step
-// under DISPATCH_FINAL_METRICS_LOG=1 writing to a log of its own.
 type stopRig struct {
 	database *store.Store
 	registry *metrics.Registry
@@ -269,8 +240,6 @@ type stopRig struct {
 	served   chan error
 }
 
-// startStopRig serves handler (nil serves nothing) on a listener of its own until stop, with
-// delivery's and registry's final step, waitBackground and outboxStopped as main passes them.
 func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registry, delivery *events.LiveDelivery, handler http.Handler, waitBackground func(), outboxStopped <-chan struct{}) *stopRig {
 	t.Helper()
 	if handler == nil {
@@ -295,7 +264,6 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	return rig
 }
 
-// stopped stops the rig, as SIGTERM does, and waits for its stop and its final lines.
 func (rig *stopRig) stopped(t *testing.T) ([]string, map[string]any) {
 	t.Helper()
 	rig.cancel()
@@ -305,11 +273,8 @@ func (rig *stopRig) stopped(t *testing.T) ([]string, map[string]any) {
 	return finalLines(t, rig.logged)
 }
 
-// finalText is the final lines as the exposition text they carry.
 func finalText(lines []string) string { return strings.Join(lines, "\n") + "\n" }
 
-// A request in flight when the stop signal comes, and answered 20 s later on its line's clock, is
-// in the final lines, which are written once the shutdown has drained it.
 func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -364,8 +329,6 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	}
 }
 
-// heardOn waits until framing, listening, has heard a probe stamp sent on pool's database: from
-// then on, its LISTEN hears every stamp sent there.
 func heardOn(t *testing.T, framing *events.LiveDelivery, pool *store.Pool) {
 	t.Helper()
 	const probe = -1
@@ -379,11 +342,6 @@ func heardOn(t *testing.T, framing *events.LiveDelivery, pool *store.Pool) {
 	})
 }
 
-// A stamp that arrives once waitBackground has returned, inside the final lines' wait for stamps,
-// still gives the frame that waited for it its real time from the commit: 0.1 s, not +Inf. The
-// event commits on another process, whose broker stamps it at its commit and whose sender sends
-// the stamp through Postgres on dispatch_event_commits, to the stamp listener that outlives the
-// process context, on a store whose pool the stop does not close.
 func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -431,9 +389,6 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	}
 }
 
-// A socket frame and a bus acknowledgement made after server.Shutdown returned - the frame while
-// the stop waits for the live sockets, the acknowledgement before the outbox stops - are in the
-// final lines, each from its commit.
 func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
@@ -464,9 +419,6 @@ func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	}
 }
 
-// An outbox that has not stopped by the exit deadline ends the stop incomplete: shutdown answers
-// false and the end line says complete=false. The stop runs on a fake clock the row moves to the
-// exit deadline once the wait for the outbox is armed.
 func TestAnOutboxThatMissesTheExitDeadlineEndsIncomplete(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -494,8 +446,6 @@ func TestAnOutboxThatMissesTheExitDeadlineEndsIncomplete(t *testing.T) {
 	}
 }
 
-// A frame still waiting for its stamp once the final lines' wait of 2 s is over is observed in
-// the top bucket, +Inf, before the lines are written, and counted as unstamped.
 func TestAFrameWaitingForItsStampAtShutdownIsTopBucketInTheFinalLine(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)

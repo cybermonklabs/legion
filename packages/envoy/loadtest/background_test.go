@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// backgroundCopy is a copy loadgen background counts: its database, the file holding its URL, and
-// its NATS, with the notification stream, the buckets a listener copies and the merge-state bucket
-// a listener opens.
 type backgroundCopy struct {
 	database *store.Store
 	pgFile   string
@@ -76,7 +73,6 @@ func (c backgroundCopy) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// run is loadgen background at phase with args, its file read back by loop.
 func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string) (backgroundFile, map[string]backgroundLoop) {
 	t.Helper()
 	out := filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
@@ -102,14 +98,10 @@ func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string
 	return f, loops
 }
 
-// file is where run wrote phase's file at multiple.
 func (c backgroundCopy) file(phase, multiple string) string {
 	return filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
 }
 
-// phaseRecord writes what a pre-window phase at multiple leaves for its start count, phase.json
-// with one pod found gone 40 s after the phase's writes, and their meta.json, under c.dir; it
-// answers phase.json's path.
 func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	t.Helper()
 	dir := filepath.Join(c.dir, "phase-"+strconv.Itoa(multiple))
@@ -151,7 +143,9 @@ func copyFile(t *testing.T, multiple int) string {
 // rows and spec marks of those events deleted and its reach lowered), 4 more stored items queued,
 // 4 more stored excerpts cleared and 2 more issues owed a settle. Its file records multiple 3. A
 // loop the pre-window phase raises (the outbox's unpublished events) counts the same before and
-// after. At the window's end it only counts.
+// after, and so does the task progress reconciliation, which owes the 4 issues whose own triggers
+// owed their counts (one of them twice), each counted once. Control: count task_progress_owed's
+// rows rather than its issues, and the loop owes 5. At the window's end it only counts.
 func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -166,8 +160,6 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
 		c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ($1, 'acme/app', repeat('a', 40), 1)`, key)
 	}
-	// The issues' own triggers queue their embeddings, search items and settles; the fixture's
-	// counts below are the rows it writes itself.
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `delete from search_items_queue`)
 	c.exec(t, `delete from check_states_owed`)
@@ -177,6 +169,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 		from generate_series(1, 30) g`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 3) g`)
+	c.exec(t, `insert into task_progress_owed (issue_key) values ('BGW-1')`)
 
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 50) g`)
@@ -230,6 +223,9 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 		}
 	}
 	outbox := one["outbox publisher"].Owed
+	if got := one["task progress reconciliation"]; got.Owed != 4 {
+		t.Errorf("at multiple 1, the task progress reconciliation owes %d, want the 4 issues task_progress_owed names (%s)", got.Owed, got.How)
+	}
 
 	c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))
 	c.exec(t, `update embeddings set embedded_hash = content_hash where id = 'owed-1'`)
@@ -258,6 +254,9 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	}
 	if got := three["outbox publisher"].Owed; got != outbox {
 		t.Errorf("the outbox publisher at multiple 3 owes %d, want the %d it owed before: loadgen background raises none of it (%s)", got, outbox, three["outbox publisher"].How)
+	}
+	if got := three["task progress reconciliation"]; got.Owed != 4 {
+		t.Errorf("the task progress reconciliation at multiple 3 owes %d, want the 4 issues it owed before: loadgen background raises none of it (%s)", got.Owed, got.How)
 	}
 
 	var cursor, sweep, versions, marks int64
@@ -351,8 +350,6 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 	c.exec(t, `insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, ci_case, event_seq)
 		values ('BGW-5', 'acme/app', $1, 'block-1', gen_random_uuid(), 1, 'unknown', 'read_failed', 'read_failed', 1)`, c40)
 	c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ('BGW-6', 'acme/app', repeat('e', 40), 1)`)
-	// The writes above queue embeddings, search items and settles of their own; the counts below
-	// are the fixture's.
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `delete from search_items_queue`)
 	c.exec(t, `delete from check_states_owed`)
@@ -458,8 +455,6 @@ func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
 			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
 	}
 	sha := strings.Repeat("a", 40)
-	// checkBlock gives issue a document at slug, of role (nil for none), holding a check block,
-	// and answers its id.
 	checkBlock := func(issue, slug string, role any) string {
 		t.Helper()
 		var id string
@@ -485,8 +480,6 @@ func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
 
 	conn := openBackgroundConn(t, c)
 	var last int64
-	// raise runs the raise of extra in a transaction of its own and answers how many issues it
-	// says it marked and the issues of the marks it made, by issue key.
 	raise := func(extra int64) (int64, []string) {
 		t.Helper()
 		tx, err := conn.Begin(ctx)
@@ -673,20 +666,6 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
 		}
 	}
-}
-
-// mergeStateGitHub answers each pull request it is asked of open and mergeable at a head of its
-// own, and keeps each number it was asked.
-type mergeStateGitHub struct{ asked []string }
-
-func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		g.asked = append(g.asked, n)
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n},
-			State: "OPEN", Head: "head-" + n, Base: "main", Mergeable: mergestate.Mergeable}
-	}
-	return out, nil
 }
 
 // TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue: the merge-state reader's owed work is

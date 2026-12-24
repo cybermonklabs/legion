@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The commit stamps' sender sends on a connection of its own, so a stamp queued as the shutdown
-// closes the pools still reaches every process listening: its send after the close is heard as
-// the one before it was.
 func TestTheCommitStampSenderSendsAfterThePoolsAreClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,11 +51,6 @@ func TestTheCommitStampSenderSendsAfterThePoolsAreClosed(t *testing.T) {
 	heard("2:2")
 }
 
-// The final lines carry every series of loadTestSeriesPrefix the process registers, whichever
-// package registers it: the live hub's two series, the count of the server's GitHub calls and a
-// series no load test reads yet among them, so a process that ends inside a measured window keeps
-// what each counted after its last scrape. A series of any other name is left out, its function
-// not called.
 func TestTheFinalLinesCarryEverySeriesOfTheLoadTestPrefix(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

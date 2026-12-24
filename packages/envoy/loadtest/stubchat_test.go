@@ -34,12 +34,6 @@ import (
 
 const stubChatTestToken = "stub-chat-test-token"
 
-// stubChatAsk asks the server's own answerer one question whose search answers one issue, and
-// returns the run's outcome, what its model calls used, the searches it made and its steps line,
-// logged by slog's text handler as Dispatch's server logs. The answerer is the command bar's card
-// as cmd/dispatch builds it from an anthropic group whose endpoint is the stand-in's command-bar
-// base at server (modelGroup.agentloopModel, pace): Anthropic Messages with key, no thinking, the
-// copy's deployment, paced at the copy's ceiling and at that deployment's quota.
 func stubChatAsk(t *testing.T, server, key, words string) (*going.Outcome, agentloop.Usage, []string, string) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -91,7 +85,6 @@ func stubChatAsk(t *testing.T, server, key, words string) (*going.Outcome, agent
 	return outcome, usage, searches, steps
 }
 
-// stubChatCounting serves stub on a test server that counts the calls it is sent.
 func stubChatCounting(t *testing.T, stub *stubChat) (*httptest.Server, func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -403,10 +396,6 @@ func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
 	}
 }
 
-// stubGatewayRunLine is the line the server logs as a run of aid ends (modelrun.Log), through
-// slog's text handler as Dispatch's server logs, at at, holding the fields the stand-in reads, as a
-// sample does: its first text, its whole answer and its refine stored firstMS, wholeMS and refinedMS
-// after it began; a run that stored no words failed.
 func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedMS int) string {
 	t.Helper()
 	when, err := time.Parse(time.RFC3339, at)
@@ -430,9 +419,6 @@ func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedM
 	return keepSampleLine(t, strings.TrimSuffix(logged.String(), "\n"), stubGatewaySampleFields)
 }
 
-// stubGatewayModel is Rewrite and Define's model as cmd/dispatch builds an anthropic group's
-// (modelGroup.agentloopModel and share): Anthropic Messages at url with key, no thinking,
-// production's deployment, paced at production's tokens-per-minute ceiling.
 func stubGatewayModel(url, key string) reviewer.Model {
 	pacer := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
 		Deployment:      modelpace.Deployment{Kind: "anthropic", Host: "stub-chat", Name: "claude-opus-5-5"},
@@ -442,24 +428,6 @@ func stubGatewayModel(url, key string) reviewer.Model {
 		Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: url, Token: func(context.Context) (string, error) { return key, nil }},
 		ID:       "claude-opus-5-5", Effort: "off",
 	}, Pace: pacer, Timeout: 20 * time.Second}
-}
-
-// lockedBuffer is a log a test reads while the stand-in's handlers write it.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
 
 // TestStubChatServesTheServersRewriteAndDefine: given a sample of the server's own run lines
@@ -499,7 +467,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 	}
 	for _, record := range records {
 		started := time.Now()
-		rewritten, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, record, reviewer.Answer{})
+		rewritten, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, record, reviewer.Answer{}, nil)
 		if err != nil || rewritten.NotApplied != nil || !reflect.DeepEqual(rewritten.Text, record.Text) {
 			t.Fatalf("the %s's rewrite is %+v (%v), want its text as it stands, applied", record.Text.Kind, rewritten, err)
 		}
@@ -511,7 +479,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 		}
 	}
 	started := time.Now()
-	refine, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, ask, reviewer.Answer{Question: "What does the store drop?", Text: "The store drops the rows written in its last second."})
+	refine, err := reviewer.Rewrite(ctx, m, reviewer.DefaultRules, ask, reviewer.Answer{Question: "What does the store drop?", Text: "The store drops the rows written in its last second."}, nil)
 	if err != nil || refine.NotApplied != nil || !reflect.DeepEqual(refine.Text, ask.Text) {
 		t.Fatalf("the refine is %+v (%v), want the ask's text as it stands, applied", refine, err)
 	}
@@ -519,7 +487,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 		t.Errorf("the refine took %s, less than the sampled refine's 200ms - 80ms", elapsed)
 	}
 	started = time.Now()
-	defined, err := reviewer.Define(ctx, m, reviewer.DefaultRules, ask, []string{"store", "rows on <restart>"}, reviewer.Answer{})
+	defined, err := reviewer.Define(ctx, m, reviewer.DefaultRules, ask, []string{"store", "rows on <restart>"}, reviewer.Answer{}, nil)
 	if err != nil || len(defined.Definitions) != 2 || defined.Definitions[0].Words != "store" || defined.Definitions[1].Words != "rows on <restart>" ||
 		defined.Definitions[0].Meaning != stubGatewayMeaning || defined.Definitions[1].Links == nil {
 		t.Fatalf("the Define is %+v (%v), want the stand-in's meaning of each word", defined, err)
@@ -540,7 +508,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 		t.Errorf("the stand-in's calls drew %s, want three rewrites at 80ms, a refine at 120ms and a Define at 60ms", logged.String())
 	}
 
-	_, err = reviewer.Rewrite(ctx, stubGatewayModel(server.URL, "another-key"), reviewer.DefaultRules, ask, reviewer.Answer{})
+	_, err = reviewer.Rewrite(ctx, stubGatewayModel(server.URL, "another-key"), reviewer.DefaultRules, ask, reviewer.Answer{}, nil)
 	var failed *reviewer.ModelError
 	if !errors.As(err, &failed) || failed.Status != http.StatusUnauthorized {
 		t.Errorf("a call with another key gave %v, want the provider's 401", err)

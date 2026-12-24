@@ -63,9 +63,9 @@ func poolSeriesOf(t *testing.T, registry *metrics.Registry) map[string]poolSerie
 }
 
 // poolConstructorNames is every pool name pool.go and store.go open a pool under: SharedPoolName
-// for Open's, and the name each call of separate and openSeparateLocked passes. A pgxpool opened
-// anywhere else in the two files fails t, naming where: it would be a pool with no name of its
-// own in the series.
+// for Open's, and the name each call of separate, openSeparateLocked and openPoolLocked passes. A
+// pgxpool opened anywhere else in the two files fails t, naming where: it would be a pool with no
+// name of its own in the series.
 func poolConstructorNames(t *testing.T) []string {
 	t.Helper()
 	files := token.NewFileSet()
@@ -90,9 +90,9 @@ func poolConstructorNames(t *testing.T) []string {
 					return true
 				}
 				switch selector.Sel.Name {
-				case "separate", "openSeparateLocked":
-					if function.Name.Name == "separate" {
-						return true // separate passes its own name on
+				case "separate", "openSeparateLocked", "openPoolLocked":
+					if function.Name.Name == "separate" || function.Name.Name == "openSeparateLocked" {
+						return true // each passes its own name on
 					}
 					literal, ok := call.Args[2].(*ast.BasicLit)
 					if !ok || literal.Kind != token.STRING {
@@ -108,7 +108,7 @@ func poolConstructorNames(t *testing.T) []string {
 					switch function.Name.Name {
 					case "open":
 						names = append(names, SharedPoolName)
-					case "openSeparateLocked":
+					case "openPoolLocked":
 					default:
 						t.Errorf("%s: %s opens a pgxpool of its own, which carries no pool name", files.Position(call.Pos()), function.Name.Name)
 					}
@@ -205,6 +205,18 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
+		"delivery relay": func(t *testing.T, p *Pool) func() {
+			if err := p.OpenRelay(); err != nil {
+				t.Fatalf("open the delivery relay's pool: %v", err)
+			}
+			conn, err := p.Acquire(OnRelayPool(ctx))
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			return conn.Release
+		},
+		"GitHub bulk GraphQL":     func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(true); return held(t, pool, err) },
+		"GitHub targeted GraphQL": func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(false); return held(t, pool, err) },
 	}
 	if constructed, listed := poolConstructorNames(t), slices.Sorted(maps.Keys(pools)); !slices.Equal(constructed, listed) {
 		t.Fatalf("pool.go and store.go open pools %q, and this test acquires on %q: each pool needs its row here", constructed, listed)

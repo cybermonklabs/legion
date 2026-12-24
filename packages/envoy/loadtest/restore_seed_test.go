@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,53 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-// restoreTestSeedIssue is the issue whose file artifacts a test seed's parts are.
-const restoreTestSeedIssue = "EXAMPLE-639"
-
-// restoreTestSeedWindowTo is the end of a test manifest's replay window, the seed's snapshot.
-var restoreTestSeedWindowTo = time.Date(2026, 10, 26, 23, 34, 0, 0, time.UTC)
-
-// restoreTestSeed is a seed the seed restore reads: the replay manifest at manifest naming the
-// dump's parts in order, and the source database the dump was taken from.
-type restoreTestSeed struct {
-	manifest string
-	names    []string
-	parts    [][]byte
-	dump     []byte
-	srcDSN   string
-}
-
-// writeRestoreTestSeedParts cuts dump's bytes into three parts of unequal size and writes a schema 1
-// replay manifest whose seed names them in order, each a file artifact of restoreTestSeedIssue,
-// with the dump's SHA-256.
-func writeRestoreTestSeedParts(t *testing.T, dump []byte) restoreTestSeed {
-	t.Helper()
-	cuts := []int{len(dump) / 5, len(dump) / 2}
-	seed := restoreTestSeed{parts: [][]byte{dump[:cuts[0]], dump[cuts[0]:cuts[1]], dump[cuts[1]:]}, dump: dump}
-	var listed []map[string]any
-	for i, p := range seed.parts {
-		name := "linux-replay-seed-0114.dump.part0" + string(rune('0'+i))
-		seed.names = append(seed.names, name)
-		listed = append(listed, map[string]any{"file": name, "slug": strings.ReplaceAll(name, ".", "-"), "version": 1, "bytes": len(p), "sha256": sha256Hex(p)})
-	}
-	manifest := map[string]any{
-		"schema":  1,
-		"project": "LINUX",
-		"window":  map[string]any{"from": restoreTestSeedWindowTo.Add(-39 * time.Minute).Format(time.RFC3339), "to": restoreTestSeedWindowTo.Format(time.RFC3339)},
-		"seed":    map[string]any{"dump_sha256": sha256Hex(dump), "bytes": len(dump), "migration": 114, "parts": listed},
-		"bundle":  map[string]any{"tar_zst_sha256": strings.Repeat("b", 64), "parts": []any{}},
-	}
-	seed.manifest = filepath.Join(t.TempDir(), "replay-2026-10-26.json")
-	b, err := json.Marshal(manifest)
-	if err == nil {
-		err = os.WriteFile(seed.manifest, b, 0o644)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return seed
-}
 
 // writeRestoreTestSeed seeds a migrated source database, dumps it whole with pg_dump -Fc, as
 // replay-seed's dump is taken, and cuts the dump into parts (writeRestoreTestSeedParts).

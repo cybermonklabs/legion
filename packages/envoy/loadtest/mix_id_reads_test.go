@@ -44,8 +44,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// idHoleRead is one id hole of a route the replay sends, the row mixUUIDTables takes its ids to
-// name, and the table of the item the route's {id} names where the route states its kind.
 type idHoleRead struct {
 	route     dispatchapi.MountedRoute
 	hole      string
@@ -53,12 +51,8 @@ type idHoleRead struct {
 	kindTable string
 }
 
-// tracedRouteKey is the context key under which a request the test sends names its route, so the
-// tracer keeps that request's statements apart from the server's own background work.
 type tracedRouteKey struct{}
 
-// routeTrace is a statement tracer that keeps the statements of each request whose context names
-// its route (tracedRouteKey).
 type routeTrace struct {
 	mu         sync.Mutex
 	statements map[string][]string
@@ -98,10 +92,8 @@ func (*routeTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQue
 
 func (*routeTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// statementTable finds each table a statement reads or writes.
 var statementTable = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)`)
 
-// tablesNamed are the tables statements name.
 func tablesNamed(statements []string) []string {
 	var out []string
 	for _, statement := range statements {
@@ -115,24 +107,18 @@ func tablesNamed(statements []string) []string {
 	return out
 }
 
-// The project and issue a trace request names, and the replay's own session.
 const (
 	traceProject = "TRC"
 	traceIssue   = "TRC-1"
 	traceSession = "session-1"
 )
 
-// mixAgentToken is the stack's shared agent token on a server newAgentTestServer builds, which
-// loadgen sends as the bearer of every agent request (api.send).
 const mixAgentToken = "replay-agent-token"
 
-// newAgentTestServer is a server at the head over database as newCopyTestServer builds it, which
-// also takes mixAgentToken as the stack's shared agent token, a credential that acts for no person.
 func newAgentTestServer(t *testing.T, database *store.Store) http.Handler {
 	return newAgentTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
 }
 
-// newAgentTestServerWith is newAgentTestServer with set's changes to its dependencies.
 func newAgentTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) http.Handler {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,9 +149,6 @@ func newAgentTestServerWith(t *testing.T, database *store.Store, set func(*dispa
 	return mux
 }
 
-// sendAsTheReplay sends req through handler as loadgen's run sends it (mixRun.send, api.send): a
-// person's under X-Dispatch-User, an agent's under the shared token, its body as requestPayload
-// makes it; ctx is the request's.
 func sendAsTheReplay(t *testing.T, ctx context.Context, handler http.Handler, req mixRequest) *httptest.ResponseRecorder {
 	t.Helper()
 	contentType, payload, err := requestPayload(req.body)
@@ -190,7 +173,6 @@ func sendAsTheReplay(t *testing.T, ctx context.Context, handler http.Handler, re
 	return answer
 }
 
-// tracePath is route with each hole filled as a trace request sends it, its ids id.
 func tracePath(route, id string) string {
 	var segments []string
 	for _, segment := range strings.Split(route, "/") {
@@ -202,8 +184,6 @@ func tracePath(route, id string) string {
 	return strings.Join(segments, "/")
 }
 
-// traceWrite is a request of route as the replay draws one, from session where an agent sends it
-// ("" for a person's), its body by its generator, none where it has none.
 func traceWrite(t *testing.T, setup *mixSetup, route dispatchapi.MountedRoute, path, session string) mixRequest {
 	t.Helper()
 	entry := &mixEntry{Method: route.Method, Route: route.Pattern, source: &mixRoute{AnswerBytes: mixBytes{P50: 100, P95: 200}}}
@@ -217,15 +197,6 @@ func traceWrite(t *testing.T, setup *mixSetup, route dispatchapi.MountedRoute, p
 	return req
 }
 
-// checkIDHoleReads sends each route of reads once through a server at the head over a fresh
-// database and fails naming each hole whose table none of the route's statements names: the
-// table the replay draws the hole's ids from is then not the one the server reads them from. A
-// route goes out as the replay sends it, its query template and its generator's body, its {key}
-// the copy's issue or project, an {id} of the issue's document where its kind is a document's and
-// else one no row holds, of the column's type; as a person and, where the server refuses that
-// caller, as an agent writing as the replay does (writeSession). A PUT of a row of a stated kind
-// that answers 2xx makes the row its {id} names, which must then be a row of that kind of the
-// hole's table.
 func checkIDHoleReads(t *testing.T, reads []idHoleRead) {
 	t.Helper()
 	trace := &routeTrace{statements: map[string][]string{}}
@@ -237,8 +208,6 @@ func checkIDHoleReads(t *testing.T, reads []idHoleRead) {
 	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, traceIssue).Scan(&document); err != nil {
 		t.Fatalf("read %s's document: %v", traceIssue, err)
 	}
-	// The copy holds production's delivery settings, without which a read of a delivery run reads
-	// no run.
 	if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{DeployRepo: "octo/deploy", DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{"production"}, PRChecksWorkflowPath: ".github/workflows/ci.yml"}, model.Actor{Kind: "person", ID: "alice"}); err != nil {
 		t.Fatal(err)
@@ -293,7 +262,6 @@ func checkIDHoleReads(t *testing.T, reads []idHoleRead) {
 	}
 }
 
-// traceHoleValue is what a trace request sends in route's hole.
 func traceHoleValue(route, hole, id string) string {
 	resolver, _ := holeResolver(route, hole)
 	switch {
@@ -568,12 +536,6 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	}
 }
 
-// checkHeldIsTheCopysRemap fails naming each table of mixUUIDTables the copy replicates for which
-// held disagrees with the copy's own expression of the hole's column (columnExpr) in the migrated
-// schema: an id names one of its replicas exactly where the copy writes the column as the uid of
-// its own value for the replica (copyRemapsOwnUUID), which gives each replica its own uuid of a
-// row keyed by one uuid; any other expression of an id column keeps the clone's id, a text id
-// holding no such uuid as it is.
 func checkHeldIsTheCopysRemap(t *testing.T) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -609,9 +571,6 @@ func checkHeldIsTheCopysRemap(t *testing.T) {
 	}
 }
 
-// copyRemapsOwnUUID is whether expr, a column's expression in a replica row (columnExpr), is
-// loadtest_copy.uid of that column's own value for the replica, which is copyReplicaID's rule:
-// a uid of another column, or one wrapped in anything, names no replica of the row's own id.
 func copyRemapsOwnUUID(expr, column string) bool {
 	return expr == "loadtest_copy.uid(t."+quoteIdent(column)+", $1)"
 }

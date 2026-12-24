@@ -37,7 +37,7 @@ def date_exclusions(later, items, keep_item):
                     continue
                 kept += 1
                 if kept == TOP:
-                    break  # The rest of this ranking cannot affect any outcome measure.
+                    break
     return late, unknown
 
 
@@ -60,7 +60,7 @@ def _misses(ids, baseline, later, agent, seed):
     if agent and not size:
         return "No relevant item in top 3: baseline 0 of 0 (n/a), later 0 of 0 (n/a), target n/a, paired difference n/a"
     if agent:
-        # Integer comparison avoids rounding a target before checking it.
+
         target = _percent(a / (2 * size))
         met = 2 * b <= a
         counts = f"baseline {a} of {size} ({_percent(a / size)}), later {b} of {size} ({_percent(b / size)})"
@@ -105,7 +105,7 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
             for key in query.pool
         )
     }
-    # Compare each mode with its own baseline. Keyword-only hits must not change the full-search ideal.
+
     scored = {}
     missing = set()
     for mode in MODES:

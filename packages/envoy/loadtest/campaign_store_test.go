@@ -49,15 +49,6 @@ func (h *hookedCampaignCluster) Fetch(ctx context.Context, name string, from, to
 	return err
 }
 
-// runOn runs the campaign as run does, in the namespace kube with the commands tools.
-func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ...string) error {
-	tc.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
-	defer cancel()
-	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.clock.sleep,
-		kube: func(campaignConfig) campaignCluster { return kube }})
-}
-
 // testClaimsUnderWay is the storage the other claims and every Job of f not ended claim, as f's
 // quota counts it when it takes a Job.
 func testClaimsUnderWay(f *fakeCampaignCluster) float64 {

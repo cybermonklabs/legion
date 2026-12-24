@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// prTestReading is a reading whose peak is 4 pull requests held by 2 sessions.
 func prTestReading() prSubscriptionsReading {
 	return prSubscriptionsReading{Day: "2026-11-30", Source: "test", Rule: "test",
 		Peak:                prSubscriptionPeak{At: time.Date(2026, 12, 1, 1, 25, 0, 0, time.UTC), PullRequests: 4, Sessions: 2},
@@ -26,9 +25,6 @@ func prTestReading() prSubscriptionsReading {
 		PullRequestTriggers: prReadingShare{Deliveries: 100, Owing: 7, Rule: "test"}}
 }
 
-// prTestHeads are a copy of multiple 3 of project ACME (10 issues a replica): 5 source issues each
-// with an open head of acme/widgets on each replica, numbered 100k+i+1 on replica k, and a merged
-// head, which no session subscribes to.
 func prTestHeads() ([]prHead, map[string]int) {
 	var heads []prHead
 	for k := range 3 {
