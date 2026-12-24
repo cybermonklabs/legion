@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base=${BASE:?BASE names no commit: run this through .github/scripts/with-legion-base.sh, which sets it from LEGION_BASE_SHA}
+base=${BASE:?BASE names no commit: set it to the base commit whose coverage list this run compares against}
 cd "$(dirname "$0")/../.."
 list=packages/daemon/internal/claudebridge/coverage-versions.json
 test_names=(TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks)

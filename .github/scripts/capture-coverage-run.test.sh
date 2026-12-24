@@ -7,8 +7,8 @@ run_script="$script_dir/capture-coverage-run.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh disable=SC1091 # followed under shellcheck -x
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 list=packages/daemon/internal/claudebridge/coverage-versions.json
 
@@ -167,7 +167,7 @@ out=$(cd "$root" && env -u BASE PATH="$work/bin:$PATH" FAKE_RECORD="$root/record
 status=$?
 set -e
 check "fails" "$(is "$status" 1)"
-check "names BASE and the wrapper that sets it" "$(contains "$out" "BASE names no commit: run this through .github/scripts/with-legion-base.sh")"
+check "names BASE and what it must name" "$(contains "$out" "BASE names no commit: set it to the base commit")"
 
 echo "case: the committed list: the run reads every release it holds"
 root=$(fixture committed)

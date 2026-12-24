@@ -83,7 +83,7 @@ The later cases assert more:
 - the OAuth sign-in: Claude Code refreshed the token at the sign-in's host, not at `ANTHROPIC_BASE_URL`;
 - workload identity federation: Claude Code exchanged the identity token through the capture at least twice, no exchange reached the egress witness, and the capture kept no byte of any answer that is no model message's.
 
-To run it, from `packages/daemon`, with Claude Code installed by bun (as CI's `//.github/scripts:capture_coverage_run` does, `.github/scripts/capture-coverage-run.sh`):
+To run it, from `packages/daemon`, with Claude Code installed by bun (as `.github/scripts/capture-coverage-run.sh` installs it):
 
 ```sh
 bun add --cwd "$dir" --exact --no-save @anthropic-ai/claude-code@2.1.311
@@ -91,7 +91,7 @@ LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linu
   go test ./internal/claudebridge/ -run '^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed$' -count=1 -timeout 35m -v
 ```
 
-The PostgreSQL case is skipped without `LEGION_TEST_PG_DSN`, as in CI's coverage run, which has no database.
+The PostgreSQL case is skipped without `LEGION_TEST_PG_DSN`, which `.github/scripts/capture-coverage-run.sh` does not set.
 
 To run the loader cases alone, and then their parent-only control:
 
@@ -105,5 +105,4 @@ LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linu
 The parent-only control needs Python 3; it skips without `LEGION_CAPTURE_COVERAGE_CLAUDE`, so ordinary package runs do not start the stand-in.
 The coverage script requires a separate top-level pass event for each native test; a skipped or absent loader result cannot be replaced by the capture test's pass.
 
-It takes several minutes and starts one Claude Code at a time, so run it in CI's `//.github/scripts:capture_coverage_run` or in a build Job, not on a shared machine.
-`.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run` says when CI runs it.
+It takes several minutes and starts one Claude Code at a time, so run `.github/scripts/capture-coverage-run.sh` in a build Job, with `BASE` set to the base commit, not on a shared machine.

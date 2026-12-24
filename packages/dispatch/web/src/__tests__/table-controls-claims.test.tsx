@@ -105,6 +105,7 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
     ],
   });
   const state = spyOn(api, "getMyAgentState").mockResolvedValue({});
+  const pods = spyOn(api, "listAgentPods").mockResolvedValue([]);
   const restoreLayout = layOutLine({ width: 600 }, { "Machine: box-1": 110 }, { width: 1200 });
   try {
     const root = renderPage("/agents", <AgentsPage />);
@@ -125,6 +126,7 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
   } finally {
     cleanup();
     restoreLayout();
+    pods.mockRestore();
     state.mockRestore();
     asks.mockRestore();
     who.mockRestore();

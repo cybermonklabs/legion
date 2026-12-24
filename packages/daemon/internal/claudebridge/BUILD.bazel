@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # gazelle:build_tags e2e
 
@@ -175,7 +174,7 @@ go_test(
 # keep
 exports_files(
     ["coverage-versions.json"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
@@ -186,12 +185,4 @@ filegroup(
         "contracts_generated_test.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
-)
-
-# keep
-go_srcs(
-    name = "claudebridge_test_go_srcs",
-    testonly = True,
-    visibility = ["//.github/scripts:__pkg__"],
-    deps = [":claudebridge_test"],
 )
