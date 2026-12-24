@@ -12,3 +12,12 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.R12a
+import Engine.Proofs.R12b.AdmissionGrant
+import Engine.Proofs.R12a2.Capacity
+import Engine.Proofs.R12a2.StaleGrant
+import Engine.Proofs.R12a2.ArchitectExhaustion
+import Engine.Proofs.R12a2.ChildFailureBoot
+import Engine.Proofs.R12a2.ReadyFork
+import Engine.Proofs.R12a2.QueuedRelease
+import Engine.Proofs.R12a2.Originals
