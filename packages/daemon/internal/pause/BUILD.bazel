@@ -23,6 +23,7 @@ go_test(
         "main_test.go",
         "pause_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pause/pause_test.tsv",
     embed = [":pause"],
     services = ["postgres"],
     tags = [
@@ -41,5 +42,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pause/pause_test.tsv",
 )
