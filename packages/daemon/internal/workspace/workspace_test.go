@@ -111,6 +111,7 @@ type recordingRunner struct {
 	remote      string
 	timeout     time.Duration
 	tools       map[string]string
+	env         []string
 	othersBound time.Duration
 
 	mu             sync.Mutex
@@ -161,7 +162,11 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 			}
 		}
 	}
-	return NewRunnerIn(procgroup.NoReaper, merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
+	environ := os.Environ()
+	if len(r.env) != 0 {
+		environ = merge(environ, r.env)
+	}
+	return NewRunnerIn(procgroup.NoReaper, merge(environ, testIdentity), r.timeout, r.tools).Run(ctx, actual)
 }
 
 var testIdentity = []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"}
