@@ -5,7 +5,7 @@ owner_cases_branch=main
 
 owner_cases_case() {
   local cases value=${SKILL_SCENARIOS_OWNER_CASES_CASE:-}
-  cases=$(bun "$here/owner-cases.ts" cases | cut -d' ' -f1) || fail "owner-cases.ts cases failed"
+  cases=$("$bun_bin" "$here/owner-cases.ts" cases | cut -d' ' -f1) || fail "owner-cases.ts cases failed"
   [ -n "$value" ] ||
     fail "SKILL_SCENARIOS_OWNER_CASES_CASE is unset: an owner-cases run takes one run case, <case>-<arm>-<family>, of $(paste -sd' ' <<<"$cases")"
   grep -qxF -- "$value" <<<"$cases" ||
@@ -22,7 +22,7 @@ owner_cases_entry() {
 
 owner_cases_arm() {
   local facts
-  facts=$(bun "$here/owner-cases.ts" arm "$1") || fail "owner-cases.ts arm $1 failed"
+  facts=$("$bun_bin" "$here/owner-cases.ts" arm "$1") || fail "owner-cases.ts arm $1 failed"
   read -r arm_label arm_guidance arm_question <<<"$facts"
 }
 
@@ -56,7 +56,7 @@ run_owner_cases() {
   fi
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
-  SKILL_SCENARIOS_LABEL_CHECKOUT=$co SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+  SKILL_SCENARIOS_LABEL_CHECKOUT=$co SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers "$bun_bin" "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
     bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
   rm -f -- "$bundle"
   [ "$status" = 0 ] || exit 1
@@ -104,7 +104,7 @@ owner_cases_replay_stop() {
 
 owner_cases_texts() {
   local listed texts=() text present=()
-  listed=$(bun "$here/owner-cases.ts" texts) && [ -n "$listed" ] || fail "owner-cases.ts texts failed"
+  listed=$("$bun_bin" "$here/owner-cases.ts" texts) && [ -n "$listed" ] || fail "owner-cases.ts texts failed"
   mapfile -t texts <<<"$listed"
   for text in "${texts[@]}"; do
     rm -rf -- "${1:?}/$text"
@@ -216,11 +216,11 @@ owner_cases_session() {
   else
     owner_cases_task "$answer"
     if [ "$arm_question" = yes ]; then
-      bun "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
+      "$bun_bin" "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
       [ "$SKILL_SCENARIOS_REPLAY_PART_END" = register-plan ] || thens=("$R/questions.txt")
     fi
     # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
-    rpc_part_done=(bun "$here/acts-made.ts" "$SKILL_SCENARIOS_REPLAY_RUN" "$kase" ${part_log:+"$part_log"})
+    rpc_part_done=("$bun_bin" "$here/acts-made.ts" "$SKILL_SCENARIOS_REPLAY_RUN" "$kase" ${part_log:+"$part_log"})
     # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
     rpc_notice_publish=(owner_cases_publish_notice "$texts/launch-answer.json" "$texts/launch-request.json" "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}")
   fi
