@@ -1,19 +1,14 @@
 kind: Fixed
 body: |-
-    The daemon's adoption, refresh-gate and wake-pacing tests read as on main again. Reverts in the
-    workflow core's release brought them back at an older text or left a reverted change's test
-    edits in place. The restore covers:
+    The daemon's refresh-gate and wake-pacing tests read as on main again. Reverts in the workflow
+    core's release brought them back at an older text or left a reverted change's test edits in
+    place. The restore covers:
 
-    - the tests `TestReviewProcessesProtectTheSharedCheckout` and
-      `TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn`;
-    - the parallel runs of nine supervise test files, and the test groups of sixteen daemon tests;
+    - the parallel runs of five supervise test files;
     - main's pacer counting and parked-launch checks, where tests still read a launch bound that
       was taken out;
     - the refresh gate in two test machines;
-    - main's stale-plugin wait;
-    - comments that named code that no longer exists;
-    - the troubleshooting guide's text on branch starts and on review claims, which wait for and
-      hold an adoption.
+    - main's stale-plugin wait.
 
     The code they describe is unchanged.
 time: 2026-12-20T04:03:28Z

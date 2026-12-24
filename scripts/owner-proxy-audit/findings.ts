@@ -1,4 +1,3 @@
-// A check's findings, the report they make, and the read whose failure is a gap in it.
 import { Unreadable } from "../owner-proxy/graph/source.ts";
 
 export class Findings {
@@ -20,7 +19,6 @@ export function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A read that fails is a gap in the report, never an empty result. */
 export async function attempt<T>(findings: Findings, read: () => Promise<T>): Promise<T | null> {
   try {
     return await read();

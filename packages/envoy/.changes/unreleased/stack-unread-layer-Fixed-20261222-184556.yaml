@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The merge window now replays each assignment of relevant unread facts through the ordinary
+  verdict and queue-cap rules. It keeps a pass or wait only if the assignments agree. When
+  they disagree, it reports Not judged and names the deciding facts. An unrelated rank
+  or a strictly lower contender for a standalone ready request does not use up the limit.
+  Pending queue moves reserve their places. More than four relevant unread facts or sixteen
+  assignments leave the verdict Not judged without a partial replay.
+  An unread stack also counts when its existing base branches could let it take a place.
+
+  A lender's rank, readiness and queue place are consistent across all requests in an
+  assignment. A known queue entry still keeps its successful check. A base conflict found
+  for a change applies to every run that lands that change on the same base and lower layer.
+time: 2026-12-22T18:45:56Z
+custom:
+    Issue: stack-unread-layer

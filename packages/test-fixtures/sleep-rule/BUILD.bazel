@@ -1,0 +1,35 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    [
+        "bun-sleep-allowlist.json",
+        "check-package.ts",
+        "check-policy.ts",
+        "list.ts",
+        "listed.ts",
+        "no-test-sleep.grit",
+        "plugin.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+bun_script_test(
+    name = "policy",
+    size = "small",
+    command = [
+        "bun",
+        "packages/test-fixtures/sleep-rule/check-policy.ts",
+    ],
+    data = [
+        "bun-sleep-allowlist.json",
+        "check-policy.ts",
+        "list.ts",
+        "@sleep_rule_base//:base",
+    ],
+    directory = "",
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @sleep_rule_base//:base)"},
+    install = False,
+)
+
+all_files()

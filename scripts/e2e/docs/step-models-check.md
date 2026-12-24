@@ -108,8 +108,8 @@ Each item below names a comparison, then what it takes and judges.
 | 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
 
 It could read nothing to judge where a command failed, a line has fewer than 16 words or a malformed tail, or the log holds no read line.
-The valid tail is an optional ` profile <profile>` before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
-Older lines without a profile remain valid.
+The valid tail is an optional ` profile <profile>`, then an optional ` pr <owner>/<name>#<number>`, before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
+Older lines without a profile or a pull request remain valid.
 The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
 Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
 Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.
@@ -122,10 +122,3 @@ The person who ran it then stops, and changes nothing in the comparator, the sta
 They report the `GAP:` lines and the transcript entries they read, and only whoever approved the check may change the definition of `c-real` above.
 A reviewer's step that a GitHub review ends, and each merge step, never counts as ended by its agent.
 So a deployment that runs a harness only on reviewers or mergers prints `UNKNOWN` for that harness.
-
-`scripts/e2e/lib/step-models-check.test.ts` (`bun test scripts/e2e/lib`; in CI, `//scripts/e2e/lib:bun_test` in a test leg of `ci.yaml`) runs it against a `dispatch` stand-in on PATH that answers each `--issue` with its own records.
-Its inputs are the fixtures of `scripts/e2e/lib/testdata/step-models/`, whose README says which are captured and which are made.
-Each fault above has its row, `--lower-one` fails both comparisons, and two issues each answer their own records.
-One row renders the made records through the real `dispatch steps` code and holds the text to the fixture.
-Three rows read what the whole-chain test captured in CI: a Claude Code session, and both issues' records, read lines and transcripts.
-The other rows read made read lines, or none.

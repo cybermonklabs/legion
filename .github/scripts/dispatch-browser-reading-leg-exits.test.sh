@@ -5,9 +5,8 @@
 # leg. Each case builds the $RUNNER_TEMP the merge job's earlier steps leave - the jobs list with
 # one failed job, and the selected blob reports and manifests - and reads the step summary.
 #
-# A stand-in `bunx`, first on the call's PATH, takes the place of `playwright merge-reports`: it
-# appends the reports it was handed to $RUNNER_TEMP/seen and writes a merged report whose failed
-# rows are the sum of theirs, so a fixture's blob report is one line of JSON holding its stats.
+# The stand-in `bunx` requires a config because reports from different sandboxes
+# need one test root. It records the reports it received and sums their fixture counts.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -30,8 +29,17 @@ mkdir -p "$work/bin"
 cat > "$work/bin/bunx" <<'BUNX'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$4"/*.zip >> "$RUNNER_TEMP/seen"
-jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$4"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
+config=
+while (( $# > 1 )); do
+  case $1 in
+    --config|-c) config=$2; shift ;;
+    --config=*) config=${1#*=} ;;
+  esac
+  shift
+done
+[[ $# == 1 && -r $config ]]
+printf '%s\n' "$1"/*.zip >> "$RUNNER_TEMP/seen"
+jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$1"/*.zip > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
 BUNX
 chmod +x "$work/bin/bunx"
 
@@ -45,7 +53,9 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/temp/selected-blobs/blob-report" "$root/temp/selected-blobs/rows" \
-    "$root/workspace/packages/dispatch"
+    "$root/workspace/packages/dispatch/e2e"
+  ln -s "$script_dir/../../packages/dispatch/e2e/playwright.merge.config.cjs" \
+    "$root/workspace/packages/dispatch/e2e/playwright.merge.config.cjs"
   : > "$root/summary.md"
   jq -n --arg leg "$2" '[{id: 1, name: ("dispatch-browser / " + $leg), conclusion: "failure", leg: $leg}]' \
     > "$root/temp/jobs.json"
@@ -97,13 +107,11 @@ check "and its notice line says the same" \
 
 echo "case: a shard leg whose groups failed no row"
 root=$(fixture groups-green shard-2)
-manifest "$root" shard-2 pull-request-shard-5 pull-request-shard-201
-report "$root" pull-request-shard-5 0
-report "$root" pull-request-shard-201 0
+manifest "$root" shard-2 full-shard-5 full-shard-201
+report "$root" full-shard-5 0
+report "$root" full-shard-201 0
 run_exits "$root"
-check "reads the pull-request lane's groups too" \
-  "$(is "$(seen "$root")" 'report-pull-request-shard-201.zip report-pull-request-shard-5.zip')"
-check "and says the leg died outside the suite" \
+check "says the leg died outside the suite" \
   "$(contains "$(said "$root")" 'ended failure with no failed row in the merged report, so it died outside the suite$')"
 
 echo "case: a group the manifest names left no report"
@@ -140,6 +148,13 @@ run_exits "$root"
 check "says the manifest could not be read" \
   "$(contains "$(said "$root")" 'its manifest of the groups it ran could not be read')"
 check "and merges nothing" "$(is "$(seen "$root")" "")"
+root=$(fixture other-lane-identity shard-1)
+manifest "$root" shard-1 other-shard-5
+report "$root" other-shard-5 1
+run_exits "$root"
+check "a <lane>-shard-<n> line of a lane other than full is no group's identity either" \
+  "$(contains "$(said "$root")" 'its manifest of the groups it ran could not be read')"
+check "and its report is not merged" "$(is "$(seen "$root")" "")"
 
 echo "case: an alone leg keeps its own report"
 root=$(fixture alone alone-webkit-alone)

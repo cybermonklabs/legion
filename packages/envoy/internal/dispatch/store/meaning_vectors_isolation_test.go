@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,12 +32,10 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 		if err := tx.Rollback(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(copyErr, &pgErr) || pgErr.Code != "25001" {
-			t.Fatalf("repeatable-read copy %q returned %v, want isolation error 25001", statement, copyErr)
+		if !ReadSQLState(copyErr).Is(pgerrcode.ActiveSQLTransaction) {
+			t.Fatalf("repeatable-read copy %q returned %v, want isolation error SQLSTATE %s", statement, copyErr, pgerrcode.ActiveSQLTransaction)
 		}
 	}
-	// Controls: the same copy paths remain available at the default isolation.
 	if _, err := db.Pool.Exec(ctx, `update embeddings set model='other' where kind='issue' and id='LABL-1'`); err != nil {
 		t.Fatalf("read-committed embedding copy: %v", err)
 	}
@@ -47,20 +44,17 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 	}
 }
 
-// A fixed-snapshot writer must not remove or clear a source after a fill copied it: its snapshot
-// cannot see that newly committed copy. The old guard checks the writer's own source row, which
-// has already gone or been cleared, and so permits the operation and leaves an orphan.
 func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 	t.Parallel()
 	const newGuard = `if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
   end if;`
 	const oldGuard = `if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
         and e.embedding is not null and e.model is not null
     ) then
-      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+      raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
     end if;
   end if;`
 	for _, operation := range []struct{ name, sql string }{
@@ -91,8 +85,6 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
 						t.Fatal(err)
 					}
-					// Restore the per-row delete and clear triggers for the legacy control: the
-					// statement-level triggers do not call meaning_vectors_sync.
 					if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_embedding_delete_legacy() returns trigger
 						language plpgsql as $$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $$;
 						drop trigger meaning_vectors_delete on public.embeddings;
@@ -142,9 +134,6 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
 				if mode.iso != pgx.RepeatableRead || mode.legacy {
-					// The writer's sync waits on the fill's hold of the owner key. A fixed-snapshot
-					// writer under the current triggers is refused before it takes the key, so it
-					// does not wait.
 					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
 						var blocked bool
 						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
@@ -155,10 +144,9 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeErr := testwait.Receive(t, "writer after the fill commits", done)
-				var pgErr *pgconn.PgError
 				if mode.iso == pgx.RepeatableRead && !mode.legacy {
-					if !errors.As(writeErr, &pgErr) || pgErr.Code != "25001" {
-						t.Fatalf("fixed-snapshot %s returned %v, want 25001", operation.name, writeErr)
+					if !ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction) {
+						t.Fatalf("fixed-snapshot %s returned %v, want SQLSTATE %s", operation.name, writeErr, pgerrcode.ActiveSQLTransaction)
 					}
 					if err := writer.Rollback(ctx); err != nil {
 						t.Fatal(err)
@@ -196,10 +184,6 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 	}
 }
 
-// A fixed-snapshot write that removes no vector needs no copy work, so the statement-level
-// triggers let it through: a delete of zero rows, a delete of a row with no vector, a text edit of
-// an embedded row, and a clear of a row already without a vector. The control turns each
-// trigger's early return into a no-op, and every statement is then refused with 25001.
 func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
 	t.Parallel()
 	const earlyReturn = "    return null;\n  end if;"
@@ -242,10 +226,9 @@ func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
 				if err := tx.Rollback(context.Background()); err != nil {
 					t.Fatal(err)
 				}
-				var pgErr *pgconn.PgError
-				refused := errors.As(writeErr, &pgErr) && pgErr.Code == "25001"
+				refused := ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction)
 				if control && !refused {
-					t.Fatalf("control: %q returned %v, want 25001", statement, writeErr)
+					t.Fatalf("control: %q returned %v, want SQLSTATE %s", statement, writeErr, pgerrcode.ActiveSQLTransaction)
 				}
 				if !control && writeErr != nil {
 					t.Fatalf("%q at repeatable read returned %v, want no error", statement, writeErr)
