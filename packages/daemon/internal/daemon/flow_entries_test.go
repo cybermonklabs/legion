@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -102,6 +104,78 @@ func TestFlowStateEventsCarryEveryEntrySinceTheLast(t *testing.T) {
 	entries := publishedFlowEntries(t, r)
 	if len(entries) != 2 || entries[0].Issue != first || entries[0].Kind != "start" || entries[1].Issue != second || entries[1].Kind != "hold" {
 		t.Fatalf("published decisions: got %+v, want one start for %s and one first hold for %s", entries, first, second)
+	}
+}
+
+func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T) {
+	t.Parallel()
+	const waiter, parked, repo = "LEGION-400", "LEGION-410", "acme/widgets"
+	r := newAdmissionStateRig(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	targets := map[string]*big.Rat{repo: big.NewRat(24, 1)}
+	r.admission.UseClock(func() time.Time { return now })
+	r.admission.UseFlowTargets(targets, nil)
+	r.engine.UseFlowResume(r.admission.RecordResumedFlowRun)
+	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: now, flowTargets: targets})
+	r.waiting(t, waiter, "A")
+	r.mirror(t, waiter, "todo")
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		issue := r.root(parked, "B", "backlog")
+		issue.DispatchStatus, issue.LastDispatchSeq = "backlog", 1
+		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Verifying)
+		if err == nil && !record.VerificationParked(seeded) {
+			err = fmt.Errorf("seeded %s at %s with status %s, want a verification-parked issue", parked, seeded.Phase, seeded.Status)
+		}
+		return err
+	})
+	r.mirror(t, parked, "backlog")
+	seedFixtureRank(t, r.pool, "LEGION", nil, []string{waiter}, nil)
+	r.apply(t, "flow-proof", "ordinary-start", intake.ProjectResumed{})
+	r.apply(t, "dispatch", "resume-verification", intake.DispatchIssue{Key: parked, Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: parked, Rank: "B", HandedOver: true, ResolvedRepo: repo, StatusMoveSeq: 2})
+	var resumedRuns int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from flow_runs where issue=$1 and began_by='resume' and ended_at is null`,
+		parked).Scan(&resumedRuns); err != nil || resumedRuns != 1 {
+		t.Fatalf("the resume of %s: got %d open resume runs (%v), want 1", parked, resumedRuns, err)
+	}
+	r.drain(t)
+	var state struct {
+		Admission struct {
+			Flow struct{ Entries []map[string]any }
+		}
+	}
+	if err := json.Unmarshal(r.getState(t), &state); err != nil {
+		t.Fatal(err)
+	}
+	var published []map[string]any
+	for _, block := range r.publishedBlocks(t) {
+		body, err := json.Marshal(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value struct{ FlowEntries []map[string]any }
+		if err := json.Unmarshal(body, &value); err != nil {
+			t.Fatal(err)
+		}
+		published = append(published, value.FlowEntries...)
+	}
+	for _, served := range []struct {
+		name    string
+		entries []map[string]any
+	}{{"state", state.Admission.Flow.Entries}, {"admission events", published}} {
+		starts := map[string]map[string]any{}
+		for _, entry := range served.entries {
+			if issue, _ := entry["issue"].(string); entry["kind"] == "start" {
+				starts[issue] = entry
+			}
+		}
+		if resumed := starts[parked]; resumed == nil || resumed["inFlight"] != 1.0 || resumed["limit"] != "1" || resumed["resume"] != true {
+			t.Fatalf("%s: got the start entry %v of %s's verification resume, want one at flow limit 1 with 1 in flight and resume true",
+				served.name, resumed, parked)
+		}
+		if ordinary := starts[waiter]; ordinary == nil || ordinary["resume"] != false {
+			t.Fatalf("%s: got the start entry %v of %s's ordinary start, want resume false", served.name, ordinary, waiter)
+		}
 	}
 }
 

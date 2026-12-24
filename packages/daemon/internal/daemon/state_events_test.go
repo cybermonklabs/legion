@@ -641,6 +641,7 @@ func requireMoreAndBound(t *testing.T, payload any, last bool, label string) int
 
 type admissionStateRig struct {
 	*stateRig
+	engine    *workflow.Engine
 	admission *admit.Admission
 	handlers  []intake.Handler
 }
@@ -649,9 +650,9 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	t.Helper()
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	log := quietLogger()
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
-	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
-	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
+	r.admission = admit.New(r.records, r.engine, 1, "LEGION", log)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
 	return r
 }
