@@ -415,7 +415,7 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 	if err != nil {
 		return nil, response, err
 	}
-	return startRelaySocketClient(t, conn), response, nil
+	return t104Tag(startRelaySocketClient(t, conn), s.id), response, nil
 }
 
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {

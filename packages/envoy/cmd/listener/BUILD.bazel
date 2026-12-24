@@ -948,6 +948,8 @@ go_test(
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
         "sweep_phase_test.go",
+        "t104_kit_test.go",
+        "t104_place_test.go",
         "task_subagent_send_test.go",
         "test_build_test.go",
         "testmain_test.go",
