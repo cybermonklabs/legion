@@ -106,7 +106,7 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixture and the Legion executable declared by the stream tests.
-The Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
+Apart from the NATS helper variables `LEGION_TEST_NATS_IMAGE_HELPER` and `TESTNATS_SERVER_<release>`, which the runner points at its own NATS image helper and nats-server (below), the Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
@@ -135,6 +135,7 @@ If the Job cannot read the Bazel rules or write the test selection files, it run
 If a Go test rule in a step's package declares a fixture incorrectly, the Job records that step as `setup_failed` and runs the other steps.
 For example, the rule's fixture variable can name a Bazel label that the rule leaves out of its `data`.
 The Job does the same if it cannot build or resolve a required fixture, read the prepared fixture environment, or use the test selection for that step.
+For a whole-package step, the Job lists the package's tests with `go test -json -list` before it reads the test selection, so the test binary, including any `TestMain`, has already run once when a selection failure stops the step.
 The client exits 3 and prints the affected step, the fixture labels or setup file path, the error, and any completed results.
 The client prints the run's bucket output path.
 The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.
